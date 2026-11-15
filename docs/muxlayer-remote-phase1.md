@@ -6,9 +6,30 @@
 
 ## 结论
 
-三个 Agent 的已有历史可以在本机只读发现，并用同一套身份索引和 `session.list` / `session.read` 分页阅读。Desktop 有一个「会话」页，组件测试覆盖了列表、筛选、历史和「没有执行按钮」。Tauri 窗口没有打开点击，所以桌面和整轮 dogfood 记为 PARTIAL，Phase 1 不记 CLOSED。
+Phase 1 收口为 CLOSED。真实 MuxLayer Desktop 窗口里点过「会话」，三个 Agent 的本机历史、筛选、分页和来源错误都按原生身份核对过。只读契约按打开方式和内容哈希核对过。Phase 2 的实现准备是 READY，实施状态是 NOT STARTED。本轮没有进入 Phase 2。
 
 | 判定 | 结果 |
+| --- | --- |
+| SESSION HOST ARCHITECTURE | PASS |
+| THREE-AGENT HISTORY DISCOVERY | PASS |
+| SESSION IDENTITY AND DEDUP | PASS |
+| INCREMENTAL DISCOVERY | PASS |
+| HISTORY PAGINATION | PASS |
+| SOURCE ERROR RECOVERY | PASS |
+| DESKTOP SESSION WORKSPACE | PASS |
+| READ-ONLY GUARANTEE | PASS |
+| EXISTING GATEWAY REGRESSION | PASS |
+| REAL DOGFOOD | PASS |
+| PHASE 1 | CLOSED |
+| PHASE 2 TECHNICAL FEASIBILITY | FEASIBLE |
+| PHASE 2 IMPLEMENTATION READINESS | READY |
+| PHASE 2 IMPLEMENTATION STATUS | NOT STARTED |
+
+收口证据在第 14 节和 `docs/evidence/muxlayer-remote-phase1/closure.json`。
+
+同一天、提交 `86c7241` 时的判定是 PARTIAL。当时库测试和本机扫描已经通过，Tauri 窗口没有点过，Phase 2 被写成 BLOCKED。那份判定保留在下面，窗口验收和 readiness 修正在第 14 节。
+
+| 判定（86c7241） | 结果 |
 | --- | --- |
 | SESSION HOST ARCHITECTURE | PASS |
 | CODELEVELER HISTORY DISCOVERY | PASS |
@@ -24,8 +45,6 @@
 | REAL DOGFOOD | PARTIAL |
 | PHASE 1 | PARTIAL |
 | PHASE 2 READINESS | BLOCKED |
-
-PARTIAL 的原因在第 8 节和第 10 节。Phase 2 仍然没有执行接口，见第 13 节。
 
 ## 1. Phase 0 与实施基线
 
@@ -154,11 +173,11 @@ Tests       18 passed (18)
 
 覆盖了同一列表里的三个 Agent、筛选、折叠的工具、加载更早、记录中的 running 不显示为实时、不可读空态、刷新。`localStorage` 有一条既有的 `--localstorage-file` 警告，测试仍通过。
 
-没有浏览器工具能进 Tauri webview。本轮没有启动 Desktop 窗口，没有点击「会话」页，也没有截图。因此 DESKTOP SESSION WORKSPACE 是 PARTIAL。
+没有浏览器工具能进 Tauri webview。写到 `86c7241` 时没有启动 Desktop 窗口，没有点击「会话」页，也没有截图。因此当时 DESKTOP SESSION WORKSPACE 是 PARTIAL。真实窗口验收在第 14 节。
 
 ## 9. 自动化测试及回归
 
-`cd src-tauri && cargo test --lib session_host -- --test-threads=8`：14 passed，0.28 秒。未设置 `MUXLAYER_SESSION_DOGFOOD` 时，真实家目录测试直接返回。
+`cd src-tauri && cargo test --lib session_host -- --test-threads=8`：收口时 15 passed。未设置 `MUXLAYER_SESSION_DOGFOOD` 时，真实家目录测试直接返回。
 
 | 测试 | 锁住的行为 |
 | --- | --- |
@@ -172,12 +191,13 @@ Tests       18 passed (18)
 | `session_host_sources_do_not_spawn_or_listen` | 生产源码没有 `std::process`、`Command::new`、`TcpListener`、`immutable=1` |
 | `a_busy_scan_does_not_start_a_second_one` | 扫描锁 |
 | `empty_home_is_not_an_error_and_large_text_is_truncated` | 空目录不是错误 |
-| `permission_denied_is_explicit` | `chmod 000` 是 `permission_denied` |
+| `permission_denied_is_explicit` | `chmod 000` 是 `permission_denied`；`chmod 644` 且 mtime 不变时重新读入 |
+| `codex_permission_restore_rereads_without_mtime_change` | Codex 权限恢复后从头重读，不从缺少 `session_meta` 的尾部接着读 |
 | `readonly_scan_does_not_create_wal_sidecars` | 缺 `-wal` 的库不打开，也不新建 sidecar |
 | `replacing_a_longer_jsonl_does_not_keep_the_old_id` | 更长的替换文件不会沿用旧 id |
 | `dogfood_real_homes_redacted` | 见第 10 节 |
 
-全库回归：`cargo test --lib -- --test-threads=8`，15.88 秒，`1835 passed; 0 failed; 3 ignored`。被忽略的三个是原有用例：`live_read_only_commands_are_denied`、`native_owner_helper`、`owner_helper`。没有删除或放宽断言。
+全库回归：`cargo test --lib -- --test-threads=8`。`86c7241` 时是 `1835 passed; 0 failed; 3 ignored`，15.88 秒。收口时补了一条恢复测试，结果是 `1836 passed; 0 failed; 3 ignored`，14.99 秒。被忽略的三个仍是 `live_read_only_commands_are_denied`、`native_owner_helper`、`owner_helper`。没有删除或放宽断言。
 
 ## 10. 本机真实会话
 
@@ -189,7 +209,7 @@ Tests       18 passed (18)
 
 隔离目录上的追加、半行、坏行、截断、移动和 SQLite 更新由第 9 节的夹具测试覆盖，夹具结构按真实文件，内容不是用户会话。本轮没有往用户正在用的会话里追加记录。
 
-REAL DOGFOOD 是 PARTIAL：本机发现、筛选所需的数据和历史角色已经读到；Desktop 窗口没有打开，所以第 14 步里的「打开会话页并逐个点开」没有在真实窗口里做。
+写到 `86c7241` 时 REAL DOGFOOD 是 PARTIAL：本机发现、筛选所需的数据和历史角色已经读到；Desktop 窗口没有打开。窗口里的逐条打开记录在第 14 节。
 
 ## 11. 未启动 Agent、未改原生数据
 
@@ -215,7 +235,7 @@ REAL DOGFOOD 是 PARTIAL：本机发现、筛选所需的数据和历史角色�
 
 | 项 | 状态 |
 | --- | --- |
-| Tauri 窗口里的会话页 | 未点击。组件测试不能代替 |
+| Tauri 窗口里的会话页 | 收口时已在真实窗口点过，见第 14 节 |
 | 两个 CodeLeveler 库 | 保持 unreadable。不修 |
 | 读已有 WAL 时 `-shm` 的 mtime | 会变。不写数据库页 |
 | 扫描与用户自己的 Agent 同时写同一 JSONL | 扫描只读。文件仍可能被那个 Agent 追加 |
@@ -232,4 +252,64 @@ Phase 2 在 Phase 0 里是 CodeLeveler Unix socket 客户端：create、subscrib
 
 Claude Code 和 Codex 不能附着用户正在运行的进程。那是 Phase 3 的受管会话，不是把 Phase 1 的读取接口打开一个写开关。
 
-所以 PHASE 2 READINESS 是 BLOCKED：历史索引可以用，执行条件不具备，没有可调用的接管接口。
+`86c7241` 的报告把 PHASE 2 READINESS 写成 BLOCKED，理由是这些函数还没写。Phase 0 已经把 PHASE 2 IMPLEMENTATION READINESS 记为 READY：协议允许多个订阅者，两个独立客户端连过同一个 Runtime、同一个 Session，并收到同一次真实执行。未实现的客户端、接管接口和 Session Controller 是 Phase 2 的实施范围，不是开工前必须先有的功能。收口时没有新的协议或依赖证据把这个准备状态打回去。判定见第 14 节。
+
+## 14. 真实窗口收口
+
+验收二进制是 debug 构建，带 `tauri/custom-protocol`，前端资源打进二进制。为了不打开正在运行的生产 MuxLayer（pid 74991）和生产 `agentgate-serve`（pid 75025），这次构建临时把 bundle identifier 写成 `com.mengmian.agentgate.phase1accept`，数据目录因此落在独立的 Application Support 目录。源码里的 `tauri.conf.json` 已改回 `com.mengmian.agentgate`。工作目录是 `/tmp`，避免 debug 启动时把 `bindings.ts` 写回仓库。窗口标题是 MuxLayer，1280×800。模型网关芯片一直是「模型网关未启动」，没有点「启动」。
+
+### 本机会话
+
+第一次扫完是 `completed_with_errors`，343 个会话：Claude Code 241，CodeLeveler 93，Codex 9。身份 343，重复 0，设备前缀 `2cc18340`。两条错误都是缺 `-wal` 的 CodeLeveler 库。窗口里点「会话」后列表自己出现。三个 Agent 筛选、搜索、项目筛选、列表「加载更多」（50 再到 100）都在窗口里看过。没有运行证据的会话显示「当前运行态未知」，没有「进程运行中」。手动刷新后 `sessions_seen` 仍是当时的总数，列表没有闪成「还没有会话」，缺 `-wal` 的横幅还在。
+
+验收过程中外部 Agent 继续写历史，重启前索引变成 348。重启同一个数据目录后，身份集合和设备前缀一致，重复仍是 0。
+
+三个真实会话都打开过，原生 id 与索引前缀一致：
+
+| Agent | 前缀 | 窗口里看到的 |
+| --- | --- | --- |
+| Claude Code | `25138010` | 助手、工具（Bash、Edit）、「加载更早」、运行态未知 |
+| Codex | `01a1cfa4` | 切过来之后 Claude 的 id 消失，工具卡片是「工具」，其中有 wait |
+| CodeLeveler | `56ab2b8c` | 记录状态 interrupted，助手和 shell_command 工具，「加载更早」后末尾角色还在，前面多出更早的一页 |
+
+读历史时这个 Desktop 进程没有新建 TCP 连接，也没有拉起新的 Agent 进程。子进程只有启动时自带的 `caffeinate`。
+
+本机会话的原始截图含有标题和路径，留在本机 `/tmp/muxlayer-phase1-accept/shots/`，不入库。
+
+### 隔离夹具
+
+`LEVELER_HOME`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 指向 `/tmp` 里的真实格式目录。第一次扫描 4 个会话，同时报出缺 `-wal` 的库。另外三个 Agent 的会话仍在列表里。CodeLeveler 详情的原生 id 是 `fixture-leveler-1`，第一页从 `FIXTURE-USER-11` 开始，点「加载更早」后出现 `FIXTURE-USER-1`。带 `tool_result` 的用户记录显示为「工具」。
+
+之后新增一个 Claude 文件，并给已有文件追加一行。刷新后会话数变为 5，新会话和追加摘要都出现在列表里。把其中一个 JSONL `chmod 000` 后再刷新，这一条变成 `permission_denied`，其余会话仍可读，缺 `-wal` 的错误还在。
+
+`chmod 644` 不改变 mtime。当时的二进制把这条会话留在 unreadable：指纹相同就跳过重读；Codex 还会从文件中部接着读，读不到开头的 `session_meta`。这是 Phase 1 的缺陷。测试先锁住 Claude 和 Codex 的恢复，再改跳过条件：上次读失败时整文件重读。`cargo test --lib` 为 `1836 passed; 0 failed; 3 ignored`。用修好的二进制重新启动后，这条会话回到 readable，权限错误从横幅消失，缺 `-wal` 的库仍然报错，没有新建 sidecar。再重启一次，5 条身份和设备前缀 `67cf352a` 不变。
+
+夹具截图在 `docs/evidence/muxlayer-remote-phase1/desktop/`。
+
+### 只读
+
+SQLite 使用 `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` 和 `mode=ro`，再执行 `PRAGMA query_only=ON`。缺 `-wal` 时在 `sqlite3_open` 之前拒绝。JSONL 使用 `File::open`。没有 `immutable=1`，没有 checkpoint，没有改 schema，没有修用户的库。
+
+本机目录在窗口验收前后各做了一次内容哈希：
+
+| 变化 | 归类 |
+| --- | --- |
+| 已有数据库和已有 `-wal` 的哈希 | 没有变化 |
+| 两个 Claude JSONL，inode 相同，分别增加 1873854 和 74784 字节 | 外部 Agent 在追加。前缀 `151ec7ba`、`3efe8c73` |
+| 2 个 Claude JSONL 只有 mtime | 内容哈希未变 |
+| 9 个已有 `-shm` 只有 mtime | 读 WAL 时的共享内存协调 |
+| `devorder-87163aab4fea4f77` 在 17:20:47 新出现 1433792 字节的 `-wal` 和 32768 字节的 `-shm` | 当时启动的 Homebrew `leveler`（pid 39016）打开了这个库。Desktop 没有这个文件描述符 |
+| `dogfood-8cad9d7ffee3e98e` | 仍然没有 `-wal`，也没有新 sidecar |
+
+夹具在读取前后，业务文件哈希不变，没有新文件。可读库的 `-shm` 只有 mtime 变化。缺 `-wal` 的夹具库没有生成 sidecar。
+
+### Phase 2
+
+| 判定 | 结果 | 依据 |
+| --- | --- | --- |
+| PHASE 2 TECHNICAL FEASIBILITY | FEASIBLE | Phase 0 已用两个独立客户端连上同一个 CodeLeveler Runtime 和 Session |
+| PHASE 2 IMPLEMENTATION READINESS | READY | 没有新的架构、协议或依赖阻断。客户端和接管接口留在 Phase 2 实现 |
+| PHASE 2 IMPLEMENTATION STATUS | NOT STARTED | 本轮没有写 Unix socket 客户端、Session Controller、实时事件、提交、Steer、Cancel 或 Approval |
+
+Phase 2 需要单独授权。本轮到此停止。
+

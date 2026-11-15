@@ -150,12 +150,14 @@ fn scan_file(
         if stored.locator.fingerprint == facts.fingerprint
             && !stored.tail_held
             && stored.locator.path == path_text
+            && stored.read_status == "readable"
         {
             return Ok(Some(stored.native_session_id.clone()));
         }
     }
     let can_resume = stored.as_ref().is_some_and(|stored| {
-        stored.locator.path == path_text
+        stored.read_status == "readable"
+            && stored.locator.path == path_text
             && stored.inode == facts.inode
             && facts.len.unwrap_or(0) >= stored.byte_offset
             && stored.byte_offset > 0

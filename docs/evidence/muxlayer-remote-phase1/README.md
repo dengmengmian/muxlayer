@@ -5,6 +5,8 @@
 | 文件 | 内容 |
 | --- | --- |
 | `dogfood.json` | 本机三次扫描里最后一次的计数、抽样角色、进程差和文件差 |
+| `closure.json` | 真实 Desktop 窗口验收、隔离夹具、只读差额。没有会话正文 |
+| `desktop/` | 隔离夹具的窗口截图。本机会话截图留在本机，不入库 |
 
 能力判定在 `docs/muxlayer-remote-phase1.md`。
 

@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-15",
+  "baseline": "86c724133cc0542046ed56ed2442b8ecf15cb9eb",
+  "product_version": "2.0.12",
+  "launch": {
+    "binary": "src-tauri/target/debug/agentgate",
+    "features": ["tauri/custom-protocol"],
+    "profile": "dev",
+    "bundle_identifier_baked": "com.mengmian.agentgate.phase1accept",
+    "source_identifier_restored": "com.mengmian.agentgate",
+    "cwd": "/tmp/muxlayer-phase1-accept",
+    "data_dir": "Library/Application Support/com.mengmian.agentgate.phase1accept",
+    "production_pid_left_running": 74991,
+    "agent_service_pid_left_running": 75025,
+    "model_gateway_chip": "模型网关未启动"
+  },
+  "real_home_window": {
+    "first_scan": {"status": "completed_with_errors", "sessions_seen": 343, "claude_code": 241, "codeleveler": 93, "codex": 9, "identities": 343, "duplicates": 0, "device_id_prefix": "2cc18340"},
+    "before_restart": {"sessions": 348, "identities_sha256": "91e0196b6aeeffad670d2d9b818973e0b801dbb41842d50e92b5a4d894804fdb", "duplicates": 0},
+    "after_restart": {"identities_match": true, "device_id_prefix": "2cc18340", "duplicates": 0},
+    "filters": ["CodeLeveler", "Claude Code", "Codex", "project", "search"],
+    "list_page": {"first": 50, "after_load_more": 100},
+    "runtime_verified_running_rows": 0,
+    "manual_refresh": {"sessions_seen_unchanged": true, "empty_flash": false, "error_banner_kept": true},
+    "samples": [
+      {"agent": "claude-code", "id_prefix": "25138010", "native_id_visible": true, "roles_visible": ["助手", "工具"], "tool_names_visible": ["Bash", "Edit"], "load_earlier": true, "runtime": "当前运行态未知"},
+      {"agent": "codex", "id_prefix": "01a1cfa4", "previous_native_id_cleared": true, "roles_visible": ["工具"], "tool_names_visible": ["wait"], "runtime": "当前运行态未知"},
+      {"agent": "codeleveler", "id_prefix": "56ab2b8c", "native_id_visible": true, "history_status": "interrupted", "roles_visible": ["助手", "工具"], "tool_names_visible": ["shell_command"], "load_earlier_grew": true, "runtime": "当前运行态未知"}
+    ],
+    "project_filter": {"matched_sessions_in_index": 1, "rows_visible": 1},
+    "unreadable_banner": "CodeLeveler · unreadable · SQLite is in WAL mode and the -wal file is absent",
+    "during_history_read": {"new_tcp_on_desktop": false, "new_agent_process_from_desktop": false},
+    "raw_screenshots": "local only, not committed; they contain native titles and paths"
+  },
+  "fixture_window": {
+    "homes": "isolated LEVELER_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME under /tmp",
+    "first_scan": {"status": "completed_with_errors", "sessions": 4, "error": "SQLite is in WAL mode and the -wal file is absent"},
+    "sessions": ["fixture-leveler-1", "fixture-claude-1", "fixture-codex-1", "fixture-locked-1"],
+    "history": {"native_id": "fixture-leveler-1", "oldest_of_first_page": "FIXTURE-USER-11", "after_earlier": "FIXTURE-USER-1", "tool_result_role": "工具"},
+    "incremental": {"new_session": "fixture-new-1", "appended_summary": "CC-APPENDED-LINE", "sessions_after": 5},
+    "locked": {"availability": "permission_denied", "other_agents_still_listed": true},
+    "restored_on_fixed_binary": {"fixture-locked-1": "readable", "permission_error_cleared": true, "wal_error_remains": true},
+    "restart": {"identities_match": true, "device_id_prefix": "67cf352a", "duplicates": 0},
+    "screenshots": [
+      "desktop/fixture-list.png",
+      "desktop/fixture-earlier.png",
+      "desktop/fixture-incremental.png",
+      "desktop/fixture-locked.png",
+      "desktop/fixture-recovered.png"
+    ]
+  },
+  "readonly": {
+    "sqlite_open": "SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI, mode=ro, PRAGMA query_only=ON; missing -wal is refused before sqlite3_open",
+    "jsonl_open": "File::open",
+    "immutable": false,
+    "real_home_diff": {
+      "db_or_existing_wal_hash_changes": 0,
+      "claude_jsonl_appends_same_inode": [
+        {"id_prefix": "151ec7ba", "delta_bytes": 1873854},
+        {"id_prefix": "3efe8c73", "delta_bytes": 74784}
+      ],
+      "claude_jsonl_mtime_only": 2,
+      "shm_mtime_only": 9,
+      "new_wal_and_shm": {
+        "database": "projects/devorder-87163aab4fea4f77/sessions.db",
+        "wal_bytes": 1433792,
+        "born": "2026-11-15 17:20:47",
+        "writer": "homebrew leveler pid 39016, started 17:20:47, repo devorder",
+        "desktop_fd": false
+      },
+      "dogfood_missing_wal_still_absent": "projects/dogfood-8cad9d7ffee3e98e/sessions.db"
+    },
+    "fixture_diff_after_reads": {
+      "business_hash_changes": 0,
+      "new_files": 0,
+      "shm_mtime_only": ["leveler/state/projects/fixture-read/sessions.db-shm"],
+      "wal_missing_sidecar_created": false
+    }
+  },
+  "tests": {
+    "cargo_test_lib": "1836 passed; 0 failed; 3 ignored",
+    "session_host": "15 passed",
+    "new_tests": [
+      "permission_denied_is_explicit now rescans after chmod 644",
+      "codex_permission_restore_rereads_without_mtime_change"
+    ]
+  }
+}

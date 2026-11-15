@@ -1294,6 +1294,73 @@ fn permission_denied_is_explicit() {
     assert_eq!(item.source_availability, "permission_denied");
     assert_ne!(item.read_status, "readable");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    scan_at(&conn, &data, None, Some(&claude), None);
+    let restored = list_page(
+        &conn,
+        &data,
+        SessionListQuery {
+            agent: None,
+            project: None,
+            search: None,
+            cursor: None,
+            limit: Some(5),
+        },
+    )
+    .unwrap();
+    assert!(restored
+        .source_errors
+        .iter()
+        .all(|error| error.availability != "permission_denied"));
+    let item = restored
+        .items
+        .into_iter()
+        .find(|item| item.native_session_id == "sid-lock")
+        .unwrap();
+    assert_eq!(item.read_status, "readable");
+    assert_eq!(item.source_availability, "available");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_permission_restore_rereads_without_mtime_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let codex = dir.path().join("codex");
+    let path = codex.join("sessions/2026/01/02/rollout-lock.jsonl");
+    write_jsonl(
+        &path,
+        &[
+            r#"{"timestamp":"2026-01-02T00:00:00Z","type":"session_meta","payload":{"id":"thread-lock","cwd":"/work/codex","timestamp":"2026-01-02T00:00:00Z"}}"#.into(),
+            r#"{"timestamp":"2026-01-02T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","id":"cu","content":[{"type":"input_text","text":"locked"}]}}"#.into(),
+        ],
+    );
+    let conn = open_index(&data);
+    scan_at(&conn, &data, None, None, Some(&codex));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    scan_at(&conn, &data, None, None, Some(&codex));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    scan_at(&conn, &data, None, None, Some(&codex));
+    let restored = list_page(
+        &conn,
+        &data,
+        SessionListQuery {
+            agent: Some("codex".into()),
+            project: None,
+            search: None,
+            cursor: None,
+            limit: Some(5),
+        },
+    )
+    .unwrap();
+    let item = restored
+        .items
+        .into_iter()
+        .find(|item| item.native_session_id == "thread-lock")
+        .unwrap();
+    assert_eq!(item.read_status, "readable");
+    assert_eq!(item.source_availability, "available");
 }
 
 #[test]
