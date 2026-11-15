@@ -1,0 +1,171 @@
+{
+  "marker": "PHASE0-PONG-CL-bb0790f8",
+  "socket": "/tmp/muxlayer-phase0-cl/home/probe.sock",
+  "repo": "/tmp/muxlayer-phase0-cl/repo",
+  "ping": {
+    "type": "ack"
+  },
+  "runtime_info": {
+    "type": "runtime_info",
+    "body": {
+      "runtime_id": "3b1d0794-4f5a-49e3-a8d3-0c12e15d64ee",
+      "version": "1.0.27",
+      "build": {
+        "version": "1.0.27",
+        "revision": "7185678f30de0f09af949c3432fcbcd3b8455e53",
+        "dirty": false,
+        "fingerprint": "7185678f30de0f09af949c3432fcbcd3b8455e53-3c11cc639fb334d8"
+      },
+      "config_fingerprint": "sha256:d7cca484848ee40ea6a00ec449bdb754edab40b57717c16b0d7cb0fd078a1d16",
+      "pid": 49454,
+      "health": {
+        "accepting_work": true,
+        "active_turns": 0,
+        "active_background_tasks": 0,
+        "quiescent": true,
+        "turn_capacity": 4,
+        "shutting_down": false,
+        "retiring_reason": null,
+        "blockers": [],
+        "turn_blockers": []
+      }
+    }
+  },
+  "create_type": "session_created",
+  "session_id": "2dbd5a46-e99b-4f83-a7f7-4731622db904",
+  "create_notice": null,
+  "submit_by": "B-socket-but-request-is-new-connection",
+  "submit_ack": {
+    "type": "ack"
+  },
+  "both_saw_marker": true,
+  "a_event_types": [
+    "checkpoint_created",
+    "user_message_added",
+    "context_usage",
+    "assistant_attempt_reset",
+    "assistant_message_started",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "token_usage",
+    "token_usage",
+    "turn_progress",
+    "assistant_message_completed",
+    "turn_finalizing",
+    "delivery_committed",
+    "turn_progress",
+    "agent_activity",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_usage",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_answered"
+  ],
+  "b_event_types": [
+    "checkpoint_created",
+    "user_message_added",
+    "context_usage",
+    "assistant_attempt_reset",
+    "assistant_message_started",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "assistant_text_delta",
+    "token_usage",
+    "token_usage",
+    "turn_progress",
+    "assistant_message_completed",
+    "turn_finalizing",
+    "delivery_committed",
+    "turn_progress",
+    "agent_activity",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_usage",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_finalizing",
+    "turn_answered"
+  ],
+  "a_text_has_marker": true,
+  "b_text_has_marker": true,
+  "a_text_len": 54,
+  "b_text_len": 54,
+  "snapshot_same_ids": false,
+  "snapshot_roles": [
+    "user",
+    "assistant"
+  ],
+  "snapshot_last_sequence": [
+    15,
+    15
+  ],
+  "snapshot_message_count": 2,
+  "reconnect_same_ids": false,
+  "reconnect_sequence": 15,
+  "a2_error_after_idle": null,
+  "controls": {
+    "steer_ack": {
+      "type": "ack"
+    },
+    "b_saw_steer_marker": true,
+    "approval_submit": {
+      "type": "ack"
+    },
+    "approval_seen": false,
+    "cancel_ack": {
+      "type": "ack"
+    },
+    "tail_types": [
+      "turn_usage",
+      "turn_finalizing",
+      "turn_finalizing",
+      "turn_finalizing",
+      "turn_answered",
+      "checkpoint_created",
+      "user_message_added",
+      "context_usage",
+      "assistant_attempt_reset",
+      "reasoning_started",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_delta",
+      "reasoning_completed",
+      "token_usage",
+      "token_usage",
+      "turn_progress",
+      "turn_progress",
+      "tool_call_started",
+      "tool_timing_updated"
+    ]
+  },
+  "list_ack": {
+    "type": "ack"
+  },
+  "session_list": [
+    [
+      {
+        "id": "2dbd5a46-e99b-4f83-a7f7-4731622db904",
+        "status": "running"
+      }
+    ]
+  ],
+  "subscriber_errors": {
+    "a": "OSError: [Errno 9] Bad file descriptor",
+    "b": null,
+    "a2": null
+  }
+}
