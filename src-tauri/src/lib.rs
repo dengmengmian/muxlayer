@@ -21,6 +21,7 @@ pub mod protocol;
 pub mod providers;
 pub mod runtime;
 pub mod security;
+pub mod session_host;
 pub mod session_sync;
 pub mod storage;
 // 客户端接入(写 ~/.codex 等配置)只由桌面命令调用,headless cli 不编译。
@@ -344,6 +345,12 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::import_skill_from_zip,
             commands::export_skills,
             commands::import_skills,
+            // Session Host
+            commands::session_list,
+            commands::session_read,
+            commands::session_refresh,
+            commands::session_scan_status,
+            commands::session_projects,
         ])
 }
 
@@ -388,6 +395,7 @@ mod specta_export_tests {
             "GatewaySettings",
             "RouteProfileView",
             "RequestLogListItem",
+            "SessionListItem",
             "CheckReport",
             "ModelPricing",
             "GatewayAuthSettings",
@@ -416,6 +424,8 @@ mod specta_export_tests {
             "listRouteProfiles",
             "applyRouteTemplate",
             "listRequestLogs",
+            "sessionList",
+            "sessionRead",
             "runHealthCheck",
             "listModelPricing",
             "detectCodexConfig",
@@ -607,6 +617,7 @@ pub fn run() {
 
             let cleanup_db = state.db.clone();
             let session_sync_db = state.db.clone();
+            let session_host_db = state.db.clone();
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
             app.manage(state);
@@ -681,6 +692,9 @@ pub fn run() {
             // 日志增量扫出 token 用量，写入 request_logs（source='*_session'），
             // 让绕过网关的请求也能在 Dashboard 和 Logs 里看到。
             crate::session_sync::periodic::spawn(session_sync_db);
+
+            // Session Host 只读扫描。失败只记日志，不挡住两个 Gateway 启动。
+            crate::session_host::spawn(session_host_db, app_data_dir.clone());
 
             // ── 后台主动健康探测 ──
             // 默认关（gateway_settings.health_probe_enabled）；开启后每 10 分钟对启用

@@ -136,6 +136,16 @@ export type {
   UpdatePetSettingsInput,
   ImportSummary as ConfigImportSummary,
   SyncResult,
+  SessionListItem,
+  SessionListPage,
+  SessionListQuery,
+  SessionReadPage,
+  SessionReadQuery,
+  HistoryMessage,
+  ScanReport,
+  SourceError,
+  SessionCapabilities,
+  AgentScanNote,
 } from "./bindings";
 
 // 5 客户端的 ApplyConfigResult 在 Rust 端是 5 个不同 struct,bindings 里用了
@@ -609,6 +619,16 @@ export const upsertModelPricing = (
   );
 export const deleteModelPricing = (id: string) =>
   unwrap(bindings.deleteModelPricing(id));
+
+// ── Session Host ───────────────────────────────────────────────
+
+export const sessionList = (query: BindingsInput<Bindings.SessionListQuery> = {}) =>
+  unwrap(bindings.sessionList(toBindingsInput(query)));
+export const sessionRead = (query: BindingsInput<Bindings.SessionReadQuery>) =>
+  unwrap(bindings.sessionRead(toBindingsInput(query)));
+export const sessionRefresh = () => unwrap(bindings.sessionRefresh());
+export const sessionScanStatus = () => unwrap(bindings.sessionScanStatus());
+export const sessionProjects = () => unwrap(bindings.sessionProjects());
 
 // ── Diagnostics ────────────────────────────────────────────────
 

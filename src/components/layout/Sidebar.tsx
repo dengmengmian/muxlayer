@@ -17,6 +17,7 @@ import {
   BookOpen,
   MessageCircle,
   Bot,
+  MessagesSquare,
 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import logo from "@/assets/logo.svg";
@@ -47,6 +48,7 @@ const navGroups = [
   {
     labelKey: "nav.group.tools",
     items: [
+      { to: "/sessions", labelKey: "nav.sessions", icon: MessagesSquare },
       { to: "/tools", labelKey: "nav.clients", icon: Monitor },
       { to: "/instructions", labelKey: "nav.instructions", icon: FileText },
       { to: "/mcp", labelKey: "nav.mcp", icon: Plug },

@@ -27,6 +27,7 @@ export function Topbar({ onOpenCmdK }: { onOpenCmdK?: () => void }) {
     "/agent-gateway": "nav.agent_gateway",
     "/skills": "nav.skills",
     "/pet-chat": "nav.pet_chat",
+    "/sessions": "nav.sessions",
     "/settings": "nav.settings",
   };
 

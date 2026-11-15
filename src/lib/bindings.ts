@@ -1689,6 +1689,46 @@ async importSkills(payload: string) : Promise<Result<Skill[], AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async sessionList(query: SessionListQuery) : Promise<Result<SessionListPage, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_list", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionRead(query: SessionReadQuery) : Promise<Result<SessionReadPage, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_read", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionRefresh() : Promise<Result<ScanReport, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_refresh") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionScanStatus() : Promise<Result<ScanReport, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_scan_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionProjects() : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_projects") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1736,6 +1776,7 @@ export type AgentGatewayPathResult = { status: AgentGatewayAgentStatus; requires
 export type AgentGatewayServiceAgent = { id: string; name: string; permissions: string[] }
 export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string | null; cli_version: string | null; data_dir: string; running: boolean; service_version: string | null; running_tasks: string[]; agents: AgentGatewayServiceAgent[]; last_error: string | null; error: string | null; install_hint: string; download_url: string }
 export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; duration_ms: number; started_service: boolean }
+export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
 export type AppError = { code: string; message: string; detail: string | null; suggestion: string | null }
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
@@ -1945,6 +1986,7 @@ is_initial: boolean; agentgate_version: string;
  * RFC3339。
  */
 created_at: string }
+export type HistoryMessage = { id: string; role: string; kind: string; text: string; text_truncated: boolean; tool_name: string | null; tool_detail: string | null; tool_detail_truncated: boolean; created_at: string | null; auxiliary: boolean }
 export type ImportSummary = { providers_imported: number; route_profiles_imported: number; members_imported: number; 
 /**
  * API keys 是否随导入回填了：true = 导入文件携带了密钥并写入；
@@ -2139,6 +2181,13 @@ uptime_seconds: number; gateway_running: boolean; gateway_port: number;
  * is the single source of truth for "long-running scoreboard" info.
  */
 total_requests: number; total_tokens: number; total_cost: number; success_rate_lifetime: number }
+export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
+export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; muxlayer_resume: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean }
+export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities }
+export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; scan: ScanReport; source_errors: SourceError[] }
+export type SessionListQuery = { agent: string | null; project: string | null; search: string | null; cursor: string | null; limit: number | null }
+export type SessionReadPage = { device_id: string; agent: string; native_session_id: string; namespace: string; messages: HistoryMessage[]; older_cursor: string | null; read_status: string; source_availability: string; error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean }
+export type SessionReadQuery = { device_id: string | null; agent: string; native_session_id: string; namespace: string; cursor: string | null; limit: number | null }
 /**
  * 按 session 维度聚合的用量摘要。Logs 页「按会话分组」视图用。
  */
@@ -2185,6 +2234,7 @@ export type SkillsExport = { version: number; skills: SkillExportItem[];
  * 导出时因非 UTF-8 被跳过的文件相对路径，不静默丢弃。
  */
 skipped_files?: string[] }
+export type SourceError = { agent: string; path: string; availability: string; message: string }
 export type SyncMcpServerInput = { from_client: string; name: string; to_clients?: string[] }
 /**
  * One sync run's outcome — same shape across all clients. Aggregated for

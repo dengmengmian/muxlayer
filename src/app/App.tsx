@@ -49,6 +49,9 @@ const Skills = lazy(() =>
 const PetChat = lazy(() =>
   import("@/pages/PetChat").then((m) => ({ default: m.PetChat }))
 );
+const Sessions = lazy(() =>
+  import("@/pages/Sessions").then((m) => ({ default: m.Sessions }))
+);
 
 /// 宠物右键菜单会发页面导航事件,这里统一跳过去。
 function PetEventBridge() {
@@ -91,6 +94,7 @@ export function App() {
             <Route path="/agent-gateway" element={<AgentGateway />} />
             <Route path="/skills" element={<Skills />} />
             <Route path="/pet-chat" element={<PetChat />} />
+            <Route path="/sessions" element={<Sessions />} />
             <Route path="/settings" element={<Settings />} />
           </Route>
         </Routes>

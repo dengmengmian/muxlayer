@@ -141,7 +141,97 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
          CREATE INDEX IF NOT EXISTS idx_agent_tasks_session
             ON agent_tasks(session_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_agent_tasks_status
-            ON agent_tasks(status);",
+            ON agent_tasks(status);
+
+         -- Session Host 的派生索引。原生会话正文仍在各 Agent 自己的存储里。
+         -- 旧版本看到这些空表没有行为变化，所以不提高 user_version。
+         CREATE TABLE IF NOT EXISTS session_host_device (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            device_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS session_host_sessions (
+            device_id TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            native_session_id TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            title TEXT NOT NULL,
+            title_source TEXT NOT NULL,
+            project TEXT NOT NULL,
+            cwd TEXT NOT NULL,
+            created_at TEXT,
+            updated_at TEXT,
+            last_message_summary TEXT,
+            locator_json TEXT NOT NULL,
+            read_status TEXT NOT NULL,
+            source_availability TEXT NOT NULL,
+            last_scan_at TEXT,
+            last_error TEXT,
+            native_history_status TEXT NOT NULL,
+            native_status_source TEXT NOT NULL,
+            runtime_status TEXT NOT NULL,
+            runtime_verified INTEGER NOT NULL,
+            capabilities_json TEXT NOT NULL,
+            native_json TEXT NOT NULL,
+            inode TEXT,
+            file_size INTEGER,
+            mtime_ns INTEGER,
+            byte_offset INTEGER NOT NULL DEFAULT 0,
+            tail_held INTEGER NOT NULL DEFAULT 0,
+            schema_version TEXT,
+            bad_line_count INTEGER NOT NULL DEFAULT 0,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            conflict INTEGER NOT NULL DEFAULT 0,
+            history_origin TEXT,
+            PRIMARY KEY (device_id, agent, native_session_id, namespace)
+         );
+         CREATE INDEX IF NOT EXISTS idx_session_host_updated
+            ON session_host_sessions(updated_at, agent, native_session_id);
+         CREATE INDEX IF NOT EXISTS idx_session_host_project
+            ON session_host_sessions(project, agent);
+         CREATE TABLE IF NOT EXISTS session_host_messages (
+            device_id TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            native_session_id TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            native_message_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            created_at TEXT,
+            byte_offset INTEGER,
+            byte_len INTEGER,
+            tool_name TEXT,
+            PRIMARY KEY (device_id, agent, native_session_id, namespace, seq)
+         );
+         CREATE TABLE IF NOT EXISTS session_host_conflicts (
+            id INTEGER PRIMARY KEY,
+            device_id TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            native_session_id TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            existing_locator_json TEXT NOT NULL,
+            incoming_locator_json TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS session_host_sources (
+            source_key TEXT PRIMARY KEY,
+            agent TEXT NOT NULL,
+            availability TEXT NOT NULL,
+            last_error TEXT,
+            last_scan_at TEXT,
+            path TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS session_host_scan (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            status TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            previous_status TEXT,
+            error_summary TEXT,
+            sessions_seen INTEGER NOT NULL DEFAULT 0
+         );",
     )?;
     Ok(())
 }

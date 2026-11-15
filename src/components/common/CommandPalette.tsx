@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Sun,
   Moon,
+  MessagesSquare,
 } from "lucide-react";
 import * as api from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -102,6 +103,14 @@ export function CommandPalette({
         icon: Cloud,
         keywords: "providers 供应商 服务商 上游 ai",
         run: () => navigate("/providers"),
+      },
+      {
+        id: "nav:sessions",
+        title: t("nav.sessions"),
+        hint: t("cmdk.page"),
+        icon: MessagesSquare,
+        keywords: "sessions history 会话 历史 codeleveler claude codex",
+        run: () => navigate("/sessions"),
       },
       {
         id: "nav:clients",

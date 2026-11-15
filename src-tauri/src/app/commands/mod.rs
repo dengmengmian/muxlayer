@@ -13,6 +13,7 @@ pub mod pet;
 pub mod pricing;
 pub mod providers;
 pub mod route_profiles;
+pub mod sessions;
 
 pub use agent_gateway::*;
 pub use clients::*;
@@ -26,6 +27,7 @@ pub use pet::*;
 pub use pricing::*;
 pub use providers::*;
 pub use route_profiles::*;
+pub use sessions::*;
 
 // ── Client apply history helper ────────────────────────────────
 

@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-15",
+  "command": "MUXLAYER_SESSION_DOGFOOD=1 cargo test --lib session_host::tests::dogfood_real_homes_redacted -- --nocapture --test-threads=1",
+  "duration_s": 112.2,
+  "exit_code": 0,
+  "scan": {
+    "status": "completed_with_errors",
+    "sessions_seen": 343,
+    "rescan_sessions_seen": 343,
+    "source_errors": 2
+  },
+  "sessions": {
+    "claude-code": 241,
+    "codeleveler": 93,
+    "codex": 9
+  },
+  "sources": [
+    {"agent": "claude-code", "availability": "available", "count": 241},
+    {"agent": "codeleveler", "availability": "available", "count": 9},
+    {"agent": "codeleveler", "availability": "unreadable", "count": 2},
+    {"agent": "codex", "availability": "available", "count": 9}
+  ],
+  "unreadable_codeleveler": [
+    "projects/dogfood-8cad9d7ffee3e98e/sessions.db",
+    "projects/devorder-87163aab4fea4f77/sessions.db"
+  ],
+  "unreadable_reason": "SQLite WAL header and the -wal file is absent. Open is refused before sqlite3_open. No sidecar was created.",
+  "samples": [
+    {
+      "agent": "codeleveler",
+      "id_prefix": "56ab2b8c",
+      "read_status": "readable",
+      "runtime_status": "unknown",
+      "runtime_verified": false,
+      "messages": 50,
+      "roles": {"assistant": 23, "tool": 23, "user": 4}
+    },
+    {
+      "agent": "claude-code",
+      "id_prefix": "25138010",
+      "read_status": "readable",
+      "runtime_status": "unknown",
+      "runtime_verified": false,
+      "messages": 50,
+      "roles": {"assistant": 33, "tool": 16, "user": 1}
+    },
+    {
+      "agent": "codex",
+      "id_prefix": "01a1cfa4",
+      "read_status": "readable",
+      "runtime_status": "unknown",
+      "runtime_verified": false,
+      "messages": 50,
+      "roles": {"assistant": 7, "tool": 42, "user": 1}
+    }
+  ],
+  "indexed_message_roles": {
+    "claude-code": {"assistant": 172281, "system": 4089, "tool": 92605, "user": 1921},
+    "codex": {"assistant": 269, "system": 71, "tool": 1674, "user": 47}
+  },
+  "new_agent_pids": 0,
+  "native_files": {
+    "added": 0,
+    "missing": 0,
+    "db_or_wal_bytes_changed": 0,
+    "shm_same_inode_same_size_mtime_changed": 9,
+    "jsonl_same_inode_appended_during_window": {
+      "id_prefix": "151ec7ba",
+      "size_before": 2405927,
+      "size_after": 2442347,
+      "delta_bytes": 36420
+    },
+    "missing_wal_databases_still_have_no_sidecar": true
+  }
+}
