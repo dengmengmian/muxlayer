@@ -6,9 +6,11 @@ import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import * as api from "@/lib/api";
 import type {
   HistoryMessage,
+  LiveSessionView,
   ScanReport,
   SessionListItem,
   SessionReadPage,
+  SessionRef,
   SourceError,
 } from "@/lib/api";
 
@@ -40,6 +42,34 @@ function isBlocking(error: SourceError) {
   return error.availability !== "absent";
 }
 
+function sessionRef(item: Pick<SessionListItem, "agent" | "native_session_id" | "namespace" | "project">): SessionRef {
+  return {
+    agent: item.agent,
+    native_session_id: item.native_session_id,
+    namespace: item.namespace,
+    project: item.project,
+  };
+}
+
+function connectionLabel(connection: string, t: (key: string) => string) {
+  const key =
+    {
+      synced: "sessions.leveler_synced",
+      reconnecting: "sessions.runtime_reconnecting",
+      stale: "sessions.runtime_stale",
+      offline: "sessions.runtime_offline",
+      online: "sessions.runtime_online",
+      idle: "sessions.runtime_idle",
+      running: "sessions.runtime_running",
+      unknown: "sessions.runtime_unknown",
+    }[connection] ?? "sessions.runtime_unknown";
+  return t(key);
+}
+
+function clip(text: string, max: number) {
+  return text.length > max ? text.slice(0, max) : text;
+}
+
 export function Sessions() {
   const { t } = useI18n();
   const [agent, setAgent] = useState("");
@@ -56,9 +86,21 @@ export function Sessions() {
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SessionListItem | null>(null);
   const [history, setHistory] = useState<SessionReadPage | null>(null);
-  const [messages, setMessages] = useState<HistoryMessage[]>([]);
+  const [latest, setLatest] = useState<HistoryMessage[]>([]);
+  const [earlier, setEarlier] = useState<HistoryMessage[]>([]);
   const [reading, setReading] = useState(false);
+  const [live, setLive] = useState<LiveSessionView | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [draftWorkspace, setDraftWorkspace] = useState("");
+  const [draftInstruction, setDraftInstruction] = useState("");
+  const [collaboration, setCollaboration] = useState("chat");
+  const [showSocket, setShowSocket] = useState(false);
+  const [customSocket, setCustomSocket] = useState("");
+  const [customWorkspace, setCustomWorkspace] = useState("");
   const [reload, setReload] = useState(0);
+  const messageId = useRef("");
+  const createRequest = useRef("");
   const scannedReload = useRef(-1);
   const listGeneration = useRef(0);
 
@@ -80,6 +122,11 @@ export function Sessions() {
         if (scanThisPass) {
           await api.sessionRefresh();
           if (cancelled) return;
+          try {
+            await api.sessionLevelerProbe();
+          } catch {
+            // 探测失败不挡住历史列表。
+          }
           setProjects(await api.sessionProjects());
           scannedReload.current = reload;
         }
@@ -122,11 +169,13 @@ export function Sessions() {
   useEffect(() => {
     if (!selected) {
       setHistory(null);
-      setMessages([]);
+      setLatest([]);
+      setEarlier([]);
       return;
     }
     let cancelled = false;
     setReading(true);
+    setEarlier([]);
     api
       .sessionRead({
         agent: selected.agent,
@@ -137,12 +186,14 @@ export function Sessions() {
       .then((page) => {
         if (cancelled) return;
         setHistory(page);
-        setMessages(page.messages);
+        setLatest(page.messages);
       })
       .catch((error: api.AppError) => {
         if (cancelled) return;
         setHistory(null);
-        setMessages([]);
+        setLatest([]);
+        // 刚创建的会话还没进历史索引时，实时视图已经在。不要把这声 not found 铺到列表上。
+        if (error.code === "NOT_FOUND") return;
         setListError(error.message || t("sessions.read_error"));
       })
       .finally(() => {
@@ -150,6 +201,68 @@ export function Sessions() {
       });
     return () => {
       cancelled = true;
+    };
+  }, [selected, t]);
+
+  useEffect(() => {
+    if (!selected || selected.agent !== "codeleveler") {
+      setLive(null);
+      setControlError(null);
+      return;
+    }
+    let cancelled = false;
+    const ref = sessionRef(selected);
+    setControlError(null);
+    api
+      .sessionLevelerAttach(ref)
+      .then((view) => {
+        if (!cancelled) setLive(view);
+      })
+      .catch((error: api.AppError) => {
+        if (cancelled) return;
+        setLive(null);
+        setControlError(error.message || t("sessions.runtime_offline"));
+      });
+    const timer = window.setInterval(() => {
+      api
+        .sessionLevelerView(ref)
+        .then((view) => {
+          if (cancelled || !view) return;
+          setLive(view);
+          setItems((current) =>
+            current.map((item) =>
+              sessionKey(item) === sessionKey(selected)
+                ? {
+                    ...item,
+                    runtime_verified: true,
+                    runtime_status: view.turn_running
+                      ? "running"
+                      : view.connection === "reconnecting" || view.connection === "stale" || view.connection === "offline"
+                        ? view.connection
+                        : view.runtime_online
+                          ? "idle"
+                          : "unknown",
+                    native_history_status: view.native_status || item.native_history_status,
+                    capabilities: {
+                      ...item.capabilities,
+                      muxlayer_resume: view.runtime_online && !view.turn_running,
+                      muxlayer_attach: view.runtime_online,
+                      muxlayer_submit: view.runtime_online && !view.turn_running,
+                      muxlayer_steer: view.runtime_online && view.turn_running,
+                      muxlayer_interrupt: view.runtime_online && view.turn_running,
+                      muxlayer_approval: Boolean(view.approval),
+                      muxlayer_clarification: Boolean(view.clarification),
+                    },
+                  }
+                : item,
+            ),
+          );
+        })
+        .catch(() => undefined);
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
     };
   }, [selected, t]);
 
@@ -163,7 +276,142 @@ export function Sessions() {
       limit: 30,
     });
     setHistory(page);
-    setMessages((current) => [...page.messages, ...current]);
+    setEarlier((current) => [...page.messages, ...current]);
+  };
+
+  const rememberLive = (view: LiveSessionView) => {
+    setLive(view);
+    setControlError(null);
+  };
+
+  const reportControl = (error: unknown) => {
+    const appError = error as api.AppError;
+    if (appError.code !== "LEVELER_OUTCOME_UNKNOWN") messageId.current = "";
+    setControlError(appError.message || t("sessions.read_error"));
+  };
+
+  const sendLive = async (content: string): Promise<boolean> => {
+    if (!selected) return false;
+    if (!messageId.current) messageId.current = crypto.randomUUID();
+    try {
+      const outcome = await api.sessionLevelerSend(sessionRef(selected), content, messageId.current);
+      messageId.current = "";
+      rememberLive(outcome.view);
+      return true;
+    } catch (error) {
+      reportControl(error);
+      return false;
+    }
+  };
+
+  const interruptLive = async () => {
+    if (!selected) return;
+    try {
+      rememberLive((await api.sessionLevelerInterrupt(sessionRef(selected))).view);
+    } catch (error) {
+      reportControl(error);
+    }
+  };
+
+  const openRuntime = async () => {
+    if (!selected) return;
+    try {
+      rememberLive(await api.sessionLevelerOpen(sessionRef(selected)));
+    } catch (error) {
+      reportControl(error);
+    }
+  };
+
+  const continueTask = async () => {
+    if (!selected) return;
+    try {
+      rememberLive((await api.sessionLevelerResume(sessionRef(selected), "")).view);
+    } catch (error) {
+      reportControl(error);
+    }
+  };
+
+  const resolveApproval = async (requestId: string, decision: string) => {
+    if (!selected) return;
+    try {
+      rememberLive((await api.sessionLevelerApproval(sessionRef(selected), requestId, decision)).view);
+    } catch (error) {
+      reportControl(error);
+    }
+  };
+
+  const answerClarification = async (requestId: string, answers: string[]) => {
+    if (!selected) return;
+    try {
+      rememberLive((await api.sessionLevelerClarification(sessionRef(selected), requestId, answers)).view);
+    } catch (error) {
+      reportControl(error);
+    }
+  };
+
+  const createSession = async () => {
+    const workspace = draftWorkspace.trim();
+    if (!workspace) return;
+    if (!createRequest.current) createRequest.current = crypto.randomUUID();
+    try {
+      const view = await api.sessionLevelerCreate(workspace, draftInstruction, collaboration, createRequest.current);
+      createRequest.current = "";
+      rememberLive(view);
+      setSelected({
+        device_id: "",
+        agent: "codeleveler",
+        native_session_id: view.native_session_id,
+        namespace: view.namespace,
+        title: draftInstruction.trim() || view.native_session_id,
+        title_source: "goal",
+        project: view.project,
+        cwd: view.project,
+        created_at: null,
+        updated_at: null,
+        last_message_summary: null,
+        read_status: "readable",
+        source_availability: "available",
+        last_error: null,
+        native_history_status: view.native_status || "unknown",
+        native_status_source: "runtime",
+        runtime_status: view.turn_running ? "running" : "idle",
+        runtime_verified: true,
+        conflict: false,
+        source_path: "",
+        message_count: view.messages.length,
+        bad_line_count: 0,
+        capabilities: {
+          discover: true,
+          read_history: true,
+          native_resume_supported: true,
+          muxlayer_resume: !view.turn_running,
+          muxlayer_attach: true,
+          muxlayer_submit: !view.turn_running,
+          muxlayer_steer: view.turn_running,
+          muxlayer_interrupt: view.turn_running,
+          muxlayer_approval: Boolean(view.approval),
+          muxlayer_clarification: Boolean(view.clarification),
+        },
+      });
+      setShowCreate(false);
+      setReload((value) => value + 1);
+    } catch (error) {
+      const appError = error as api.AppError;
+      if (appError.code !== "LEVELER_OUTCOME_UNKNOWN") createRequest.current = "";
+      setControlError(appError.message || t("sessions.read_error"));
+    }
+  };
+
+  const addSocket = async () => {
+    const socket = customSocket.trim();
+    if (!socket) return;
+    try {
+      const probe = await api.sessionLevelerAddSocket(socket, customWorkspace.trim());
+      setControlError(probe.online ? null : probe.error || t("sessions.runtime_offline"));
+      setReload((value) => value + 1);
+    } catch (error) {
+      reportControl(error);
+    }
   };
 
   const blocking = errors.filter(isBlocking);
@@ -219,7 +467,105 @@ export function Sessions() {
           )}
           {t("sessions.refresh")}
         </button>
+        <button
+          type="button"
+          onClick={() => setShowCreate((value) => !value)}
+          className="rounded-md border border-border bg-card-secondary px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
+        >
+          {t("sessions.leveler_new")}
+        </button>
       </div>
+
+      {showCreate ? (
+        <form
+          className="flex flex-col gap-2 rounded-lg border border-border p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void createSession();
+          }}
+        >
+          <label className="flex flex-col gap-1 text-xs text-text-secondary">
+            {t("sessions.leveler_workspace")}
+            <input
+              value={draftWorkspace}
+              onChange={(event) => setDraftWorkspace(event.target.value)}
+              list="leveler-workspaces"
+              className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+            />
+            <datalist id="leveler-workspaces">
+              {projects.map((item) => (
+                <option key={item} value={item} />
+              ))}
+            </datalist>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-secondary">
+            {t("sessions.leveler_collaboration")}
+            <select
+              aria-label={t("sessions.leveler_collaboration")}
+              value={collaboration}
+              onChange={(event) => setCollaboration(event.target.value)}
+              className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+            >
+              <option value="chat">{t("sessions.leveler_chat")}</option>
+              <option value="plan">{t("sessions.leveler_plan")}</option>
+              <option value="goal">{t("sessions.leveler_goal")}</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-secondary">
+            {t("sessions.leveler_instruction")}
+            <textarea
+              value={draftInstruction}
+              onChange={(event) => setDraftInstruction(event.target.value)}
+              rows={3}
+              className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+            />
+          </label>
+          <button
+            type="submit"
+            className="self-start rounded-md border border-border px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
+          >
+            {t("sessions.leveler_create")}
+          </button>
+        </form>
+      ) : null}
+
+      <button
+        type="button"
+        onClick={() => setShowSocket((value) => !value)}
+        className="self-start text-xs text-text-muted hover:text-text-secondary"
+      >
+        {t("sessions.leveler_custom_socket")}
+      </button>
+      {showSocket ? (
+        <form
+          className="flex flex-col gap-2 rounded-lg border border-border p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void addSocket();
+          }}
+        >
+          <input
+            aria-label={t("sessions.leveler_socket_path")}
+            value={customSocket}
+            onChange={(event) => setCustomSocket(event.target.value)}
+            placeholder={t("sessions.leveler_socket_path")}
+            className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+          />
+          <input
+            aria-label={t("sessions.leveler_workspace")}
+            value={customWorkspace}
+            onChange={(event) => setCustomWorkspace(event.target.value)}
+            placeholder={t("sessions.leveler_workspace")}
+            className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+          />
+          <button
+            type="submit"
+            className="self-start rounded-md border border-border px-2.5 py-1.5 text-xs text-text-secondary hover:text-text-primary"
+          >
+            {t("sessions.leveler_add_socket")}
+          </button>
+        </form>
+      ) : null}
 
       {absent.map((note) => (
         <p key={note.agent} className="text-xs text-text-muted">
@@ -290,6 +636,19 @@ export function Sessions() {
                         </span>
                         {live ? (
                           <span data-testid="live-running">{t("sessions.runtime_running")}</span>
+                        ) : item.agent === "codeleveler" &&
+                          item.runtime_verified &&
+                          item.runtime_status !== "unknown" ? (
+                          <span>{connectionLabel(item.runtime_status, t)}</span>
+                        ) : null}
+                        {item.agent === "codeleveler" && item.capabilities.muxlayer_approval ? (
+                          <span>{t("sessions.leveler_waiting_approval")}</span>
+                        ) : null}
+                        {item.agent === "codeleveler" && item.capabilities.muxlayer_clarification ? (
+                          <span>{t("sessions.leveler_waiting_clarification")}</span>
+                        ) : null}
+                        {item.agent === "codeleveler" && item.runtime_verified && item.runtime_status === "offline" ? (
+                          <span>{t("sessions.leveler_history_resumable")}</span>
                         ) : null}
                         {item.conflict ? <span>{t("sessions.source_conflict")}</span> : null}
                       </span>
@@ -321,13 +680,22 @@ export function Sessions() {
               <SessionDetail
                 item={selected}
                 history={history}
-                messages={messages}
+                latest={latest}
+                earlier={earlier}
                 reading={reading}
+                live={selected.agent === "codeleveler" ? live : null}
+                controlError={selected.agent === "codeleveler" ? controlError : null}
                 onEarlier={() =>
                   void loadEarlier().catch((error: api.AppError) =>
                     setListError(error.message || t("sessions.read_error"))
                   )
                 }
+                onSend={sendLive}
+                onInterrupt={() => void interruptLive()}
+                onOpen={() => void openRuntime()}
+                onContinue={() => void continueTask()}
+                onApproval={(requestId, decision) => void resolveApproval(requestId, decision)}
+                onClarify={(requestId, answers) => void answerClarification(requestId, answers)}
               />
             )}
           </aside>
@@ -340,18 +708,42 @@ export function Sessions() {
 function SessionDetail({
   item,
   history,
-  messages,
+  latest,
+  earlier,
   reading,
+  live,
+  controlError,
   onEarlier,
+  onSend,
+  onInterrupt,
+  onOpen,
+  onContinue,
+  onApproval,
+  onClarify,
 }: {
   item: SessionListItem;
   history: SessionReadPage | null;
-  messages: HistoryMessage[];
+  latest: HistoryMessage[];
+  earlier: HistoryMessage[];
   reading: boolean;
+  live: LiveSessionView | null;
+  controlError: string | null;
   onEarlier: () => void;
+  onSend: (content: string) => Promise<boolean>;
+  onInterrupt: () => void;
+  onOpen: () => void;
+  onContinue: () => void;
+  onApproval: (requestId: string, decision: string) => void;
+  onClarify: (requestId: string, answers: string[]) => void;
 }) {
   const { t } = useI18n();
-  const live = Boolean(history?.runtime_verified && history.runtime_status === "running");
+  const [draft, setDraft] = useState("");
+  const [answer, setAnswer] = useState("");
+  const running = Boolean(live?.runtime_online && live.turn_running);
+  const codeleveler = item.agent === "codeleveler";
+  const showLiveBody = Boolean(live);
+  const historyMessages = showLiveBody ? earlier : [...earlier, ...latest];
+  const canLoadEarlier = Boolean(history?.older_cursor) && (!live || live.omitted_turns > 0);
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -366,14 +758,49 @@ function SessionDetail({
           {t("sessions.recorded_status")}: {history?.native_history_status ?? item.native_history_status}
         </p>
         <p className="mt-1 text-[11px] text-text-muted">{t("sessions.recorded_note")}</p>
-        {live ? (
+        {running ? (
           <p data-testid="live-running" className="mt-1 text-[11px] text-info">
             {t("sessions.runtime_running")}
           </p>
+        ) : live ? (
+          <p className="mt-1 text-[11px] text-text-muted">{connectionLabel(live.connection, t)}</p>
         ) : (
           <p className="mt-1 text-[11px] text-text-muted">{t("sessions.runtime_unknown")}</p>
         )}
+        {live?.goal ? (
+          <p className="mt-1 text-[11px] text-text-secondary">
+            {t("sessions.leveler_goal")}: {live.goal}
+          </p>
+        ) : null}
+        {live && live.plan_steps.length > 0 ? (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-[11px] text-text-secondary">
+              {t("sessions.leveler_plan_open")} · {live.plan_steps.length}
+            </summary>
+            <ol className="mt-1 space-y-1">
+              {live.plan_steps.map((step, index) => (
+                <li key={`${step.description}:${index}`} className="text-[11px] text-text-muted">
+                  {step.status ? `${step.status} · ` : ""}
+                  {step.description}
+                </li>
+              ))}
+            </ol>
+          </details>
+        ) : null}
+        {live && live.background.length > 0 ? (
+          <ul className="mt-1 space-y-1">
+            {live.background.map((task) => (
+              <li key={task.task_id} className="text-[11px] text-text-muted">
+                {t("sessions.leveler_background")}: {task.label || task.task_id} · {task.state}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </div>
+      {controlError ? (
+        <p className="rounded-md border border-error/30 bg-error-soft px-2 py-1.5 text-xs text-error">{controlError}</p>
+      ) : null}
+      {live?.missed_deltas ? <p className="text-[11px] text-text-muted">{t("sessions.leveler_missed")}</p> : null}
       {history?.error ? (
         <p className="rounded-md border border-error/30 bg-error-soft px-2 py-1.5 text-xs text-error">
           {t("sessions.read_error")}: {history.error}
@@ -382,7 +809,7 @@ function SessionDetail({
       {history?.read_status === "partial" ? (
         <p className="text-[11px] text-text-muted">{t("sessions.partial")}</p>
       ) : null}
-      {history?.older_cursor ? (
+      {canLoadEarlier ? (
         <button
           type="button"
           onClick={onEarlier}
@@ -393,38 +820,198 @@ function SessionDetail({
       ) : null}
       {reading ? (
         <p className="text-xs text-text-muted">{t("sessions.loading")}</p>
-      ) : messages.length === 0 ? (
+      ) : historyMessages.length === 0 && !showLiveBody ? (
         <p className="text-xs text-text-muted">{t("sessions.no_messages")}</p>
       ) : (
         <ol className="space-y-2">
-          {messages.map((message, index) => (
-            <li key={`${message.id}:${index}`} className="rounded-md bg-card-secondary px-2.5 py-2">
-              <p className="text-[11px] text-text-muted">{roleLabel(message.role, t)}</p>
-              {message.text ? (
-                <p className="mt-1 whitespace-pre-wrap break-words text-xs text-text-primary">
-                  {message.text}
-                  {message.text_truncated ? (
-                    <span className="text-text-muted"> ({t("sessions.truncated")})</span>
-                  ) : null}
-                </p>
-              ) : null}
-              {message.tool_name || message.tool_detail ? (
-                <details className="mt-1">
-                  <summary className="cursor-pointer text-[11px] text-text-secondary">
-                    {t("sessions.tool")}
-                    {message.tool_name ? `: ${message.tool_name}` : ""}
-                  </summary>
-                  {message.tool_detail ? (
-                    <pre className="mt-1 whitespace-pre-wrap break-words text-[11px] text-text-muted">
-                      {message.tool_detail}
-                    </pre>
-                  ) : null}
-                </details>
-              ) : null}
-            </li>
+          {historyMessages.map((message, index) => (
+            <HistoryRow key={`${message.id}:${index}`} message={message} />
           ))}
+          {showLiveBody
+            ? live?.messages.map((message) => (
+                <li key={message.key} className="rounded-md bg-card-secondary px-2.5 py-2">
+                  <p className="text-[11px] text-text-muted">{roleLabel(message.role, t)}</p>
+                  {message.text ? (
+                    <p className="mt-1 whitespace-pre-wrap break-words text-xs text-text-primary">
+                      {message.text}
+                      {message.streaming ? "…" : ""}
+                    </p>
+                  ) : null}
+                  {message.tool_name || message.tool_detail ? (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer text-[11px] text-text-secondary">
+                        {t("sessions.tool")}
+                        {message.tool_name ? `: ${message.tool_name}` : ""}
+                      </summary>
+                      {message.tool_detail ? (
+                        <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] text-text-muted">
+                          {clip(message.tool_detail, 2000)}
+                          {message.tool_detail.length > 2000 ? ` (${t("sessions.truncated")})` : ""}
+                        </pre>
+                      ) : null}
+                    </details>
+                  ) : null}
+                </li>
+              ))
+            : null}
         </ol>
       )}
+      {codeleveler && live?.approval ? (
+        <div className="rounded-md border border-border p-2">
+          <p className="text-[11px] text-text-secondary">{live.approval.tool || live.approval.summary}</p>
+          {live.approval.command ? (
+            <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-[11px] text-text-muted">
+              {clip(live.approval.command, 500)}
+            </pre>
+          ) : null}
+          {live.approval.risks.length > 0 ? (
+            <p className="mt-1 text-[11px] text-text-muted">{live.approval.risks.join(" · ")}</p>
+          ) : null}
+          <div className="mt-2 flex flex-wrap gap-1">
+            {live.approval.options.map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => onApproval(live.approval?.request_id || "", option)}
+                className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {codeleveler && live?.clarification ? (
+        <form
+          className="rounded-md border border-border p-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const answers = answer.trim() ? [answer.trim()] : [];
+            if (answers.length === 0) return;
+            onClarify(live.clarification?.request_id || "", answers);
+            setAnswer("");
+          }}
+        >
+          <p className="text-[11px] text-text-secondary">{live.clarification.question}</p>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {live.clarification.options.map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => onClarify(live.clarification?.request_id || "", [option])}
+                className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          <input
+            value={answer}
+            onChange={(event) => setAnswer(event.target.value)}
+            className="mt-2 w-full rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+          />
+          <button
+            type="submit"
+            className="mt-2 rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
+          >
+            {t("sessions.leveler_answer")}
+          </button>
+        </form>
+      ) : null}
+      {codeleveler ? (
+        <div className="flex flex-col gap-2">
+          {live?.runtime_online && !live.turn_running ? (
+            <button
+              type="button"
+              onClick={onOpen}
+              className="self-start rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+            >
+              {t("sessions.leveler_open")}
+            </button>
+          ) : null}
+          {!live ? (
+            <button
+              type="button"
+              onClick={onOpen}
+              className="self-start rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+            >
+              {t("sessions.leveler_open")}
+            </button>
+          ) : null}
+          {live?.resumable_task ? (
+            <button
+              type="button"
+              onClick={onContinue}
+              className="self-start rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+            >
+              {t("sessions.leveler_continue")}
+            </button>
+          ) : null}
+          {live?.runtime_online ? (
+            <form
+              className="flex flex-col gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const content = draft.trim();
+                if (!content) return;
+                void onSend(content).then((accepted) => {
+                  if (accepted) setDraft("");
+                });
+              }}
+            >
+              <textarea
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                rows={3}
+                className="rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+                >
+                  {running ? t("sessions.leveler_steer") : t("sessions.leveler_send")}
+                </button>
+                {running ? (
+                  <button
+                    type="button"
+                    onClick={onInterrupt}
+                    className="rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+                  >
+                    {t("sessions.leveler_interrupt")}
+                  </button>
+                ) : null}
+              </div>
+            </form>
+          ) : null}
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function HistoryRow({ message }: { message: HistoryMessage }) {
+  const { t } = useI18n();
+  return (
+    <li className="rounded-md bg-card-secondary px-2.5 py-2">
+      <p className="text-[11px] text-text-muted">{roleLabel(message.role, t)}</p>
+      {message.text ? (
+        <p className="mt-1 whitespace-pre-wrap break-words text-xs text-text-primary">
+          {message.text}
+          {message.text_truncated ? <span className="text-text-muted"> ({t("sessions.truncated")})</span> : null}
+        </p>
+      ) : null}
+      {message.tool_name || message.tool_detail ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-[11px] text-text-secondary">
+            {t("sessions.tool")}
+            {message.tool_name ? `: ${message.tool_name}` : ""}
+          </summary>
+          {message.tool_detail ? (
+            <pre className="mt-1 whitespace-pre-wrap break-words text-[11px] text-text-muted">{message.tool_detail}</pre>
+          ) : null}
+        </details>
+      ) : null}
+    </li>
   );
 }

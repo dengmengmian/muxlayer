@@ -146,6 +146,16 @@ export type {
   SourceError,
   SessionCapabilities,
   AgentScanNote,
+  SessionRef,
+  LiveSessionView,
+  LiveMessage,
+  LiveApproval,
+  LiveClarification,
+  LiveQuestion,
+  LivePlanStep,
+  LiveBackgroundTask,
+  ControlOutcome,
+  RuntimeProbe,
 } from "./bindings";
 
 // 5 客户端的 ApplyConfigResult 在 Rust 端是 5 个不同 struct,bindings 里用了
@@ -629,6 +639,34 @@ export const sessionRead = (query: BindingsInput<Bindings.SessionReadQuery>) =>
 export const sessionRefresh = () => unwrap(bindings.sessionRefresh());
 export const sessionScanStatus = () => unwrap(bindings.sessionScanStatus());
 export const sessionProjects = () => unwrap(bindings.sessionProjects());
+export const sessionLevelerProbe = () => unwrap(bindings.sessionLevelerProbe());
+export const sessionLevelerView = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerView(session));
+export const sessionLevelerAttach = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerAttach(session));
+export const sessionLevelerCreate = (
+  workspace: string,
+  instruction: string,
+  collaboration: string,
+  requestId: string
+) => unwrap(bindings.sessionLevelerCreate(workspace, instruction, collaboration, requestId));
+export const sessionLevelerOpen = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerOpen(session));
+export const sessionLevelerResume = (session: Bindings.SessionRef, content: string) =>
+  unwrap(bindings.sessionLevelerResume(session, content));
+export const sessionLevelerSend = (session: Bindings.SessionRef, content: string, messageId: string) =>
+  unwrap(bindings.sessionLevelerSend(session, content, messageId));
+export const sessionLevelerInterrupt = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerInterrupt(session));
+export const sessionLevelerApproval = (session: Bindings.SessionRef, requestId: string, decision: string) =>
+  unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
+export const sessionLevelerClarification = (
+  session: Bindings.SessionRef,
+  requestId: string,
+  answers: string[]
+) => unwrap(bindings.sessionLevelerClarification(session, requestId, answers));
+export const sessionLevelerAddSocket = (socket: string, workspace: string) =>
+  unwrap(bindings.sessionLevelerAddSocket(socket, workspace));
 
 // ── Diagnostics ────────────────────────────────────────────────
 

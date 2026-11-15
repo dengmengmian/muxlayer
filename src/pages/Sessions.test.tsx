@@ -8,6 +8,7 @@ import { renderWithProviders } from "@/components/test-utils";
 import { Sessions } from "./Sessions";
 import type {
   HistoryMessage,
+  LiveSessionView,
   ScanReport,
   SessionCapabilities,
   SessionListItem,
@@ -25,6 +26,7 @@ const capabilities: SessionCapabilities = {
   muxlayer_steer: false,
   muxlayer_interrupt: false,
   muxlayer_approval: false,
+  muxlayer_clarification: false,
 };
 
 function item(overrides: Partial<SessionListItem> = {}): SessionListItem {
@@ -129,6 +131,23 @@ describe("Sessions", () => {
     vi.mocked(api.sessionProjects).mockResolvedValue(["/work/app", "/work/other"]);
     vi.mocked(api.sessionList).mockResolvedValue(page([]));
     vi.mocked(api.sessionRead).mockResolvedValue(read());
+    vi.mocked(api.sessionLevelerProbe).mockReset();
+    vi.mocked(api.sessionLevelerAttach).mockReset();
+    vi.mocked(api.sessionLevelerView).mockReset();
+    vi.mocked(api.sessionLevelerProbe).mockResolvedValue([]);
+    vi.mocked(api.sessionLevelerView).mockResolvedValue(null);
+    vi.mocked(api.sessionLevelerAttach).mockRejectedValue({ code: "LEVELER_RUNTIME_OFFLINE", message: "offline" });
+  });
+
+  it("does not turn a not-yet-indexed live session into a page error", async () => {
+    vi.mocked(api.sessionList).mockResolvedValue(
+      page([item({ agent: "codeleveler", native_session_id: "lvl", title: "Leveler goal", namespace: "a" })])
+    );
+    vi.mocked(api.sessionRead).mockRejectedValue({ code: "NOT_FOUND", message: "session 'lvl' not found" });
+    renderWithProviders(<Sessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Leveler goal/ }));
+    await waitFor(() => expect(api.sessionRead).toHaveBeenCalled());
+    expect(screen.queryByText("session 'lvl' not found")).toBeNull();
   });
 
   it("shows three agents in one list and no execution controls", async () => {
@@ -268,6 +287,114 @@ describe("Sessions", () => {
     expect(await screen.findByText("No sessions yet")).toBeInTheDocument();
     expect(screen.getByText("Claude Code history directory is not present.")).toBeInTheDocument();
     expect(screen.queryByText("Some history could not be read")).toBeNull();
+  });
+
+  function liveView(overrides: Partial<LiveSessionView> = {}): LiveSessionView {
+    return {
+      agent: "codeleveler",
+      native_session_id: "lvl",
+      namespace: "a",
+      project: "/work/app",
+      socket: "/tmp/leveler.sock",
+      connection: "synced",
+      runtime_online: true,
+      runtime_id: "rt",
+      runtime_pid: 1,
+      turn_running: true,
+      native_status: "running",
+      task_terminal: "",
+      goal: "ship it",
+      plan_steps: [],
+      messages: [
+        {
+          key: "m",
+          role: "assistant",
+          kind: "text",
+          text: "partial answer",
+          tool_name: "",
+          tool_detail: "",
+          streaming: true,
+        },
+      ],
+      approval: null,
+      clarification: null,
+      background: [],
+      omitted_turns: 0,
+      missed_deltas: false,
+      restarted: false,
+      resumable_task: false,
+      last_sequence: 1,
+      has_sequence: true,
+      ...overrides,
+    };
+  }
+
+  it("attaches a codeleveler session and does not attach codex", async () => {
+    vi.mocked(api.sessionLevelerAttach).mockResolvedValue(liveView());
+    vi.mocked(api.sessionList).mockResolvedValue(
+      page([
+        item({
+          agent: "codeleveler",
+          native_session_id: "lvl",
+          title: "Leveler goal",
+          namespace: "a",
+        }),
+        item({
+          agent: "codex",
+          native_session_id: "cx",
+          title: "Codex thread",
+          namespace: "c",
+          capabilities: {
+            ...capabilities,
+            muxlayer_attach: true,
+            muxlayer_submit: true,
+            muxlayer_interrupt: true,
+          },
+        }),
+      ])
+    );
+    renderWithProviders(<Sessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Leveler goal/ }));
+    expect(await screen.findByText(/partial answer/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add to this task" })).toBeInTheDocument();
+    expect(api.sessionLevelerAttach).toHaveBeenCalledWith(
+      expect.objectContaining({ agent: "codeleveler", native_session_id: "lvl" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Codex thread/ }));
+    await waitFor(() =>
+      expect(api.sessionRead).toHaveBeenCalledWith(expect.objectContaining({ agent: "codex" }))
+    );
+    expect(vi.mocked(api.sessionLevelerAttach).mock.calls.every((call) => call[0].agent === "codeleveler")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("keeps the draft when a send is rejected", async () => {
+    vi.mocked(api.sessionLevelerAttach).mockResolvedValue(liveView({ turn_running: false }));
+    vi.mocked(api.sessionLevelerSend).mockRejectedValue({
+      code: "LEVELER_CONFLICT",
+      message: "version conflict",
+    });
+    vi.mocked(api.sessionList).mockResolvedValue(
+      page([
+        item({
+          agent: "codeleveler",
+          native_session_id: "lvl",
+          title: "Leveler goal",
+          namespace: "a",
+        }),
+      ])
+    );
+    renderWithProviders(<Sessions />);
+    fireEvent.click(await screen.findByRole("button", { name: /Leveler goal/ }));
+    await screen.findByRole("button", { name: "Send" });
+    const composer = document.querySelector("textarea");
+    if (!composer) throw new Error("composer is missing");
+    fireEvent.change(composer, { target: { value: "keep me" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("version conflict")).toBeInTheDocument();
+    expect(composer).toHaveValue("keep me");
   });
 
   it("refreshes from the button without adding a second session list", async () => {

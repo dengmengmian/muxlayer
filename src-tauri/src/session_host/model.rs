@@ -32,6 +32,7 @@ pub struct SessionCapabilities {
     pub muxlayer_steer: bool,
     pub muxlayer_interrupt: bool,
     pub muxlayer_approval: bool,
+    pub muxlayer_clarification: bool,
 }
 
 impl SessionCapabilities {
@@ -49,6 +50,7 @@ impl SessionCapabilities {
             muxlayer_steer: false,
             muxlayer_interrupt: false,
             muxlayer_approval: false,
+            muxlayer_clarification: false,
         }
     }
 }

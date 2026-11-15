@@ -1729,6 +1729,94 @@ async sessionProjects() : Promise<Result<string[], AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async sessionLevelerProbe() : Promise<Result<RuntimeProbe[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_probe") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerView(session: SessionRef) : Promise<Result<LiveSessionView | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_view", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerAttach(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_attach", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerCreate(workspace: string, instruction: string, collaboration: string, requestId: string) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_create", { workspace, instruction, collaboration, requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerOpen(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_open", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerResume(session: SessionRef, content: string) : Promise<Result<ControlOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_resume", { session, content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerSend(session: SessionRef, content: string, messageId: string) : Promise<Result<ControlOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_send", { session, content, messageId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerInterrupt(session: SessionRef) : Promise<Result<ControlOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_interrupt", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerApproval(session: SessionRef, requestId: string, decision: string) : Promise<Result<ControlOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_approval", { session, requestId, decision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerClarification(session: SessionRef, requestId: string, answers: string[]) : Promise<Result<ControlOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_clarification", { session, requestId, answers }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sessionLevelerAddSocket(socket: string, workspace: string) : Promise<Result<RuntimeProbe, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_add_socket", { socket, workspace }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1847,6 +1935,7 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
+export type ControlOutcome = { outcome: string; command_id: string; message: string; view: LiveSessionView }
 /**
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
  */
@@ -2024,6 +2113,13 @@ scopes: string[]; content: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
+export type LiveBackgroundTask = { task_id: string; label: string; state: string }
+export type LiveClarification = { request_id: string; question: string; options: string[]; questions: LiveQuestion[] }
+export type LiveMessage = { key: string; role: string; kind: string; text: string; tool_name: string; tool_detail: string; streaming: boolean }
+export type LivePlanStep = { description: string; status: string }
+export type LiveQuestion = { header: string; question: string; kind: string; options: string[]; allow_other: boolean }
+export type LiveSessionView = { agent: string; native_session_id: string; namespace: string; project: string; socket: string; connection: string; runtime_online: boolean; runtime_id: string; runtime_pid: number; turn_running: boolean; native_status: string; task_terminal: string; goal: string; plan_steps: LivePlanStep[]; messages: LiveMessage[]; approval: LiveApproval | null; clarification: LiveClarification | null; background: LiveBackgroundTask[]; omitted_turns: number; missed_deltas: boolean; restarted: boolean; resumable_task: boolean; last_sequence: number; has_sequence: boolean }
 export type LocalEndpoint = { 
 /**
  * Display name, e.g. "Ollama".
@@ -2181,13 +2277,15 @@ uptime_seconds: number; gateway_running: boolean; gateway_port: number;
  * is the single source of truth for "long-running scoreboard" info.
  */
 total_requests: number; total_tokens: number; total_cost: number; success_rate_lifetime: number }
+export type RuntimeProbe = { socket: string; workspace: string; online: boolean; runtime_id: string; pid: number; version: string; config_fingerprint: string; accepting_work: boolean; active_turns: number; error: string }
 export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
-export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; muxlayer_resume: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean }
+export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; muxlayer_resume: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean; muxlayer_clarification: boolean }
 export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities }
 export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; scan: ScanReport; source_errors: SourceError[] }
 export type SessionListQuery = { agent: string | null; project: string | null; search: string | null; cursor: string | null; limit: number | null }
 export type SessionReadPage = { device_id: string; agent: string; native_session_id: string; namespace: string; messages: HistoryMessage[]; older_cursor: string | null; read_status: string; source_availability: string; error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean }
 export type SessionReadQuery = { device_id: string | null; agent: string; native_session_id: string; namespace: string; cursor: string | null; limit: number | null }
+export type SessionRef = { agent: string; native_session_id: string; namespace: string; project: string }
 /**
  * 按 session 维度聚合的用量摘要。Logs 页「按会话分组」视图用。
  */

@@ -101,6 +101,7 @@ pub fn list_page(
     } else {
         None
     };
+    super::leveler_control::shared().stamp_list(&mut items);
     Ok(SessionListPage {
         device_id,
         items,
@@ -253,7 +254,7 @@ fn read_jsonl(
     if failures > 0 {
         error = Some(format!("{failures} history line(s) could not be read"));
     }
-    Ok(SessionReadPage {
+    Ok(finish_read(SessionReadPage {
         device_id: device_id.to_string(),
         agent: stored.agent.clone(),
         native_session_id: stored.native_session_id.clone(),
@@ -271,7 +272,12 @@ fn read_jsonl(
         native_status_source: stored.native_status_source.clone(),
         runtime_status: RUNTIME_UNKNOWN.into(),
         runtime_verified: false,
-    })
+    }))
+}
+
+fn finish_read(mut page: SessionReadPage) -> SessionReadPage {
+    super::leveler_control::shared().stamp_read(&mut page);
+    page
 }
 
 fn older_jsonl_cursor(
@@ -345,7 +351,7 @@ fn read_codeleveler(
     let opened = match super::codeleveler::open_readonly(Path::new(&stored.locator.path)) {
         Ok(connection) => connection,
         Err(failure) => {
-            return Ok(SessionReadPage {
+            return Ok(finish_read(SessionReadPage {
                 device_id: device_id.to_string(),
                 agent: stored.agent.clone(),
                 native_session_id: stored.native_session_id.clone(),
@@ -359,7 +365,7 @@ fn read_codeleveler(
                 native_status_source: stored.native_status_source.clone(),
                 runtime_status: RUNTIME_UNKNOWN.into(),
                 runtime_verified: false,
-            });
+            }));
         }
     };
     let columns = sqlite_columns(&opened, "session_messages")?;
@@ -428,7 +434,7 @@ fn read_codeleveler(
     } else {
         None
     };
-    Ok(SessionReadPage {
+    Ok(finish_read(SessionReadPage {
         device_id: device_id.to_string(),
         agent: stored.agent.clone(),
         native_session_id: stored.native_session_id.clone(),
@@ -442,7 +448,7 @@ fn read_codeleveler(
         native_status_source: stored.native_status_source.clone(),
         runtime_status: RUNTIME_UNKNOWN.into(),
         runtime_verified: false,
-    })
+    }))
 }
 
 fn sqlite_columns(
@@ -479,7 +485,7 @@ fn empty_read(
     } else {
         stored.source_availability.clone()
     };
-    SessionReadPage {
+    finish_read(SessionReadPage {
         device_id: device_id.to_string(),
         agent: stored.agent.clone(),
         native_session_id: stored.native_session_id.clone(),
@@ -497,7 +503,7 @@ fn empty_read(
         native_status_source: stored.native_status_source.clone(),
         runtime_status: RUNTIME_UNKNOWN.into(),
         runtime_verified: false,
-    }
+    })
 }
 
 fn map_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionListItem> {

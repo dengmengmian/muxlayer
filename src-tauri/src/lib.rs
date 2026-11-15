@@ -351,6 +351,17 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::session_refresh,
             commands::session_scan_status,
             commands::session_projects,
+            commands::session_leveler_probe,
+            commands::session_leveler_view,
+            commands::session_leveler_attach,
+            commands::session_leveler_create,
+            commands::session_leveler_open,
+            commands::session_leveler_resume,
+            commands::session_leveler_send,
+            commands::session_leveler_interrupt,
+            commands::session_leveler_approval,
+            commands::session_leveler_clarification,
+            commands::session_leveler_add_socket,
         ])
 }
 
@@ -396,6 +407,7 @@ mod specta_export_tests {
             "RouteProfileView",
             "RequestLogListItem",
             "SessionListItem",
+            "LiveSessionView",
             "CheckReport",
             "ModelPricing",
             "GatewayAuthSettings",
@@ -426,6 +438,7 @@ mod specta_export_tests {
             "listRequestLogs",
             "sessionList",
             "sessionRead",
+            "sessionLevelerAttach",
             "runHealthCheck",
             "listModelPricing",
             "detectCodexConfig",
@@ -819,6 +832,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::Exit = _event {
+                // 只关掉本客户端的订阅。不取消用户的 CodeLeveler 任务，也不停 Runtime。
+                let _ = crate::session_host::leveler_shared().shutdown();
+            }
             // Re-show window when clicking Dock icon on macOS
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {

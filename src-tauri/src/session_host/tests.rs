@@ -1165,15 +1165,23 @@ fn session_host_sources_do_not_spawn_or_listen() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/session_host");
     for entry in fs::read_dir(&root).unwrap() {
         let path = entry.unwrap().path();
-        if path.file_name().and_then(|name| name.to_str()) == Some("tests.rs") {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if name == "tests.rs" || name == "leveler_control.rs" {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("std::process"), "{}", path.display());
+        assert!(!text.contains("std::process::Command"), "{}", path.display());
         assert!(!text.contains("Command::new"), "{}", path.display());
         assert!(!text.contains("TcpListener"), "{}", path.display());
         assert!(!text.contains("immutable=1"), "{}", path.display());
     }
+    // 只有 Session Controller 可以拉起官方 leveler serve。历史扫描仍然不能起进程。
+    let control = fs::read_to_string(root.join("leveler_control.rs")).unwrap();
+    assert!(control.contains("Command::new"));
+    assert!(!control.contains("TcpListener"), "runtime launch must not open a port");
+    assert!(!control.contains("auto-approve"));
+    assert!(!control.contains("AutoApprove"));
+    assert!(!control.contains("FullAccess"));
 }
 
 #[test]
