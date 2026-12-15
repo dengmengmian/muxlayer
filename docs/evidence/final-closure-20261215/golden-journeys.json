@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-15",
+  "candidate_binary": "/Users/mengmian/Develop/app/dengmengmian/AgentGate/src-tauri/target/aarch64-apple-darwin/release/agentgate-serve",
+  "provider": "DeepSeek (real API)",
+  "model": "deepseek-flash",
+  "note": "No API keys or request/response bodies are stored; only status, timing and counts.",
+  "default_auto_compact_enabled": false,
+  "metrics_ms": {
+    "definition": {
+      "BCT": "baseline client time: direct DeepSeek Chat Completions request without MuxLayer",
+      "SCT": "session client time: same request through candidate gateway (client wall time)",
+      "gateway_added": "SCT - BCT",
+      "CloseoutOverhead": "SCT - median(gateway logged latency_ms)"
+    },
+    "BCT_median": 405.4,
+    "SCT_median": 444.1,
+    "gateway_added_median": 38.7,
+    "CloseoutOverhead": 1.1,
+    "gateway_logged_latency_median": 443
+  },
+  "G02_codex_deepseek": {
+    "status": "PASS",
+    "client": "codex-cli",
+    "model": "deepseek-flash",
+    "elapsed_ms": 1002,
+    "stdout_has_OK": true,
+    "returncode": 0
+  },
+  "G03_claude_deepseek": {
+    "status": "PASS",
+    "client": "claude-code",
+    "model": "deepseek-flash",
+    "elapsed_ms": 902,
+    "stdout_has_OK": true,
+    "returncode": 0
+  },
+  "G03_claude_mimo": {
+    "status": "BLOCKED",
+    "reason": "no MiMo credential provided in isolated environment (MUXLAYER_REAL_MIMO_KEY not set)"
+  },
+  "protocol_probes": {
+    "responses_nonstream": {
+      "status": 200,
+      "has_OK": true,
+      "elapsed_ms": 348
+    },
+    "responses_stream": {
+      "status": 200,
+      "has_completed_event": true,
+      "elapsed_ms": 310
+    },
+    "messages_nonstream": {
+      "status": 200,
+      "has_OK": true,
+      "elapsed_ms": 385
+    },
+    "messages_stream": {
+      "status": 200,
+      "has_message_stop": true,
+      "elapsed_ms": 416
+    }
+  },
+  "G13_real_usage": {
+    "status": "PASS",
+    "successful_requests": 9,
+    "input_tokens": 20520,
+    "output_tokens": 179,
+    "cost_usd": 0.010618,
+    "cache_read_tokens": 3584,
+    "cache_write_tokens": 0,
+    "clients_seen": [
+      "Claude Code",
+      "codex_exec/0.162.1",
+      "golden-journey/1.0"
+    ],
+    "routes_seen": [
+      "/v1/chat/completions",
+      "/v1/messages",
+      "/v1/responses"
+    ]
+  },
+  "G02_web_search_diagnostic_recorded": true,
+  "G13_budget_block": {
+    "status": "PASS",
+    "http_status": 500,
+    "body_mentions_budget": true,
+    "successful_chat_logs_before": 3,
+    "successful_chat_logs_after": 3
+  },
+  "G14_gateway_restart_recovery": {
+    "status": "PASS",
+    "provider_persisted": true,
+    "http_status": 200,
+    "elapsed_ms": 465,
+    "business_db_isolated": true
+  },
+  "G05_route_provider_switch": {
+    "status": "PASS",
+    "first_provider": "DeepSeek A",
+    "after_route_switch_provider": "DeepSeek B",
+    "after_global_switch_provider": "DeepSeek B",
+    "global_active_unchanged_by_route_switch": true,
+    "global_active_changed_by_global_switch": true,
+    "profile_still_tracks_switched_provider": true
+  },
+  "G06_real_failover": {
+    "status": "PASS",
+    "http_status": 200,
+    "primary_attempts": 1,
+    "serving_provider": "DeepSeek B",
+    "elapsed_ms": 197
+  },
+  "G01_quick_setup": {
+    "status": "PARTIAL",
+    "evidence": "Vitest QuickSetup/providerAutoSetup tests (15) + candidate UI fixture; real GUI click-through not automated"
+  },
+  "G04_codeleveler_real_attach": {
+    "status": "NOT_TESTED",
+    "evidence": "63 Rust session_host tests pass; real CodeLeveler runtime attach/execute/log not re-run for this candidate"
+  }
+}
