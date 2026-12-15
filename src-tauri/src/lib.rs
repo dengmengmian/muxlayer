@@ -147,6 +147,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::delete_provider,
             commands::set_active_provider,
             commands::fetch_provider_models,
+            commands::preview_provider_models,
             commands::test_provider,
             commands::provider_speedtest,
             commands::provider_speedtest_all,

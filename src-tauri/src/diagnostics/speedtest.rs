@@ -110,6 +110,7 @@ pub async fn probe(provider: &Provider) -> ProviderSpeedReport {
 
     let raw_key = match provider.api_key.as_deref() {
         Some(k) if !k.is_empty() => k,
+        _ if !provider.requires_api_key() => "none",
         _ => {
             return ProviderSpeedReport::failure(
                 provider,

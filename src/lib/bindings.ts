@@ -38,6 +38,9 @@ async getProviderKeys(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 新建供应商。不加入任何线路、不改任何线路的首选——由用户另外选择。
+ */
 async createProvider(input: CreateProviderInput) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("create_provider", { input }) };
@@ -62,6 +65,10 @@ async deleteProvider(id: string) : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 设为全局备用:只在某条线路没有自己的首选时才会用到。不改任何线路;
+ * 要改线路首选用 `preview_route_primary_change` + `apply_route_primary_change`。
+ */
 async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_active_provider", { id }) };
@@ -70,6 +77,9 @@ async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 读取已保存供应商的模型列表。只返回,不写库;要保存由界面走 `update_provider`。
+ */
 async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("fetch_provider_models", { id }) };
@@ -78,6 +88,22 @@ async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 用还没保存的表单参数读取模型列表,不写库。`api_key` 为空且给了 `provider_id` 时
+ * 使用该供应商已保存的密钥(编辑表单里没有重新输入密钥的情况)。
+ */
+async previewProviderModels(input: PreviewProviderModelsInput) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_models", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 测试连接:逐把密钥读取模型列表(免费接口),每把单独给结论。
+ * 网关会轮流使用所有密钥,所以只要有一把不通,整体就不算通过。
+ */
 async testProvider(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_provider", { id }) };
@@ -111,6 +137,9 @@ async providerSpeedtestAll() : Promise<Result<ProviderSpeedReport[], AppError>> 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 视觉能力探测。**会发一次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderVision(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_vision", { id }) };
@@ -615,6 +644,9 @@ async openGeminiConfig() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 缓存能力探测。**会发两次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderCache(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_cache", { id }) };
@@ -1368,7 +1400,10 @@ async openAppDataDir() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
-async testToolConnection() : Promise<Result<JsonValue, AppError>> {
+/**
+ * 端到端测试:网关 → 供应商真实请求(**每种已配置协议一次计费请求**)→ 客户端配置与进程。
+ */
+async testToolConnection() : Promise<Result<ToolConnectionTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_tool_connection") };
 } catch (e) {
@@ -1907,6 +1942,14 @@ applied_profile_id: string | null;
  * 当前 deploymentMode（"1p" / "3p" / None）
  */
 deployment_mode: string | null }
+/**
+ * 一个已接入客户端的检查结果。
+ */
+export type ClientConnectionCheck = { client_id: string; 
+/**
+ * 配置文件里写的地址是否就是当前运行中的网关。
+ */
+config_ok: boolean; running: boolean; count: number }
 export type CodelevelerApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type CodelevelerConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type CodexApplyConfigResult = { success: boolean; config_path: string; auth_json_path: string; backup_path: string | null; auth_backup_path: string | null; token_path: string; changed_keys: string[]; warnings: string[] }
@@ -1946,6 +1989,7 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
+export type ConnectionProbeResult = { protocol: string; model: string; path: string; ok: boolean; status_code: number | null; error: string | null }
 export type ControlOutcome = { outcome: string; command_id: string; message: string; view: LiveSessionView }
 /**
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
@@ -1968,7 +2012,11 @@ provider: string | null; request_count: number; input_tokens: number; output_tok
  * "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
  */
 has_price: boolean }
-export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null }
+export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null; 
+/**
+ * false = 不需要密钥(本地模型服务)。缺省按需要密钥处理。
+ */
+requires_api_key?: boolean | null }
 export type CreateRouteProfileInput = { name: string; input_protocol: string; mode: string | null }
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
@@ -2122,6 +2170,15 @@ category: string;
  */
 scopes: string[]; content: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type KeyTestResult = { 
+/**
+ * 在密钥列表里的位置,从 0 开始。
+ */
+index: number; 
+/**
+ * 脱敏标识;不需要密钥的供应商为 null。
+ */
+masked_key: string | null; success: boolean; status_code: number | null; error_code: string | null; message: string | null; latency_ms: number }
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
@@ -2208,7 +2265,28 @@ export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; p
  * 宠物 settings 改了——pet 窗口跨实例同步用。
  */
 export type PetSettingsChanged = PetSettings
+/**
+ * 用未保存的表单参数读取模型列表。
+ */
+export type PreviewProviderModelsInput = { 
+/**
+ * 编辑已有供应商时给出;`api_key` 为空就用它已保存的密钥。
+ */
+provider_id: string | null; provider_type: string; base_url: string; 
+/**
+ * 单个密钥或 JSON 数组。
+ */
+api_key: string | null; extra_headers: string | null; timeout_seconds: number | null; requires_api_key: boolean | null }
 export type ProfileDetection = { path: string; exists: boolean; has_anthropic_vars: boolean; var_count: number }
+/**
+ * 供应商可用性的唯一结论,由后端给出。按声明顺序判定:已停用 > 缺凭证 > 验证状态。
+ */
+export type ProviderAvailability = "missing_credentials" | "unverified" | "verified" | "verification_failed" | "disabled"
+/**
+ * 更新供应商时可以「明确清空」的字段。放进 `UpdateProviderInput::clear_fields`
+ * 表示清空;字段缺省或为 null 一律表示「不改」。
+ */
+export type ProviderClearField = "api_key" | "reasoning_model" | "supported_models" | "model_mapping" | "extra_headers" | "anthropic_base_url" | "responses_base_url" | "auto_cache_control" | "model_capabilities" | "provider_quirks" | "body_filter_enabled" | "thinking_rectifier_enabled" | "error_mapper_enabled" | "model_degradation_chain" | "model_context_windows"
 export type ProviderDetailStats = { provider: string; latency_points: ProviderLatencyPoint[]; model_stats: ProviderModelStats[] }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
 export type ProviderLatencyPoint = { timestamp: string; model: string | null; latency_ms: number; status_code: number | null }
@@ -2226,8 +2304,36 @@ export type ProviderTestResult = { success: boolean; status: string; message: st
  * Older clients that ignore this field still see the legacy `message`
  * string verbatim — backward compatible.
  */
-diagnostic?: TestDiagnostic | null }
-export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
+diagnostic?: TestDiagnostic | null; 
+/**
+ * 失败原因的错误码;`some_keys_failed` 表示多把密钥里只有一部分不通。
+ */
+error_code: string | null; 
+/**
+ * 测试连接时逐把密钥的结果;能力探测不填。
+ */
+keys: KeyTestResult[]; 
+/**
+ * 测试期间供应商配置被改过,本次结果没有写入可用性结论。
+ */
+config_changed_during_test: boolean }
+export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; 
+/**
+ * 可用性结论。界面只看这个,不要自己用 status / masked_api_key 推断。
+ */
+availability: ProviderAvailability; 
+/**
+ * 最近一次测试连接的时间(UTC)。旧版本测过的供应商没有记录时间,为 null。
+ */
+last_verified_at: string | null; 
+/**
+ * 最近一次测试失败的错误码;成功或未测为 null。
+ */
+last_verify_error_code: string | null; 
+/**
+ * false = 用户声明不需要密钥的供应商。
+ */
+requires_api_key: boolean; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
 /**
  * JSON: {"model_id": context_window_tokens}. 用户覆盖 catalog 的上下文窗口值,
  * 供 auto_compact 计算压缩阈值;优先级高于内置 catalog。
@@ -2353,9 +2459,30 @@ export type SyncMcpServerInput = { from_client: string; name: string; to_clients
 export type SyncResult = { files_scanned: number; imported: number; skipped: number; errors: string[] }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
+export type ToolConnectionErrorCode = "gateway_not_running" | "gateway_unhealthy" | "no_provider_configured" | "provider_probe_failed" | "client_config_stale"
+/**
+ * 各项 `*_ok`:true = 检查过且正常,false = 检查过且有问题,**null = 未检查**。
+ */
+export type ToolConnectionTestResult = { 
+/**
+ * 已接入客户端的配置是否都指向当前网关。没有已接入客户端时为 null。
+ */
+config_ok: boolean | null; gateway_ok: boolean | null; provider_ok: boolean | null; 
+/**
+ * 是否有已接入客户端的进程在运行。没有已接入客户端时为 null。
+ */
+client_process_ok: boolean | null; client_processes: ClientConnectionCheck[]; test_model: string | null; test_protocol: string | null; probes: ConnectionProbeResult[]; 
+/**
+ * 第一个发现的问题。
+ */
+error_code: ToolConnectionErrorCode | null; error: string | null }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }
 export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null }
-export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null }
+export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null; requires_api_key?: boolean | null; 
+/**
+ * 要明确清空的字段。同一字段不能既赋值又清空。
+ */
+clear_fields?: ProviderClearField[] }
 export type UpdateRouteProfileInput = { name: string | null; mode: string | null; selection_strategy: string | null; enabled: boolean | null }
 export type UpsertMcpServerInput = { client: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type WakeMode = "unsupported" | "disabled" | "continuous" | "request" | "cooldown" | "idle" | "error"

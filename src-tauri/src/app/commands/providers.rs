@@ -4,7 +4,8 @@ use tauri::State;
 use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::models::provider::{
-    CreateProviderInput, ProviderTestResult, ProviderView, UpdateProviderInput,
+    split_api_keys, CreateProviderInput, KeyTestResult, PreviewProviderModelsInput,
+    ProviderTestResult, ProviderView, UpdateProviderInput,
 };
 use crate::storage;
 
@@ -125,7 +126,10 @@ pub fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderView>, A
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let providers = storage::providers::list_all(&conn)?;
-    Ok(providers.into_iter().map(|p| p.to_view()).collect())
+    providers
+        .iter()
+        .map(|p| storage::providers::view(&conn, p))
+        .collect()
 }
 
 #[tauri::command]
@@ -136,7 +140,7 @@ pub fn get_provider(id: String, state: State<'_, AppState>) -> Result<ProviderVi
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let provider = storage::providers::get_by_id(&conn, &id)?;
-    Ok(provider.to_view())
+    storage::providers::view(&conn, &provider)
 }
 
 /// Return the plain-text api keys for a provider, in storage order.
@@ -153,19 +157,10 @@ pub fn get_provider_keys(id: String, state: State<'_, AppState>) -> Result<Vec<S
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let provider = storage::providers::get_by_id(&conn, &id)?;
-    let raw = match provider.api_key {
-        Some(k) if !k.trim().is_empty() => k,
-        _ => return Ok(Vec::new()),
-    };
-    let trimmed = raw.trim();
-    if trimmed.starts_with('[') {
-        if let Ok(keys) = serde_json::from_str::<Vec<String>>(trimmed) {
-            return Ok(keys.into_iter().filter(|k| !k.trim().is_empty()).collect());
-        }
-    }
-    Ok(vec![trimmed.to_string()])
+    Ok(provider.api_keys())
 }
 
+/// 新建供应商。不加入任何线路、不改任何线路的首选——由用户另外选择。
 #[tauri::command]
 #[specta::specta]
 pub fn create_provider(
@@ -194,29 +189,7 @@ pub fn create_provider(
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let provider = storage::providers::create(&conn, input)?;
 
-    // Auto-add new provider to all existing route profiles
-    let profile_ids: Vec<String> = conn
-        .prepare("SELECT id FROM route_profiles")?
-        .query_map([], |row| row.get(0))?
-        .filter_map(|r| r.ok())
-        .collect();
-    for pid in &profile_ids {
-        let _ = storage::route_profiles::add_provider(
-            &conn,
-            pid,
-            &provider.id,
-            crate::models::route_profile::AddProviderToRouteInput {
-                priority: None,
-                model_override: None,
-                cooldown_seconds: None,
-                failover_on_status_codes: None,
-                failover_on_error_keywords: None,
-                routing_conditions: None,
-            },
-        );
-    }
-
-    Ok(provider.to_view())
+    storage::providers::view(&conn, &provider)
 }
 
 #[tauri::command]
@@ -252,7 +225,7 @@ pub fn update_provider(
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let provider = storage::providers::update(&conn, &id, input)?;
-    Ok(provider.to_view())
+    storage::providers::view(&conn, &provider)
 }
 
 #[tauri::command]
@@ -265,6 +238,8 @@ pub fn delete_provider(id: String, state: State<'_, AppState>) -> Result<bool, A
     storage::providers::delete(&conn, &id)
 }
 
+/// 设为全局备用:只在某条线路没有自己的首选时才会用到。不改任何线路;
+/// 要改线路首选用 `preview_route_primary_change` + `apply_route_primary_change`。
 #[tauri::command]
 #[specta::specta]
 pub fn set_active_provider(
@@ -272,101 +247,283 @@ pub fn set_active_provider(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<ProviderView, AppError> {
-    let provider = {
+    let view = {
         let conn = state
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        storage::providers::set_active(&conn, &id)?
+        let provider = storage::providers::set_active(&conn, &id)?;
+        storage::providers::view(&conn, &provider)?
     };
     crate::app::tray::refresh_tray(&app_handle);
-    Ok(provider.to_view())
+    Ok(view)
 }
 
+/// 访问「模型列表」接口需要的连接参数。来自已保存的供应商,或用户还没保存的表单。
+struct ModelListTarget {
+    provider_type: String,
+    base_url: String,
+    extra_headers: Option<String>,
+    timeout_seconds: i64,
+}
+
+impl ModelListTarget {
+    fn of(provider: &crate::models::provider::Provider) -> Self {
+        Self {
+            provider_type: provider.provider_type.clone(),
+            base_url: provider.base_url.clone(),
+            extra_headers: provider.extra_headers.clone(),
+            timeout_seconds: provider.timeout_seconds,
+        }
+    }
+
+    fn client(&self, db: &storage::db::DbPool) -> Result<reqwest::Client, AppError> {
+        use crate::gateway::http_client::{apply_optional_proxy, proxy_from_db};
+        // 不跟重定向:x-api-key 会被带到跳转目标主机。
+        apply_optional_proxy(
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(
+                    self.timeout_seconds.max(1) as u64
+                ))
+                .redirect(reqwest::redirect::Policy::none()),
+            proxy_from_db(db),
+        )
+        .build()
+        .map_err(|e| AppError::internal(format!("Failed to create HTTP client: {e}")))
+    }
+}
+
+struct ModelListFailure {
+    status: Option<u16>,
+    diagnostic: crate::diagnostics::test_failure::TestDiagnostic,
+}
+
+/// 用一把密钥读取模型列表(免费接口,不产生 token)。`key = None` 表示该供应商不需要密钥。
+async fn request_models(
+    client: &reqwest::Client,
+    target: &ModelListTarget,
+    key: Option<&str>,
+) -> Result<Vec<String>, ModelListFailure> {
+    use crate::diagnostics::test_failure::diagnose;
+
+    let redact = |text: &str| match key {
+        Some(k) if k.len() > 4 => text.replace(k, "***REDACTED***"),
+        _ => text.to_string(),
+    };
+    let mut failure: Option<ModelListFailure> = None;
+    for url in model_list_urls(&target.base_url) {
+        let response = model_list_request(client, target, &url, key).send().await;
+        let current = match response {
+            Ok(resp) => {
+                let status = resp.status();
+                let body = redact(&resp.text().await.unwrap_or_default());
+                if status.is_success() {
+                    match parse_model_ids(&body) {
+                        Some(models) => return Ok(models),
+                        None => {
+                            let raw = format!("HTTP {status}: response is not a model list");
+                            let mut diagnostic = diagnose(&target.provider_type, None, "", &raw);
+                            diagnostic.code = "unexpected_response".into();
+                            ModelListFailure {
+                                status: Some(status.as_u16()),
+                                diagnostic,
+                            }
+                        }
+                    }
+                } else {
+                    let snippet: String = body.chars().take(500).collect();
+                    let raw = format!("HTTP {status}: {snippet}");
+                    ModelListFailure {
+                        status: Some(status.as_u16()),
+                        diagnostic: diagnose(
+                            &target.provider_type,
+                            Some(status.as_u16()),
+                            &snippet,
+                            &raw,
+                        ),
+                    }
+                }
+            }
+            Err(e) => {
+                let raw = redact(&format!("Connection error: {}", error_chain(&e)));
+                let mut diagnostic = diagnose(&target.provider_type, None, "", &raw);
+                if e.is_timeout() {
+                    diagnostic.code = "network_timeout".into();
+                } else if e.is_connect() && diagnostic.code == "unknown" {
+                    diagnostic.code = "connection_refused".into();
+                }
+                ModelListFailure {
+                    status: None,
+                    diagnostic,
+                }
+            }
+        };
+        // 第二个候选路径的 404 不能盖掉第一个路径明确的鉴权失败。
+        let keep_previous = failure
+            .as_ref()
+            .is_some_and(|f| matches!(f.status, Some(401 | 403)));
+        if !keep_previous {
+            failure = Some(current);
+        }
+    }
+    Err(failure.expect("model_list_urls always yields at least one URL"))
+}
+
+fn model_list_request(
+    client: &reqwest::Client,
+    target: &ModelListTarget,
+    url: &str,
+    key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let is_anthropic = matches!(target.provider_type.as_str(), "anthropic" | "claude");
+    let mut headers = reqwest::header::HeaderMap::new();
+    let mut put = |name: &str, value: &str| {
+        if let (Ok(name), Ok(value)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value),
+        ) {
+            headers.insert(name, value);
+        }
+    };
+    if is_anthropic {
+        put("anthropic-version", "2023-06-01");
+    }
+    match key {
+        Some(key) if is_anthropic => put("x-api-key", key),
+        Some(key) => put("authorization", &format!("Bearer {key}")),
+        None => {}
+    }
+    // 必须带上供应商自己的请求头:Kimi 等服务端按 User-Agent 校验密钥,
+    // 缺了会一律 401,看起来像密钥无效。
+    let extra = target
+        .extra_headers
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<std::collections::HashMap<String, String>>(raw).ok())
+        .unwrap_or_default();
+    for (name, value) in &extra {
+        put(name, value);
+    }
+    client.get(url).headers(headers)
+}
+
+/// OpenAI 形态 `{"data":[{"id"}]}`;Google 原生形态 `{"models":[{"name"}]}`。
+/// 都不是时返回 None:有的站点对未知路径也回 200 网页,不能当成连接成功。
+fn parse_model_ids(body: &str) -> Option<Vec<String>> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    let (list, field) = match json.get("data").and_then(|d| d.as_array()) {
+        Some(list) => (list, "id"),
+        None => (json.get("models")?.as_array()?, "name"),
+    };
+    Some(
+        list.iter()
+            .filter_map(|m| m.get(field).and_then(|v| v.as_str()))
+            .map(|id| id.trim_start_matches("models/").to_string())
+            .collect(),
+    )
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(inner) = source {
+        text.push_str(&format!(": {inner}"));
+        source = inner.source();
+    }
+    text
+}
+
+/// 依次用每把密钥读取模型列表,返回第一份成功的结果。
+async fn first_model_list(
+    db: &storage::db::DbPool,
+    target: &ModelListTarget,
+    keys: &[String],
+    requires_api_key: bool,
+) -> Result<Vec<String>, AppError> {
+    if keys.is_empty() && requires_api_key {
+        return Err(AppError::new(
+            crate::errors::codes::PROVIDER_API_KEY_MISSING,
+            "API key is not set",
+        ));
+    }
+    let client = target.client(db)?;
+    let attempts: Vec<Option<&str>> = if keys.is_empty() {
+        vec![None]
+    } else {
+        keys.iter().map(|k| Some(k.as_str())).collect()
+    };
+    let mut last_error = String::new();
+    for key in attempts {
+        match request_models(&client, target, key).await {
+            Ok(models) if !models.is_empty() => return Ok(models),
+            Ok(_) => last_error = "the provider returned an empty model list".into(),
+            Err(failure) => last_error = failure.diagnostic.raw,
+        }
+    }
+    Err(AppError::new(
+        crate::errors::codes::PROVIDER_REQUEST_FAILED,
+        "Could not fetch models from provider",
+    )
+    .with_detail(last_error))
+}
+
+/// 读取已保存供应商的模型列表。只返回,不写库;要保存由界面走 `update_provider`。
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_provider_models(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
-    let (base_url, api_key, timeout_seconds) = {
+    let provider = {
         let conn = state
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        let provider = storage::providers::get_by_id(&conn, &id)?;
-        (
-            provider.base_url,
-            provider.api_key,
-            provider.timeout_seconds,
-        )
+        storage::providers::get_by_id(&conn, &id)?
     };
-
-    let api_key = match api_key {
-        Some(k) if !k.is_empty() => k,
-        _ => {
-            return Err(AppError::new(
-                crate::errors::codes::PROVIDER_API_KEY_MISSING,
-                "API key is not set",
-            ))
-        }
-    };
-
-    let client = crate::gateway::http_client::apply_optional_proxy(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(timeout_seconds as u64)),
-        crate::gateway::http_client::proxy_from_db(&state.db),
+    first_model_list(
+        &state.db,
+        &ModelListTarget::of(&provider),
+        &provider.api_keys(),
+        provider.requires_api_key(),
     )
-    .build()
-    .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
+    .await
+}
 
-    // Try /models then /v1/models (handles versioned/full endpoint base URLs).
-    let urls = model_list_urls(&base_url);
-
-    for url in &urls {
-        let resp = client
-            .get(url)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .send()
-            .await;
-
-        if let Ok(resp) = resp {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<serde_json::Value>().await {
-                    let models: Vec<String> = body
-                        .get("data")
-                        .and_then(|d| d.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|m| {
-                                    m.get("id").and_then(|id| id.as_str()).map(String::from)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !models.is_empty() {
-                        // Auto-save to provider
-                        let models_json = serde_json::to_string(&models).unwrap_or_default();
-                        let conn = state.db.get().map_err(|_| AppError::internal("DB lock"))?;
-                        let _ = conn.execute(
-                            "UPDATE providers SET supported_models=?1, updated_at=?2 WHERE id=?3",
-                            rusqlite::params![&models_json, chrono::Utc::now().to_rfc3339(), &id],
-                        );
-                        let _ = storage::recommended_mappings::supplement_provider(
-                            &conn,
-                            &id,
-                            storage::recommended_mappings::MappingProfile::All,
-                        );
-                        return Ok(models);
-                    }
-                }
-            }
-        }
+/// 用还没保存的表单参数读取模型列表,不写库。`api_key` 为空且给了 `provider_id` 时
+/// 使用该供应商已保存的密钥(编辑表单里没有重新输入密钥的情况)。
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_provider_models(
+    input: PreviewProviderModelsInput,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, AppError> {
+    if input.base_url.trim().is_empty() {
+        return Err(AppError::validation("Base URL is required"));
     }
-
-    Err(AppError::new(
-        crate::errors::codes::PROVIDER_REQUEST_FAILED,
-        "Could not fetch models from provider",
-    ))
+    let typed_keys = split_api_keys(input.api_key.as_deref());
+    let keys = match (&input.provider_id, typed_keys.is_empty()) {
+        (Some(id), true) => {
+            let conn = state
+                .db
+                .get()
+                .map_err(|_| AppError::internal("DB lock failed"))?;
+            storage::providers::get_by_id(&conn, id)?.api_keys()
+        }
+        _ => typed_keys,
+    };
+    let target = ModelListTarget {
+        provider_type: input.provider_type,
+        base_url: input.base_url,
+        extra_headers: input.extra_headers,
+        timeout_seconds: input.timeout_seconds.unwrap_or(30),
+    };
+    first_model_list(
+        &state.db,
+        &target,
+        &keys,
+        input.requires_api_key.unwrap_or(true),
+    )
+    .await
 }
 
 /// Speedtest a single provider — sends a 1-token probe request and reports
@@ -408,172 +565,122 @@ pub async fn provider_speedtest_all(
     crate::diagnostics::speedtest::probe_many(&providers).await
 }
 
+/// 测试连接:逐把密钥读取模型列表(免费接口),每把单独给结论。
+/// 网关会轮流使用所有密钥,所以只要有一把不通,整体就不算通过。
 #[tauri::command]
 #[specta::specta]
 pub async fn test_provider(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<ProviderTestResult, AppError> {
-    let (base_url, api_key, timeout_seconds) = {
+    let provider = {
         let conn = state
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        let provider = storage::providers::get_by_id(&conn, &id)?;
-        (
-            provider.base_url,
-            provider.api_key,
-            provider.timeout_seconds,
-        )
+        storage::providers::get_by_id(&conn, &id)?
     };
+    let keys = provider.api_keys();
+    if keys.is_empty() && provider.requires_api_key() {
+        return Ok(missing_key_result());
+    }
 
-    let (provider_type, extra_headers) = {
-        let conn = state
-            .db
-            .get()
-            .map_err(|_| AppError::internal("DB lock failed"))?;
-        let p = storage::providers::get_by_id(&conn, &id)?;
-        (p.provider_type, p.extra_headers)
+    let target = ModelListTarget::of(&provider);
+    let client = target.client(&state.db)?;
+    let attempts: Vec<Option<&str>> = if keys.is_empty() {
+        vec![None]
+    } else {
+        keys.iter().map(|k| Some(k.as_str())).collect()
     };
-
-    let api_key = match api_key {
-        Some(k) if !k.is_empty() => {
-            // Multi-key field stores JSON array `["sk-a","sk-b"]`; pick the
-            // first non-empty entry — sending the raw `[...]` string as a
-            // bearer token would 401. Mirrors detect_provider_cache.
-            let trimmed = k.trim();
-            if trimmed.starts_with('[') {
-                serde_json::from_str::<Vec<String>>(trimmed)
-                    .ok()
-                    .and_then(|v| v.into_iter().find(|s| !s.is_empty()))
-                    .unwrap_or_else(|| trimmed.to_string())
-            } else {
-                trimmed.to_string()
-            }
-        }
-        _ => {
-            let raw = "API key is not set. Please configure your API key first.";
-            return Ok(ProviderTestResult {
-                success: false,
-                status: "failed".to_string(),
-                message: raw.to_string(),
-                latency_ms: None,
-                supports_vision: None,
-                diagnostic: Some(crate::diagnostics::test_failure::TestDiagnostic {
-                    code: "missing_api_key".to_string(),
-                    title: "还没配置 API key".to_string(),
-                    hint: "在「API key」字段粘贴 Provider 控制台拿到的 key 再测连接。".to_string(),
-                    action_url: None,
-                    action_label: None,
-                    raw: raw.to_string(),
-                }),
-            });
-        }
-    };
-
-    let client = crate::gateway::http_client::apply_optional_proxy(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(timeout_seconds as u64)),
-        crate::gateway::http_client::proxy_from_db(&state.db),
-    )
-    .build()
-    .map_err(|e| AppError::internal(format!("Failed to create HTTP client: {e}")))?;
-
-    let urls = model_list_urls(&base_url);
-
     let start = Instant::now();
-    let mut last_error = String::new();
-    let mut last_status: Option<u16> = None;
-    let mut last_body = String::new();
-
-    for url in &urls {
-        // 必须复用 provider 的 extra_headers——Kimi catalog 默认注入
-        // `User-Agent: KimiCLI/1.40.0`，Moonshot 服务端对部分 plan key
-        // 做 UA 校验，UA 不对一律 401，看起来像 "key 无效" 但其实是 UA。
-        // 同理给 Anthropic-beta 等自定义 header 留口子。
-        let mut req_builder = client
-            .get(url)
-            .header("Authorization", format!("Bearer {api_key}"));
-        if let Some(ref eh) = extra_headers {
-            if let Ok(headers) =
-                serde_json::from_str::<std::collections::HashMap<String, String>>(eh)
-            {
-                for (k, v) in headers {
-                    if let (Ok(name), Ok(val)) = (
-                        reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                        reqwest::header::HeaderValue::from_str(&v),
-                    ) {
-                        req_builder = req_builder.header(name, val);
-                    }
-                }
-            }
-        }
-        let result = req_builder.send().await;
-
-        match result {
-            Ok(resp) if resp.status().is_success() => {
-                let latency = start.elapsed().as_millis() as u64;
-                {
-                    let conn = state
-                        .db
-                        .get()
-                        .map_err(|_| AppError::internal("DB lock failed"))?;
-                    storage::providers::update_status(&conn, &id, "connected")?;
-                    let _ = storage::recommended_mappings::supplement_provider(
-                        &conn,
-                        &id,
-                        storage::recommended_mappings::MappingProfile::All,
-                    );
-                }
-                return Ok(ProviderTestResult {
-                    success: true,
-                    status: "connected".to_string(),
-                    message: format!("Connection successful via {url}"),
-                    latency_ms: Some(latency),
-                    supports_vision: None,
-                    diagnostic: None,
-                });
-            }
-            Ok(resp) => {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                let sanitized = body.replace(&api_key, "sk-***REDACTED***");
-                last_status = Some(status.as_u16());
-                last_body = sanitized.clone();
-                last_error = format!("HTTP {status}: {sanitized}");
-            }
-            Err(e) => {
-                last_status = None;
-                last_body.clear();
-                last_error = format!("Connection error: {e}");
-            }
+    let mut results = Vec::new();
+    let mut first_failure = None;
+    for (index, key) in attempts.into_iter().enumerate() {
+        let key_start = Instant::now();
+        let outcome = request_models(&client, &target, key).await;
+        let failure = outcome.err();
+        results.push(KeyTestResult {
+            index: index as u32,
+            masked_key: key.map(crate::models::provider::mask_api_key),
+            success: failure.is_none(),
+            status_code: failure.as_ref().and_then(|f| f.status),
+            error_code: failure.as_ref().map(|f| f.diagnostic.code.clone()),
+            message: failure.as_ref().map(|f| f.diagnostic.raw.clone()),
+            latency_ms: key_start.elapsed().as_millis() as u64,
+        });
+        if first_failure.is_none() {
+            first_failure = failure;
         }
     }
 
-    {
+    let failed = results.iter().filter(|r| !r.success).count();
+    let error_code = match &first_failure {
+        None => None,
+        Some(_) if failed < results.len() => Some(SOME_KEYS_FAILED.to_string()),
+        Some(f) => Some(f.diagnostic.code.clone()),
+    };
+    let recorded = {
         let conn = state
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        storage::providers::update_status(&conn, &id, "failed")?;
-    }
-
-    let latency = start.elapsed().as_millis() as u64;
-    let diagnostic = Some(crate::diagnostics::test_failure::diagnose(
-        &provider_type,
-        last_status,
-        &last_body,
-        &last_error,
-    ));
+        storage::providers::record_verification(&conn, &provider, error_code.as_deref())?
+    };
+    let success = failed == 0;
     Ok(ProviderTestResult {
-        success: false,
-        status: "failed".to_string(),
-        message: last_error,
-        latency_ms: Some(latency),
+        success,
+        status: if success { "connected" } else { "failed" }.to_string(),
+        message: match &first_failure {
+            None => "Connection successful".to_string(),
+            Some(f) if failed < results.len() => format!(
+                "{failed} of {} API keys failed: {}",
+                results.len(),
+                f.diagnostic.raw
+            ),
+            Some(f) => f.diagnostic.raw.clone(),
+        },
+        latency_ms: Some(start.elapsed().as_millis() as u64),
         supports_vision: None,
-        diagnostic,
+        diagnostic: first_failure.map(|f| f.diagnostic),
+        error_code,
+        keys: results,
+        config_changed_during_test: !recorded,
     })
 }
 
+/// 多把密钥里只有一部分不通。
+const SOME_KEYS_FAILED: &str = "some_keys_failed";
+
+fn missing_key_result() -> ProviderTestResult {
+    let raw = "API key is not set. Please configure your API key first.";
+    ProviderTestResult {
+        success: false,
+        status: "failed".to_string(),
+        message: raw.to_string(),
+        latency_ms: None,
+        supports_vision: None,
+        diagnostic: Some(crate::diagnostics::test_failure::TestDiagnostic {
+            code: "missing_api_key".to_string(),
+            title: "还没配置 API key".to_string(),
+            hint: "在「API key」字段粘贴 Provider 控制台拿到的 key 再测连接。".to_string(),
+            action_url: None,
+            action_label: None,
+            raw: raw.to_string(),
+        }),
+        error_code: Some("missing_api_key".to_string()),
+        keys: Vec::new(),
+        config_changed_during_test: false,
+    }
+}
+
+/// 付费探测(视觉 / 缓存)用的密钥:第一把;不需要密钥的供应商用占位值。
+fn probe_key(provider: &crate::models::provider::Provider) -> Option<String> {
+    crate::providers::adapter::ProviderConfig::from_provider(provider)
+        .ok()
+        .map(|config| config.api_key().to_string())
+}
+
+/// 视觉能力探测。**会发一次计费请求**,只能由用户主动触发,不要在保存后自动调用。
 #[tauri::command]
 #[specta::specta]
 pub async fn detect_provider_vision(
@@ -588,18 +695,8 @@ pub async fn detect_provider_vision(
         storage::providers::get_by_id(&conn, &id)?
     };
 
-    let api_key = match provider.api_key {
-        Some(ref k) if !k.is_empty() => k.clone(),
-        _ => {
-            return Ok(ProviderTestResult {
-                success: false,
-                status: "failed".to_string(),
-                message: "API key is not set".to_string(),
-                latency_ms: None,
-                supports_vision: None,
-                diagnostic: None,
-            });
-        }
+    let Some(api_key) = probe_key(&provider) else {
+        return Ok(missing_key_result());
     };
 
     let client = crate::gateway::http_client::apply_optional_proxy(
@@ -734,6 +831,9 @@ pub async fn detect_provider_vision(
         latency_ms: Some(latency),
         supports_vision,
         diagnostic: None,
+        error_code: None,
+        keys: Vec::new(),
+        config_changed_during_test: false,
     })
 }
 
@@ -746,7 +846,7 @@ mod tests {
 
     use super::*;
     use crate::app::state::AppState;
-    use crate::models::provider::{CreateProviderInput, UpdateProviderInput};
+    use crate::models::provider::ProviderAvailability;
 
     fn test_state() -> AppState {
         let manager = SqliteConnectionManager::memory();
@@ -877,6 +977,239 @@ mod tests {
         let fetched = get_provider(view.id.clone(), unsafe { as_state(&state) }).unwrap();
         assert_eq!(fetched.id, view.id);
         assert_eq!(fetched.name, "Test Provider");
+    }
+
+    #[test]
+    fn create_provider_joins_no_route() {
+        let state = test_state();
+        let view = create_provider(sample_create_input(), unsafe { as_state(&state) }).unwrap();
+        let conn = state.db.get().unwrap();
+        for profile in storage::route_profiles::list_all(&conn).unwrap() {
+            let members = storage::route_profiles::list_providers(&conn, &profile.id).unwrap();
+            assert!(members.iter().all(|m| m.provider_id != view.id));
+            assert_ne!(profile.active_provider_id, Some(view.id.clone()));
+        }
+    }
+
+    /// 本机假上游:记录每个请求的原始文本,按 `status_for` 决定状态码。
+    fn fake_upstream(
+        status_for: impl Fn(&str) -> (u16, &'static str) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (status, body) = status_for(&request);
+                log.lock().unwrap().push(request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    const MODELS_BODY: &str = r#"{"data":[{"id":"m-1"},{"id":"m-2"}]}"#;
+
+    #[tokio::test]
+    async fn fetch_models_uses_a_real_key_and_never_writes_the_provider() {
+        let state = test_state();
+        let (base, seen) = fake_upstream(|_| (200, MODELS_BODY));
+        let mut input = sample_create_input();
+        input.base_url = base;
+        input.api_key = Some(r#"["sk-first","sk-second"]"#.into());
+        let view = create_provider(input, unsafe { as_state(&state) }).unwrap();
+        let before = get_provider(view.id.clone(), unsafe { as_state(&state) }).unwrap();
+
+        let models = fetch_provider_models(view.id.clone(), unsafe { as_state(&state) })
+            .await
+            .unwrap();
+        assert_eq!(models, vec!["m-1", "m-2"]);
+        let request = seen.lock().unwrap()[0].to_lowercase();
+        assert!(
+            request.contains("authorization: bearer sk-first\r\n"),
+            "{request}"
+        );
+        let after = get_provider(view.id, unsafe { as_state(&state) }).unwrap();
+        assert_eq!(after.supported_models, before.supported_models);
+        assert_eq!(after.model_mapping, before.model_mapping);
+        assert_eq!(after.updated_at, before.updated_at, "拉取列表不得写库");
+    }
+
+    #[tokio::test]
+    async fn models_can_be_previewed_from_an_unsaved_form() {
+        let state = test_state();
+        let (base, seen) = fake_upstream(|_| (200, MODELS_BODY));
+        let before = list_providers(unsafe { as_state(&state) }).unwrap().len();
+        let input =
+            |api_key: Option<&str>, provider_id, requires_api_key| PreviewProviderModelsInput {
+                provider_id,
+                provider_type: "anthropic".into(),
+                base_url: base.clone(),
+                api_key: api_key.map(String::from),
+                extra_headers: Some(r#"{"x-extra":"1"}"#.into()),
+                timeout_seconds: Some(5),
+                requires_api_key,
+            };
+        let models = preview_provider_models(input(Some("sk-typed"), None, None), unsafe {
+            as_state(&state)
+        })
+        .await
+        .unwrap();
+        assert_eq!(models, vec!["m-1", "m-2"]);
+        let request = seen.lock().unwrap()[0].to_lowercase();
+        assert!(request.contains("x-api-key: sk-typed\r\n"), "{request}");
+        assert!(request.contains("x-extra: 1\r\n"));
+        assert_eq!(
+            list_providers(unsafe { as_state(&state) }).unwrap().len(),
+            before
+        );
+
+        let err = preview_provider_models(input(None, None, None), unsafe { as_state(&state) })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "PROVIDER_API_KEY_MISSING");
+        preview_provider_models(input(None, None, Some(false)), unsafe { as_state(&state) })
+            .await
+            .unwrap();
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_lowercase()
+            .contains("x-api-key"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_every_key_with_a_masked_id() {
+        let state = test_state();
+        let (base, _) = fake_upstream(|req| {
+            if req.contains("sk-bad-key-000000") {
+                (401, r#"{"error":"invalid key sk-bad-key-000000"}"#)
+            } else {
+                (200, MODELS_BODY)
+            }
+        });
+        let mut input = sample_create_input();
+        input.base_url = base;
+        input.api_key = Some(r#"["sk-good-key-111111","sk-bad-key-000000"]"#.into());
+        let id = create_provider(input, unsafe { as_state(&state) })
+            .unwrap()
+            .id;
+
+        let result = test_provider(id.clone(), unsafe { as_state(&state) })
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert_eq!(result.error_code.as_deref(), Some("some_keys_failed"));
+        assert_eq!(
+            result.keys.iter().map(|k| k.success).collect::<Vec<_>>(),
+            vec![true, false]
+        );
+        assert_eq!(result.keys[1].status_code, Some(401));
+        assert_eq!(result.keys[1].masked_key.as_deref(), Some("sk-b****0000"));
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(!json.contains("sk-bad-key-000000"), "{json}");
+        assert!(!json.contains("sk-good-key-111111"));
+
+        let view = get_provider(id.clone(), unsafe { as_state(&state) }).unwrap();
+        assert_eq!(view.availability, ProviderAvailability::VerificationFailed);
+        assert_eq!(
+            view.last_verify_error_code.as_deref(),
+            Some("some_keys_failed")
+        );
+
+        update_provider(
+            id.clone(),
+            UpdateProviderInput {
+                api_key: Some("sk-good-key-111111".into()),
+                ..Default::default()
+            },
+            unsafe { as_state(&state) },
+        )
+        .unwrap();
+        let before = get_provider(id.clone(), unsafe { as_state(&state) }).unwrap();
+        assert_eq!(before.availability, ProviderAvailability::Unverified);
+        assert!(
+            test_provider(id.clone(), unsafe { as_state(&state) })
+                .await
+                .unwrap()
+                .success
+        );
+        let after = get_provider(id, unsafe { as_state(&state) }).unwrap();
+        assert_eq!(after.availability, ProviderAvailability::Verified);
+        assert!(after.last_verified_at.is_some());
+        assert_eq!(after.model_mapping, before.model_mapping);
+        assert_eq!(after.supported_models, before.supported_models);
+    }
+
+    #[tokio::test]
+    async fn a_web_page_with_status_200_is_not_a_successful_connection() {
+        let state = test_state();
+        let (base, _) = fake_upstream(|_| (200, "<html>hello</html>"));
+        let mut input = sample_create_input();
+        input.base_url = base;
+        let id = create_provider(input, unsafe { as_state(&state) })
+            .unwrap()
+            .id;
+        let result = test_provider(id, unsafe { as_state(&state) })
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert_eq!(result.error_code.as_deref(), Some("unexpected_response"));
+    }
+
+    #[tokio::test]
+    async fn unchecked_items_are_null_when_the_gateway_is_down() {
+        let state = test_state();
+        let result = test_tool_connection(unsafe { as_state(&state) })
+            .await
+            .unwrap();
+        assert_eq!(result.config_ok, None);
+        assert_eq!(result.provider_ok, None);
+        assert_eq!(result.client_process_ok, None);
+        assert_eq!(result.gateway_ok, Some(false));
+        assert_eq!(
+            result.error_code,
+            Some(ToolConnectionErrorCode::GatewayNotRunning)
+        );
+    }
+
+    #[test]
+    fn client_checks_report_what_was_really_found() {
+        let client = |config_ok, running| ClientConnectionCheck {
+            client_id: "codex".into(),
+            config_ok,
+            running,
+            count: running as u32,
+        };
+        let none = ToolConnectionTestResult::with_clients(vec![]);
+        assert_eq!((none.config_ok, none.client_process_ok), (None, None));
+        let stale = ToolConnectionTestResult::with_clients(vec![client(false, false)]);
+        assert_eq!(
+            (stale.config_ok, stale.client_process_ok),
+            (Some(false), Some(false))
+        );
+        let good = ToolConnectionTestResult::with_clients(vec![client(true, true)]);
+        assert_eq!(
+            (good.config_ok, good.client_process_ok),
+            (Some(true), Some(true))
+        );
+
+        let config = r#"base_url = "http://127.0.0.1:9090/v1""#;
+        assert!(points_to_local_port(config, 9090));
+        assert!(!points_to_local_port(config, 909));
+        assert!(!points_to_local_port(config, 9091));
     }
 
     #[test]
@@ -1025,6 +1358,7 @@ mod tests {
     }
 }
 
+/// 缓存能力探测。**会发两次计费请求**,只能由用户主动触发,不要在保存后自动调用。
 #[tauri::command]
 #[specta::specta]
 pub async fn detect_provider_cache(
@@ -1072,33 +1406,15 @@ pub async fn detect_provider_cache(
                 latency_ms: None,
                 supports_vision: None,
                 diagnostic: None,
+                error_code: None,
+                keys: Vec::new(),
+                config_changed_during_test: false,
             });
         }
     };
 
-    let api_key = match provider.api_key {
-        Some(ref k) if !k.is_empty() => {
-            // Parse multi-key, use first
-            let trimmed = k.trim();
-            if trimmed.starts_with('[') {
-                serde_json::from_str::<Vec<String>>(trimmed)
-                    .ok()
-                    .and_then(|v| v.into_iter().find(|s| !s.is_empty()))
-                    .unwrap_or_else(|| trimmed.to_string())
-            } else {
-                trimmed.to_string()
-            }
-        }
-        _ => {
-            return Ok(ProviderTestResult {
-                success: false,
-                status: "failed".to_string(),
-                message: "API key is not set".to_string(),
-                latency_ms: None,
-                supports_vision: None,
-                diagnostic: None,
-            });
-        }
+    let Some(api_key) = probe_key(&provider) else {
+        return Ok(missing_key_result());
     };
 
     // Cache 探测每次跑 2 次 HTTP，timeout 硬上限 15s：
@@ -1162,6 +1478,9 @@ pub async fn detect_provider_cache(
             latency_ms: Some(start.elapsed().as_millis() as u64),
             supports_vision: None,
             diagnostic: None,
+            error_code: None,
+            keys: Vec::new(),
+            config_changed_during_test: false,
         });
     }
     let resp1 = resp1.unwrap();
@@ -1173,11 +1492,14 @@ pub async fn detect_provider_cache(
             status: "failed".to_string(),
             message: format!(
                 "Cache probe request 1 HTTP error: {}",
-                &sanitized[..sanitized.len().min(500)]
+                sanitized.chars().take(500).collect::<String>()
             ),
             latency_ms: Some(start.elapsed().as_millis() as u64),
             supports_vision: None,
             diagnostic: None,
+            error_code: None,
+            keys: Vec::new(),
+            config_changed_during_test: false,
         });
     }
     // Consume body
@@ -1227,6 +1549,9 @@ pub async fn detect_provider_cache(
         latency_ms: Some(latency),
         supports_vision: None, // reuse struct, this field unused here
         diagnostic: None,
+        error_code: None,
+        keys: Vec::new(),
+        config_changed_during_test: false,
     })
 }
 // ── Provider Health Commands ──────────────────────────────────
@@ -1372,12 +1697,80 @@ fn connection_probe_success(status: reqwest::StatusCode) -> bool {
     status.is_success()
 }
 
+/// 一个已接入客户端的检查结果。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
+pub struct ClientConnectionCheck {
+    pub client_id: String,
+    /// 配置文件里写的地址是否就是当前运行中的网关。
+    pub config_ok: bool,
+    pub running: bool,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct ConnectionProbeResult {
+    pub protocol: String,
+    pub model: String,
+    pub path: String,
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolConnectionErrorCode {
+    GatewayNotRunning,
+    GatewayUnhealthy,
+    NoProviderConfigured,
+    ProviderProbeFailed,
+    ClientConfigStale,
+}
+
+/// 各项 `*_ok`:true = 检查过且正常,false = 检查过且有问题,**null = 未检查**。
+#[derive(Debug, Clone, Default, serde::Serialize, specta::Type)]
+pub struct ToolConnectionTestResult {
+    /// 已接入客户端的配置是否都指向当前网关。没有已接入客户端时为 null。
+    pub config_ok: Option<bool>,
+    pub gateway_ok: Option<bool>,
+    pub provider_ok: Option<bool>,
+    /// 是否有已接入客户端的进程在运行。没有已接入客户端时为 null。
+    pub client_process_ok: Option<bool>,
+    pub client_processes: Vec<ClientConnectionCheck>,
+    pub test_model: Option<String>,
+    pub test_protocol: Option<String>,
+    pub probes: Vec<ConnectionProbeResult>,
+    /// 第一个发现的问题。
+    pub error_code: Option<ToolConnectionErrorCode>,
+    pub error: Option<String>,
+}
+
+impl ToolConnectionTestResult {
+    fn with_clients(clients: Vec<ClientConnectionCheck>) -> Self {
+        let any_client = !clients.is_empty();
+        Self {
+            config_ok: any_client.then(|| clients.iter().all(|c| c.config_ok)),
+            client_process_ok: any_client.then(|| clients.iter().any(|c| c.running)),
+            client_processes: clients,
+            ..Default::default()
+        }
+    }
+
+    fn failed(mut self, code: ToolConnectionErrorCode, message: impl Into<String>) -> Self {
+        if self.error_code.is_none() {
+            self.error_code = Some(code);
+            self.error = Some(message.into());
+        }
+        self
+    }
+}
+
+/// 端到端测试:网关 → 供应商真实请求(**每种已配置协议一次计费请求**)→ 客户端配置与进程。
 #[tauri::command]
 #[specta::specta]
 pub async fn test_tool_connection(
     state: State<'_, AppState>,
-) -> Result<serde_json::Value, AppError> {
-    // Step 1: Check gateway is running
+) -> Result<ToolConnectionTestResult, AppError> {
     let (running, host, port) = {
         let runtime = state
             .gateway_runtime
@@ -1385,41 +1778,39 @@ pub async fn test_tool_connection(
             .map_err(|_| AppError::internal("Runtime lock failed"))?;
         (runtime.running, runtime.host.clone(), runtime.port)
     };
-
     if !running {
-        return Ok(serde_json::json!({
-            "config_ok": true,
-            "gateway_ok": false,
-            "provider_ok": false,
-            "error": "Gateway not running",
-        }));
+        // 网关没在运行,客户端配置该指向哪里无从核对,保持「未检查」。
+        return Ok(ToolConnectionTestResult {
+            gateway_ok: Some(false),
+            ..Default::default()
+        }
+        .failed(
+            ToolConnectionErrorCode::GatewayNotRunning,
+            "Gateway not running",
+        ));
     }
 
-    // Step 2: Check gateway health
+    let clients = super::run_blocking(move || Ok(check_connected_clients(port as i64))).await?;
+    let mut result = ToolConnectionTestResult::with_clients(clients);
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
-
-    let health_url = format!("http://{}:{}/health", host, port);
     let gateway_ok = client
-        .get(&health_url)
+        .get(format!("http://{host}:{port}/health"))
         .send()
         .await
         .map(|r| r.status().is_success())
         .unwrap_or(false);
-
+    result.gateway_ok = Some(gateway_ok);
     if !gateway_ok {
-        return Ok(serde_json::json!({
-            "config_ok": true,
-            "gateway_ok": false,
-            "provider_ok": false,
-            "error": "Gateway health check failed",
-        }));
+        return Ok(result.failed(
+            ToolConnectionErrorCode::GatewayUnhealthy,
+            "Gateway health check failed",
+        ));
     }
 
-    // Step 3: Exercise every configured client protocol through the real
-    // gateway endpoints with the route profile's target model.
     let probes = {
         let conn = state
             .db
@@ -1427,145 +1818,142 @@ pub async fn test_tool_connection(
             .map_err(|_| AppError::internal("DB lock failed"))?;
         tool_connection_probes(&conn)?
     };
+    if let Some(first) = probes.first() {
+        result.test_model = Some(first.model.clone());
+        result.test_protocol = Some(first.protocol.to_string());
+    }
     let token = crate::security::local_token::read_token().unwrap_or_default();
-    let mut probe_results = Vec::new();
-    let mut provider_ok = !probes.is_empty();
-    let mut error: Option<String> = None;
     for probe in &probes {
-        let url = format!("http://{}:{}{}", host, port, probe.path);
-        let mut request = client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .json(&probe.body);
-        if probe.protocol == "anthropic_messages" {
-            request = request
-                .header("x-api-key", &token)
-                .header("anthropic-version", "2023-06-01");
-        } else {
-            request = request.header("Authorization", format!("Bearer {token}"));
-        }
-        let (ok, status_code, probe_error) = match request.send().await {
-            Ok(response) => {
-                let status = response.status();
-                if connection_probe_success(status) {
-                    (true, Some(status.as_u16()), None)
-                } else {
-                    let body = response.text().await.unwrap_or_default();
-                    let snippet: String = body.chars().take(200).collect();
-                    let redacted = crate::security::redaction::redact_text(&snippet);
-                    (
-                        false,
-                        Some(status.as_u16()),
-                        Some(format!(
-                            "{} ({} {}): HTTP {} {}",
-                            probe.protocol,
-                            probe.model,
-                            probe.path,
-                            status.as_u16(),
-                            redacted
-                        )),
-                    )
-                }
-            }
-            Err(err) => (
-                false,
-                None,
-                Some(format!(
-                    "{} ({} {}): request failed: {}",
-                    probe.protocol, probe.model, probe.path, err
-                )),
-            ),
-        };
-        if !ok {
-            provider_ok = false;
-            if error.is_none() {
-                error = probe_error.clone();
-            }
-        }
-        probe_results.push(serde_json::json!({
-            "protocol": probe.protocol,
-            "model": probe.model,
-            "path": probe.path,
-            "ok": ok,
-            "status_code": status_code,
-            "error": probe_error,
-        }));
+        let url = format!("http://{host}:{port}{}", probe.path);
+        result
+            .probes
+            .push(run_connection_probe(&client, &url, &token, probe).await);
     }
-    if probes.is_empty() {
-        error = Some("No enabled provider is configured for connection testing".to_string());
+    result.provider_ok = Some(!result.probes.is_empty() && result.probes.iter().all(|p| p.ok));
+    if result.probes.is_empty() {
+        result = result.failed(
+            ToolConnectionErrorCode::NoProviderConfigured,
+            "No enabled provider is configured for connection testing",
+        );
+    } else if let Some(message) = result.probes.iter().find_map(|p| p.error.clone()) {
+        result = result.failed(ToolConnectionErrorCode::ProviderProbeFailed, message);
     }
-
-    // Step 4: 已接入 AgentGate 的客户端是否有进程在跑。
-    // 不能读进程 env 判断「是否热加载了配置」——能做的是：配置已写盘 + 进程是否存活。
-    // 进程在跑时提示用户「刚改过配置请重启」；未跑则提示启动客户端。
-    let client_processes = probe_active_client_processes(&state);
-    // 第四步是「探测完成」而非「进程必须在跑」：未运行只是提示启动，不判失败。
-    // 无已接入客户端时返回 null（UI 中性点）；有则 true。
-    let client_process_ok = if client_processes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::Value::Bool(true)
-    };
-    let client_processes_json: Vec<serde_json::Value> = client_processes
-        .into_iter()
-        .map(|(id, running, count)| {
-            serde_json::json!({
-                "client_id": id,
-                "running": running,
-                "count": count,
-            })
-        })
-        .collect();
-
-    Ok(serde_json::json!({
-        "config_ok": true,
-        "gateway_ok": true,
-        "provider_ok": provider_ok,
-        "client_process_ok": client_process_ok,
-        "client_processes": client_processes_json,
-        "test_model": probes.first().map(|probe| probe.model.as_str()).unwrap_or("test"),
-        "test_protocol": probes.first().map(|probe| probe.protocol).unwrap_or(""),
-        "probes": probe_results,
-        "error": error,
-    }))
+    if result.config_ok == Some(false) {
+        result = result.failed(
+            ToolConnectionErrorCode::ClientConfigStale,
+            "A connected client is configured with a different gateway address",
+        );
+    }
+    Ok(result)
 }
 
-/// 返回 (client_id, running, process_count)。只列「配置侧已接入 AgentGate」的客户端。
-fn probe_active_client_processes(_state: &State<'_, AppState>) -> Vec<(String, bool, usize)> {
-    let mut out = Vec::new();
-    let pairs: [(&str, &str, bool); 5] = [
-        (
-            "codex",
-            "codex",
-            crate::tools::codex::detect().has_agentgate,
-        ),
+async fn run_connection_probe(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    probe: &ToolConnectionProbe,
+) -> ConnectionProbeResult {
+    let mut request = client.post(url).json(&probe.body);
+    request = if probe.protocol == "anthropic_messages" {
+        request
+            .header("x-api-key", token)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        request.header("Authorization", format!("Bearer {token}"))
+    };
+    let label = format!("{} ({} {})", probe.protocol, probe.model, probe.path);
+    let (status_code, error) = match request.send().await {
+        Ok(response) if connection_probe_success(response.status()) => {
+            (Some(response.status().as_u16()), None)
+        }
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            let snippet: String = body.chars().take(200).collect();
+            let redacted = crate::security::redaction::redact_text(&snippet);
+            (
+                Some(status),
+                Some(format!("{label}: HTTP {status} {redacted}")),
+            )
+        }
+        Err(err) => (None, Some(format!("{label}: request failed: {err}"))),
+    };
+    ConnectionProbeResult {
+        protocol: probe.protocol.to_string(),
+        model: probe.model.clone(),
+        path: probe.path.to_string(),
+        ok: error.is_none(),
+        status_code,
+        error,
+    }
+}
+
+/// 检查每个已接入客户端:配置里的地址是否指向当前网关,以及进程是否在运行。
+/// 只读配置文件;进程读不到环境变量,无法判断它是否已重新加载配置。
+fn check_connected_clients(gateway_port: i64) -> Vec<ClientConnectionCheck> {
+    use crate::tools;
+    let claude = tools::claude_code::detect_env();
+    let codex = tools::codex::detect();
+    let opencode = tools::opencode::detect();
+    let gemini = tools::gemini_cli::detect();
+    let atomcode = tools::atomcode::detect();
+    let kimi = tools::kimi_cli::detect();
+    let grok = tools::grok_build::detect();
+    let dsh = tools::deepseek_harness::detect();
+    let leveler = tools::codeleveler::detect();
+    [
+        ("codex", "codex", codex.has_agentgate, codex.config_path),
         (
             "claude_code",
             "claude",
-            crate::tools::claude_code::detect_env().has_agentgate,
+            claude.has_agentgate,
+            claude.settings_path,
         ),
         (
             "opencode",
             "opencode",
-            crate::tools::opencode::detect().has_agentgate,
+            opencode.has_agentgate,
+            opencode.config_path,
         ),
-        (
-            "gemini",
-            "gemini",
-            crate::tools::gemini_cli::detect().has_agentgate,
-        ),
+        ("gemini", "gemini", gemini.has_agentgate, gemini.config_path),
         (
             "atomcode",
             "atomcode",
-            crate::tools::atomcode::detect().has_agentgate,
+            atomcode.has_agentgate,
+            atomcode.config_path,
         ),
-    ];
-    for (client_id, needle, active) in pairs {
-        if !active {
-            continue;
+        ("kimi", "kimi", kimi.has_agentgate, kimi.config_path),
+        ("grok", "grok", grok.has_agentgate, grok.config_path),
+        ("dsh", "dsh", dsh.has_agentgate, dsh.config_path),
+        (
+            "codeleveler",
+            "leveler",
+            leveler.has_agentgate,
+            leveler.config_path,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, _, connected, _)| *connected)
+    .map(|(client_id, process, _, path)| {
+        let count = tools::process_detect::find_running(&[process]).len();
+        let config = std::fs::read_to_string(path).unwrap_or_default();
+        ClientConnectionCheck {
+            client_id: client_id.to_string(),
+            config_ok: points_to_local_port(&config, gateway_port),
+            running: count > 0,
+            count: count as u32,
         }
-        let procs = crate::tools::process_detect::find_running(&[needle]);
-        out.push((client_id.to_string(), !procs.is_empty(), procs.len()));
-    }
-    out
+    })
+    .collect()
+}
+
+/// 配置文本里是否有指向本机该端口的地址。
+fn points_to_local_port(config: &str, port: i64) -> bool {
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
+        let needle = format!("://{host}:{port}");
+        config.match_indices(&needle).any(|(at, _)| {
+            // 9090 不能匹配到 90901。
+            !config[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
 }

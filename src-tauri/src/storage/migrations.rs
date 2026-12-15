@@ -244,6 +244,9 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
     // 2.0.5 读 model_pricing 用显式列名,多出这两列不影响降级后打开。
     add_column_if_missing(conn, "model_pricing", "cache_read_price", "REAL")?;
     add_column_if_missing(conn, "model_pricing", "cache_write_price", "REAL")?;
+    // 最近一次测试连接的时间与错误码。旧版本只写 status,不认识这两列也不受影响。
+    add_column_if_missing(conn, "providers", "last_verified_at", "TEXT")?;
+    add_column_if_missing(conn, "providers", "last_verify_error_code", "TEXT")?;
     Ok(())
 }
 

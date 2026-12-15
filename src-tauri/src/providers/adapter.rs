@@ -10,6 +10,10 @@ use crate::models::provider::Provider;
 use crate::protocol::chat_completions::ChatCompletionsRequest;
 use crate::transform::degradation;
 
+/// 声明了「不需要密钥」的供应商占位用。各协议都要发鉴权头,本地服务会忽略它的内容;
+/// 不超过 4 个字符,`sanitize` 不会拿它去替换正文。
+const KEYLESS_PLACEHOLDER: &str = "none";
+
 /// Global round-robin counter for API key rotation.
 static KEY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -38,16 +42,10 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn from_provider(p: &Provider) -> Result<Self, AppError> {
-        let raw = p.api_key.clone().filter(|k| !k.is_empty()).ok_or_else(|| {
-            AppError::new(
-                crate::errors::codes::PROVIDER_API_KEY_MISSING,
-                "Active provider has no API key configured",
-            )
-            .with_suggestion("Set an API key in the Providers page")
-        })?;
-
-        // Parse api_key: JSON array → multiple keys, plain string → single key
-        let api_keys = parse_api_keys(&raw);
+        let mut api_keys = p.api_keys();
+        if api_keys.is_empty() && !p.requires_api_key() {
+            api_keys.push(KEYLESS_PLACEHOLDER.to_string());
+        }
         if api_keys.is_empty() {
             return Err(AppError::new(
                 crate::errors::codes::PROVIDER_API_KEY_MISSING,
@@ -1061,22 +1059,6 @@ pub async fn send_gemini_stream(
 }
 
 /// Parse api_key field: JSON array → Vec<String>, plain string → vec![string].
-fn parse_api_keys(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('[') {
-        // Try JSON array
-        if let Ok(keys) = serde_json::from_str::<Vec<String>>(trimmed) {
-            return keys.into_iter().filter(|k| !k.is_empty()).collect();
-        }
-    }
-    // Single key
-    if trimmed.is_empty() {
-        vec![]
-    } else {
-        vec![trimmed.to_string()]
-    }
-}
-
 /// URL 的 path 最后一段是否形如版本段（v1 / v2 / v1beta）。
 /// 只看 path，避免把 `https://v1.example.com` 这种 host 误判为版本段。
 pub fn has_version_segment(url: &str) -> bool {
@@ -1393,6 +1375,24 @@ mod tests {
         let result = truncate(s, 10); // inside Chinese range
         assert!(!result.is_empty());
         assert!(result.ends_with("...(truncated)"));
+    }
+
+    #[test]
+    fn declared_keyless_provider_is_usable_without_a_key() {
+        let mut p = test_provider();
+        p.api_key = None;
+        p.base_url = "http://127.0.0.1:11434/v1".into();
+        assert!(
+            ProviderConfig::from_provider(&p).is_err(),
+            "本机地址不等于不需要密钥"
+        );
+        p.provider_quirks = Some(r#"{"no_api_key":true}"#.into());
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(config.sanitize("none local"), "none local");
+    }
+
+    fn parse_api_keys(raw: &str) -> Vec<String> {
+        crate::models::provider::split_api_keys(Some(raw))
     }
 
     #[test]
