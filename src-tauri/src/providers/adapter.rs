@@ -343,7 +343,10 @@ pub async fn send_non_stream(
             let mut req_builder = client
                 .post(&url)
                 .header("Authorization", format!("Bearer {bearer}"))
-                .header("Content-Type", "application/json");
+                .header("Content-Type", "application/json")
+                .timeout(std::time::Duration::from_secs(
+                    config.timeout_seconds.max(1),
+                ));
 
             for (k, v) in &config.extra_headers {
                 req_builder = req_builder.header(k.as_str(), v.as_str());
@@ -710,7 +713,10 @@ pub async fn send_anthropic_non_stream(
             .post(&url)
             .header("x-api-key", config.select_api_key())
             .header("anthropic-version", "2023-06-01")
-            .header("Content-Type", "application/json");
+            .header("Content-Type", "application/json")
+            .timeout(std::time::Duration::from_secs(
+                config.timeout_seconds.max(1),
+            ));
 
         if has_thinking {
             req_builder = req_builder.header("anthropic-beta", "interleaved-thinking-2025-05-14");
@@ -892,6 +898,9 @@ pub async fn send_gemini_non_stream(
                 format!("Bearer {}", config.select_api_key()),
             )
             .header("Content-Type", "application/json")
+            .timeout(std::time::Duration::from_secs(
+                config.timeout_seconds.max(1),
+            ))
             .json(body)
             .send()
             .await
@@ -1064,6 +1073,26 @@ fn parse_api_keys(raw: &str) -> Vec<String> {
     }
 }
 
+/// URL 的 path 最后一段是否形如版本段（v1 / v2 / v1beta）。
+/// 只看 path，避免把 `https://v1.example.com` 这种 host 误判为版本段。
+pub fn has_version_segment(url: &str) -> bool {
+    let trimmed = url.trim().trim_end_matches('/');
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let path = without_scheme
+        .split_once('/')
+        .map(|(_, path)| path)
+        .unwrap_or("");
+    let last_segment = path.rsplit('/').next().unwrap_or("");
+    if last_segment.is_empty() || last_segment.contains('.') || last_segment.contains(':') {
+        return false;
+    }
+    let mut chars = last_segment.chars();
+    matches!(chars.next(), Some('v')) && chars.next().is_some_and(|c| c.is_ascii_digit())
+}
+
 /// Smart path appending: if URL already ends with the target path (e.g. `/messages`),
 /// use it as-is. Otherwise append `/v1/{path}` or `/{path}` depending on whether `/v1` is present.
 pub fn smart_append_path(url: &str, suffix: &str) -> String {
@@ -1074,11 +1103,7 @@ pub fn smart_append_path(url: &str, suffix: &str) -> String {
     }
     // Has a version segment (/v1, /v2, /v1beta, …) — append directly instead
     // of assuming /v1. Third-party OpenAI-compatible endpoints often use /v2.
-    let last_segment = base.rsplit('/').next().unwrap_or("");
-    let mut chars = last_segment.chars();
-    let has_version_segment =
-        matches!(chars.next(), Some('v')) && chars.next().is_some_and(|c| c.is_ascii_digit());
-    if has_version_segment {
+    if has_version_segment(base) {
         return format!("{base}{suffix}");
     }
     // Default: append /v1/suffix
@@ -1333,6 +1358,21 @@ mod tests {
         assert_eq!(
             config.responses_url(),
             "https://proxy.example.com/responses"
+        );
+    }
+
+    #[test]
+    fn version_segment_check_ignores_host_names() {
+        assert!(!has_version_segment("https://v1.example.com"));
+        assert!(!has_version_segment("https://v2.example.com/"));
+        assert!(has_version_segment("https://api.example.com/v2"));
+        assert_eq!(
+            smart_append_path("https://v1.example.com", "/chat/completions"),
+            "https://v1.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            smart_append_path("https://api.example.com/v2", "/chat/completions"),
+            "https://api.example.com/v2/chat/completions"
         );
     }
 

@@ -75,6 +75,9 @@ export function GeneralTab({
 }: Props) {
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [showQuickSetup, setShowQuickSetup] = useState(
+    () => localStorage.getItem("agentgate_show_quick_setup") === "1"
+  );
 
   useEffect(() => {
     isEnabled()
@@ -300,11 +303,10 @@ export function GeneralTab({
                 description={t("settings.show_quick_setup_desc")}
                 control={
                   <ToggleSwitch
-                    checked={
-                      localStorage.getItem("agentgate_show_quick_setup") === "1"
-                    }
+                    checked={showQuickSetup}
                     label={t("settings.show_quick_setup")}
                     onChange={(val) => {
+                      setShowQuickSetup(val);
                       if (val) {
                         localStorage.setItem("agentgate_show_quick_setup", "1");
                         localStorage.removeItem("agentgate_hide_quick_setup");
@@ -312,7 +314,9 @@ export function GeneralTab({
                         localStorage.removeItem("agentgate_show_quick_setup");
                         localStorage.setItem("agentgate_hide_quick_setup", "1");
                       }
-                      window.location.reload();
+                      window.dispatchEvent(
+                        new Event("agentgate:quick-setup-pref-changed")
+                      );
                     }}
                   />
                 }

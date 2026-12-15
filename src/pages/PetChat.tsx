@@ -47,6 +47,7 @@ export function PetChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   // 记忆:memoryRef 是传给聊天核心的规范对象(会被 chatCore 原地更新),
@@ -103,6 +104,7 @@ export function PetChat() {
     const msg = input.trim();
     if (!msg || sending) return;
     setInput("");
+    setSendError(null);
     setSending(true);
     // 乐观显示用户消息(落库后的 petChatUpdated 会用 DB 真值覆盖,幂等)
     setMessages((prev) => [
@@ -118,27 +120,25 @@ export function PetChat() {
     });
     setSending(false);
     if (!result.ok) {
-      // 错误不进历史,单独提示在列表尾
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: `⚠️ ${result.errorText}`,
-          ts: Date.now(),
-        },
-      ]);
+      // 错误只放在 UI 状态里，不混进 messages——否则下一轮会被当历史落库并回传给模型。
+      setSendError(result.errorText);
     }
   }, [input, sending, petType, locale, messages]);
 
-  const handleClear = useCallback(() => {
+  const handleClear = useCallback(async () => {
     if (!confirmClear) {
       setConfirmClear(true);
       setTimeout(() => setConfirmClear(false), 3000);
       return;
     }
     setConfirmClear(false);
-    savePetChatHistory("[]").catch(() => {});
-    setMessages([]);
+    try {
+      await savePetChatHistory("[]");
+      setMessages([]);
+      setSendError(null);
+    } catch (err) {
+      toast("error", (err as { message?: string }).message ?? String(err));
+    }
   }, [confirmClear]);
 
   // ── 记忆编辑 ──
@@ -162,13 +162,17 @@ export function PetChat() {
     setDraft((d) => [...d, { key: "", value: "" }]);
   }, []);
 
-  const saveMemory = useCallback(() => {
+  const saveMemory = useCallback(async () => {
     const next = mergeMemory(memoryRef.current, draft);
-    memoryRef.current = next;
-    setMemory(next);
-    setMemoryOpen(false);
-    savePetMemory(JSON.stringify(next)).catch(() => {});
-    toast("success", t("petchat.memory_saved"));
+    try {
+      await savePetMemory(JSON.stringify(next));
+      memoryRef.current = next;
+      setMemory(next);
+      setMemoryOpen(false);
+      toast("success", t("petchat.memory_saved"));
+    } catch (err) {
+      toast("error", (err as { message?: string }).message ?? String(err));
+    }
   }, [draft, t]);
 
   const memoryCount = visibleEntries(memory).length;
@@ -265,6 +269,11 @@ export function PetChat() {
               {petName}…
             </div>
           )}
+          {sendError && (
+            <div className="rounded-lg border border-error/30 bg-error-soft px-3 py-2 text-xs text-error">
+              ⚠️ {sendError}
+            </div>
+          )}
         </div>
 
         <div
@@ -287,7 +296,8 @@ export function PetChat() {
             <button
               onClick={() => setMemoryOpen(false)}
               className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-text-primary"
-              aria-label="close"
+              aria-label={t("common.close")}
+              title={t("common.close")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -315,7 +325,8 @@ export function PetChat() {
               <button
                 onClick={() => removeDraft(i)}
                 className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-error-soft hover:text-error"
-                aria-label="remove"
+                aria-label={t("common.remove")}
+                title={t("common.remove")}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -334,7 +345,7 @@ export function PetChat() {
               {t("petchat.memory_add")}
             </button>
             <button
-              onClick={saveMemory}
+              onClick={() => void saveMemory()}
               className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-on-accent"
             >
               {t("petchat.memory_save")}

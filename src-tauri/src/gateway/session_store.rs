@@ -89,8 +89,16 @@ where
 
 fn open_l2() -> Option<rusqlite::Connection> {
     let path = l2_path();
-    let _ = std::fs::create_dir_all(path.parent()?);
+    let parent = path.parent()?;
+    let dir_created = !parent.exists();
+    let _ = std::fs::create_dir_all(parent);
+    #[cfg(unix)]
+    if dir_created {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
     let conn = rusqlite::Connection::open(&path).ok()?;
+    restrict_l2_permissions(&path);
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
         .ok()?;
     conn.execute_batch(
@@ -103,6 +111,25 @@ fn open_l2() -> Option<rusqlite::Connection> {
     )
     .ok()?;
     Some(conn)
+}
+
+/// L2 sessions.db 保存完整对话历史，收紧为 0600（与主库一致）。
+fn restrict_l2_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        for suffix in ["-wal", "-shm"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            let sidecar = std::path::PathBuf::from(name);
+            if sidecar.exists() {
+                let _ = std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Store a completed turn in L1 + L2.

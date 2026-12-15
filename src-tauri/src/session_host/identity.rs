@@ -17,7 +17,7 @@ pub fn device_id(conn: &Connection, data_dir: &Path) -> Result<String, AppError>
         (None, None) => Uuid::new_v4().to_string(),
     };
     write_db(conn, &id)?;
-    if data_dir.as_os_str().len() > 0 {
+    if !data_dir.as_os_str().is_empty() {
         write_file(data_dir, &id)?;
     }
     Ok(id)

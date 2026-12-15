@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import {
   Loader2,
   X,
@@ -64,6 +66,8 @@ export function ConversationModal({
   const [usageSummary, setUsageSummary] = useState<SessionUsageSummary | null>(
     usage ?? null
   );
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(true, onClose, dialogRef);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,14 +117,30 @@ export function ConversationModal({
     ? usageSummary.input_tokens + usageSummary.output_tokens
     : null;
 
-  const copyId = () => {
-    navigator.clipboard.writeText(sessionId);
-    toast("success", t("common.copied"));
+  const copyText = async (text: string, successKey: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("success", t(successKey));
+    } catch (err) {
+      toast(
+        "error",
+        (err as { message?: string }).message ?? t("common.copy_failed")
+      );
+    }
   };
 
-  return (
+  const copyId = () => void copyText(sessionId, "common.copied");
+
+  // Portal 到 body：DetailDrawer 带 transform（translate-x-0），固定定位的弹窗
+  // 如果渲染在抽屉内部会被限制在 480px 抽屉的 containing block 里并被裁剪。
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 sm:p-6"
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("logs.conversation_title")}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 sm:p-6 outline-none"
       onClick={onClose}
     >
       <div
@@ -153,10 +173,7 @@ export function ConversationModal({
             {cmd && (
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(cmd);
-                  toast("success", t("logs.resume_cmd_copied"));
-                }}
+                onClick={() => void copyText(cmd, "logs.resume_cmd_copied")}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card-secondary px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent/40 hover:text-accent"
                 title={cmd}
               >
@@ -166,9 +183,11 @@ export function ConversationModal({
               </button>
             )}
             <button
+              type="button"
               onClick={onClose}
               className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-card-secondary hover:text-text-primary"
-              aria-label="close"
+              aria-label={t("common.close")}
+              title={t("common.close")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -225,7 +244,8 @@ export function ConversationModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -241,10 +261,10 @@ function StatPill({ label, value }: { label: string; value: string }) {
 }
 
 function MessageBubble({ msg }: { msg: ConversationMessage }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isUser = msg.role === "user";
   const kind = getConversationMessageKind(msg.text);
-  const time = msg.timestamp ? formatTimestamp(msg.timestamp) : "";
+  const time = msg.timestamp ? formatTimestamp(msg.timestamp, locale) : "";
   const toolBody =
     kind === "tool_result" ? msg.text.replace(/^\[Tool result\]\s*/, "") : "";
   const toolResultLong =

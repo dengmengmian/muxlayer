@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, fireEvent, act } from "@testing-library/react";
 import { Sidebar } from "./Sidebar";
 import { renderWithProviders } from "@/components/test-utils";
+import * as api from "@/lib/api";
 import { useProviders, __resetGlobalStoresForTest } from "@/store/global";
 import type { ProviderView } from "@/types/provider";
 
@@ -122,5 +123,28 @@ describe("Sidebar", () => {
     });
 
     expect(screen.getByText(/Quick Setup/i)).toBeInTheDocument();
+  });
+
+  it("does not refetch providers endlessly when the list is empty", async () => {
+    vi.mocked(api.listProviders).mockResolvedValue([]);
+    useProviders.setState({ items: [], loading: false, error: null });
+
+    await act(async () => {
+      renderWithProviders(<Sidebar />);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(api.listProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides quick setup when provider loading failed", async () => {
+    localStorage.setItem("agentgate_show_quick_setup", "1");
+    useProviders.setState({ items: [], loading: false, error: "db down" });
+
+    await act(async () => {
+      renderWithProviders(<Sidebar />);
+    });
+
+    expect(screen.queryByText(/Quick Setup/i)).toBeNull();
   });
 });

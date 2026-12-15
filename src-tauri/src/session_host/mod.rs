@@ -22,13 +22,16 @@ mod query;
 mod registry;
 mod scan;
 
+pub use leveler_control::{
+    shared as leveler_shared, ControlError, ControlOutcome, LiveSessionView, SessionRef,
+    ShutdownReport,
+};
 pub use model::{
     AgentScanNote, HistoryMessage, ScanReport, SessionCapabilities, SessionIdentity,
     SessionListItem, SessionListPage, SessionListQuery, SessionReadPage, SessionReadQuery,
     SourceError,
 };
 pub use periodic::spawn;
-pub use leveler_control::{shared as leveler_shared, ControlError, ControlOutcome, LiveSessionView, SessionRef, ShutdownReport};
 pub use query::{list_page, projects, read_page, scan_status};
 pub use scan::{scan, scan_with_roots, ScanRoots};
 

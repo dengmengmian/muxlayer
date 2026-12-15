@@ -11,6 +11,7 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import * as api from "@/lib/api";
 import type { ProviderView, TestDiagnostic } from "@/types/provider";
 
@@ -51,6 +52,8 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
   const [cacheDetect, setCacheDetect] = useState<StepState>({
     status: "pending",
   });
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(Boolean(provider), onClose, dialogRef);
 
   // 用 ref 持有最新回调——避免父组件（Providers）每次 polling re-render 产生新闭包，
   // 导致 useEffect 依赖变了重跑测试。useEffect 只跟 provider.id 走。
@@ -65,6 +68,7 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
   useEffect(() => {
     if (!provider) return;
     let cancelled = false;
+    let anyError = false;
 
     // 重置
     setConnectivity({ status: "running" });
@@ -109,6 +113,7 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
               : t("providers.test.autofill_none"),
         });
       } catch (err) {
+        anyError = true;
         if (!cancelled)
           setAutofill({
             status: "error",
@@ -140,6 +145,7 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
             detail: r.message,
           });
         } catch (err) {
+          anyError = true;
           if (!cancelled)
             setCacheDetect({
               status: "error",
@@ -148,8 +154,8 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
         }
       }
 
-      // 全成功（含 skipped）→ 自动关闭
-      if (!cancelled) {
+      // 全成功（含 skipped）→ 自动关闭；任一步报错都保持打开让用户看清错误。
+      if (!cancelled && !anyError) {
         setTimeout(() => {
           if (!cancelled) {
             onSuccessRef.current?.();
@@ -179,7 +185,12 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
         onClick={onClose}
       />
       <div
-        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("providers.test.title")}
+        tabIndex={-1}
+        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6 outline-none"
         style={{ boxShadow: "var(--shadow-lg)" }}
       >
         <div className="mb-4 flex items-start justify-between gap-3">
@@ -190,6 +201,9 @@ export function TestConnectionDialog({ provider, onClose, onSuccess }: Props) {
             <p className="mt-0.5 text-xs text-text-muted">{provider.name}</p>
           </div>
           <button
+            type="button"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             onClick={onClose}
             className="rounded-md p-1 text-text-muted hover:bg-hover hover:text-text-primary"
           >

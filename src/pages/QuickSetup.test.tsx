@@ -48,6 +48,7 @@ async function goThroughKeyAndTools() {
 describe("QuickSetup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.listProviders).mockResolvedValue([]);
     vi.mocked(api.detectCodexConfig).mockResolvedValue({
       exists: true,
     } as any);
@@ -284,6 +285,37 @@ describe("QuickSetup", () => {
     ).toBeInTheDocument();
     // Must not claim full success
     expect(screen.queryByText("onboarding.complete")).not.toBeInTheDocument();
+  });
+
+  it("reuses the created provider on retry instead of creating a duplicate", async () => {
+    vi.mocked(api.startGateway)
+      .mockRejectedValueOnce(new Error("bind failed"))
+      .mockResolvedValue({ running: true } as any);
+    vi.mocked(api.getGatewayStatus).mockResolvedValue({
+      running: false,
+    } as any);
+    vi.mocked(api.updateProvider).mockResolvedValue({
+      id: "p1",
+      name: "OpenAI",
+      provider_type: "openai",
+    } as any);
+
+    await goThroughKeyAndTools();
+    const setup = screen.getAllByText("onboarding.start_setup").pop()!;
+    await act(async () => setup.click());
+
+    const retry = await screen.findByRole("button", {
+      name: "onboarding.next_retry",
+    });
+    await act(async () => retry.click());
+    await waitFor(() => expect(api.startGateway).toHaveBeenCalledTimes(2));
+
+    expect(api.createProvider).toHaveBeenCalledTimes(1);
+    expect(api.updateProvider).toHaveBeenCalledWith(
+      "p1",
+      expect.objectContaining({ provider_type: "openai" })
+    );
+    expect(api.setActiveProvider).toHaveBeenCalledTimes(1);
   });
 
   it("shows providers CTA when create provider fails", async () => {

@@ -86,7 +86,36 @@ pub fn rewrite_deepseek_native_tools(body: &mut Value, model: &str) -> bool {
             changed = true;
         }
     }
+    if changed {
+        if let Some(tc) = body.get_mut("tool_choice") {
+            crate::transform::tool_calls::rewrite_web_search_tool_choice(tc);
+        }
+    }
     changed
+}
+
+/// DeepSeek 原生 Responses 直通前归一化 `reasoning.effort`（low/high/max）。
+/// 返回是否改动了 body。
+pub fn normalize_deepseek_native_reasoning(body: &mut Value) -> bool {
+    let Some(effort) = body
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    let Some(mapped) = crate::transform::providers::deepseek_map_reasoning_effort(&effort) else {
+        return false;
+    };
+    if mapped == effort {
+        return false;
+    }
+    if let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut) {
+        reasoning.insert("effort".to_string(), json!(mapped));
+        return true;
+    }
+    false
 }
 
 /// 摘出 input 数组里 `additional_tools` 项携带的工具，并把这些项从 input 移除。
@@ -280,6 +309,32 @@ mod tests {
         rewrite_deepseek_native_tools(&mut body, "deepseek-flash");
         assert_eq!(body["tools"][0], json!({"type": "deepseek_web_search"}));
         assert_eq!(body["tools"][1]["name"], "shell");
+    }
+
+    #[test]
+    fn rewrite_deepseek_native_tools_rewrites_web_search_tool_choice() {
+        let mut body = json!({
+            "model": "deepseek-flash",
+            "tools": [{"type": "web_search_preview"}],
+            "tool_choice": {"type": "web_search_preview"}
+        });
+        assert!(rewrite_deepseek_native_tools(&mut body, "deepseek-flash"));
+        assert_eq!(body["tool_choice"], json!({"type": "deepseek_web_search"}));
+    }
+
+    #[test]
+    fn normalize_deepseek_native_reasoning_maps_effort_buckets() {
+        let mut medium = json!({"reasoning": {"effort": "medium"}});
+        assert!(normalize_deepseek_native_reasoning(&mut medium));
+        assert_eq!(medium["reasoning"]["effort"], "high");
+
+        let mut xhigh = json!({"reasoning": {"effort": "xhigh"}});
+        assert!(normalize_deepseek_native_reasoning(&mut xhigh));
+        assert_eq!(xhigh["reasoning"]["effort"], "max");
+
+        let mut low = json!({"reasoning": {"effort": "low"}});
+        assert!(!normalize_deepseek_native_reasoning(&mut low));
+        assert_eq!(low["reasoning"]["effort"], "low");
     }
 
     #[test]

@@ -28,12 +28,14 @@ impl Subscription {
             self.stream
                 .set_read_timeout(Some(timeout))
                 .map_err(|err| WireError::Io(err.to_string()))?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(unix))]
         {
             let _ = timeout;
-            Err(WireError::Protocol("unix socket client is unavailable".into()))
+            Err(WireError::Protocol(
+                "unix socket client is unavailable".into(),
+            ))
         }
     }
 
@@ -49,7 +51,9 @@ impl Subscription {
         }
         #[cfg(not(unix))]
         {
-            Err(WireError::Protocol("unix socket client is unavailable".into()))
+            Err(WireError::Protocol(
+                "unix socket client is unavailable".into(),
+            ))
         }
     }
 }
@@ -64,11 +68,17 @@ pub fn request(path: &Path, timeout: Duration, body: &Value) -> Result<DecodedFr
     #[cfg(not(unix))]
     {
         let _ = (path, timeout, body);
-        Err(WireError::Protocol("unix socket client is unavailable".into()))
+        Err(WireError::Protocol(
+            "unix socket client is unavailable".into(),
+        ))
     }
 }
 
-pub fn subscribe(path: &Path, timeout: Duration, session_id: Option<&str>) -> Result<Subscription, WireError> {
+pub fn subscribe(
+    path: &Path,
+    timeout: Duration,
+    session_id: Option<&str>,
+) -> Result<Subscription, WireError> {
     #[cfg(unix)]
     {
         let mut stream = connect(path, timeout)?;
@@ -95,7 +105,9 @@ pub fn subscribe(path: &Path, timeout: Duration, session_id: Option<&str>) -> Re
     #[cfg(not(unix))]
     {
         let _ = (path, timeout, session_id);
-        Err(WireError::Protocol("unix socket client is unavailable".into()))
+        Err(WireError::Protocol(
+            "unix socket client is unavailable".into(),
+        ))
     }
 }
 
@@ -199,7 +211,9 @@ pub(crate) mod script {
                             let stop_flag = Arc::clone(&stop_flag);
                             let seen = Arc::clone(&seen);
                             let handler = Arc::clone(&handler);
-                            std::thread::spawn(move || serve_one(stream, &stop_flag, &seen, handler.as_ref()));
+                            std::thread::spawn(move || {
+                                serve_one(stream, &stop_flag, &seen, handler.as_ref())
+                            });
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(10));
@@ -248,7 +262,10 @@ pub(crate) mod script {
             Reply::Subscribe(events) => {
                 let _ = leveler_wire::write_frame(&mut stream, &json!({"type": "ack"}));
                 for event in events {
-                    let _ = leveler_wire::write_frame(&mut stream, &json!({"type": "event", "body": event}));
+                    let _ = leveler_wire::write_frame(
+                        &mut stream,
+                        &json!({"type": "event", "body": event}),
+                    );
                 }
                 hold_until_peer_closes(&mut stream, stop_flag);
             }
@@ -300,20 +317,23 @@ mod tests {
 
     #[test]
     fn runtime_info_and_snapshot_roundtrip() {
-        let script = Script::spawn(|request| {
-            match request["type"].as_str() {
-                Some("runtime_info") => Reply::Json(json!({
-                    "type": "runtime_info",
-                    "body": {"runtime_id": "rt", "pid": 7, "version": "1.0.27", "future": true}
-                })),
-                Some("snapshot") => Reply::Json(json!({
-                    "type": "snapshot",
-                    "body": {"id": request["body"]["session_id"], "status": "idle", "messages": []}
-                })),
-                _ => Reply::Json(json!({"type": "error", "body": {"message": "unexpected"}})),
-            }
+        let script = Script::spawn(|request| match request["type"].as_str() {
+            Some("runtime_info") => Reply::Json(json!({
+                "type": "runtime_info",
+                "body": {"runtime_id": "rt", "pid": 7, "version": "1.0.27", "future": true}
+            })),
+            Some("snapshot") => Reply::Json(json!({
+                "type": "snapshot",
+                "body": {"id": request["body"]["session_id"], "status": "idle", "messages": []}
+            })),
+            _ => Reply::Json(json!({"type": "error", "body": {"message": "unexpected"}})),
         });
-        let info = call(script.path(), Duration::from_secs(2), &tagged("runtime_info", None)).unwrap();
+        let info = call(
+            script.path(),
+            Duration::from_secs(2),
+            &tagged("runtime_info", None),
+        )
+        .unwrap();
         assert_eq!(info["body"]["runtime_id"], "rt");
         assert_eq!(info["body"]["future"], true);
         let snap = call(
@@ -360,14 +380,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(is_session_missing(&missing));
-        let dropped = call(script.path(), Duration::from_secs(2), &tagged("ping", None)).unwrap_err();
+        let dropped =
+            call(script.path(), Duration::from_secs(2), &tagged("ping", None)).unwrap_err();
         assert!(matches!(dropped, WireError::Incomplete | WireError::Io(_)));
     }
 
     #[test]
     fn subscribe_yields_events_until_the_peer_closes() {
         let script = Script::spawn(|_| {
-            Reply::Subscribe(vec![json!({"type": "user_message_added", "message": {"id": "m", "role": "user", "text": "hi"}})])
+            Reply::Subscribe(vec![
+                json!({"type": "user_message_added", "message": {"id": "m", "role": "user", "text": "hi"}}),
+            ])
         });
         let mut sub = subscribe(script.path(), Duration::from_secs(2), Some("sess-1")).unwrap();
         sub.set_timeout(Duration::from_secs(2)).unwrap();
@@ -379,7 +402,10 @@ mod tests {
             .map(|item| item["type"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(kinds, vec!["subscribe".to_string()]);
-        assert_eq!(script.requests()[0]["body"]["client_kind"], "local_interactive");
+        assert_eq!(
+            script.requests()[0]["body"]["client_kind"],
+            "local_interactive"
+        );
     }
 
     #[test]

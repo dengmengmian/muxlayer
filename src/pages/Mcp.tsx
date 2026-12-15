@@ -198,12 +198,15 @@ export function Mcp() {
     }
     setSaving(true);
     try {
-      if (draft.originalName && draft.originalName !== draft.name) {
-        await api.deleteMcpServer(draft.client, draft.originalName);
-      }
+      const newName = draft.name.trim();
+      const renaming = Boolean(
+        draft.originalName && draft.originalName !== newName
+      );
+      // 先写新名并让后端校验；失败时旧记录仍在。成功后再删旧名，
+      // 删旧失败则回滚新记录，避免重命名失败导致原配置丢失。
       await api.upsertMcpServer({
         client: draft.client,
-        name: draft.name.trim(),
+        name: newName,
         command: draft.command.trim(),
         args: draft.argsText
           .split("\n")
@@ -211,6 +214,16 @@ export function Mcp() {
           .filter(Boolean),
         env: parseEnv(draft.envText),
       });
+      if (renaming && draft.originalName) {
+        try {
+          await api.deleteMcpServer(draft.client, draft.originalName);
+        } catch (err) {
+          await api
+            .deleteMcpServer(draft.client, newName)
+            .catch(() => undefined);
+          throw err;
+        }
+      }
       toast("success", t("mcp.saved"));
       setDraft(null);
       await refreshServers();
@@ -355,7 +368,7 @@ export function Mcp() {
                 <button
                   type="button"
                   className="fixed inset-0 z-30 cursor-default bg-transparent"
-                  aria-label="close menu"
+                  aria-label={t("common.close")}
                   onClick={() => setMoreOpen(false)}
                 />
                 <div className="absolute right-0 top-full z-40 mt-1 w-52 rounded-lg border border-border bg-card p-2 shadow-lg">
@@ -609,8 +622,8 @@ function ServerTable({
           <div>{t("mcp.col_status")}</div>
           <div>{t("mcp.col_name")}</div>
           <div>{t("mcp.col_client")}</div>
-          <div>command</div>
-          <div>env</div>
+          <div>{t("mcp.field_command")}</div>
+          <div>{t("mcp.field_env_short")}</div>
           <div className="text-right">{t("mcp.col_actions")}</div>
         </div>
         <div className="divide-y divide-border">
@@ -720,11 +733,11 @@ function ServerDetail({
         <ClientBadges server={server} />
       </DetailSection>
 
-      <DetailSection title="command">
+      <DetailSection title={t("mcp.field_command")}>
         <CodeBlock value={server.command || t("mcp.no_command")} />
       </DetailSection>
 
-      <DetailSection title="args">
+      <DetailSection title={t("mcp.field_args_short")}>
         {server.args.length > 0 ? (
           <CodeBlock value={server.args.join("\n")} />
         ) : (
@@ -732,7 +745,7 @@ function ServerDetail({
         )}
       </DetailSection>
 
-      <DetailSection title="env">
+      <DetailSection title={t("mcp.field_env_short")}>
         {server.env.length > 0 ? (
           <div className="space-y-1.5">
             {server.env.map((env) => (
@@ -808,7 +821,7 @@ function DraftForm({
   return (
     <div className="space-y-4">
       <label className="space-y-1 text-xs text-text-muted">
-        client
+        {t("mcp.field_client")}
         <select
           value={draft.client}
           disabled={Boolean(draft.originalName)}
@@ -824,7 +837,7 @@ function DraftForm({
         </select>
       </label>
       <label className="space-y-1 text-xs text-text-muted">
-        name
+        {t("mcp.field_name")}
         <input
           value={draft.name}
           onChange={(event) => onChange({ ...draft, name: event.target.value })}
@@ -832,7 +845,7 @@ function DraftForm({
         />
       </label>
       <label className="space-y-1 text-xs text-text-muted">
-        command
+        {t("mcp.field_command")}
         <input
           value={draft.command}
           onChange={(event) =>
@@ -910,6 +923,10 @@ function FilterButton({
 }
 
 function StatusPill({ status }: { status: McpValidationStatus }) {
+  const { t } = useI18n();
+  const labelKey = `mcp.status_${status}`;
+  const translated = t(labelKey);
+  const label = translated === labelKey ? status : translated;
   const Icon =
     status === "valid"
       ? CheckCircle2
@@ -927,7 +944,7 @@ function StatusPill({ status }: { status: McpValidationStatus }) {
       }`}
     >
       <Icon className="h-3 w-3" />
-      {status}
+      {label}
     </span>
   );
 }

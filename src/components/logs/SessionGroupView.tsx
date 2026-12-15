@@ -41,7 +41,7 @@ export function SessionGroupView({
   onPickSession,
   onEmptyAction,
 }: SessionGroupViewProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [rows, setRows] = useState<SessionUsageSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [convo, setConvo] = useState<{
@@ -149,7 +149,7 @@ export function SessionGroupView({
                           </span>
                         )}
                         <span className="text-[11px] text-text-muted">
-                          {formatTimestamp(row.last_seen)}
+                          {formatTimestamp(row.last_seen, locale)}
                         </span>
                       </div>
                       <div

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   Download,
   Info,
@@ -104,6 +105,7 @@ export function RequestDetailDrawer({
     bodyPairs.find((p) => p.label === bodyTab) ?? bodyPairs[0] ?? null;
 
   const handleExportRepro = async () => {
+    const appVersion = await getVersion().catch(() => "unknown");
     const pkg = buildReproPackage({
       request_id: request.request_id,
       timestamp: request.timestamp,
@@ -119,7 +121,7 @@ export function RequestDetailDrawer({
       converted_request: request.converted_request,
       raw_response: request.raw_response,
       converted_response: request.converted_response,
-      app_version: "1.6.2",
+      app_version: appVersion,
       include_bodies: includeBodiesInExport,
     });
     try {
@@ -350,7 +352,7 @@ function RouteCostSummary({
   isError: boolean;
   totalTokens: number;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const decision = trace?.route_decision;
   const mapper = trace?.error_mapper;
   const breaker = trace?.circuit_breaker;
@@ -368,7 +370,8 @@ function RouteCostSummary({
             {t("logs.route_and_cost")}
           </h4>
           <p className="mt-1 text-[11px] text-text-muted">
-            {formatTimestamp(request.timestamp)} · {request.client ?? "—"}
+            {formatTimestamp(request.timestamp, locale)} ·{" "}
+            {request.client ?? "—"}
           </p>
         </div>
         <StatusBadge variant={isError ? "error" : "success"}>

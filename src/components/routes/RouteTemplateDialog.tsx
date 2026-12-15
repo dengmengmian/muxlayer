@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cloud, HardDrive, Split, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import * as api from "@/lib/api";
 import { toast } from "@/components/common/Toast";
 import type { RouteTemplatePreview } from "@/lib/bindings";
@@ -23,6 +24,8 @@ export function RouteTemplateDialog({
   onRollback: () => void;
 }) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(true, onClose, dialogRef);
   const [templateId, setTemplateId] = useState<TemplateId>("task_split");
   const [mainId, setMainId] = useState("");
   const [thinkId, setThinkId] = useState("");
@@ -95,7 +98,12 @@ export function RouteTemplateDialog({
         onClick={onClose}
       />
       <div
-        className="animate-scale-in relative z-10 w-full max-w-lg rounded-xl border border-border bg-card p-5"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("routes.template_title")}
+        tabIndex={-1}
+        className="animate-scale-in relative z-10 w-full max-w-lg rounded-xl border border-border bg-card p-5 outline-none"
         style={{ boxShadow: "var(--shadow-lg)" }}
       >
         <div className="mb-4 flex items-start justify-between gap-3">

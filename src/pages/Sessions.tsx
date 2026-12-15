@@ -23,7 +23,9 @@ const AGENTS = [
 
 const PAGE = 50;
 
-function sessionKey(item: Pick<SessionListItem, "agent" | "native_session_id" | "namespace">) {
+function sessionKey(
+  item: Pick<SessionListItem, "agent" | "native_session_id" | "namespace">
+) {
   return `${item.agent}\u0000${item.native_session_id}\u0000${item.namespace}`;
 }
 
@@ -38,11 +40,26 @@ function roleLabel(role: string, t: (key: string) => string) {
   return label === key ? t("sessions.role.unknown") : label;
 }
 
+function statusLabel(
+  prefix: string,
+  value: string,
+  t: (key: string) => string
+) {
+  const key = `${prefix}.${value}`;
+  const label = t(key);
+  return label === key ? value : label;
+}
+
 function isBlocking(error: SourceError) {
   return error.availability !== "absent";
 }
 
-function sessionRef(item: Pick<SessionListItem, "agent" | "native_session_id" | "namespace" | "project">): SessionRef {
+function sessionRef(
+  item: Pick<
+    SessionListItem,
+    "agent" | "native_session_id" | "namespace" | "project"
+  >
+): SessionRef {
   return {
     agent: item.agent,
     native_session_id: item.native_session_id,
@@ -83,6 +100,8 @@ export function Sessions() {
   const [errors, setErrors] = useState<SourceError[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SessionListItem | null>(null);
   const [history, setHistory] = useState<SessionReadPage | null>(null);
@@ -103,6 +122,9 @@ export function Sessions() {
   const createRequest = useRef("");
   const scannedReload = useRef(-1);
   const listGeneration = useRef(0);
+  const loadMoreInFlight = useRef(false);
+  const loadingEarlierRef = useRef(false);
+  const selectedRef = useRef<SessionListItem | null>(null);
 
   const applyPage = (page: api.SessionListPage, append: boolean) => {
     setItems((current) => (append ? [...current, ...page.items] : page.items));
@@ -139,7 +161,10 @@ export function Sessions() {
         if (cancelled || generation !== listGeneration.current) return;
         applyPage(page, false);
       } catch (error) {
-        if (!cancelled) setListError((error as api.AppError).message || t("sessions.error_title"));
+        if (!cancelled)
+          setListError(
+            (error as api.AppError).message || t("sessions.error_title")
+          );
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -152,18 +177,36 @@ export function Sessions() {
     };
   }, [agent, debouncedSearch, project, reload, t]);
 
+  useEffect(() => {
+    selectedRef.current = selected;
+    messageId.current = "";
+  }, [selected]);
+
   const loadMore = async () => {
-    if (!nextCursor) return;
+    if (!nextCursor || loadMoreInFlight.current) return;
+    loadMoreInFlight.current = true;
+    setLoadingMore(true);
     const generation = listGeneration.current;
-    const page = await api.sessionList({
-      agent: agent || null,
-      project: project || null,
-      search: debouncedSearch || null,
-      cursor: nextCursor,
-      limit: PAGE,
-    });
-    if (generation !== listGeneration.current) return;
-    applyPage(page, true);
+    try {
+      const page = await api.sessionList({
+        agent: agent || null,
+        project: project || null,
+        search: debouncedSearch || null,
+        cursor: nextCursor,
+        limit: PAGE,
+      });
+      if (generation !== listGeneration.current) return;
+      applyPage(page, true);
+    } catch (error) {
+      if (generation === listGeneration.current) {
+        setListError(
+          (error as api.AppError).message || t("sessions.read_error")
+        );
+      }
+    } finally {
+      loadMoreInFlight.current = false;
+      setLoadingMore(false);
+    }
   };
 
   useEffect(() => {
@@ -175,6 +218,8 @@ export function Sessions() {
     }
     let cancelled = false;
     setReading(true);
+    setHistory(null);
+    setLatest([]);
     setEarlier([]);
     api
       .sessionRead({
@@ -212,6 +257,8 @@ export function Sessions() {
     }
     let cancelled = false;
     const ref = sessionRef(selected);
+    // 切换会话先清掉上一个会话的实时视图，避免旧消息/审批挂在新会话下。
+    setLive(null);
     setControlError(null);
     api
       .sessionLevelerAttach(ref)
@@ -223,7 +270,10 @@ export function Sessions() {
         setLive(null);
         setControlError(error.message || t("sessions.runtime_offline"));
       });
+    let polling = false;
     const timer = window.setInterval(() => {
+      if (document.hidden || polling) return;
+      polling = true;
       api
         .sessionLevelerView(ref)
         .then((view) => {
@@ -237,28 +287,37 @@ export function Sessions() {
                     runtime_verified: true,
                     runtime_status: view.turn_running
                       ? "running"
-                      : view.connection === "reconnecting" || view.connection === "stale" || view.connection === "offline"
+                      : view.connection === "reconnecting" ||
+                          view.connection === "stale" ||
+                          view.connection === "offline"
                         ? view.connection
                         : view.runtime_online
                           ? "idle"
                           : "unknown",
-                    native_history_status: view.native_status || item.native_history_status,
+                    native_history_status:
+                      view.native_status || item.native_history_status,
                     capabilities: {
                       ...item.capabilities,
-                      muxlayer_resume: view.runtime_online && !view.turn_running,
+                      muxlayer_resume:
+                        view.runtime_online && !view.turn_running,
                       muxlayer_attach: view.runtime_online,
-                      muxlayer_submit: view.runtime_online && !view.turn_running,
+                      muxlayer_submit:
+                        view.runtime_online && !view.turn_running,
                       muxlayer_steer: view.runtime_online && view.turn_running,
-                      muxlayer_interrupt: view.runtime_online && view.turn_running,
+                      muxlayer_interrupt:
+                        view.runtime_online && view.turn_running,
                       muxlayer_approval: Boolean(view.approval),
                       muxlayer_clarification: Boolean(view.clarification),
                     },
                   }
-                : item,
-            ),
+                : item
+            )
           );
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          polling = false;
+        });
     }, 1000);
     return () => {
       cancelled = true;
@@ -267,16 +326,32 @@ export function Sessions() {
   }, [selected, t]);
 
   const loadEarlier = async () => {
-    if (!selected || !history?.older_cursor) return;
-    const page = await api.sessionRead({
-      agent: selected.agent,
-      native_session_id: selected.native_session_id,
-      namespace: selected.namespace,
-      cursor: history.older_cursor,
-      limit: 30,
-    });
-    setHistory(page);
-    setEarlier((current) => [...page.messages, ...current]);
+    if (!selected || !history?.older_cursor || loadingEarlierRef.current)
+      return;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    const snapshot = selected;
+    try {
+      const page = await api.sessionRead({
+        agent: snapshot.agent,
+        native_session_id: snapshot.native_session_id,
+        namespace: snapshot.namespace,
+        cursor: history.older_cursor,
+        limit: 30,
+      });
+      if (selectedRef.current !== snapshot) return;
+      setHistory(page);
+      setEarlier((current) => [...page.messages, ...current]);
+    } catch (error) {
+      if (selectedRef.current === snapshot) {
+        setListError(
+          (error as api.AppError).message || t("sessions.read_error")
+        );
+      }
+    } finally {
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+    }
   };
 
   const rememberLive = (view: LiveSessionView) => {
@@ -294,7 +369,11 @@ export function Sessions() {
     if (!selected) return false;
     if (!messageId.current) messageId.current = crypto.randomUUID();
     try {
-      const outcome = await api.sessionLevelerSend(sessionRef(selected), content, messageId.current);
+      const outcome = await api.sessionLevelerSend(
+        sessionRef(selected),
+        content,
+        messageId.current
+      );
       messageId.current = "";
       rememberLive(outcome.view);
       return true;
@@ -307,7 +386,9 @@ export function Sessions() {
   const interruptLive = async () => {
     if (!selected) return;
     try {
-      rememberLive((await api.sessionLevelerInterrupt(sessionRef(selected))).view);
+      rememberLive(
+        (await api.sessionLevelerInterrupt(sessionRef(selected))).view
+      );
     } catch (error) {
       reportControl(error);
     }
@@ -325,7 +406,9 @@ export function Sessions() {
   const continueTask = async () => {
     if (!selected) return;
     try {
-      rememberLive((await api.sessionLevelerResume(sessionRef(selected), "")).view);
+      rememberLive(
+        (await api.sessionLevelerResume(sessionRef(selected), "")).view
+      );
     } catch (error) {
       reportControl(error);
     }
@@ -334,7 +417,15 @@ export function Sessions() {
   const resolveApproval = async (requestId: string, decision: string) => {
     if (!selected) return;
     try {
-      rememberLive((await api.sessionLevelerApproval(sessionRef(selected), requestId, decision)).view);
+      rememberLive(
+        (
+          await api.sessionLevelerApproval(
+            sessionRef(selected),
+            requestId,
+            decision
+          )
+        ).view
+      );
     } catch (error) {
       reportControl(error);
     }
@@ -343,7 +434,15 @@ export function Sessions() {
   const answerClarification = async (requestId: string, answers: string[]) => {
     if (!selected) return;
     try {
-      rememberLive((await api.sessionLevelerClarification(sessionRef(selected), requestId, answers)).view);
+      rememberLive(
+        (
+          await api.sessionLevelerClarification(
+            sessionRef(selected),
+            requestId,
+            answers
+          )
+        ).view
+      );
     } catch (error) {
       reportControl(error);
     }
@@ -354,7 +453,12 @@ export function Sessions() {
     if (!workspace) return;
     if (!createRequest.current) createRequest.current = crypto.randomUUID();
     try {
-      const view = await api.sessionLevelerCreate(workspace, draftInstruction, collaboration, createRequest.current);
+      const view = await api.sessionLevelerCreate(
+        workspace,
+        draftInstruction,
+        collaboration,
+        createRequest.current
+      );
       createRequest.current = "";
       rememberLive(view);
       setSelected({
@@ -397,7 +501,8 @@ export function Sessions() {
       setReload((value) => value + 1);
     } catch (error) {
       const appError = error as api.AppError;
-      if (appError.code !== "LEVELER_OUTCOME_UNKNOWN") createRequest.current = "";
+      if (appError.code !== "LEVELER_OUTCOME_UNKNOWN")
+        createRequest.current = "";
       setControlError(appError.message || t("sessions.read_error"));
     }
   };
@@ -406,8 +511,13 @@ export function Sessions() {
     const socket = customSocket.trim();
     if (!socket) return;
     try {
-      const probe = await api.sessionLevelerAddSocket(socket, customWorkspace.trim());
-      setControlError(probe.online ? null : probe.error || t("sessions.runtime_offline"));
+      const probe = await api.sessionLevelerAddSocket(
+        socket,
+        customWorkspace.trim()
+      );
+      setControlError(
+        probe.online ? null : probe.error || t("sessions.runtime_offline")
+      );
       setReload((value) => value + 1);
     } catch (error) {
       reportControl(error);
@@ -415,7 +525,9 @@ export function Sessions() {
   };
 
   const blocking = errors.filter(isBlocking);
-  const absent = (scan?.agents ?? []).filter((note) => note.availability === "absent");
+  const absent = (scan?.agents ?? []).filter(
+    (note) => note.availability === "absent"
+  );
   const showErrorEmpty = !loading && items.length === 0 && blocking.length > 0;
 
   return (
@@ -569,7 +681,10 @@ export function Sessions() {
 
       {absent.map((note) => (
         <p key={note.agent} className="text-xs text-text-muted">
-          {t("sessions.absent_note").replace("{agent}", agentLabel(note.agent, t))}
+          {t("sessions.absent_note").replace(
+            "{agent}",
+            agentLabel(note.agent, t)
+          )}
         </p>
       ))}
 
@@ -579,7 +694,8 @@ export function Sessions() {
           <ul className="mt-1 space-y-1">
             {blocking.slice(0, 5).map((error) => (
               <li key={`${error.agent}:${error.path}`}>
-                {agentLabel(error.agent, t)} · {error.availability}
+                {agentLabel(error.agent, t)} ·{" "}
+                {statusLabel("sessions.availability", error.availability, t)}
                 {error.message ? ` · ${error.message}` : ""}
               </li>
             ))}
@@ -608,8 +724,11 @@ export function Sessions() {
           <div className="min-h-0 overflow-y-auto rounded-lg border border-border">
             <ul className="divide-y divide-border">
               {items.map((item) => {
-                const active = selected ? sessionKey(selected) === sessionKey(item) : false;
-                const live = item.runtime_verified && item.runtime_status === "running";
+                const active = selected
+                  ? sessionKey(selected) === sessionKey(item)
+                  : false;
+                const live =
+                  item.runtime_verified && item.runtime_status === "running";
                 return (
                   <li key={sessionKey(item)}>
                     <button
@@ -627,30 +746,53 @@ export function Sessions() {
                           {agentLabel(item.agent, t)}
                         </span>
                       </span>
-                      <span className="truncate text-xs text-text-secondary">{item.project}</span>
+                      <span className="truncate text-xs text-text-secondary">
+                        {item.project}
+                      </span>
                       <span className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
                         <span>{item.updated_at || "—"}</span>
-                        <span>{item.read_status}</span>
                         <span>
-                          {t("sessions.recorded_status")}: {item.native_history_status}
+                          {statusLabel(
+                            "sessions.read_status",
+                            item.read_status,
+                            t
+                          )}
+                        </span>
+                        <span>
+                          {t("sessions.recorded_status")}:{" "}
+                          {statusLabel(
+                            "sessions.history_status",
+                            item.native_history_status,
+                            t
+                          )}
                         </span>
                         {live ? (
-                          <span data-testid="live-running">{t("sessions.runtime_running")}</span>
+                          <span data-testid="live-running">
+                            {t("sessions.runtime_running")}
+                          </span>
                         ) : item.agent === "codeleveler" &&
                           item.runtime_verified &&
                           item.runtime_status !== "unknown" ? (
                           <span>{connectionLabel(item.runtime_status, t)}</span>
                         ) : null}
-                        {item.agent === "codeleveler" && item.capabilities.muxlayer_approval ? (
+                        {item.agent === "codeleveler" &&
+                        item.capabilities.muxlayer_approval ? (
                           <span>{t("sessions.leveler_waiting_approval")}</span>
                         ) : null}
-                        {item.agent === "codeleveler" && item.capabilities.muxlayer_clarification ? (
-                          <span>{t("sessions.leveler_waiting_clarification")}</span>
+                        {item.agent === "codeleveler" &&
+                        item.capabilities.muxlayer_clarification ? (
+                          <span>
+                            {t("sessions.leveler_waiting_clarification")}
+                          </span>
                         ) : null}
-                        {item.agent === "codeleveler" && item.runtime_verified && item.runtime_status === "offline" ? (
+                        {item.agent === "codeleveler" &&
+                        item.runtime_verified &&
+                        item.runtime_status === "offline" ? (
                           <span>{t("sessions.leveler_history_resumable")}</span>
                         ) : null}
-                        {item.conflict ? <span>{t("sessions.source_conflict")}</span> : null}
+                        {item.conflict ? (
+                          <span>{t("sessions.source_conflict")}</span>
+                        ) : null}
                       </span>
                       {item.last_message_summary ? (
                         <span className="truncate text-xs text-text-secondary">
@@ -665,9 +807,13 @@ export function Sessions() {
             {nextCursor ? (
               <button
                 type="button"
-                onClick={() => void loadMore().catch((error: api.AppError) => setListError(error.message))}
-                className="w-full border-t border-border px-3 py-2 text-xs text-text-secondary hover:text-text-primary"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+                className="flex w-full items-center justify-center gap-2 border-t border-border px-3 py-2 text-xs text-text-secondary hover:text-text-primary disabled:opacity-60"
               >
+                {loadingMore ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
                 {t("sessions.load_more")}
               </button>
             ) : null}
@@ -678,24 +824,28 @@ export function Sessions() {
               <p className="text-xs text-text-muted">{t("sessions.select")}</p>
             ) : (
               <SessionDetail
+                key={sessionKey(selected)}
                 item={selected}
                 history={history}
                 latest={latest}
                 earlier={earlier}
                 reading={reading}
+                loadingEarlier={loadingEarlier}
                 live={selected.agent === "codeleveler" ? live : null}
-                controlError={selected.agent === "codeleveler" ? controlError : null}
-                onEarlier={() =>
-                  void loadEarlier().catch((error: api.AppError) =>
-                    setListError(error.message || t("sessions.read_error"))
-                  )
+                controlError={
+                  selected.agent === "codeleveler" ? controlError : null
                 }
+                onEarlier={() => void loadEarlier()}
                 onSend={sendLive}
                 onInterrupt={() => void interruptLive()}
                 onOpen={() => void openRuntime()}
                 onContinue={() => void continueTask()}
-                onApproval={(requestId, decision) => void resolveApproval(requestId, decision)}
-                onClarify={(requestId, answers) => void answerClarification(requestId, answers)}
+                onApproval={(requestId, decision) =>
+                  void resolveApproval(requestId, decision)
+                }
+                onClarify={(requestId, answers) =>
+                  void answerClarification(requestId, answers)
+                }
               />
             )}
           </aside>
@@ -711,6 +861,7 @@ function SessionDetail({
   latest,
   earlier,
   reading,
+  loadingEarlier,
   live,
   controlError,
   onEarlier,
@@ -726,6 +877,7 @@ function SessionDetail({
   latest: HistoryMessage[];
   earlier: HistoryMessage[];
   reading: boolean;
+  loadingEarlier: boolean;
   live: LiveSessionView | null;
   controlError: string | null;
   onEarlier: () => void;
@@ -743,7 +895,8 @@ function SessionDetail({
   const codeleveler = item.agent === "codeleveler";
   const showLiveBody = Boolean(live);
   const historyMessages = showLiveBody ? earlier : [...earlier, ...latest];
-  const canLoadEarlier = Boolean(history?.older_cursor) && (!live || live.omitted_turns > 0);
+  const canLoadEarlier =
+    Boolean(history?.older_cursor) && (!live || live.omitted_turns > 0);
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -755,17 +908,28 @@ function SessionDetail({
           {t("sessions.project")}: {item.project}
         </p>
         <p className="mt-1 text-[11px] text-text-muted">
-          {t("sessions.recorded_status")}: {history?.native_history_status ?? item.native_history_status}
+          {t("sessions.recorded_status")}:{" "}
+          {statusLabel(
+            "sessions.history_status",
+            history?.native_history_status ?? item.native_history_status,
+            t
+          )}
         </p>
-        <p className="mt-1 text-[11px] text-text-muted">{t("sessions.recorded_note")}</p>
+        <p className="mt-1 text-[11px] text-text-muted">
+          {t("sessions.recorded_note")}
+        </p>
         {running ? (
           <p data-testid="live-running" className="mt-1 text-[11px] text-info">
             {t("sessions.runtime_running")}
           </p>
         ) : live ? (
-          <p className="mt-1 text-[11px] text-text-muted">{connectionLabel(live.connection, t)}</p>
+          <p className="mt-1 text-[11px] text-text-muted">
+            {connectionLabel(live.connection, t)}
+          </p>
         ) : (
-          <p className="mt-1 text-[11px] text-text-muted">{t("sessions.runtime_unknown")}</p>
+          <p className="mt-1 text-[11px] text-text-muted">
+            {t("sessions.runtime_unknown")}
+          </p>
         )}
         {live?.goal ? (
           <p className="mt-1 text-[11px] text-text-secondary">
@@ -779,7 +943,10 @@ function SessionDetail({
             </summary>
             <ol className="mt-1 space-y-1">
               {live.plan_steps.map((step, index) => (
-                <li key={`${step.description}:${index}`} className="text-[11px] text-text-muted">
+                <li
+                  key={`${step.description}:${index}`}
+                  className="text-[11px] text-text-muted"
+                >
                   {step.status ? `${step.status} · ` : ""}
                   {step.description}
                 </li>
@@ -791,16 +958,23 @@ function SessionDetail({
           <ul className="mt-1 space-y-1">
             {live.background.map((task) => (
               <li key={task.task_id} className="text-[11px] text-text-muted">
-                {t("sessions.leveler_background")}: {task.label || task.task_id} · {task.state}
+                {t("sessions.leveler_background")}: {task.label || task.task_id}{" "}
+                · {task.state}
               </li>
             ))}
           </ul>
         ) : null}
       </div>
       {controlError ? (
-        <p className="rounded-md border border-error/30 bg-error-soft px-2 py-1.5 text-xs text-error">{controlError}</p>
+        <p className="rounded-md border border-error/30 bg-error-soft px-2 py-1.5 text-xs text-error">
+          {controlError}
+        </p>
       ) : null}
-      {live?.missed_deltas ? <p className="text-[11px] text-text-muted">{t("sessions.leveler_missed")}</p> : null}
+      {live?.missed_deltas ? (
+        <p className="text-[11px] text-text-muted">
+          {t("sessions.leveler_missed")}
+        </p>
+      ) : null}
       {history?.error ? (
         <p className="rounded-md border border-error/30 bg-error-soft px-2 py-1.5 text-xs text-error">
           {t("sessions.read_error")}: {history.error}
@@ -812,9 +986,11 @@ function SessionDetail({
       {canLoadEarlier ? (
         <button
           type="button"
+          disabled={loadingEarlier}
           onClick={onEarlier}
-          className="self-start rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
+          className="flex items-center gap-1.5 self-start rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary disabled:opacity-60"
         >
+          {loadingEarlier ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
           {t("sessions.load_earlier")}
         </button>
       ) : null}
@@ -829,8 +1005,13 @@ function SessionDetail({
           ))}
           {showLiveBody
             ? live?.messages.map((message) => (
-                <li key={message.key} className="rounded-md bg-card-secondary px-2.5 py-2">
-                  <p className="text-[11px] text-text-muted">{roleLabel(message.role, t)}</p>
+                <li
+                  key={message.key}
+                  className="rounded-md bg-card-secondary px-2.5 py-2"
+                >
+                  <p className="text-[11px] text-text-muted">
+                    {roleLabel(message.role, t)}
+                  </p>
                   {message.text ? (
                     <p className="mt-1 whitespace-pre-wrap break-words text-xs text-text-primary">
                       {message.text}
@@ -846,7 +1027,9 @@ function SessionDetail({
                       {message.tool_detail ? (
                         <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] text-text-muted">
                           {clip(message.tool_detail, 2000)}
-                          {message.tool_detail.length > 2000 ? ` (${t("sessions.truncated")})` : ""}
+                          {message.tool_detail.length > 2000
+                            ? ` (${t("sessions.truncated")})`
+                            : ""}
                         </pre>
                       ) : null}
                     </details>
@@ -858,21 +1041,27 @@ function SessionDetail({
       )}
       {codeleveler && live?.approval ? (
         <div className="rounded-md border border-border p-2">
-          <p className="text-[11px] text-text-secondary">{live.approval.tool || live.approval.summary}</p>
+          <p className="text-[11px] text-text-secondary">
+            {live.approval.tool || live.approval.summary}
+          </p>
           {live.approval.command ? (
             <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-[11px] text-text-muted">
               {clip(live.approval.command, 500)}
             </pre>
           ) : null}
           {live.approval.risks.length > 0 ? (
-            <p className="mt-1 text-[11px] text-text-muted">{live.approval.risks.join(" · ")}</p>
+            <p className="mt-1 text-[11px] text-text-muted">
+              {live.approval.risks.join(" · ")}
+            </p>
           ) : null}
           <div className="mt-2 flex flex-wrap gap-1">
             {live.approval.options.map((option) => (
               <button
                 key={option}
                 type="button"
-                onClick={() => onApproval(live.approval?.request_id || "", option)}
+                onClick={() =>
+                  onApproval(live.approval?.request_id || "", option)
+                }
                 className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
               >
                 {option}
@@ -892,13 +1081,17 @@ function SessionDetail({
             setAnswer("");
           }}
         >
-          <p className="text-[11px] text-text-secondary">{live.clarification.question}</p>
+          <p className="text-[11px] text-text-secondary">
+            {live.clarification.question}
+          </p>
           <div className="mt-2 flex flex-wrap gap-1">
             {live.clarification.options.map((option) => (
               <button
                 key={option}
                 type="button"
-                onClick={() => onClarify(live.clarification?.request_id || "", [option])}
+                onClick={() =>
+                  onClarify(live.clarification?.request_id || "", [option])
+                }
                 className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
               >
                 {option}
@@ -970,7 +1163,9 @@ function SessionDetail({
                   type="submit"
                   className="rounded-md border border-border px-2 py-1 text-xs text-text-secondary hover:text-text-primary"
                 >
-                  {running ? t("sessions.leveler_steer") : t("sessions.leveler_send")}
+                  {running
+                    ? t("sessions.leveler_steer")
+                    : t("sessions.leveler_send")}
                 </button>
                 {running ? (
                   <button
@@ -994,11 +1189,18 @@ function HistoryRow({ message }: { message: HistoryMessage }) {
   const { t } = useI18n();
   return (
     <li className="rounded-md bg-card-secondary px-2.5 py-2">
-      <p className="text-[11px] text-text-muted">{roleLabel(message.role, t)}</p>
+      <p className="text-[11px] text-text-muted">
+        {roleLabel(message.role, t)}
+      </p>
       {message.text ? (
         <p className="mt-1 whitespace-pre-wrap break-words text-xs text-text-primary">
           {message.text}
-          {message.text_truncated ? <span className="text-text-muted"> ({t("sessions.truncated")})</span> : null}
+          {message.text_truncated ? (
+            <span className="text-text-muted">
+              {" "}
+              ({t("sessions.truncated")})
+            </span>
+          ) : null}
         </p>
       ) : null}
       {message.tool_name || message.tool_detail ? (
@@ -1008,7 +1210,9 @@ function HistoryRow({ message }: { message: HistoryMessage }) {
             {message.tool_name ? `: ${message.tool_name}` : ""}
           </summary>
           {message.tool_detail ? (
-            <pre className="mt-1 whitespace-pre-wrap break-words text-[11px] text-text-muted">{message.tool_detail}</pre>
+            <pre className="mt-1 whitespace-pre-wrap break-words text-[11px] text-text-muted">
+              {message.tool_detail}
+            </pre>
           ) : null}
         </details>
       ) : null}

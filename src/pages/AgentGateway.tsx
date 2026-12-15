@@ -464,6 +464,21 @@ export function AgentGateway() {
     }
   };
 
+  const resetCliPath = async () => {
+    setBusy("cli");
+    try {
+      await api.setAgentGatewayServePath(null);
+      setCliPath("");
+      setEditingCli(false);
+      toast("success", t("agw.service.path_saved"));
+      await load();
+    } catch (err) {
+      toast("error", friendlyMessage(errorMessage(err), t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const copyDiagnostics = async () => {
     setBusy("diagnostics");
     try {
@@ -544,8 +559,8 @@ export function AgentGateway() {
         : (usableAgents[0]?.id ?? "codex-native");
   const exampleText =
     activeExample === "claude-code"
-      ? "请调用 muxlayer 的 agent_list，然后使用 agent_run，agent 选择 claude-code，对当前项目做只读架构审计，列出主要问题和代码证据；不要修改任何文件。"
-      : "请调用 muxlayer 的 agent_list，然后使用 agent_run，agent 选择 codex-native，对当前项目做只读架构审计，列出主要问题和代码证据；不要修改任何文件。";
+      ? t("agw.example.claude_code")
+      : t("agw.example.codex_native");
 
   const toggleAgentDetails = (id: string) => {
     setExpandedAgents((previous) => {
@@ -1319,10 +1334,7 @@ export function AgentGateway() {
                   busy={busy === "cli"}
                   onChange={setCliPath}
                   onSave={saveCliPath}
-                  onReset={() => {
-                    setCliPath("");
-                    setEditingCli(false);
-                  }}
+                  onReset={() => void resetCliPath()}
                   onCancel={() => setEditingCli(false)}
                 />
               ) : (

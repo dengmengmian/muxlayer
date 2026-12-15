@@ -22,10 +22,18 @@ pub struct DecodedFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireError {
-    IncompatibleMajor { got: u16, ours: u16 },
-    FrameTooLarge { max_bytes: usize, actual_bytes: usize },
+    IncompatibleMajor {
+        got: u16,
+        ours: u16,
+    },
+    FrameTooLarge {
+        max_bytes: usize,
+        actual_bytes: usize,
+    },
     Incomplete,
-    Timeout { operation: String },
+    Timeout {
+        operation: String,
+    },
     Json(String),
     Io(String),
     Protocol(String),
@@ -66,7 +74,8 @@ pub fn tagged(kind: &str, body: Option<Value>) -> Value {
 }
 
 pub fn encode_frame(body: &Value) -> Result<Vec<u8>, WireError> {
-    let bytes = serde_json::to_vec(&envelope(body.clone())).map_err(|err| WireError::Json(err.to_string()))?;
+    let bytes = serde_json::to_vec(&envelope(body.clone()))
+        .map_err(|err| WireError::Json(err.to_string()))?;
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(WireError::FrameTooLarge {
             max_bytes: MAX_FRAME_BYTES,
@@ -109,15 +118,18 @@ pub fn read_frame(reader: &mut impl Read) -> Result<DecodedFrame, WireError> {
 }
 
 pub fn decode_envelope(bytes: &[u8]) -> Result<DecodedFrame, WireError> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|err| WireError::Json(err.to_string()))?;
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|err| WireError::Json(err.to_string()))?;
     let major = value
         .pointer("/protocol/major")
         .and_then(Value::as_u64)
-        .ok_or_else(|| WireError::Protocol("protocol.major is missing".into()))? as u16;
+        .ok_or_else(|| WireError::Protocol("protocol.major is missing".into()))?
+        as u16;
     let minor = value
         .pointer("/protocol/minor")
         .and_then(Value::as_u64)
-        .ok_or_else(|| WireError::Protocol("protocol.minor is missing".into()))? as u16;
+        .ok_or_else(|| WireError::Protocol("protocol.minor is missing".into()))?
+        as u16;
     if major != PROTOCOL_MAJOR {
         return Err(WireError::IncompatibleMajor {
             got: major,
@@ -207,7 +219,12 @@ pub fn response_error(body: &Value) -> Option<ResponseError> {
     })
 }
 
-pub fn deliver(command_id: &str, session_id: &str, expected_version: Option<i64>, command: Value) -> Value {
+pub fn deliver(
+    command_id: &str,
+    session_id: &str,
+    expected_version: Option<i64>,
+    command: Value,
+) -> Value {
     tagged(
         "deliver",
         Some(json!({
@@ -255,10 +272,7 @@ mod tests {
         }))
         .unwrap();
         let err = decode_envelope(&bytes).unwrap_err();
-        assert_eq!(
-            err,
-            WireError::IncompatibleMajor { got: 2, ours: 1 }
-        );
+        assert_eq!(err, WireError::IncompatibleMajor { got: 2, ours: 1 });
     }
 
     #[test]

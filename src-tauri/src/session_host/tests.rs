@@ -156,9 +156,7 @@ fn reads_three_agent_histories_without_changing_bytes() {
         &[
             r#"{"type":"ai-title","aiTitle":"Fix parser","sessionId":"sid-1","cwd":"/work/app","timestamp":"2026-01-01T00:00:00Z"}"#.into(),
             claude_line("user", "sid-1", "u1", "/work/app", "2026-01-01T00:00:01Z", "please fix"),
-            format!(
-                r#"{{"type":"assistant","sessionId":"sid-1","uuid":"u2","timestamp":"2026-01-01T00:00:02Z","cwd":"/work/app","message":{{"role":"assistant","content":[{{"type":"text","text":"fixed"}},{{"type":"tool_use","name":"edit","input":{{"path":"a.rs"}}}}]}}}}"#
-            ),
+            r#"{"type":"assistant","sessionId":"sid-1","uuid":"u2","timestamp":"2026-01-01T00:00:02Z","cwd":"/work/app","message":{"role":"assistant","content":[{"type":"text","text":"fixed"},{"type":"tool_use","name":"edit","input":{"path":"a.rs"}}]}}"#.into(),
             r#"{"type":"user","sessionId":"sid-1","uuid":"u3","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#.into(),
             r#"{"type":"attachment","sessionId":"sid-1"}"#.into(),
             r#"{"type":"user","sessionId":"sid-1","uuid":"u4","isSidechain":true,"message":{"role":"user","content":[{"type":"text","text":"side"}]}}"#.into(),
@@ -1165,12 +1163,19 @@ fn session_host_sources_do_not_spawn_or_listen() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/session_host");
     for entry in fs::read_dir(&root).unwrap() {
         let path = entry.unwrap().path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if name == "tests.rs" || name == "leveler_control.rs" {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("std::process::Command"), "{}", path.display());
+        assert!(
+            !text.contains("std::process::Command"),
+            "{}",
+            path.display()
+        );
         assert!(!text.contains("Command::new"), "{}", path.display());
         assert!(!text.contains("TcpListener"), "{}", path.display());
         assert!(!text.contains("immutable=1"), "{}", path.display());
@@ -1178,7 +1183,10 @@ fn session_host_sources_do_not_spawn_or_listen() {
     // 只有 Session Controller 可以拉起官方 leveler serve。历史扫描仍然不能起进程。
     let control = fs::read_to_string(root.join("leveler_control.rs")).unwrap();
     assert!(control.contains("Command::new"));
-    assert!(!control.contains("TcpListener"), "runtime launch must not open a port");
+    assert!(
+        !control.contains("TcpListener"),
+        "runtime launch must not open a port"
+    );
     assert!(!control.contains("auto-approve"));
     assert!(!control.contains("AutoApprove"));
     assert!(!control.contains("FullAccess"));

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { toast } from "@/components/common/Toast";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import * as api from "@/lib/api";
 import type { RunningProcess } from "@/lib/api";
 
@@ -42,6 +43,8 @@ export function PostApplyDialog({
   const [codexDesktop, setCodexDesktop] = useState(false);
   const [killingPid, setKillingPid] = useState<number | null>(null);
   const [alive, setAlive] = useState(processes);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(open, onClose, dialogRef);
   useEffect(() => {
     if (open) setAlive(processes);
   }, [open, processes]);
@@ -126,7 +129,12 @@ export function PostApplyDialog({
         onClick={onClose}
       />
       <div
-        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("tools.post_apply.title").replace("{name}", clientName)}
+        tabIndex={-1}
+        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6 outline-none"
         style={{ boxShadow: "var(--shadow-lg)" }}
       >
         <div className="mb-4 flex items-start justify-between gap-3">
@@ -134,6 +142,9 @@ export function PostApplyDialog({
             {t("tools.post_apply.title").replace("{name}", clientName)}
           </h3>
           <button
+            type="button"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             onClick={onClose}
             className="rounded-md p-1 text-text-muted hover:bg-hover hover:text-text-primary"
           >

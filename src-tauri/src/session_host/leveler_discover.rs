@@ -39,7 +39,11 @@ pub struct CustomSocket {
 
 pub fn path_hash(path: &str) -> String {
     let digest = Sha256::digest(path.as_bytes());
-    digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
+    digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn leveler_home() -> PathBuf {
@@ -52,7 +56,9 @@ pub fn leveler_home() -> PathBuf {
 }
 
 pub fn socket_for_hash(home: &Path, hash: &str) -> PathBuf {
-    home.join("run").join("sockets").join(format!("{hash}.sock"))
+    home.join("run")
+        .join("sockets")
+        .join(format!("{hash}.sock"))
 }
 
 pub fn candidate_hashes(namespace: &str, project: &str) -> Vec<String> {
@@ -78,6 +84,7 @@ pub fn candidate_hashes(namespace: &str, project: &str) -> Vec<String> {
     hashes
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn load_custom(path: &Path) -> Result<Vec<CustomSocket>, String> {
     if !path.exists() {
         return Ok(Vec::new());
@@ -86,6 +93,7 @@ pub fn load_custom(path: &Path) -> Result<Vec<CustomSocket>, String> {
     serde_json::from_str(&text).map_err(|err| err.to_string())
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn store_custom(path: &Path, sockets: &[CustomSocket]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -159,7 +167,11 @@ fn fill_info(probe: &mut RuntimeProbe, body: &Value) {
     probe.online = true;
     probe.runtime_id = runtime_id;
     probe.pid = info.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
-    probe.version = info.get("version").and_then(Value::as_str).unwrap_or("").to_string();
+    probe.version = info
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     probe.config_fingerprint = info
         .get("config_fingerprint")
         .and_then(Value::as_str)
@@ -225,7 +237,10 @@ mod tests {
     fn a_socket_file_without_a_protocol_answer_is_offline() {
         let dir = std::env::temp_dir().join(format!("muxlayer-p2-dead-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let socket = dir.join("run").join("sockets").join("abcdefabcdefabcd.sock");
+        let socket = dir
+            .join("run")
+            .join("sockets")
+            .join("abcdefabcdefabcd.sock");
         fs::create_dir_all(socket.parent().unwrap()).unwrap();
         fs::write(&socket, b"").unwrap();
         let found = probe(&dir, &[], Duration::from_millis(200));

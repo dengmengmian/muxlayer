@@ -13,16 +13,19 @@ import {
 import { toast } from "@/components/common/Toast";
 import { useI18n } from "@/lib/i18n";
 import * as api from "@/lib/api";
-import { useGatewaySettings } from "@/store/global";
+import { useGatewaySettings, useGatewayStatus } from "@/store/global";
 import { PROTOCOLS } from "@/types/provider";
-import type { GatewayStatus } from "@/types/gateway";
 
 export function Gateway() {
   const { t } = useI18n();
-  const [status, setStatus] = useState<GatewayStatus | null>(null);
+  // gateway status 统一从全局 store 读写——Topbar 轮询、命令面板启停都会同步到这里。
+  const status = useGatewayStatus((s) => s.value);
+  const statusError = useGatewayStatus((s) => s.error);
   // settings 走全局 store——Settings 页 / 其它 page 也读这份;mutation 后
   // 这页 handleSave 内显式 refetch 同步给 store。
   const settings = useGatewaySettings((s) => s.value);
+  const settingsError = useGatewaySettings((s) => s.error);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Editable fields
   const [host, setHost] = useState("");
@@ -34,11 +37,16 @@ export function Gateway() {
   const [dirty, setDirty] = useState(false);
 
   const load = useCallback(async () => {
+    setLoadError(null);
     try {
-      await Promise.all([
-        api.getGatewayStatus().then(setStatus),
-        useGatewaySettings.getState().refetch(),
-      ]);
+      const latest = await api.getGatewayStatus();
+      useGatewayStatus.getState().setValue(latest);
+      await useGatewaySettings.getState().refetch();
+      const settingsErr = useGatewaySettings.getState().error;
+      if (settingsErr) {
+        setLoadError(settingsErr);
+        return;
+      }
       const g = useGatewaySettings.getState().value;
       if (g) {
         setHost(g.host);
@@ -50,7 +58,9 @@ export function Gateway() {
         setDirty(false);
       }
     } catch (err) {
-      toast("error", (err as api.AppError).message);
+      const message = (err as api.AppError).message;
+      setLoadError(message);
+      toast("error", message);
     }
   }, []);
 
@@ -90,7 +100,7 @@ export function Gateway() {
   const handleStart = async () => {
     try {
       const s = await api.startGateway();
-      setStatus(s);
+      useGatewayStatus.getState().setValue(s);
       toast("success", t("gateway.started"));
     } catch (err) {
       toast("error", (err as api.AppError).message);
@@ -100,7 +110,7 @@ export function Gateway() {
   const handleStop = async () => {
     try {
       const s = await api.stopGateway();
-      setStatus(s);
+      useGatewayStatus.getState().setValue(s);
       toast("success", t("gateway.stopped"));
     } catch (err) {
       toast("error", (err as api.AppError).message);
@@ -110,7 +120,7 @@ export function Gateway() {
   const handleRestart = async () => {
     try {
       const s = await api.restartGateway();
-      setStatus(s);
+      useGatewayStatus.getState().setValue(s);
       toast("success", t("gateway.restarted"));
     } catch (err) {
       toast("error", (err as api.AppError).message);
@@ -118,6 +128,23 @@ export function Gateway() {
   };
 
   if (!status || !settings) {
+    const message = loadError ?? statusError ?? settingsError;
+    if (message) {
+      return (
+        <div className="desktop-page">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-error/30 bg-error-soft p-4 text-xs text-error">
+            <span>{message}</span>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded border border-error/30 px-2.5 py-1 font-medium hover:bg-error/10"
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </div>
+      );
+    }
     return <p className="text-xs text-text-muted">{t("common.loading")}</p>;
   }
 

@@ -302,9 +302,17 @@ export function Skills() {
             <div className="flex items-center gap-2">
               {transferMode === "export" ? (
                 <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(exportText);
-                    toast("success", t("common.copied"));
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(exportText);
+                      toast("success", t("common.copied"));
+                    } catch (err) {
+                      toast(
+                        "error",
+                        (err as { message?: string }).message ??
+                          t("common.copy_failed")
+                      );
+                    }
                   }}
                   className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-text-secondary hover:bg-card-secondary"
                 >

@@ -62,6 +62,21 @@ export function redactSecrets(text: string): string {
   return s;
 }
 
+/** Recursively redact every string inside a parsed JSON value. */
+export function redactJsonStrings(value: unknown): unknown {
+  if (typeof value === "string") return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactJsonStrings);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        redactJsonStrings(v),
+      ])
+    );
+  }
+  return value;
+}
+
 export type ReproExportInput = {
   request_id: string;
   timestamp?: string | null;
@@ -104,8 +119,12 @@ export function buildReproPackage(input: ReproExportInput): string {
     body.trace_json = redactSecrets(input.trace_json);
     try {
       const t = JSON.parse(input.trace_json) as Record<string, unknown>;
-      if (t.route_decision) body.route_decision = t.route_decision;
-      if (t.error_mapper) body.error_mapper = t.error_mapper;
+      if (t.route_decision) {
+        body.route_decision = redactJsonStrings(t.route_decision);
+      }
+      if (t.error_mapper) {
+        body.error_mapper = redactJsonStrings(t.error_mapper);
+      }
     } catch {
       /* ignore */
     }

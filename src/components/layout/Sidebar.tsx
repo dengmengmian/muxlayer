@@ -85,16 +85,33 @@ export function Sidebar() {
   // Show quick setup only if: no providers AND not manually hidden
   const providers = useProviders((s) => s.items);
   const providersLoading = useProviders((s) => s.loading);
+  const providersError = useProviders((s) => s.error);
+  const [quickSetupPrefVersion, setQuickSetupPrefVersion] = useState(0);
   useEffect(() => {
-    // store 在别处可能也触发 fetch（如 Providers 页），这里只在没数据时拉。
-    if (providers.length === 0 && !providersLoading) {
-      useProviders
-        .getState()
-        .fetch()
-        .catch(() => {});
+    // 只在挂载时拉一次。不能把 loading 放进依赖：请求结束 loading 变 false
+    // 会再次触发 effect，空列表（或失败）时变成无限 invoke 循环。
+    const store = useProviders.getState();
+    if (store.items.length === 0 && !store.loading && !store.error) {
+      store.fetch().catch(() => {});
     }
-  }, [providers.length, providersLoading]);
+  }, []);
   useEffect(() => {
+    const onPrefChanged = () => setQuickSetupPrefVersion((v) => v + 1);
+    window.addEventListener(
+      "agentgate:quick-setup-pref-changed",
+      onPrefChanged
+    );
+    return () =>
+      window.removeEventListener(
+        "agentgate:quick-setup-pref-changed",
+        onPrefChanged
+      );
+  }, []);
+  useEffect(() => {
+    if (providersError) {
+      setShowQuickSetup(false);
+      return;
+    }
     if (localStorage.getItem("agentgate_hide_quick_setup") === "1") {
       setShowQuickSetup(false);
       return;
@@ -106,7 +123,7 @@ export function Sidebar() {
     // 等首次 fetch 真正返回后再决定——loading 期间不闪 quick-setup banner。
     if (providersLoading) return;
     setShowQuickSetup(providers.length === 0);
-  }, [providers, providersLoading]);
+  }, [providers, providersLoading, providersError, quickSetupPrefVersion]);
 
   return (
     <aside

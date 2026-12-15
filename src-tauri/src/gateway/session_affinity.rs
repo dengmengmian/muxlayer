@@ -146,6 +146,12 @@ fn extract_cached_tokens(usage: &Value) -> i64 {
     {
         return v;
     }
+    if let Some(v) = usage
+        .get("prompt_cache_hit_tokens")
+        .and_then(|v| v.as_i64())
+    {
+        return v;
+    }
     if let Some(v) = usage.get("cached_tokens").and_then(|v| v.as_i64()) {
         return v;
     }
@@ -630,6 +636,10 @@ mod tests {
         assert_eq!(
             extract_cached_tokens(&json!({"cache_read_input_tokens": 9})),
             9
+        );
+        assert_eq!(
+            extract_cached_tokens(&json!({"prompt_cache_hit_tokens": 11})),
+            11
         );
         assert_eq!(extract_cached_tokens(&json!({"cached_tokens": 3})), 3);
     }

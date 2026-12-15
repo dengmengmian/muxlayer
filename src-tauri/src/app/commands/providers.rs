@@ -17,11 +17,7 @@ fn model_list_urls(base_url: &str) -> Vec<String> {
     let base = base_url.trim().trim_end_matches('/');
     let base = base.strip_suffix("/chat/completions").unwrap_or(base);
     let mut urls = vec![format!("{base}/models")];
-    let last_segment = base.rsplit('/').next().unwrap_or("");
-    let mut chars = last_segment.chars();
-    let has_version_segment =
-        matches!(chars.next(), Some('v')) && chars.next().is_some_and(|c| c.is_ascii_digit());
-    if !has_version_segment {
+    if !crate::providers::adapter::has_version_segment(base) {
         urls.push(format!("{base}/v1/models"));
     }
     urls
@@ -618,35 +614,56 @@ pub async fn detect_provider_vision(
     // 1x1 red PNG, ~68 bytes base64
     let tiny_image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
 
-    let probe_body = serde_json::json!({
-        "model": provider.default_model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "hi"},
-                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{tiny_image}")}}
-            ]
-        }],
-        "max_tokens": 1
-    });
-
-    let base = provider.base_url.trim_end_matches('/');
-    let url = if provider.protocol == "anthropic_messages" {
-        if let Some(ref abu) = provider.anthropic_base_url {
-            format!("{}/v1/messages", abu.trim_end_matches('/'))
-        } else {
-            format!("{}/v1/messages", base)
-        }
+    let provider_config = crate::providers::adapter::ProviderConfig::from_provider(&provider)?;
+    let protocols: Vec<String> = serde_json::from_str(&provider.protocol)
+        .unwrap_or_else(|_| vec![provider.protocol.clone()]);
+    let wants_anthropic = protocols.iter().any(|p| p == "anthropic_messages");
+    let url = if wants_anthropic {
+        provider_config.anthropic_messages_url()
     } else {
-        format!("{}/v1/chat/completions", base)
+        provider_config.chat_completions_url()
+    };
+
+    let probe_body = if wants_anthropic {
+        serde_json::json!({
+            "model": provider.default_model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "hi"},
+                    {"type": "image", "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": tiny_image
+                    }}
+                ]
+            }],
+            "max_tokens": 1
+        })
+    } else {
+        serde_json::json!({
+            "model": provider.default_model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "hi"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{tiny_image}")}}
+                ]
+            }],
+            "max_tokens": 1
+        })
     };
 
     let start = Instant::now();
 
-    let mut req_builder = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json");
+    let mut req_builder = client.post(&url).header("Content-Type", "application/json");
+    req_builder = if wants_anthropic {
+        req_builder
+            .header("x-api-key", &api_key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        req_builder.header("Authorization", format!("Bearer {api_key}"))
+    };
 
     // Add extra headers if configured
     if let Some(ref eh) = provider.extra_headers {
@@ -785,6 +802,14 @@ mod tests {
         assert_eq!(
             model_list_urls("https://api.deepseek.com/v1"),
             vec!["https://api.deepseek.com/v1/models".to_string()]
+        );
+        // host 以 v+数字开头不代表有版本路径段，仍应尝试 /v1/models。
+        assert_eq!(
+            model_list_urls("https://v1.example.com"),
+            vec![
+                "https://v1.example.com/models".to_string(),
+                "https://v1.example.com/v1/models".to_string()
+            ]
         );
     }
 

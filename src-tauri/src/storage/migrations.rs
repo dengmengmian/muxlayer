@@ -259,7 +259,14 @@ fn to_json(v: &impl serde::Serialize) -> Result<String, AppError> {
 /// 官方 DeepSeek 端点原生支持 Responses API（deepseek-flash / deepseek-v4-pro）。
 /// 给存量 DeepSeek provider 补齐 responses_base_url 与 openai_responses 协议；
 /// 只处理官方 base_url，自定义代理不注入官方端点（避免绕过代理直连）。
+const DEEPSEEK_NATIVE_RESPONSES_MIGRATION_KEY: &str = "migration.deepseek_native_responses.v1";
+
 fn enable_deepseek_native_responses(conn: &Connection) -> Result<(), AppError> {
+    if crate::storage::app_settings::get(conn, DEEPSEEK_NATIVE_RESPONSES_MIGRATION_KEY)?.as_deref()
+        == Some("1")
+    {
+        return Ok(());
+    }
     type Row = (String, String, Option<String>, String);
     let rows: Vec<Row> = conn
         .prepare(
@@ -298,6 +305,8 @@ fn enable_deepseek_native_responses(conn: &Connection) -> Result<(), AppError> {
             rusqlite::params![responses_url, protocol_json, &id],
         )?;
     }
+    // 一次性标记：用户之后手动关闭 Responses / 清空端点时，启动不再覆盖。
+    crate::storage::app_settings::set(conn, DEEPSEEK_NATIVE_RESPONSES_MIGRATION_KEY, "1")?;
     Ok(())
 }
 
@@ -1521,7 +1530,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_backfills_native_responses_endpoint_for_official_deepseek() {
+    fn startup_backfills_native_responses_once_for_official_deepseek() {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
         let id: String = conn
@@ -1531,6 +1540,12 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+        // 模拟旧库尚未跑过本次数据迁移。
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = ?1",
+            [DEEPSEEK_NATIVE_RESPONSES_MIGRATION_KEY],
+        )
+        .unwrap();
         conn.execute(
             "UPDATE providers SET responses_base_url = NULL,
                 protocol = ?1 WHERE id = ?2",
@@ -1549,6 +1564,24 @@ mod tests {
             .unwrap();
         assert_eq!(responses_base_url, "https://api.deepseek.com");
         assert!(protocol.contains("openai_responses"));
+
+        // 用户之后手动关闭 Responses / 清空端点：再次启动不能再被覆盖。
+        conn.execute(
+            "UPDATE providers SET responses_base_url = NULL,
+                protocol = ?1 WHERE id = ?2",
+            rusqlite::params![r#"["openai_chat_completions","anthropic_messages"]"#, &id],
+        )
+        .unwrap();
+        run_migrations(&conn).unwrap();
+        let (responses_base_url, protocol): (Option<String>, String) = conn
+            .query_row(
+                "SELECT responses_base_url, protocol FROM providers WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(responses_base_url, None);
+        assert!(!protocol.contains("openai_responses"));
     }
 
     #[test]

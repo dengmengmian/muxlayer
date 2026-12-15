@@ -458,6 +458,28 @@ pub fn request_contains_images_pub(req: &ResponsesRequest) -> bool {
     request_contains_images(req)
 }
 
+/// 扫描整段 input（含历史轮）是否出现图片块，供原生直通门禁判断
+/// 纯文本模型（如 deepseek-v4-pro）会不会被历史图片打到。
+pub(crate) fn request_contains_images_anywhere(req: &ResponsesRequest) -> bool {
+    fn value_has_image(v: &Value) -> bool {
+        match v {
+            Value::Array(items) => items.iter().any(value_has_image),
+            Value::Object(map) => {
+                if map
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t == "input_image" || t == "image_url")
+                {
+                    return true;
+                }
+                map.values().any(value_has_image)
+            }
+            _ => false,
+        }
+    }
+    value_has_image(&req.input)
+}
+
 pub(crate) fn request_contains_images(req: &ResponsesRequest) -> bool {
     fn content_has_images(v: &Value) -> bool {
         match v {
@@ -1536,6 +1558,23 @@ mod tests {
     }
 
     // ── chat_request_has_images / request_contains_images ──
+
+    #[test]
+    fn request_contains_images_anywhere_sees_historic_image() {
+        let req: ResponsesRequest = serde_json::from_value(serde_json::json!({
+            "model": "deepseek-v4-pro",
+            "input": [
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,xxx"}
+                ]},
+                {"type": "message", "role": "assistant", "content": "ok"},
+                {"type": "message", "role": "user", "content": "next"}
+            ]
+        }))
+        .unwrap();
+        assert!(!request_contains_images(&req));
+        assert!(request_contains_images_anywhere(&req));
+    }
 
     #[test]
     fn request_contains_images_current_turn_only() {

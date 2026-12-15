@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { X, Loader2, Sparkles, Eye, EyeOff } from "lucide-react";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import {
   PROVIDER_TYPES,
   PROTOCOLS,
@@ -30,7 +31,9 @@ import type {
 interface ProviderFormDialogProps {
   open: boolean;
   provider?: ProviderView | null;
-  onSubmit: (data: CreateProviderInput | UpdateProviderInput) => void;
+  onSubmit: (
+    data: CreateProviderInput | UpdateProviderInput
+  ) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -84,12 +87,16 @@ export function ProviderFormDialog({
   const [enabled, setEnabled] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [newMappingClient, setNewMappingClient] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showCapMatrix, setShowCapMatrix] = useState(false);
   const [quickMode, setQuickMode] = useState(true);
   const [quickKey, setQuickKey] = useState("");
   const [detectedType, setDetectedType] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogA11y(open, onClose, dialogRef);
 
   const applyPreset = (type: string) => {
     const preset = PROVIDER_PRESETS[type];
@@ -145,9 +152,9 @@ export function ProviderFormDialog({
     (tp) => PROVIDER_PRESETS[tp.value]
   );
 
-  const handleQuickCreate = () => {
+  const handleQuickCreate = async () => {
     const type = detectedType;
-    if (!type || !quickKey.trim()) return;
+    if (!type || !quickKey.trim() || submitting) return;
     // Apply preset and fill API key
     setProviderType(type);
     applyPreset(type);
@@ -158,24 +165,30 @@ export function ProviderFormDialog({
     if (!preset) return;
     const typeLabel =
       PROVIDER_TYPES.find((t) => t.value === type)?.label ?? type;
-    onSubmit({
-      name: typeLabel,
-      provider_type: type,
-      base_url: preset.baseUrl,
-      api_key: quickKey.trim(),
-      default_model: preset.defaultModel,
-      reasoning_model: preset.reasoningModel ?? null,
-      protocol: JSON.stringify(preset.protocols),
-      timeout_seconds: 120,
-      enabled: true,
-      anthropic_base_url: preset.anthropicBaseUrl ?? null,
-      responses_base_url: preset.responsesBaseUrl ?? null,
-      extra_headers: preset.extraHeaders ?? null,
-      auto_cache_control: true,
-    } as CreateProviderInput);
+    setSubmitting(true);
+    try {
+      await onSubmit({
+        name: typeLabel,
+        provider_type: type,
+        base_url: preset.baseUrl,
+        api_key: quickKey.trim(),
+        default_model: preset.defaultModel,
+        reasoning_model: preset.reasoningModel ?? null,
+        protocol: JSON.stringify(preset.protocols),
+        timeout_seconds: 120,
+        enabled: true,
+        anthropic_base_url: preset.anthropicBaseUrl ?? null,
+        responses_base_url: preset.responsesBaseUrl ?? null,
+        extra_headers: preset.extraHeaders ?? null,
+        auto_cache_control: true,
+      } as CreateProviderInput);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   useEffect(() => {
+    let cancelled = false;
     if (provider) {
       setName(provider.name);
       setProviderType(provider.provider_type);
@@ -188,11 +201,13 @@ export function ProviderFormDialog({
       api
         .getProviderKeys(provider.id)
         .then((keys) => {
+          if (cancelled) return;
           const nextKeys = keys.length > 0 ? keys : [""];
           setApiKeys(nextKeys);
           setVisibleApiKeys(nextKeys.map(() => false));
         })
         .catch(() => {
+          if (cancelled) return;
           setApiKeys([""]);
           setVisibleApiKeys([false]);
         });
@@ -258,26 +273,35 @@ export function ProviderFormDialog({
       setEnabled(true);
     }
     setErrors({});
+    setSubmitting(false);
     setQuickMode(!provider);
     setQuickKey("");
     setDetectedType(null);
+    return () => {
+      cancelled = true;
+    };
   }, [provider, open]);
+
+  const requiredMessage = (field: string) =>
+    t("providers.field_required").replace("{field}", field);
 
   const validate = (): boolean => {
     const errs: Record<string, string> = {};
-    if (!name.trim()) errs.name = t("providers.name") + " required";
-    if (!baseUrl.trim()) errs.baseUrl = t("providers.base_url") + " required";
+    if (!name.trim()) errs.name = requiredMessage(t("providers.name"));
+    if (!baseUrl.trim())
+      errs.baseUrl = requiredMessage(t("providers.base_url"));
     if (!defaultModel.trim())
-      errs.defaultModel = t("providers.default_model") + " required";
+      errs.defaultModel = requiredMessage(t("providers.default_model"));
     const tv = parseInt(timeoutSeconds, 10);
-    if (isNaN(tv) || tv <= 0) errs.timeoutSeconds = "> 0";
+    if (isNaN(tv) || tv <= 0)
+      errs.timeoutSeconds = t("providers.timeout_positive");
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate() || submitting) return;
 
     const mmStr =
       Object.keys(modelMapping).length > 0
@@ -320,8 +344,8 @@ export function ProviderFormDialog({
         supported_models: smStr,
         model_mapping: mmStr,
         extra_headers: ehStr,
-        anthropic_base_url: submitAnthropicBaseUrl,
-        responses_base_url: rbuStr,
+        anthropic_base_url: submitAnthropicBaseUrl?.trim() || "",
+        responses_base_url: responsesBaseUrl.trim() || "",
         auto_cache_control: autoCacheControl,
         model_capabilities: mcStr,
         model_context_windows: mcwStr,
@@ -331,7 +355,12 @@ export function ProviderFormDialog({
       };
       if (validKeys.length === 1) input.api_key = validKeys[0];
       else if (validKeys.length > 1) input.api_key = JSON.stringify(validKeys);
-      onSubmit(input);
+      setSubmitting(true);
+      try {
+        await onSubmit(input);
+      } finally {
+        setSubmitting(false);
+      }
     } else {
       const input: CreateProviderInput = {
         name,
@@ -353,7 +382,12 @@ export function ProviderFormDialog({
       };
       if (validKeys.length === 1) input.api_key = validKeys[0];
       else if (validKeys.length > 1) input.api_key = JSON.stringify(validKeys);
-      onSubmit(input);
+      setSubmitting(true);
+      try {
+        await onSubmit(input);
+      } finally {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -362,12 +396,22 @@ export function ProviderFormDialog({
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-border bg-card shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEdit ? t("providers.edit") : t("providers.add")}
+        tabIndex={-1}
+        className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-border bg-card shadow-xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <h2 className="text-sm font-semibold text-text-primary">
             {isEdit ? t("providers.edit") : t("providers.add")}
           </h2>
           <button
+            type="button"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             onClick={onClose}
             className="rounded-md p-1.5 text-text-muted transition-colors hover:bg-card-secondary hover:text-text-primary"
           >
@@ -436,8 +480,8 @@ export function ProviderFormDialog({
                 </div>
                 <button
                   type="button"
-                  onClick={handleQuickCreate}
-                  disabled={!detectedType}
+                  onClick={() => void handleQuickCreate()}
+                  disabled={!detectedType || submitting}
                   className="btn-primary disabled:opacity-40"
                 >
                   {t("providers.create")}
@@ -591,6 +635,11 @@ export function ProviderFormDialog({
                 {t("providers.models_and_caps")}
               </label>
               {isEdit && provider && (
+                <span className="text-[11px] text-text-muted">
+                  {t("providers.fetch_models_saves_hint")}
+                </span>
+              )}
+              {isEdit && provider && (
                 <button
                   type="button"
                   disabled={fetchingModels || seedingCaps}
@@ -650,8 +699,11 @@ export function ProviderFormDialog({
                           "success",
                           `${models.length} ${t("providers.toast_models_and_caps")}`
                         );
-                      } catch {
-                        toast("success", `${models.length} models`);
+                      } catch (err) {
+                        toast(
+                          "error",
+                          (err as api.AppError)?.message ?? String(err)
+                        );
                       } finally {
                         setSeedingCaps(false);
                       }
@@ -1220,7 +1272,8 @@ export function ProviderFormDialog({
             </button>
             <button
               type="submit"
-              className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-on-accent transition-colors hover:bg-accent/90"
+              disabled={submitting}
+              className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-on-accent transition-colors hover:bg-accent/90 disabled:opacity-50"
             >
               {isEdit ? t("providers.save") : t("providers.create")}
             </button>

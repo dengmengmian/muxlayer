@@ -470,15 +470,16 @@ pub(crate) async fn summarize_chunk(
     config: &ProviderConfig,
     model: &str,
     transcript: &str,
-) -> Result<String, crate::errors::AppError> {
+) -> Result<(String, Option<Value>), crate::errors::AppError> {
     let key = content_hash(transcript);
     if let Some(cached) = cache_get(&key) {
-        return Ok(cached);
+        return Ok((cached, None));
     }
 
     let mut req = build_summary_request(config, model, transcript);
 
     let resp = adapter::send_non_stream(client, config, &mut req).await?;
+    let usage = resp.get("usage").cloned();
     let summary = resp
         .get("choices")
         .and_then(|c| c.as_array())
@@ -496,7 +497,7 @@ pub(crate) async fn summarize_chunk(
         })?;
 
     cache_put(key, summary.clone());
-    Ok(summary)
+    Ok((summary, usage))
 }
 
 // ── 入口 ────────────────────────────────────────────────────
@@ -571,15 +572,17 @@ pub async fn maybe_compact(
     config: &ProviderConfig,
     chat_req: &mut ChatCompletionsRequest,
 ) {
-    maybe_compact_with_policy(client, config, chat_req, CompactPolicy::default()).await;
+    maybe_compact_with_policy(client, config, chat_req, CompactPolicy::default(), None).await;
 }
 
-/// Same as [`maybe_compact`] with settings-driven policy.
+/// Same as [`maybe_compact`] with settings-driven policy. When `db` is provided,
+/// extra summary calls are logged & counted toward cost/budget.
 pub async fn maybe_compact_with_policy(
     client: &Client,
     config: &ProviderConfig,
     chat_req: &mut ChatCompletionsRequest,
     policy: CompactPolicy,
+    db: Option<&crate::storage::db::DbPool>,
 ) {
     let Some(threshold) = threshold_for(config, &chat_req.model, policy) else {
         return;
@@ -607,18 +610,64 @@ pub async fn maybe_compact_with_policy(
         .filter(|t| !t.is_empty())
         .collect();
     let chunk_count = transcripts.len();
-    let results = futures::future::join_all(
-        transcripts
-            .iter()
-            .map(|t| summarize_chunk(client, config, &model, t)),
-    )
+    // 并发上限 2：大请求体分很多块时，限制同时打向上游的摘要调用数，
+    // 避免放大费用/限流。
+    use futures::StreamExt;
+    let results: Vec<(
+        std::time::Duration,
+        Result<(String, Option<Value>), crate::errors::AppError>,
+    )> = futures::stream::iter(transcripts.into_iter().map(|transcript| {
+        let model = model.clone();
+        async move {
+            let started = std::time::Instant::now();
+            let result = summarize_chunk(client, config, &model, &transcript).await;
+            (started.elapsed(), result)
+        }
+    }))
+    .buffered(2)
+    .collect()
     .await;
 
     let mut summaries: Vec<String> = Vec::with_capacity(chunk_count);
     let mut failed = false;
-    for r in results {
+    for (elapsed, r) in results {
         match r {
-            Ok(s) => summaries.push(s),
+            Ok((s, usage)) => {
+                if let (Some(db), Some(usage)) = (db, usage.as_ref()) {
+                    let (in_tok, out_tok) =
+                        crate::gateway::usage::extract_chat(&json!({ "usage": usage }));
+                    let (cache_w, cache_r) =
+                        crate::storage::request_logs::extract_cache_tokens(usage);
+                    let request_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
+                    crate::gateway::routes::shared::log_request_success(
+                        db,
+                        "MuxLayer",
+                        "/internal/compact",
+                        &request_id,
+                        "",
+                        "",
+                        "",
+                        "",
+                        None,
+                        &config.name,
+                        &model,
+                        200,
+                        elapsed.as_millis() as i64,
+                        None,
+                        crate::gateway::usage::TokenUsage {
+                            input: in_tok,
+                            output: out_tok,
+                            cache_write: cache_w,
+                            cache_read: cache_r,
+                            input_semantics:
+                                crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                        },
+                    );
+                }
+                if !failed {
+                    summaries.push(s);
+                }
+            }
             Err(e) => {
                 tracing::warn!(
                     provider = %config.name,
@@ -626,7 +675,6 @@ pub async fn maybe_compact_with_policy(
                     "auto_compact: 摘要调用失败,降级为硬截断"
                 );
                 failed = true;
-                break;
             }
         }
     }

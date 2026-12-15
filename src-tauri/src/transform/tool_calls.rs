@@ -210,7 +210,11 @@ pub fn convert_tools_with_matrix(
     // Strip [1m]/[...] qualifier before looking up in matrix (matrix keys use base id).
     let model_base = model_base(model);
     let is_deepseek = provider_type == "deepseek";
-    let deepseek_emit_web_search = is_deepseek && model_base == "deepseek-flash";
+    let deepseek_emit_web_search = is_deepseek
+        && model_base == "deepseek-flash"
+        && matrix
+            .get(model_base)
+            .is_none_or(|caps| caps.iter().any(|c| c == "web_search"));
     // Whether to emit web_search for MiMo: only suppress when matrix has an
     // explicit entry that excludes web_search. Empty matrix → emit (back-compat).
     let mimo_emit_web_search = matrix
@@ -696,6 +700,21 @@ fn convert_function_tool(tool: &Value, clean_for_deepseek: bool) -> Option<Value
         "type": "function",
         "function": { "name": name, "description": desc, "parameters": params }
     }))
+}
+
+/// web_search 被改写为 deepseek_web_search 时，同步改写指向旧工具类型的 tool_choice。
+/// 返回是否发生了改写。
+pub fn rewrite_web_search_tool_choice(tc: &mut Value) -> bool {
+    let is_web_search = tc
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|ty| matches!(ty, "web_search" | "web_search_preview"));
+    if is_web_search {
+        *tc = json!({ "type": "deepseek_web_search" });
+        true
+    } else {
+        false
+    }
 }
 
 /// Convert tool_choice from Responses API to Chat Completions format.
@@ -1362,6 +1381,35 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(preview, vec![json!({"type": "deepseek_web_search"})]);
+    }
+
+    #[test]
+    fn convert_tools_deepseek_flash_honors_matrix_web_search_opt_out() {
+        let mut matrix = std::collections::HashMap::new();
+        matrix.insert(
+            "deepseek-flash".to_string(),
+            vec!["text".to_string(), "tools".to_string()],
+        );
+        let result = convert_tools_with_matrix(
+            &[json!({"type": "web_search"})],
+            false,
+            "deepseek",
+            "deepseek-flash",
+            &matrix,
+        );
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn rewrite_web_search_tool_choice_only_matches_web_search_types() {
+        let mut tc = json!({"type": "web_search_preview"});
+        assert!(rewrite_web_search_tool_choice(&mut tc));
+        assert_eq!(tc, json!({"type": "deepseek_web_search"}));
+
+        let mut function_tc = json!({"type": "function", "function": {"name": "shell"}});
+        let before = function_tc.clone();
+        assert!(!rewrite_web_search_tool_choice(&mut function_tc));
+        assert_eq!(function_tc, before);
     }
 
     #[test]

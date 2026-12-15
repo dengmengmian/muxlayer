@@ -11,7 +11,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::errors::AppError;
 use crate::providers::adapter::ProviderConfig;
 
-const MAX_LOG_BODY: usize = 50_000;
+const MAX_LOG_BODY: usize = 1_000_000;
 const MAX_SSE_LOG: usize = 1_000_000;
 
 /// Anthropic 透传路径需要把客户端的几个 protocol-level header 透到上游，
@@ -82,8 +82,15 @@ pub async fn handle(
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let (model, model_resolution) =
+    let (mut model, model_resolution) =
         resolve_native_model(requested, model_override, &config.default_model);
+    // DeepSeek 上游不接受 Claude 风格的 `[1m]` 限定后缀；直通转发前剥掉。
+    if config.provider_type.trim().eq_ignore_ascii_case("deepseek") {
+        let stripped = crate::providers::model_id::strip_qualifier(&model).to_string();
+        if stripped != model {
+            model = stripped;
+        }
+    }
     let trace_mode = native_trace_mode(model_override);
     body_json["model"] = serde_json::json!(&model);
     let rewritten_body = body_json.to_string();
@@ -187,7 +194,7 @@ async fn handle_non_stream(
         request_id,
         provider: &config.name,
         model,
-        raw_request: &sanitize(raw_body, config.api_key()),
+        raw_request: &sanitize(raw_body, &config.api_keys),
         start,
     };
 
@@ -199,7 +206,10 @@ async fn handle_non_stream(
                     "Authorization",
                     format!("Bearer {}", config.select_api_key()),
                 )
-                .header("Content-Type", "application/json");
+                .header("Content-Type", "application/json")
+                .timeout(std::time::Duration::from_secs(
+                    config.timeout_seconds.max(1),
+                ));
             forward_client_headers(b, client_headers, OPENAI_FORWARD_HEADERS)
                 .body(raw_body.to_string())
         },
@@ -222,7 +232,7 @@ async fn handle_non_stream(
         Ok(t) => t,
         Err(err) => return Err(log.error(err, &trace)),
     };
-    let sanitized_response = sanitize(&body_text, config.api_key());
+    let sanitized_response = sanitize(&body_text, &config.api_keys);
     let latency = start.elapsed().as_millis() as i64;
 
     let mut trace = trace;
@@ -379,7 +389,7 @@ async fn handle_stream(
         request_id,
         provider: &config.name,
         model,
-        raw_request: &sanitize(raw_body, config.api_key()),
+        raw_request: &sanitize(raw_body, &config.api_keys),
         start,
     };
     let sent = crate::providers::adapter::send_with_net_retry(
@@ -415,7 +425,7 @@ async fn handle_stream(
             Ok(t) => t,
             Err(err) => return Err(log.error(err, &trace)),
         };
-        let sanitized = sanitize(&body_text, config.api_key());
+        let sanitized = sanitize(&body_text, &config.api_keys);
         let mut trace = trace;
         trace["upstream_status"] = json!(upstream_status.as_u16());
         log_to_db(
@@ -456,13 +466,13 @@ async fn handle_stream(
     let provider_name = config.name.clone();
     let model_clone = model.to_string();
     let req_id = request_id.to_string();
-    let raw_req = sanitize(raw_body, config.api_key());
+    let raw_req = sanitize(raw_body, &config.api_keys);
     let target = target_url.to_string();
     let route_owned = route.to_string();
     let client_protocol_owned = client_protocol.to_string();
     let trace_mode_owned = trace_mode.to_string();
     let model_resolution_owned = model_resolution.to_string();
-    let api_key = config.api_key().to_string();
+    let api_keys = config.api_keys.clone();
     let client_type_owned = client_type.to_string();
     let session_id_owned = session_id.map(str::to_string);
     let provider_id_owned = provider_id.map(str::to_string);
@@ -499,6 +509,7 @@ async fn handle_stream(
         // 单独保留最后 ~16KB 专门解析 usage（够装最后的 usage chunk）。旁路，不碰转发。
         let mut usage_tail = usage_tail_from_prefix;
         let mut client_gone = false;
+        let mut stream_err: Option<AppError> = None;
         while let Some(chunk_result) = stream.next().await {
             match chunk_result {
                 Ok(bytes) => {
@@ -536,6 +547,10 @@ async fn handle_stream(
                 }
                 Err(e) => {
                     let msg = crate::gateway::sse_bootstrap::describe_stream_error(&e);
+                    stream_err = Some(AppError::new(
+                        crate::errors::codes::UPSTREAM_STREAM_ERROR,
+                        msg.clone(),
+                    ));
                     let payload = format!(
                         "data: {}\n\n",
                         serde_json::json!({"error": {"message": msg, "type": "upstream_stream_idle"}})
@@ -557,10 +572,11 @@ async fn handle_stream(
             "stream": true,
             "sse_bytes": sse_size,
         });
-        let (status, error_message) = stream_end_status(client_gone, &mut trace);
+        let (status, error_message) =
+            stream_end_status_with_error(client_gone, stream_err.as_ref(), &mut trace);
         let trace = trace.to_string();
 
-        let sanitized_sse = sanitize(&sse_log, &api_key);
+        let sanitized_sse = sanitize(&sse_log, &api_keys);
         if let (Some(sid), Some(pid), Some(usage)) = (
             session_id_owned.as_deref(),
             provider_id_owned.as_deref(),
@@ -644,6 +660,25 @@ async fn handle_stream(
 
 /// 直通流结束时的日志状态:客户端中途断开记 499 + CLIENT_DISCONNECTED(与转换路径一致,
 /// 不算上游失败),否则 200。usage / 成本照常按已解析的记。
+fn stream_end_status_with_error(
+    client_gone: bool,
+    stream_err: Option<&AppError>,
+    trace: &mut serde_json::Value,
+) -> (i64, Option<String>) {
+    if let Some(err) = stream_err {
+        trace["error_code"] = json!(err.code);
+        return (
+            crate::gateway::routes::shared::stream_error_status(err),
+            Some(format!(
+                "{}: {}",
+                err.message,
+                err.detail.as_deref().unwrap_or("")
+            )),
+        );
+    }
+    stream_end_status(client_gone, trace)
+}
+
 fn stream_end_status(client_gone: bool, trace: &mut serde_json::Value) -> (i64, Option<String>) {
     if !client_gone {
         return (200, None);
@@ -759,11 +794,18 @@ fn parse_anthropic_usage_value(sse_tail: &str) -> Option<serde_json::Value> {
     }
 }
 
-fn sanitize(text: &str, api_key: &str) -> String {
+fn sanitize(text: &str, api_keys: &[String]) -> String {
+    const PLACEHOLDER: &str = "\u{0}MUXLAYER_REDACTED_KEY\u{0}";
     let mut s = text.to_string();
-    if api_key.len() > 4 {
-        s = s.replace(api_key, "sk-***REDACTED***");
+    // 精确替换所有已配置的 key（多 key 轮换时不能只替换第一把），
+    // 再走统一 redaction 兜底 Bearer / x-api-key / ?key= / api_key 字段。
+    for key in api_keys {
+        if key.len() > 4 && s.contains(key) {
+            s = s.replace(key, PLACEHOLDER);
+        }
     }
+    let s = crate::security::redaction::redact_text(&s);
+    let s = s.replace(PLACEHOLDER, "sk-***REDACTED***");
     truncate(&s, MAX_LOG_BODY)
 }
 
@@ -927,7 +969,7 @@ pub async fn handle_anthropic(
         request_id,
         provider: &config.name,
         model: &model,
-        raw_request: &sanitize(raw_body, config.api_key()),
+        raw_request: &sanitize(raw_body, &config.api_keys),
         start,
     };
     // Copilot:api_key 字段存的是 GitHub OAuth token(gho_/ghu_),先交换成
@@ -963,6 +1005,11 @@ pub async fn handle_anthropic(
             // 下面 forward_client_headers 会覆盖这条——reqwest 同 header
             // 重复 set 会保留最后一次的值。
             .header("anthropic-version", "2023-06-01");
+        if !is_stream {
+            b = b.timeout(std::time::Duration::from_secs(
+                config.timeout_seconds.max(1),
+            ));
+        }
         match &copilot_auth {
             Some((token, initiator)) => {
                 // Copilot 用 Bearer 鉴权(替代 x-api-key),并带上模拟
@@ -1004,7 +1051,7 @@ pub async fn handle_anthropic(
                 Ok(t) => t,
                 Err(err) => return Err(log.error(err, &trace)),
             };
-            let sanitized = sanitize(&body_text, config.api_key());
+            let sanitized = sanitize(&body_text, &config.api_keys);
             log_to_db(
                 db,
                 client_type,
@@ -1043,7 +1090,7 @@ pub async fn handle_anthropic(
         let req_id = request_id.to_string();
         let raw_req = log.raw_request.to_string();
         let target = target_url.to_string();
-        let api_key = config.api_key().to_string();
+        let api_keys = config.api_keys.clone();
         let client_type_owned = client_type.to_string();
         let trace_mode_owned = trace_mode.to_string();
         let model_resolution_owned = model_resolution.to_string();
@@ -1058,6 +1105,7 @@ pub async fn handle_anthropic(
             let mut pending_chunk = Some(bytes::Bytes::from(boot.prefix));
             let mut stream = boot.stream;
             let mut client_gone = false;
+            let mut stream_err: Option<AppError> = None;
             loop {
                 // bootstrap 已经读走的前缀先回放,再继续拉活流。
                 let chunk_result = match pending_chunk.take() {
@@ -1103,6 +1151,10 @@ pub async fn handle_anthropic(
                     }
                     Err(e) => {
                         let msg = crate::gateway::sse_bootstrap::describe_stream_error(&e);
+                        stream_err = Some(AppError::new(
+                            crate::errors::codes::UPSTREAM_STREAM_ERROR,
+                            msg.clone(),
+                        ));
                         let payload = format!(
                             "event: error\ndata: {}\n\n",
                             json!({"type":"error","error":{"type":"upstream_stream_idle","message":msg}})
@@ -1114,9 +1166,10 @@ pub async fn handle_anthropic(
             }
             let latency = start.elapsed().as_millis() as i64;
             let mut trace = json!({"mode":&trace_mode_owned,"target":&target,"model_resolution":&model_resolution_owned,"stream":true});
-            let (status, error_message) = stream_end_status(client_gone, &mut trace);
+            let (status, error_message) =
+                stream_end_status_with_error(client_gone, stream_err.as_ref(), &mut trace);
             let trace = trace.to_string();
-            let sanitized_sse = sanitize(&sse_log, &api_key);
+            let sanitized_sse = sanitize(&sse_log, &api_keys);
             if let (Some(sid), Some(pid), Some(usage)) = (
                 session_id_owned.as_deref(),
                 provider_id_owned.as_deref(),
@@ -1214,7 +1267,7 @@ pub async fn handle_anthropic(
             Ok(t) => t,
             Err(err) => return Err(log.error(err, &trace)),
         };
-        let sanitized = sanitize(&body_text, config.api_key());
+        let sanitized = sanitize(&body_text, &config.api_keys);
         let latency = start.elapsed().as_millis() as i64;
         let err_msg = if status.is_success() {
             None
@@ -1331,25 +1384,32 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_replaces_api_key() {
-        let text = "error: sk-abc123def456 is invalid";
-        let result = sanitize(text, "sk-abc123def456");
+    fn test_sanitize_replaces_all_api_keys_and_patterns() {
+        let keys = vec![
+            "sk-abc123def456".to_string(),
+            "sk-secondkey7890".to_string(),
+        ];
+        let text =
+            "error: sk-abc123def456 / sk-secondkey7890 / Authorization: Bearer abcdefghijklmnop";
+        let result = sanitize(text, &keys);
         assert!(result.contains("sk-***REDACTED***"));
         assert!(!result.contains("sk-abc123def456"));
+        assert!(!result.contains("sk-secondkey7890"));
+        assert!(!result.contains("abcdefghijklmnop"));
     }
 
     #[test]
     fn test_sanitize_no_change_if_key_short() {
         let text = "error: sk- is invalid";
-        let result = sanitize(text, "sk-");
-        // api_key.len() == 3 <= 4, so no replacement
+        let result = sanitize(text, &["sk-".to_string()]);
+        // 过短的 key 不做精确替换，避免误伤普通文本
         assert_eq!(result, text);
     }
 
     #[test]
     fn test_sanitize_truncates_long_text() {
         let text = "x".repeat(MAX_LOG_BODY + 100);
-        let result = sanitize(&text, "sk-key");
+        let result = sanitize(&text, &["sk-key".to_string()]);
         assert!(result.ends_with("...(truncated)"));
         assert!(result.len() < text.len());
     }

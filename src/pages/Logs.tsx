@@ -206,11 +206,15 @@ export function Logs() {
     sessionIdFilter,
   ].filter(Boolean).length;
 
+  const selectSeqRef = useRef(0);
   const handleSelect = async (item: RequestLogListItem) => {
+    const seq = ++selectSeqRef.current;
     try {
       const detail = await api.getRequestLogDetail(item.id);
+      if (seq !== selectSeqRef.current) return;
       setSelected(detail);
     } catch (err) {
+      if (seq !== selectSeqRef.current) return;
       toast("error", (err as api.AppError).message);
     }
   };

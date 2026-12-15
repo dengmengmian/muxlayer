@@ -8,6 +8,18 @@ pub struct DeepSeekProvider;
 
 const MIXED_MODE_REASONING_PLACEHOLDER: &str = "(this turn ran without thinking mode)";
 
+/// DeepSeek 只接受 low / high / max；把 OpenAI / Codex 的 effort 档位映射过去。
+/// 原生 Responses 直通和转换路径共用这一份映射。
+pub fn map_reasoning_effort_value(effort: &str) -> Option<String> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "minimal" | "low" => Some("low".to_string()),
+        "medium" | "high" => Some("high".to_string()),
+        "xhigh" | "max" | "highest" => Some("max".to_string()),
+        "none" | "off" | "auto" | "" => None,
+        _ => None,
+    }
+}
+
 fn is_deepseek_v4_family(model: &str) -> bool {
     matches!(strip_qualifier(model), "deepseek-v4-pro" | "deepseek-flash")
 }
@@ -54,7 +66,12 @@ impl super::ProviderTransform for DeepSeekProvider {
     }
 
     fn finalize_request(&self, req: &mut ChatCompletionsRequest, _tools: &Option<Vec<Value>>) {
-        let model = strip_qualifier(&req.model).to_string();
+        // 去掉 `[1m]` 等限定后缀并写回模型名，避免把带后缀的 ID 发给上游。
+        let original_model = req.model.clone();
+        if strip_qualifier(&original_model) != original_model {
+            req.model = strip_qualifier(&original_model).to_string();
+        }
+        let model = req.model.clone();
         let model = model.as_str();
 
         // DeepSeek Flash accepts the standard Chat Completions image_url
@@ -119,16 +136,7 @@ impl super::ProviderTransform for DeepSeekProvider {
     }
 
     fn map_reasoning_effort(&self, effort: &str) -> Option<String> {
-        match effort.trim().to_ascii_lowercase().as_str() {
-            // DeepSeek documents low / high / max (default high). Map OpenAI /
-            // Codex buckets onto those three accepted values instead of
-            // passing unsupported values through.
-            "minimal" | "low" => Some("low".to_string()),
-            "medium" | "high" => Some("high".to_string()),
-            "xhigh" | "max" | "highest" => Some("max".to_string()),
-            "none" | "off" | "auto" | "" => None,
-            _ => None,
-        }
+        map_reasoning_effort_value(effort)
     }
 
     fn enhance_error(&self, status: u16, body: &str) -> Option<String> {

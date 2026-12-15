@@ -95,12 +95,10 @@ pub fn scan(
             if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            match scan_file(conn, device_id, &path, &namespace, &project_name, errors)? {
-                Some(id) => {
-                    seen_by_namespace.insert((namespace.clone(), id));
-                    count += 1;
-                }
-                None => {}
+            if let Some(id) = scan_file(conn, device_id, &path, &namespace, &project_name, errors)?
+            {
+                seen_by_namespace.insert((namespace.clone(), id));
+                count += 1;
             }
         }
     }

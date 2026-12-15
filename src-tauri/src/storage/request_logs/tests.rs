@@ -974,6 +974,19 @@ fn extract_cache_tokens_openai_chat_completions_format() {
 }
 
 #[test]
+fn extract_cache_tokens_deepseek_prompt_cache_hit() {
+    let usage = serde_json::json!({
+        "prompt_tokens": 100,
+        "prompt_cache_hit_tokens": 64,
+        "prompt_cache_miss_tokens": 36,
+        "completion_tokens": 20,
+    });
+    let (w, r) = extract_cache_tokens(&usage);
+    assert_eq!(w, None);
+    assert_eq!(r, Some(64));
+}
+
+#[test]
 fn extract_cache_tokens_bare_field() {
     let usage = serde_json::json!({"cached_tokens": 7});
     let (w, r) = extract_cache_tokens(&usage);

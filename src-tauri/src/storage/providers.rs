@@ -120,6 +120,7 @@ pub fn update(
         .as_deref()
         .unwrap_or(&existing.provider_type)
         .to_string();
+    let type_changed = effective_provider_type != existing.provider_type;
     let effective_api_key = input
         .api_key
         .as_deref()
@@ -147,8 +148,18 @@ pub fn update(
     let supported_models = input.supported_models.or(existing.supported_models);
     let model_mapping = input.model_mapping.or(existing.model_mapping);
     let extra_headers = input.extra_headers.or(existing.extra_headers);
-    let anthropic_base_url = input.anthropic_base_url.or(existing.anthropic_base_url);
-    let responses_base_url = input.responses_base_url.or(existing.responses_base_url);
+    let anthropic_base_url = match input.anthropic_base_url {
+        Some(url) if url.trim().is_empty() => None,
+        Some(url) => Some(url),
+        None if type_changed => None,
+        None => existing.anthropic_base_url,
+    };
+    let responses_base_url = match input.responses_base_url {
+        Some(url) if url.trim().is_empty() => None,
+        Some(url) => Some(url),
+        None if type_changed => None,
+        None => existing.responses_base_url,
+    };
     let protocol = input.protocol.unwrap_or(existing.protocol);
     let timeout_seconds = input.timeout_seconds.unwrap_or(existing.timeout_seconds);
     let auto_cache_control = input.auto_cache_control.or(existing.auto_cache_control);
@@ -421,6 +432,49 @@ mod tests {
         let providers = list_all(&conn).unwrap();
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].provider_type, "deepseek");
+    }
+
+    #[test]
+    fn update_switching_deepseek_to_custom_proxy_clears_official_endpoints() {
+        let conn = setup_db();
+        let provider = list_all(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.provider_type == "deepseek")
+            .unwrap();
+        assert_eq!(
+            provider.responses_base_url.as_deref(),
+            Some("https://api.deepseek.com")
+        );
+
+        let custom = update(
+            &conn,
+            &provider.id,
+            UpdateProviderInput {
+                base_url: Some("https://proxy.example.com/v1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(custom.base_url, "https://proxy.example.com/v1");
+        assert_eq!(custom.responses_base_url, None);
+        assert_eq!(custom.anthropic_base_url, None);
+        assert!(!custom.protocol.contains("openai_responses"));
+
+        // 官方 base 下显式清空 responses 端点也能落库，且不会被协议逻辑加回。
+        let official = update(
+            &conn,
+            &provider.id,
+            UpdateProviderInput {
+                base_url: Some("https://api.deepseek.com".into()),
+                responses_base_url: Some(String::new()),
+                protocol: Some(r#"["openai_chat_completions","anthropic_messages"]"#.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(official.responses_base_url, None);
+        assert!(!official.protocol.contains("openai_responses"));
     }
 
     #[test]

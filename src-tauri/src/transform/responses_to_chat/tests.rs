@@ -539,6 +539,22 @@ fn test_kimi_web_search_disables_thinking() {
 }
 
 #[test]
+fn test_deepseek_explicit_none_effort_disables_thinking() {
+    let req = ResponsesRequest {
+        model: Some("deepseek-v4-pro".to_string()),
+        input: json!("answer briefly"),
+        reasoning: Some(json!({"effort": "none"})),
+        temperature: Some(0.2),
+        ..Default::default()
+    };
+    let result = convert_with_provider(&req, "deepseek-v4-pro", &DeepSeekProvider).unwrap();
+    assert_eq!(result.thinking, Some(json!({"type": "disabled"})));
+    assert_eq!(result.reasoning_effort, None);
+    // 关闭思考时保留采样参数
+    assert_eq!(result.temperature, Some(0.2));
+}
+
+#[test]
 fn test_deepseek_maps_xhigh_to_max_and_enables_thinking() {
     let req = ResponsesRequest {
         model: Some("deepseek-v4-pro".to_string()),

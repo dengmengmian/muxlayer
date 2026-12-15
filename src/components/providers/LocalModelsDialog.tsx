@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X, Loader2, HardDrive } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import { toast } from "@/components/common/Toast";
 import * as api from "@/lib/api";
 
@@ -21,6 +22,8 @@ export function LocalModelsDialog({
   const [endpoints, setEndpoints] = useState<api.LocalEndpoint[]>([]);
   const [scanning, setScanning] = useState(false);
   const [addingKey, setAddingKey] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(open, onClose, dialogRef);
 
   const scan = useCallback(async () => {
     setScanning(true);
@@ -54,7 +57,14 @@ export function LocalModelsDialog({
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative z-10 flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-border bg-card shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("providers.local_discover")}
+        tabIndex={-1}
+        className="relative z-10 flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-border bg-card shadow-xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -71,7 +81,8 @@ export function LocalModelsDialog({
             type="button"
             onClick={onClose}
             className="rounded-md p-1.5 text-text-muted hover:bg-card-secondary hover:text-text-primary"
-            aria-label="close"
+            aria-label={t("common.close")}
+            title={t("common.close")}
           >
             <X className="h-4 w-4" />
           </button>

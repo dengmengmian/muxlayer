@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { CheckCircle, XCircle, AlertTriangle, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/lib/i18n";
 
 export type ToastType = "success" | "error" | "warning";
 
@@ -95,6 +96,7 @@ function ToastItem({
   toast: ToastMessage;
   onDismiss: (id: number) => void;
 }) {
+  const { t: translate } = useI18n();
   const Icon = icons[t.type];
   const progressRef = useRef<HTMLDivElement>(null);
 
@@ -109,6 +111,8 @@ function ToastItem({
 
   return (
     <div
+      role={t.type === "error" ? "alert" : "status"}
+      aria-live={t.type === "error" ? "assertive" : "polite"}
       className={cn(
         "animate-slide-in-right relative overflow-hidden rounded-lg border px-4 py-3",
         styles[t.type]
@@ -133,6 +137,8 @@ function ToastItem({
           </button>
         )}
         <button
+          type="button"
+          aria-label={translate("common.dismiss")}
           onClick={() => onDismiss(t.id)}
           className="ml-2 shrink-0 text-text-muted hover:text-text-primary"
         >

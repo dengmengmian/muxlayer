@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   X,
   Image as ImageIcon,
@@ -8,6 +8,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import type { RoutingConditions } from "@/types/route-profile";
 
 type ConditionPreset = {
@@ -73,6 +74,8 @@ export function ConditionsDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(true, onClose, dialogRef);
   const [checked, setChecked] = useState(() =>
     detectCheckedPresets(target.current)
   );
@@ -156,12 +159,22 @@ export function ConditionsDialog({
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-md rounded-lg border border-border bg-card shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("routes.edit_conditions")}
+        tabIndex={-1}
+        className="relative z-10 w-full max-w-md rounded-lg border border-border bg-card shadow-xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <h3 className="text-sm font-semibold text-text-primary">
             {t("routes.edit_conditions")} — {target.providerName}
           </h3>
           <button
+            type="button"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             onClick={onClose}
             className="rounded p-1 text-text-muted hover:text-text-primary"
           >

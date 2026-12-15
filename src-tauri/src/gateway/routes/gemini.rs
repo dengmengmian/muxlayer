@@ -283,8 +283,12 @@ async fn attempt_gemini_provider(
                 // 日志记 client disconnected；上游流 Err 才是真失败，必须记成非 2xx，
                 // 否则日志层假成功、污染成本/健康统计。
                 let mut stream_err: Option<AppError> = None;
-                if !prefix_text.is_empty() && tx.send(prefix_text).await.is_err() {
-                    stream_err = Some(client_disconnected_error());
+                let mut usage_tail = String::new();
+                if !prefix_text.is_empty() {
+                    usage_tail.push_str(&prefix_text);
+                    if tx.send(prefix_text).await.is_err() {
+                        stream_err = Some(client_disconnected_error());
+                    }
                 }
                 let mut stream = boot.stream;
                 while stream_err.is_none() {
@@ -299,6 +303,17 @@ async fn attempt_gemini_provider(
                                 &mut utf8_pending,
                                 &b,
                             );
+                            usage_tail.push_str(&text);
+                            if usage_tail.len() > 65536 {
+                                let cut = usage_tail.len() - 65536;
+                                let mut boundary = cut;
+                                while boundary < usage_tail.len()
+                                    && !usage_tail.is_char_boundary(boundary)
+                                {
+                                    boundary += 1;
+                                }
+                                usage_tail.drain(..boundary);
+                            }
                             if tx.send(text).await.is_err() {
                                 stream_err = Some(client_disconnected_error());
                             }
@@ -330,6 +345,8 @@ async fn attempt_gemini_provider(
                         latency,
                     );
                 } else {
+                    let (in_tok, out_tok) =
+                        crate::gateway::usage::extract_gemini_stream_usage(&usage_tail);
                     log_request_success(
                         &db,
                         &client_type_owned,
@@ -345,7 +362,14 @@ async fn attempt_gemini_provider(
                         200,
                         latency,
                         Some(&trace),
-                        crate::gateway::usage::TokenUsage::default(),
+                        crate::gateway::usage::TokenUsage {
+                            input: in_tok,
+                            output: out_tok,
+                            cache_write: None,
+                            cache_read: None,
+                            input_semantics:
+                                crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                        },
                     );
                 }
             });
@@ -481,6 +505,8 @@ async fn attempt_gemini_provider(
             let mut gemini_stream = gemini_to_chat::GeminiStreamState::default();
             // 客户端断开时立刻停读上游(不再烧 token),日志记 client disconnected。
             let mut client_gone = false;
+            let mut stream_err: Option<AppError> = None;
+            let mut final_usage: Option<Value> = None;
 
             'stream: loop {
                 if bootstrap_replayed {
@@ -488,6 +514,10 @@ async fn attempt_gemini_provider(
                         Some(Ok(b)) => b,
                         Some(Err(e)) => {
                             let msg = crate::gateway::sse_bootstrap::describe_stream_error(&e);
+                            stream_err = Some(AppError::new(
+                                crate::errors::codes::UPSTREAM_STREAM_ERROR,
+                                msg.clone(),
+                            ));
                             let payload = format!(
                                 "data: {}\n\n",
                                 json!({"error": {"code": 500, "status": "INTERNAL", "message": msg}})
@@ -519,6 +549,9 @@ async fn attempt_gemini_provider(
                     }
 
                     if let Ok(chunk_json) = serde_json::from_str::<Value>(data) {
+                        if let Some(u) = chunk_json.get("usage") {
+                            final_usage = Some(u.clone());
+                        }
                         // Accumulate text
                         if let Some(delta) = chunk_json
                             .get("choices")
@@ -548,6 +581,22 @@ async fn attempt_gemini_provider(
             }
 
             let latency = start.elapsed().as_millis() as i64;
+            if let Some(err) = stream_err {
+                log_request_error_full(
+                    &db,
+                    &client_type,
+                    "/v1beta/generateContent",
+                    &req_id,
+                    &raw_req,
+                    &conv_req,
+                    &provider_name,
+                    &model_clone,
+                    &err,
+                    stream_error_status(&err),
+                    latency,
+                );
+                return;
+            }
             if client_gone {
                 log_request_error_full(
                     &db,
@@ -564,6 +613,11 @@ async fn attempt_gemini_provider(
                 );
                 return;
             }
+            let usage_json = final_usage.unwrap_or_else(|| json!({}));
+            let (in_tok, out_tok) =
+                crate::gateway::usage::extract_chat(&json!({"usage": usage_json}));
+            let (cache_w, cache_r) =
+                crate::storage::request_logs::extract_cache_tokens(&usage_json);
             let trace = trace_with_degradation_events(
                 json!({"response_id": &req_id, "stream": true, "protocol": "gemini_input"}),
                 &diagnostic_events,
@@ -575,7 +629,7 @@ async fn attempt_gemini_provider(
                 &req_id,
                 &raw_req,
                 &conv_req,
-                "",
+                &usage_json.to_string(),
                 &truncate_str(&full_text, 10000),
                 None,
                 &provider_name,
@@ -583,7 +637,13 @@ async fn attempt_gemini_provider(
                 200,
                 latency,
                 Some(&trace),
-                crate::gateway::usage::TokenUsage::default(),
+                crate::gateway::usage::TokenUsage {
+                    input: in_tok,
+                    output: out_tok,
+                    cache_write: cache_w,
+                    cache_read: cache_r,
+                    input_semantics: crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                },
             );
         });
 

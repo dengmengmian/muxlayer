@@ -17,6 +17,11 @@ import {
   Sun,
   Moon,
   MessagesSquare,
+  FileText,
+  Plug,
+  Bot,
+  BookOpen,
+  MessageCircle,
 } from "lucide-react";
 import * as api from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -168,6 +173,46 @@ export function CommandPalette({
         keywords: "quick setup wizard 快速 引导",
         run: () => navigate("/quick-setup"),
       },
+      {
+        id: "nav:instructions",
+        title: t("nav.instructions"),
+        hint: t("cmdk.page"),
+        icon: FileText,
+        keywords: "instructions claude.md agents.md 指令 规则",
+        run: () => navigate("/instructions"),
+      },
+      {
+        id: "nav:mcp",
+        title: t("nav.mcp"),
+        hint: t("cmdk.page"),
+        icon: Plug,
+        keywords: "mcp servers tools 工具",
+        run: () => navigate("/mcp"),
+      },
+      {
+        id: "nav:agent-gateway",
+        title: t("nav.agent_gateway"),
+        hint: t("cmdk.page"),
+        icon: Bot,
+        keywords: "agent gateway remote 远程",
+        run: () => navigate("/agent-gateway"),
+      },
+      {
+        id: "nav:skills",
+        title: t("nav.skills"),
+        hint: t("cmdk.page"),
+        icon: BookOpen,
+        keywords: "skills 技能",
+        run: () => navigate("/skills"),
+      },
+      {
+        id: "nav:pet-chat",
+        title: t("nav.pet_chat"),
+        hint: t("cmdk.page"),
+        icon: MessageCircle,
+        keywords: "pet chat 宠物 聊天",
+        run: () => navigate("/pet-chat"),
+      },
     ];
     const gatewayActions: Action[] = [
       {
@@ -205,6 +250,7 @@ export function CommandPalette({
         run: () => {
           document.documentElement.setAttribute("data-theme", "dark");
           localStorage.setItem("agentgate_theme", "dark");
+          window.dispatchEvent(new Event("agentgate-theme-changed"));
         },
       },
       {
@@ -216,6 +262,7 @@ export function CommandPalette({
         run: () => {
           document.documentElement.setAttribute("data-theme", "light");
           localStorage.setItem("agentgate_theme", "light");
+          window.dispatchEvent(new Event("agentgate-theme-changed"));
         },
       },
     ];
@@ -225,7 +272,7 @@ export function CommandPalette({
       hint: t("cmdk.edit_provider"),
       icon: Cloud,
       keywords: p.name,
-      run: () => navigate("/providers"),
+      run: () => navigate(`/providers/${p.id}`),
     }));
     return [
       ...navActions,

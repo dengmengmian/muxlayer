@@ -16,7 +16,7 @@ use super::shared::{
     check_budget, detect_client_from_ua, log_request_error, log_request_error_full,
     log_request_success, messages_error_response, native_model_override_for_images,
     refine_struct_body, request_body_or_gateway_error, sanitize_body, select_providers,
-    trace_with_degradation_events, GatewayError,
+    stream_error_status, trace_with_degradation_events, GatewayError,
 };
 use super::GatewayState;
 
@@ -583,6 +583,7 @@ async fn handle_anthropic_fallback_stream(
             true
         }
 
+        let mut stream_err: Option<AppError> = None;
         loop {
             // 先把 buffer 里完整的 SSE frame 全部处理掉
             for frame in crate::gateway::sse_buffer::take_complete_frames(&mut buffer) {
@@ -620,6 +621,10 @@ async fn handle_anthropic_fallback_stream(
                 None => break,
                 Some(Err(e)) => {
                     let msg = crate::gateway::sse_bootstrap::describe_stream_error(&e);
+                    stream_err = Some(AppError::new(
+                        crate::errors::codes::UPSTREAM_STREAM_ERROR,
+                        msg.clone(),
+                    ));
                     let payload = format!(
                         "event: error\ndata: {}\n\n",
                         json!({"type": "error", "error": {"type": "upstream_stream_idle", "message": msg}})
@@ -640,6 +645,22 @@ async fn handle_anthropic_fallback_stream(
         let _ = bootstrap_replayed; // 仅用于潜在 debug，无副作用
 
         let latency = start.elapsed().as_millis() as i64;
+        if let Some(err) = stream_err {
+            log_request_error_full(
+                &db,
+                &client_type_owned,
+                "/v1/messages",
+                &req_id,
+                &raw_req,
+                &conv_req,
+                &provider_name,
+                &model_clone,
+                &err,
+                stream_error_status(&err),
+                latency,
+            );
+            return;
+        }
         let (in_tok, out_tok) = final_usage_json
             .as_ref()
             .map(|u| {

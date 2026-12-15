@@ -230,7 +230,7 @@ fn scan_database(
         };
         let (title, title_source) = match title_from_text(meta.goal.as_deref().unwrap_or("")) {
             Some(title) => (title, "goal".to_string()),
-            None => match summary.as_deref().and_then(|text| title_from_text(text)) {
+            None => match summary.as_deref().and_then(title_from_text) {
                 Some(title) => (title, "first_user".into()),
                 None => ("unknown".into(), "unknown".into()),
             },

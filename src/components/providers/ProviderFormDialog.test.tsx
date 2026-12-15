@@ -145,9 +145,7 @@ describe("ProviderFormDialog", () => {
     });
 
     await act(async () => {
-      fireEvent.click(
-        screen.getByRole("button", { name: /Create Provider/i })
-      );
+      fireEvent.click(screen.getByRole("button", { name: /Create Provider/i }));
     });
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());

@@ -68,11 +68,11 @@ fn native_responses_allowed(
             &[],
         );
     };
-    if !models.contains(&model) {
+    let model_base = crate::transform::tool_calls::model_base(model);
+    if !models.iter().any(|m| *m == model || *m == model_base) {
         return false;
     }
     let tools_slice = tools.unwrap_or(&[]);
-    let model_base = crate::transform::tool_calls::model_base(model);
     if has_images {
         let supports_vision = catalog::MODEL_CAPABILITIES.iter().any(|(ty, id, caps)| {
             *ty == provider_type
@@ -335,11 +335,17 @@ async fn attempt_responses_provider(
         req.model.as_deref(),
         &config.default_model,
     );
+    // v4-pro 是纯文本模型：历史轮带图时当前轮 request_has_images=false，
+    // 原生直通会漏掉剥图降级，所以对原生门禁额外扫全量 input。
+    let has_any_images_for_native = request_has_images
+        || (provider.provider_type.eq_ignore_ascii_case("deepseek")
+            && crate::transform::tool_calls::model_base(native_model) == "deepseek-v4-pro"
+            && crate::gateway::routes::shared::request_contains_images_anywhere(req));
     let native_responses = config.has_responses_url()
         && native_responses_allowed(
             &provider.provider_type,
             native_model,
-            request_has_images,
+            has_any_images_for_native,
             req.tools.as_deref(),
         );
 
@@ -349,10 +355,16 @@ async fn attempt_responses_provider(
         let mut native_body_storage: Option<String> = None;
         if provider.provider_type.eq_ignore_ascii_case("deepseek") {
             if let Ok(mut body_json) = serde_json::from_str::<Value>(ctx.body) {
-                if crate::protocol::openai_responses::rewrite_deepseek_native_tools(
-                    &mut body_json,
-                    native_model,
-                ) {
+                let tools_changed =
+                    crate::protocol::openai_responses::rewrite_deepseek_native_tools(
+                        &mut body_json,
+                        native_model,
+                    );
+                let reasoning_changed =
+                    crate::protocol::openai_responses::normalize_deepseek_native_reasoning(
+                        &mut body_json,
+                    );
+                if tools_changed || reasoning_changed {
                     native_body_storage = Some(body_json.to_string());
                 }
             }
@@ -515,6 +527,7 @@ async fn attempt_responses_provider(
             &config,
             &mut chat_req,
             compact_policy,
+            Some(&state.db),
         )
         .await;
         let _refiner_log = refine_struct_body(&state.db, provider, &mut chat_req);

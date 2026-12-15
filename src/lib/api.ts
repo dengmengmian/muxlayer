@@ -632,8 +632,9 @@ export const deleteModelPricing = (id: string) =>
 
 // ── Session Host ───────────────────────────────────────────────
 
-export const sessionList = (query: BindingsInput<Bindings.SessionListQuery> = {}) =>
-  unwrap(bindings.sessionList(toBindingsInput(query)));
+export const sessionList = (
+  query: BindingsInput<Bindings.SessionListQuery> = {}
+) => unwrap(bindings.sessionList(toBindingsInput(query)));
 export const sessionRead = (query: BindingsInput<Bindings.SessionReadQuery>) =>
   unwrap(bindings.sessionRead(toBindingsInput(query)));
 export const sessionRefresh = () => unwrap(bindings.sessionRefresh());
@@ -649,17 +650,33 @@ export const sessionLevelerCreate = (
   instruction: string,
   collaboration: string,
   requestId: string
-) => unwrap(bindings.sessionLevelerCreate(workspace, instruction, collaboration, requestId));
+) =>
+  unwrap(
+    bindings.sessionLevelerCreate(
+      workspace,
+      instruction,
+      collaboration,
+      requestId
+    )
+  );
 export const sessionLevelerOpen = (session: Bindings.SessionRef) =>
   unwrap(bindings.sessionLevelerOpen(session));
-export const sessionLevelerResume = (session: Bindings.SessionRef, content: string) =>
-  unwrap(bindings.sessionLevelerResume(session, content));
-export const sessionLevelerSend = (session: Bindings.SessionRef, content: string, messageId: string) =>
-  unwrap(bindings.sessionLevelerSend(session, content, messageId));
+export const sessionLevelerResume = (
+  session: Bindings.SessionRef,
+  content: string
+) => unwrap(bindings.sessionLevelerResume(session, content));
+export const sessionLevelerSend = (
+  session: Bindings.SessionRef,
+  content: string,
+  messageId: string
+) => unwrap(bindings.sessionLevelerSend(session, content, messageId));
 export const sessionLevelerInterrupt = (session: Bindings.SessionRef) =>
   unwrap(bindings.sessionLevelerInterrupt(session));
-export const sessionLevelerApproval = (session: Bindings.SessionRef, requestId: string, decision: string) =>
-  unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
+export const sessionLevelerApproval = (
+  session: Bindings.SessionRef,
+  requestId: string,
+  decision: string
+) => unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
 export const sessionLevelerClarification = (
   session: Bindings.SessionRef,
   requestId: string,

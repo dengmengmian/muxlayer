@@ -1,6 +1,7 @@
 import { AlertTriangle } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -10,7 +11,7 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: "danger" | "default";
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
 
@@ -26,7 +27,20 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const [pending, setPending] = useState(false);
+  useDialogA11y(open, onCancel, dialogRef);
   if (!open) return null;
+
+  const handleConfirm = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await onConfirm();
+    } finally {
+      setPending(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-[130] flex items-center justify-center">
@@ -35,7 +49,12 @@ export function ConfirmDialog({
         onClick={onCancel}
       />
       <div
-        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        className="animate-scale-in relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6 outline-none"
         style={{ boxShadow: "var(--shadow-lg)" }}
       >
         <div className="mb-5 flex items-start gap-3">
@@ -53,12 +72,23 @@ export function ConfirmDialog({
         </div>
         {children}
         <div className="flex justify-end gap-2">
-          <button onClick={onCancel} className="btn-secondary">
+          <button
+            type="button"
+            disabled={pending}
+            onClick={onCancel}
+            className="btn-secondary disabled:opacity-50"
+          >
             {cancelLabel || t("common.cancel")}
           </button>
           <button
-            onClick={onConfirm}
-            className={variant === "danger" ? "btn-danger" : "btn-primary"}
+            type="button"
+            disabled={pending}
+            onClick={() => void handleConfirm()}
+            className={
+              variant === "danger"
+                ? "btn-danger disabled:opacity-50"
+                : "btn-primary disabled:opacity-50"
+            }
           >
             {confirmLabel || t("common.confirm")}
           </button>

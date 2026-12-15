@@ -92,7 +92,9 @@ impl std::fmt::Display for ControlError {
         match self {
             Self::NotCodeleveler => write!(f, "only CodeLeveler sessions can be controlled"),
             Self::RuntimeOffline { socket } => write!(f, "runtime is offline: {socket}"),
-            Self::SessionMissing { session_id } => write!(f, "session is not on this runtime: {session_id}"),
+            Self::SessionMissing { session_id } => {
+                write!(f, "session is not on this runtime: {session_id}")
+            }
             Self::OutcomeUnknown { command_id } => {
                 write!(f, "outcome unknown for {command_id}; not sent again")
             }
@@ -189,7 +191,9 @@ impl Controller {
         collaboration: &str,
         request_id: &str,
     ) -> Result<LiveSessionView, ControlError> {
-        let workspace = std::fs::canonicalize(workspace).map_err(|err| ControlError::Launch { message: err.to_string() })?;
+        let workspace = std::fs::canonicalize(workspace).map_err(|err| ControlError::Launch {
+            message: err.to_string(),
+        })?;
         if !workspace.is_dir() {
             return Err(ControlError::Rejected {
                 message: "workspace is not a directory".into(),
@@ -221,12 +225,13 @@ impl Controller {
             ),
             &request_id,
         )?;
-        let snapshot = created
-            .pointer("/body/session")
-            .cloned()
-            .ok_or_else(|| ControlError::Protocol {
-                message: "session bootstrap has no session".into(),
-            })?;
+        let snapshot =
+            created
+                .pointer("/body/session")
+                .cloned()
+                .ok_or_else(|| ControlError::Protocol {
+                    message: "session bootstrap has no session".into(),
+                })?;
         let session_id = snapshot_id(&snapshot);
         if session_id.is_empty() {
             return Err(ControlError::Protocol {
@@ -243,12 +248,21 @@ impl Controller {
         self.install(&session, &socket, &info, &snapshot);
         if !instruction.trim().is_empty() {
             let command_id = new_id();
-            self.roundtrip(&socket, &deliver(&command_id, &session.native_session_id, None, json!({
-                "type": "submit_message",
-                "session_id": session.native_session_id,
-                "content": instruction,
-                "attachments": []
-            })), &command_id)?;
+            self.roundtrip(
+                &socket,
+                &deliver(
+                    &command_id,
+                    &session.native_session_id,
+                    None,
+                    json!({
+                        "type": "submit_message",
+                        "session_id": session.native_session_id,
+                        "content": instruction,
+                        "attachments": []
+                    }),
+                ),
+                &command_id,
+            )?;
         }
         self.view_required(&session)
     }
@@ -283,7 +297,11 @@ impl Controller {
         self.view_required(session)
     }
 
-    pub fn resume_task(&self, session: &SessionRef, content: &str) -> Result<ControlOutcome, ControlError> {
+    pub fn resume_task(
+        &self,
+        session: &SessionRef,
+        content: &str,
+    ) -> Result<ControlOutcome, ControlError> {
         let view = self.open_session(session)?;
         if view.turn_running {
             return Err(ControlError::Conflict {
@@ -314,9 +332,16 @@ impl Controller {
         })
     }
 
-    pub fn send(&self, session: &SessionRef, content: &str, message_id: &str) -> Result<ControlOutcome, ControlError> {
+    pub fn send(
+        &self,
+        session: &SessionRef,
+        content: &str,
+        message_id: &str,
+    ) -> Result<ControlOutcome, ControlError> {
         if content.trim().is_empty() {
-            return Err(ControlError::Rejected { message: "message is empty".into() });
+            return Err(ControlError::Rejected {
+                message: "message is empty".into(),
+            });
         }
         let view = if self.view(session).is_some() {
             self.view_required(session)?
@@ -324,7 +349,11 @@ impl Controller {
             self.attach(session)?
         };
         let view = self.refresh_snapshot(session, &view)?;
-        let message_id = if message_id.is_empty() { new_id() } else { message_id.to_string() };
+        let message_id = if message_id.is_empty() {
+            new_id()
+        } else {
+            message_id.to_string()
+        };
         let command_id = new_id();
         let command = if view.turn_running {
             json!({
@@ -343,7 +372,12 @@ impl Controller {
         };
         let outcome = self.roundtrip(
             Path::new(&view.socket),
-            &deliver(&command_id, &session.native_session_id, view_sequence(&view), command),
+            &deliver(
+                &command_id,
+                &session.native_session_id,
+                view_sequence(&view),
+                command,
+            ),
             &command_id,
         );
         self.outcome(session, command_id, outcome)
@@ -365,11 +399,19 @@ impl Controller {
         self.outcome(session, command_id, outcome)
     }
 
-    pub fn approval(&self, session: &SessionRef, request_id: &str, decision: &str) -> Result<ControlOutcome, ControlError> {
+    pub fn approval(
+        &self,
+        session: &SessionRef,
+        request_id: &str,
+        decision: &str,
+    ) -> Result<ControlOutcome, ControlError> {
         let view = self.refresh_snapshot(session, &self.view_required(session)?)?;
-        let approval = view.approval.as_ref().ok_or_else(|| ControlError::Rejected {
-            message: "no pending approval".into(),
-        })?;
+        let approval = view
+            .approval
+            .as_ref()
+            .ok_or_else(|| ControlError::Rejected {
+                message: "no pending approval".into(),
+            })?;
         if approval.request_id != request_id {
             return Err(ControlError::Rejected {
                 message: "approval request does not match".into(),
@@ -394,11 +436,19 @@ impl Controller {
         self.outcome(session, command_id, outcome)
     }
 
-    pub fn clarify(&self, session: &SessionRef, request_id: &str, answers: &[String]) -> Result<ControlOutcome, ControlError> {
+    pub fn clarify(
+        &self,
+        session: &SessionRef,
+        request_id: &str,
+        answers: &[String],
+    ) -> Result<ControlOutcome, ControlError> {
         let view = self.refresh_snapshot(session, &self.view_required(session)?)?;
-        let clarification = view.clarification.as_ref().ok_or_else(|| ControlError::Rejected {
-            message: "no pending clarification".into(),
-        })?;
+        let clarification = view
+            .clarification
+            .as_ref()
+            .ok_or_else(|| ControlError::Rejected {
+                message: "no pending clarification".into(),
+            })?;
         if clarification.request_id != request_id {
             return Err(ControlError::Rejected {
                 message: "clarification request does not match".into(),
@@ -484,20 +534,16 @@ impl Controller {
             item.capabilities = capabilities_for(live);
             return;
         }
-        if inner
-            .probes
-            .iter()
-            .any(|probe| probe.online && leveler_discover::matches_probe(&item.namespace, &item.project, probe))
-        {
+        if inner.probes.iter().any(|probe| {
+            probe.online && leveler_discover::matches_probe(&item.namespace, &item.project, probe)
+        }) {
             item.runtime_verified = true;
             item.runtime_status = "online".into();
             return;
         }
-        if inner
-            .probes
-            .iter()
-            .any(|probe| !probe.online && leveler_discover::matches_probe(&item.namespace, &item.project, probe))
-        {
+        if inner.probes.iter().any(|probe| {
+            !probe.online && leveler_discover::matches_probe(&item.namespace, &item.project, probe)
+        }) {
             item.runtime_verified = true;
             item.runtime_status = "offline".into();
             item.capabilities.muxlayer_resume = true;
@@ -531,7 +577,9 @@ impl Controller {
             inner
                 .probes
                 .iter()
-                .find(|probe| leveler_discover::matches_probe(&session.namespace, &session.project, probe))
+                .find(|probe| {
+                    leveler_discover::matches_probe(&session.namespace, &session.project, probe)
+                })
                 .map(|probe| PathBuf::from(&probe.socket))
         };
         let mut candidates = Vec::new();
@@ -561,14 +609,25 @@ impl Controller {
         let home = self.lock().home.clone();
         let socket = match workspace {
             Some(workspace) => {
-                let canonical = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-                leveler_discover::socket_for_hash(&home, &leveler_discover::path_hash(&canonical.to_string_lossy()))
+                let canonical =
+                    std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+                leveler_discover::socket_for_hash(
+                    &home,
+                    &leveler_discover::path_hash(&canonical.to_string_lossy()),
+                )
             }
-            None => leveler_discover::socket_for_hash(&home, &leveler_discover::path_hash(leveler_discover::NO_WORKSPACE)),
+            None => leveler_discover::socket_for_hash(
+                &home,
+                &leveler_discover::path_hash(leveler_discover::NO_WORKSPACE),
+            ),
         };
-        let workspace_text = workspace.map(|path| path.display().to_string()).unwrap_or_default();
+        let workspace_text = workspace
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
         if let Some(noted) = self.lock().probes.iter().find(|probe| {
-            probe.online && (probe.socket == socket.display().to_string() || (!workspace_text.is_empty() && probe.workspace == workspace_text))
+            probe.online
+                && (probe.socket == socket.display().to_string()
+                    || (!workspace_text.is_empty() && probe.workspace == workspace_text))
         }) {
             let path = PathBuf::from(&noted.socket);
             if probe_one(&path, &workspace_text, TIMEOUT).online {
@@ -603,7 +662,11 @@ impl Controller {
 
     /// 发命令前重读 Snapshot。事件流不带日志序号，沿用 attach 时的
     /// last_sequence 会在下一轮被原生 runtime 判成 version conflict。
-    fn refresh_snapshot(&self, session: &SessionRef, view: &LiveSessionView) -> Result<LiveSessionView, ControlError> {
+    fn refresh_snapshot(
+        &self,
+        session: &SessionRef,
+        view: &LiveSessionView,
+    ) -> Result<LiveSessionView, ControlError> {
         let snapshot = self.snapshot(Path::new(&view.socket), &session.native_session_id)?;
         if snapshot_id(&snapshot) != session.native_session_id {
             return Err(ControlError::SessionMissing {
@@ -619,7 +682,8 @@ impl Controller {
     }
 
     fn runtime_info(&self, socket: &Path) -> Result<Value, ControlError> {
-        let body = leveler_client::call(socket, TIMEOUT, &tagged("runtime_info", None)).map_err(map_wire)?;
+        let body = leveler_client::call(socket, TIMEOUT, &tagged("runtime_info", None))
+            .map_err(map_wire)?;
         Ok(body.get("body").cloned().unwrap_or_else(|| json!({})))
     }
 
@@ -638,7 +702,12 @@ impl Controller {
         Ok(body.get("body").cloned().unwrap_or_else(|| json!({})))
     }
 
-    fn roundtrip(&self, socket: &Path, request: &Value, command_id: &str) -> Result<Value, ControlError> {
+    fn roundtrip(
+        &self,
+        socket: &Path,
+        request: &Value,
+        command_id: &str,
+    ) -> Result<Value, ControlError> {
         match leveler_client::call(socket, TIMEOUT, request) {
             Ok(body) => Ok(body),
             Err(err) if is_outcome_unknown(&err) => Err(ControlError::OutcomeUnknown {
@@ -660,11 +729,19 @@ impl Controller {
     fn install(&self, session: &SessionRef, socket: &Path, info: &Value, snapshot: &Value) {
         let key = session_key(session);
         let mut inner = self.lock();
-        let generation = inner.sessions.get(&key).map(|live| live.generation.saturating_add(1)).unwrap_or(1);
+        let generation = inner
+            .sessions
+            .get(&key)
+            .map(|live| live.generation.saturating_add(1))
+            .unwrap_or(1);
         if let Some(existing) = inner.sessions.get(&key) {
             existing.stop.store(true, Ordering::Relaxed);
         }
-        let mut projection = inner.sessions.remove(&key).map(|live| live.projection).unwrap_or_default();
+        let mut projection = inner
+            .sessions
+            .remove(&key)
+            .map(|live| live.projection)
+            .unwrap_or_default();
         let runtime_id = info.get("runtime_id").and_then(Value::as_str).unwrap_or("");
         let pid = info.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
         projection.observe_instance(runtime_id, pid);
@@ -688,8 +765,16 @@ impl Controller {
         std::thread::spawn(move || controller.follow(key, socket, session_id, generation, stop));
     }
 
-    fn follow(&self, key: String, socket: PathBuf, session_id: String, generation: u64, stop: Arc<AtomicBool>) {
-        let mut subscription = match leveler_client::subscribe(&socket, TIMEOUT, Some(&session_id)) {
+    fn follow(
+        &self,
+        key: String,
+        socket: PathBuf,
+        session_id: String,
+        generation: u64,
+        stop: Arc<AtomicBool>,
+    ) {
+        let mut subscription = match leveler_client::subscribe(&socket, TIMEOUT, Some(&session_id))
+        {
             Ok(subscription) => subscription,
             Err(_) => {
                 self.mark(&key, generation, |projection| projection.mark_gap());
@@ -732,7 +817,14 @@ impl Controller {
         }
     }
 
-    fn resync(&self, key: &str, socket: &Path, session_id: &str, generation: u64, stop: &AtomicBool) -> bool {
+    fn resync(
+        &self,
+        key: &str,
+        socket: &Path,
+        session_id: &str,
+        generation: u64,
+        stop: &AtomicBool,
+    ) -> bool {
         if stop.load(Ordering::Relaxed) || self.current_generation(key) != Some(generation) {
             return false;
         }
@@ -798,9 +890,10 @@ impl Controller {
     }
 
     fn view_required(&self, session: &SessionRef) -> Result<LiveSessionView, ControlError> {
-        self.view(session).ok_or_else(|| ControlError::SessionMissing {
-            session_id: session.native_session_id.clone(),
-        })
+        self.view(session)
+            .ok_or_else(|| ControlError::SessionMissing {
+                session_id: session.native_session_id.clone(),
+            })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -834,7 +927,8 @@ pub fn launch_runtime(request: &LaunchRequest) -> Result<(), String> {
             .append(true)
             .open(&log_path)
             .map_err(|err| err.to_string())?;
-        let mut command = Command::new(std::env::var("LEVELER_BIN").unwrap_or_else(|_| "leveler".into()));
+        let mut command =
+            Command::new(std::env::var("LEVELER_BIN").unwrap_or_else(|_| "leveler".into()));
         command
             .env("LEVELER_HOME", &request.home)
             .stdin(Stdio::null())
@@ -853,7 +947,7 @@ pub fn launch_runtime(request: &LaunchRequest) -> Result<(), String> {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     {
@@ -873,7 +967,10 @@ fn note_probe(probes: &mut Vec<RuntimeProbe>, probe: RuntimeProbe) {
 }
 
 fn session_key(session: &SessionRef) -> String {
-    format!("{}\u{0}{}\u{0}{}", session.agent, session.native_session_id, session.namespace)
+    format!(
+        "{}\u{0}{}\u{0}{}",
+        session.agent, session.native_session_id, session.namespace
+    )
 }
 
 fn find_live<'a>(sessions: &'a HashMap<String, Live>, session: &SessionRef) -> Option<&'a Live> {
@@ -882,7 +979,10 @@ fn find_live<'a>(sessions: &'a HashMap<String, Live>, session: &SessionRef) -> O
         return Some(live);
     }
     let mut matches = sessions.iter().filter(|(key, live)| {
-        key_matches(key, session) || (!session.project.is_empty() && live.project == session.project && key.contains(&session.native_session_id))
+        key_matches(key, session)
+            || (!session.project.is_empty()
+                && live.project == session.project
+                && key.contains(&session.native_session_id))
     });
     let first = matches.next()?;
     if matches.next().is_some() {
@@ -900,15 +1000,21 @@ fn key_matches(key: &str, session: &SessionRef) -> bool {
 
 fn view_of(session: &SessionRef, live: &Live) -> LiveSessionView {
     let resumable = !live.projection.turn_running
-        && (!live.projection.task_terminal.is_empty() || live.projection.native_status == "interrupted");
+        && (!live.projection.task_terminal.is_empty()
+            || live.projection.native_status == "interrupted");
     LiveSessionView {
         agent: session.agent.clone(),
         native_session_id: session.native_session_id.clone(),
         namespace: session.namespace.clone(),
-        project: if session.project.is_empty() { live.project.clone() } else { session.project.clone() },
+        project: if session.project.is_empty() {
+            live.project.clone()
+        } else {
+            session.project.clone()
+        },
         socket: live.socket.display().to_string(),
         connection: live.projection.connection.clone(),
-        runtime_online: live.projection.connection != "offline" && live.projection.connection != "unknown",
+        runtime_online: live.projection.connection != "offline"
+            && live.projection.connection != "unknown",
         runtime_id: live.projection.runtime_id.clone(),
         runtime_pid: live.projection.pid,
         turn_running: live.projection.turn_running,
@@ -957,7 +1063,11 @@ fn capabilities_for(live: &Live) -> SessionCapabilities {
 }
 
 fn snapshot_id(snapshot: &Value) -> String {
-    snapshot.get("id").and_then(Value::as_str).unwrap_or("").to_string()
+    snapshot
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn namespace_for(home: &Path, workspace: &Path) -> String {
@@ -967,7 +1077,11 @@ fn namespace_for(home: &Path, workspace: &Path) -> String {
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
-    format!("{}:{slug}-{}", canonical_home.display(), leveler_discover::path_hash(&path))
+    format!(
+        "{}:{slug}-{}",
+        canonical_home.display(),
+        leveler_discover::path_hash(&path)
+    )
 }
 
 fn normalize_collaboration(value: &str) -> Result<&'static str, ControlError> {
@@ -1017,7 +1131,9 @@ fn map_wire(err: WireError) -> ControlError {
         };
     }
     if is_conflict(&err) {
-        return ControlError::Conflict { message: err.to_string() };
+        return ControlError::Conflict {
+            message: err.to_string(),
+        };
     }
     if is_session_missing(&err) {
         return ControlError::SessionMissing {
@@ -1063,7 +1179,9 @@ mod tests {
                 status,
             )),
             Some("subscribe") => Reply::Subscribe(vec![]),
-            Some("deliver") | Some("create_session_identified") => Reply::Json(json!({"type": "ack"})),
+            Some("deliver") | Some("create_session_identified") => {
+                Reply::Json(json!({"type": "ack"}))
+            }
             _ => Reply::Json(json!({"type": "error", "body": {"message": "unexpected"}})),
         })
     }
@@ -1078,7 +1196,8 @@ mod tests {
     }
 
     fn controller(script: &Script, project: &str) -> Controller {
-        let controller = Controller::new(PathBuf::from("/tmp/muxlayer-p2-home"), Arc::new(|_| Ok(())));
+        let controller =
+            Controller::new(PathBuf::from("/tmp/muxlayer-p2-home"), Arc::new(|_| Ok(())));
         controller.note_probe(RuntimeProbe {
             socket: script.path().display().to_string(),
             workspace: project.into(),
@@ -1128,7 +1247,9 @@ mod tests {
     fn running_send_is_steer_and_idle_send_is_submit() {
         let running = script_for("running");
         let running_controller = controller(&running, "/tmp/project-a");
-        running_controller.attach(&session("/tmp/project-a")).unwrap();
+        running_controller
+            .attach(&session("/tmp/project-a"))
+            .unwrap();
         running_controller
             .send(&session("/tmp/project-a"), "use the other module", "msg-1")
             .unwrap();
@@ -1160,7 +1281,9 @@ mod tests {
             })),
             Some("subscribe") => Reply::Subscribe(vec![]),
             Some("deliver") => {
-                let expected = request.pointer("/body/body/expected_version").and_then(Value::as_i64);
+                let expected = request
+                    .pointer("/body/body/expected_version")
+                    .and_then(Value::as_i64);
                 let current = sequence.load(Ordering::Relaxed);
                 if expected != Some(current) {
                     Reply::Json(json!({
@@ -1176,13 +1299,21 @@ mod tests {
         });
         let controller = controller(&script, "/tmp/project-a");
         controller.attach(&session("/tmp/project-a")).unwrap();
-        controller.send(&session("/tmp/project-a"), "first", "msg-1").unwrap();
-        controller.send(&session("/tmp/project-a"), "second", "msg-2").unwrap();
+        controller
+            .send(&session("/tmp/project-a"), "first", "msg-1")
+            .unwrap();
+        controller
+            .send(&session("/tmp/project-a"), "second", "msg-2")
+            .unwrap();
         let versions: Vec<i64> = script
             .requests()
             .iter()
             .filter(|request| request["type"] == "deliver")
-            .filter_map(|request| request.pointer("/body/body/expected_version").and_then(Value::as_i64))
+            .filter_map(|request| {
+                request
+                    .pointer("/body/body/expected_version")
+                    .and_then(Value::as_i64)
+            })
             .collect();
         assert_eq!(versions, vec![15, 30]);
     }
@@ -1213,7 +1344,10 @@ mod tests {
         let target = session("/tmp/project-a");
         controller.attach(&target).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while controller.view(&target).is_some_and(|view| !view.turn_running) {
+        while controller
+            .view(&target)
+            .is_some_and(|view| !view.turn_running)
+        {
             if std::time::Instant::now() > deadline {
                 panic!("tool event did not mark the turn running");
             }
@@ -1247,7 +1381,13 @@ mod tests {
             .send(&session("/tmp/project-a"), "again", "msg-1")
             .unwrap_err();
         assert!(matches!(err, ControlError::OutcomeUnknown { .. }));
-        assert_eq!(command_types(&script).iter().filter(|item| *item == "steer_current_turn").count(), 1);
+        assert_eq!(
+            command_types(&script)
+                .iter()
+                .filter(|item| *item == "steer_current_turn")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1272,17 +1412,31 @@ mod tests {
         });
         let controller = controller(&script, "/tmp/project-a");
         controller.attach(&session("/tmp/project-a")).unwrap();
-        let rejected = controller.approval(&session("/tmp/project-a"), "other", "deny").unwrap_err();
+        let rejected = controller
+            .approval(&session("/tmp/project-a"), "other", "deny")
+            .unwrap_err();
         assert!(matches!(rejected, ControlError::Rejected { .. }));
-        controller.approval(&session("/tmp/project-a"), "a1", "deny").unwrap();
+        controller
+            .approval(&session("/tmp/project-a"), "a1", "deny")
+            .unwrap();
         let decisions: Vec<_> = script
             .requests()
             .iter()
-            .filter(|request| request.pointer("/body/body/command/type").and_then(Value::as_str) == Some("approval_decision"))
+            .filter(|request| {
+                request
+                    .pointer("/body/body/command/type")
+                    .and_then(Value::as_str)
+                    == Some("approval_decision")
+            })
             .cloned()
             .collect();
         assert_eq!(decisions.len(), 1);
-        assert_eq!(decisions[0].pointer("/body/body/command/decision").and_then(Value::as_str), Some("deny"));
+        assert_eq!(
+            decisions[0]
+                .pointer("/body/body/command/decision")
+                .and_then(Value::as_str),
+            Some("deny")
+        );
     }
 
     #[test]
@@ -1313,10 +1467,20 @@ mod tests {
         let requests = script.requests();
         let answers: Vec<_> = requests
             .iter()
-            .filter(|request| request.pointer("/body/body/command/type").and_then(Value::as_str) == Some("answer_clarification"))
+            .filter(|request| {
+                request
+                    .pointer("/body/body/command/type")
+                    .and_then(Value::as_str)
+                    == Some("answer_clarification")
+            })
             .collect();
         assert_eq!(answers.len(), 1);
-        assert_eq!(answers[0].pointer("/body/body/command/answer").and_then(Value::as_str), Some("a.rs"));
+        assert_eq!(
+            answers[0]
+                .pointer("/body/body/command/answer")
+                .and_then(Value::as_str),
+            Some("a.rs")
+        );
     }
 
     #[test]
@@ -1327,7 +1491,9 @@ mod tests {
         let report = controller.shutdown();
         assert_eq!(report.closed_subscriptions, 1);
         assert_eq!(report.cancelled_turns, 0);
-        assert!(!command_types(&script).iter().any(|item| item.contains("cancel")));
+        assert!(!command_types(&script)
+            .iter()
+            .any(|item| item.contains("cancel")));
     }
 
     #[test]
@@ -1337,7 +1503,9 @@ mod tests {
         let script = Script::spawn(move |request| match request["type"].as_str() {
             Some("runtime_info") => Reply::Json(info()),
             Some("snapshot") => Reply::Json(snapshot("sess-1", "running")),
-            Some("subscribe") => Reply::Subscribe(vec![json!({"type": "assistant_text_delta", "message_id": "m", "delta": "same-output"})]),
+            Some("subscribe") => Reply::Subscribe(vec![
+                json!({"type": "assistant_text_delta", "message_id": "m", "delta": "same-output"}),
+            ]),
             Some("deliver") => {
                 seen_handler.fetch_add(1, Ordering::Relaxed);
                 Reply::Json(json!({"type": "ack"}))
@@ -1348,12 +1516,20 @@ mod tests {
         let second = controller(&script, "/tmp/project-a");
         first.attach(&session("/tmp/project-a")).unwrap();
         second.attach(&session("/tmp/project-a")).unwrap();
-        first.send(&session("/tmp/project-a"), "continue", "msg").unwrap();
+        first
+            .send(&session("/tmp/project-a"), "continue", "msg")
+            .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let left = first.view(&session("/tmp/project-a")).unwrap();
         let right = second.view(&session("/tmp/project-a")).unwrap();
-        assert!(left.messages.iter().any(|message| message.text.contains("same-output")));
-        assert!(right.messages.iter().any(|message| message.text.contains("same-output")));
+        assert!(left
+            .messages
+            .iter()
+            .any(|message| message.text.contains("same-output")));
+        assert!(right
+            .messages
+            .iter()
+            .any(|message| message.text.contains("same-output")));
         assert_eq!(seen.load(Ordering::Relaxed), 1);
     }
 
@@ -1368,7 +1544,9 @@ mod tests {
                 Ok(())
             }),
         );
-        let err = controller.attach(&session("/tmp/missing-project")).unwrap_err();
+        let err = controller
+            .attach(&session("/tmp/missing-project"))
+            .unwrap_err();
         assert!(matches!(err, ControlError::RuntimeOffline { .. }));
         assert_eq!(launches.load(Ordering::Relaxed), 0);
     }
@@ -1378,14 +1556,19 @@ mod tests {
         let controller = Controller::new(PathBuf::from("/tmp"), Arc::new(|_| Ok(())));
         let mut foreign = session("/tmp/project-a");
         foreign.agent = "codex".into();
-        assert!(matches!(controller.attach(&foreign).unwrap_err(), ControlError::NotCodeleveler));
+        assert!(matches!(
+            controller.attach(&foreign).unwrap_err(),
+            ControlError::NotCodeleveler
+        ));
     }
 
     #[test]
     fn ensure_runtime_uses_an_answering_socket_without_spawning() {
         let script = script_for("idle");
         let controller = controller(&script, "/tmp/project-a");
-        let socket = controller.ensure_runtime(Some(Path::new("/tmp/project-a"))).unwrap();
+        let socket = controller
+            .ensure_runtime(Some(Path::new("/tmp/project-a")))
+            .unwrap();
         assert_eq!(socket, script.path());
         assert_eq!(controller.spawn_count(), 0);
     }

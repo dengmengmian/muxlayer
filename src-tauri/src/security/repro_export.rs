@@ -54,10 +54,10 @@ pub fn build_repro_package(input: &ReproExportInput) -> String {
         // Try to surface route_decision / error chain without raw dump noise.
         if let Ok(v) = serde_json::from_str::<Value>(trace) {
             if let Some(rd) = v.get("route_decision") {
-                body["route_decision"] = rd.clone();
+                body["route_decision"] = redact_json(input, rd);
             }
             if let Some(em) = v.get("error_mapper") {
-                body["error_mapper"] = em.clone();
+                body["error_mapper"] = redact_json(input, em);
             }
         }
     }
@@ -74,6 +74,19 @@ pub fn build_repro_package(input: &ReproExportInput) -> String {
 
 fn redact(input: &ReproExportInput, text: &str) -> String {
     redact_text_with_secrets(text, &input.known_secrets)
+}
+
+fn redact_json(input: &ReproExportInput, value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact(input, s)),
+        Value::Array(items) => Value::Array(items.iter().map(|v| redact_json(input, v)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_json(input, v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn json_opt_redacted(input: &ReproExportInput, s: &Option<String>) -> Value {

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { History, X, RotateCcw, Loader2, Trash2 } from "lucide-react";
 import * as api from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import { toast } from "@/components/common/Toast";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 
@@ -56,6 +57,8 @@ function ClientHistoryDrawer({
   const [deleteTarget, setDeleteTarget] =
     useState<api.ClientApplyHistoryEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(true, onClose, drawerRef);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,7 +136,12 @@ function ClientHistoryDrawer({
           onClick={onClose}
         />
         <div
-          className="animate-slide-in-right fixed right-0 top-0 flex h-full w-full max-w-md flex-col border-l border-border bg-card"
+          ref={drawerRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("tools.history.title").replace("{name}", clientName)}
+          tabIndex={-1}
+          className="animate-slide-in-right fixed right-0 top-0 flex h-full w-full max-w-md flex-col border-l border-border bg-card outline-none"
           style={{ boxShadow: "var(--shadow-lg)" }}
         >
           <div className="flex items-start justify-between border-b border-border p-4">
@@ -237,7 +245,9 @@ function ClientHistoryDrawer({
             : ""
         }
         confirmLabel={t("tools.history.confirm_btn")}
-        onConfirm={() => rollbackTarget && performRollback(rollbackTarget)}
+        onConfirm={() => {
+          if (rollbackTarget) return performRollback(rollbackTarget);
+        }}
         onCancel={() => setRollbackTarget(null)}
       />
 
@@ -247,7 +257,9 @@ function ClientHistoryDrawer({
         title={t("tools.history.delete_confirm_title")}
         message={t("tools.history.delete_confirm_msg")}
         confirmLabel={t("tools.history.delete")}
-        onConfirm={() => deleteTarget && performDelete(deleteTarget)}
+        onConfirm={() => {
+          if (deleteTarget) return performDelete(deleteTarget);
+        }}
         onCancel={() => setDeleteTarget(null)}
       />
     </>

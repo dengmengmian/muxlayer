@@ -83,10 +83,17 @@ pub fn convert_with_provider_matrix(
     inject_mcp_advisory_if_needed(&mut messages, req.tools.as_deref(), &mut diagnostic_events);
 
     // 4. Convert tool_choice
-    let tool_choice = req
+    let mut tool_choice = req
         .tool_choice
         .as_ref()
         .map(tool_calls::convert_tool_choice);
+    if provider.provider_type().eq_ignore_ascii_case("deepseek")
+        && tool_calls::model_base(model) == "deepseek-flash"
+    {
+        if let Some(tc) = tool_choice.as_mut() {
+            tool_calls::rewrite_web_search_tool_choice(tc);
+        }
+    }
 
     // 5. Provider-specific message processing (e.g. DeepSeek: fix order, strip images, inject reasoning)
     messages = provider.process_messages(messages)?;
@@ -142,12 +149,16 @@ pub fn convert_with_provider_matrix(
 
     // Convert reasoning.effort → reasoning_effort
     // "智能"=auto → None (provider default), "超高"=xhigh → "high"
-    let reasoning_effort = req
+    let requested_effort = req
         .reasoning
         .as_ref()
         .and_then(|r| r.get("effort"))
-        .and_then(|e| e.as_str())
-        .and_then(|e| provider.map_reasoning_effort(e));
+        .and_then(|e| e.as_str());
+    let reasoning_effort = requested_effort.and_then(|e| provider.map_reasoning_effort(e));
+    // 客户端显式关闭思考（none/off）时，DeepSeek 不能被 finalize 默认改成 thinking enabled。
+    let explicit_thinking_off = provider.provider_type().eq_ignore_ascii_case("deepseek")
+        && requested_effort
+            .is_some_and(|e| matches!(e.trim().to_ascii_lowercase().as_str(), "none" | "off"));
 
     // A/扩展修复：两层 effort 兜底，按激进程度从弱到强：
     //
@@ -185,7 +196,11 @@ pub fn convert_with_provider_matrix(
         // C 修复：同时填 max_completion_tokens（新标准）。MiMo / DeepSeek-thinking
         // 等都认这个；老 provider 不识别会被忽略，无副作用。两者同时填覆盖最广。
         max_completion_tokens: req.max_output_tokens,
-        thinking: None,
+        thinking: if explicit_thinking_off {
+            Some(serde_json::json!({"type": "disabled"}))
+        } else {
+            None
+        },
         stream_options,
         response_format,
         reasoning_effort,

@@ -80,7 +80,16 @@ export function Diagnostics() {
       if (result.success) {
         toast(
           "success",
-          `${t("diag.exported")}: ${result.path.split("/").pop()}`
+          `${t("diag.exported")}: ${
+            result.path.split(/[\\/]/).filter(Boolean).pop() ?? result.path
+          }`
+        );
+      } else {
+        toast(
+          "error",
+          result.warnings.length > 0
+            ? `${t("diag.export_failed")}: ${result.warnings.join("; ")}`
+            : t("diag.export_failed")
         );
       }
     } catch (err) {
@@ -135,7 +144,11 @@ export function Diagnostics() {
               {t("diag.export_bundle")}
             </button>
             <button
-              onClick={() => api.openAppDataDir()}
+              onClick={() =>
+                api
+                  .openAppDataDir()
+                  .catch((err: api.AppError) => toast("error", err.message))
+              }
               className="btn-secondary"
             >
               <FolderOpen className="h-3.5 w-3.5" />

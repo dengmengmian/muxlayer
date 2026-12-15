@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { X, Loader2, Zap, AlertCircle, Check } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import { toast } from "@/components/common/Toast";
 import * as api from "@/lib/api";
 import type { ProviderSpeedReport } from "@/types/provider";
@@ -18,6 +19,8 @@ export function SpeedtestDialog({ open, onClose }: SpeedtestDialogProps) {
   const { t } = useI18n();
   const [reports, setReports] = useState<ProviderSpeedReport[] | null>(null);
   const [running, setRunning] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(open, onClose, dialogRef);
 
   if (!open) return null;
 
@@ -42,7 +45,14 @@ export function SpeedtestDialog({ open, onClose }: SpeedtestDialogProps) {
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-2xl max-h-[80vh] overflow-y-auto rounded-lg border border-border bg-card shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("providers.speedtest_title")}
+        tabIndex={-1}
+        className="relative z-10 w-full max-w-2xl max-h-[80vh] overflow-y-auto rounded-lg border border-border bg-card shadow-xl outline-none"
+      >
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <div className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-accent" />
@@ -51,6 +61,9 @@ export function SpeedtestDialog({ open, onClose }: SpeedtestDialogProps) {
             </h2>
           </div>
           <button
+            type="button"
+            aria-label={t("common.close")}
+            title={t("common.close")}
             onClick={onClose}
             className="rounded-md p-1.5 text-text-muted hover:bg-card-secondary hover:text-text-primary"
           >

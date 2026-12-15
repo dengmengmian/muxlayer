@@ -471,6 +471,11 @@ fn apply_config_inner(
     if !doc_is_ours(&doc) {
         save_official_settings()?;
     }
+    // 读取官方配置快照的 env 原值，切换非 DeepSeek provider 时按原值还原。
+    let saved_env: Option<serde_json::Map<String, Value>> =
+        cf::read_optional(&saved_settings_path(), codes::CLAUDE_SAVE_FAILED)?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("env").and_then(|e| e.as_object()).cloned());
 
     if doc.get("env").is_none() {
         doc["env"] = serde_json::json!({});
@@ -507,11 +512,22 @@ fn apply_config_inner(
             env.insert((*key).to_string(), serde_json::json!(value));
         }
     } else {
-        // Don't leave settings written for a previous DeepSeek apply behind
-        // when the active provider changed. Only remove values we authored.
+        // 切换非 DeepSeek provider 时，撤掉我方写入的 DeepSeek env；
+        // 若官方快照里原本有用户手写值，恢复原值而不是直接删掉。
         for (key, value) in DEEPSEEK_ENV_VARS {
             if env.get(*key).and_then(|v| v.as_str()) == Some(*value) {
-                env.remove(*key);
+                match saved_env
+                    .as_ref()
+                    .and_then(|e| e.get(*key))
+                    .and_then(|v| v.as_str())
+                {
+                    Some(original) => {
+                        env.insert((*key).to_string(), serde_json::json!(original));
+                    }
+                    None => {
+                        env.remove(*key);
+                    }
+                }
             }
         }
     }
@@ -919,6 +935,28 @@ mod tests {
         let doc = read_json(&sp());
         assert!(doc["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
         assert!(doc["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
+        cleanup(&temp);
+    }
+
+    #[test]
+    fn switching_to_non_deepseek_provider_restores_saved_custom_env() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        std::fs::create_dir_all(sp().parent().unwrap()).unwrap();
+        std::fs::write(
+            sp(),
+            r#"{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"low","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"123456"}}"#,
+        )
+        .unwrap();
+        apply_config_for_provider("127.0.0.1", 9090, "claude-sonnet-4-7", Some("deepseek"))
+            .unwrap();
+        let doc = read_json(&sp());
+        assert_eq!(doc["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        // 切到非 DeepSeek provider 重新 apply：恢复用户原本手写的值。
+        apply_config_for_provider("127.0.0.1", 9090, "claude-sonnet-4-7", Some("openai")).unwrap();
+        let doc = read_json(&sp());
+        assert_eq!(doc["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "low");
+        assert_eq!(doc["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "123456");
         cleanup(&temp);
     }
 

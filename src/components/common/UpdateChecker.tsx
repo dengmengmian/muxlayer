@@ -40,7 +40,11 @@ export function UpdateChecker() {
     setProgress(t("update.downloading"));
     try {
       const update = await check();
-      if (!update) return;
+      if (!update) {
+        setInstalling(false);
+        setProgress("");
+        return;
+      }
 
       await update.downloadAndInstall((event) => {
         if (event.event === "Started" && event.data.contentLength) {
@@ -69,7 +73,7 @@ export function UpdateChecker() {
   if (!updateAvailable) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-lg border border-accent/30 bg-card px-4 py-3 shadow-lg">
+    <div className="fixed bottom-20 right-4 z-50 flex items-center gap-3 rounded-lg border border-accent/30 bg-card px-4 py-3 shadow-lg">
       <div className="flex flex-col">
         <span className="text-sm font-medium text-text-primary">
           {t("update.available")} v{version}
@@ -82,12 +86,14 @@ export function UpdateChecker() {
         {!installing && (
           <>
             <button
+              type="button"
               onClick={() => setUpdateAvailable(false)}
               className="rounded px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
             >
               {t("update.later")}
             </button>
             <button
+              type="button"
               onClick={handleUpdate}
               className="rounded bg-accent px-3 py-1 text-xs font-medium text-on-accent hover:bg-accent/80"
             >

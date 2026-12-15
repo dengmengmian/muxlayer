@@ -65,8 +65,12 @@ describe("Mcp", () => {
     const add = screen.getAllByText("mcp.add_server")[0];
     await act(async () => add.click());
 
-    const nameInput = screen.getByLabelText("name") as HTMLInputElement;
-    const commandInput = screen.getByLabelText("command") as HTMLInputElement;
+    const nameInput = screen.getByLabelText(
+      "mcp.field_name"
+    ) as HTMLInputElement;
+    const commandInput = screen.getByLabelText(
+      "mcp.field_command"
+    ) as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: "fetch" } });
     fireEvent.change(commandInput, { target: { value: "uvx" } });
 
@@ -93,6 +97,33 @@ describe("Mcp", () => {
     expect(screen.queryByText("mcp.server_matrix")).toBeNull();
   });
 
+  it("keeps the old server when renaming fails", async () => {
+    vi.mocked(api.upsertMcpServer).mockRejectedValue({
+      code: "VALIDATION_ERROR",
+      message: "invalid name",
+    });
+    render(
+      <MemoryRouter>
+        <Mcp />
+      </MemoryRouter>
+    );
+
+    await screen.findByText("filesystem");
+    await act(async () => screen.getByTitle("common.edit").click());
+    const nameInput = screen.getByLabelText(
+      "mcp.field_name"
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "bad.name" } });
+    await act(async () => screen.getByText("common.save").click());
+
+    await waitFor(() =>
+      expect(api.upsertMcpServer).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "bad.name" })
+      )
+    );
+    expect(api.deleteMcpServer).not.toHaveBeenCalled();
+  });
+
   it("edits and deletes a server", async () => {
     render(
       <MemoryRouter>
@@ -103,7 +134,9 @@ describe("Mcp", () => {
     await screen.findByText("filesystem");
     await act(async () => screen.getByTitle("common.edit").click());
 
-    const commandInput = screen.getByLabelText("command") as HTMLInputElement;
+    const commandInput = screen.getByLabelText(
+      "mcp.field_command"
+    ) as HTMLInputElement;
     fireEvent.change(commandInput, { target: { value: "uvx" } });
     await act(async () => screen.getByText("common.save").click());
 

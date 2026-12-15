@@ -1,5 +1,6 @@
 import { Shield, FolderOpen, RefreshCcw, Copy } from "lucide-react";
 import * as api from "@/lib/api";
+import { toast } from "@/components/common/Toast";
 import type { GatewayAuthSettings } from "@/types/config";
 
 interface Props {
@@ -58,7 +59,14 @@ export function SecurityTab({
           <RefreshCcw className="h-3 w-3" />
           {t("settings.regenerate_token")}
         </button>
-        <button onClick={() => api.openTokenFolder()} className="btn-secondary">
+        <button
+          onClick={() => {
+            api.openTokenFolder().catch((err: { message?: string }) => {
+              toast("error", err.message ?? String(err));
+            });
+          }}
+          className="btn-secondary"
+        >
           <FolderOpen className="h-3 w-3" />
           {t("settings.open_token_folder")}
         </button>

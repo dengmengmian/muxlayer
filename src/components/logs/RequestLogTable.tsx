@@ -9,7 +9,7 @@ interface RequestLogTableProps {
 }
 
 export function RequestLogTable({ requests, onSelect }: RequestLogTableProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   return (
     <div className="surface-scroll rounded-md border border-border bg-card">
@@ -39,7 +39,7 @@ export function RequestLogTable({ requests, onSelect }: RequestLogTableProps) {
                 className="cursor-pointer border-b border-border/50 transition-colors hover:bg-hover"
               >
                 <td className="px-5 py-2.5 font-mono text-text-muted">
-                  {formatTimestamp(req.timestamp)}
+                  {formatTimestamp(req.timestamp, locale)}
                 </td>
                 <td className="px-5 py-2.5 font-mono text-text-secondary">
                   {req.route ?? "—"}

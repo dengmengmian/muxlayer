@@ -87,6 +87,7 @@ pub struct StoredSession {
     pub last_error: Option<String>,
     pub native_history_status: String,
     pub native_status_source: String,
+    #[allow(dead_code)]
     pub conflict: bool,
     pub message_count: i64,
     pub bad_line_count: i64,
@@ -240,7 +241,7 @@ pub fn upsert(conn: &Connection, draft: SessionUpsert<'_>) -> Result<UpsertOutco
                     draft.namespace
                 ],
             )?;
-            insert_messages(&tx, &draft, &messages, 0)?;
+            insert_messages(&tx, &draft, messages, 0)?;
         }
         MessageWrite::Append(ref messages) => {
             let start: i64 = tx
@@ -251,7 +252,7 @@ pub fn upsert(conn: &Connection, draft: SessionUpsert<'_>) -> Result<UpsertOutco
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
-            insert_messages(&tx, &draft, &messages, start)?;
+            insert_messages(&tx, &draft, messages, start)?;
         }
     }
     tx.commit()?;
@@ -302,10 +303,10 @@ fn paths_conflict(
     if old_missing {
         return false;
     }
-    match (old_inode, new_inode) {
-        (Some(left), Some(right)) if !left.is_empty() && left != "0" && left == right => false,
-        _ => true,
-    }
+    !matches!(
+        (old_inode, new_inode),
+        (Some(left), Some(right)) if !left.is_empty() && left != "0" && left == right
+    )
 }
 
 fn load_locator(
@@ -354,7 +355,7 @@ pub fn load_session(
          FROM session_host_sessions
          WHERE device_id = ?1 AND agent = ?2 AND native_session_id = ?3 AND namespace = ?4",
         params![device_id, agent, native_session_id, namespace],
-        |row| map_session(row),
+        map_session,
     )
     .optional()
     .map_err(AppError::from)

@@ -25,6 +25,7 @@ export function Providers() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const providers = useProviders((s) => s.items);
+  const providersError = useProviders((s) => s.error);
   const [runtimeMap, setRuntimeMap] = useState<
     Record<string, ProviderRuntimeStatus>
   >({});
@@ -280,8 +281,32 @@ export function Providers() {
         </div>
       </div>
 
+      {providersError && providers.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-error/30 bg-error-soft px-3 py-2 text-xs text-error">
+          <span>{providersError}</span>
+          <button
+            type="button"
+            onClick={() => void loadProviders()}
+            className="rounded border border-error/30 px-2 py-1 font-medium hover:bg-error/10"
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <p className="text-xs text-text-muted">{t("common.loading")}</p>
+      ) : providersError && providers.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-error/30 bg-error-soft px-3 py-2 text-xs text-error">
+          <span>{providersError}</span>
+          <button
+            type="button"
+            onClick={() => void loadProviders()}
+            className="rounded border border-error/30 px-2 py-1 font-medium hover:bg-error/10"
+          >
+            {t("common.retry")}
+          </button>
+        </div>
       ) : providers.length === 0 ? (
         <EmptyState
           icon={Inbox}

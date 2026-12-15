@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, waitFor, screen, cleanup } from "@testing-library/react";
+import {
+  render,
+  waitFor,
+  screen,
+  cleanup,
+  fireEvent,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("@/lib/api");
@@ -47,5 +53,27 @@ describe("Instructions", () => {
     expect(screen.getByText("instructions.title")).toBeInTheDocument();
     expect(screen.getByText("instructions.target_matrix")).toBeInTheDocument();
     expect(screen.getByText("instructions.editor")).toBeInTheDocument();
+  });
+
+  it("blocks switching scope when unsaved edits are not confirmed", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(
+      <MemoryRouter>
+        <Instructions />
+      </MemoryRouter>
+    );
+    await waitFor(() =>
+      expect(api.readGlobalInstructions).toHaveBeenCalledWith("claude_global")
+    );
+    fireEvent.click(screen.getByText("common.edit"));
+    const textarea = await screen.findByPlaceholderText(
+      "instructions.editor.placeholder"
+    );
+    await waitFor(() => expect(textarea).toBeEnabled());
+    fireEvent.change(textarea, { target: { value: "changed" } });
+    fireEvent.click(screen.getByText("instructions.scope.codex"));
+    expect(confirmSpy).toHaveBeenCalled();
+    expect(api.readGlobalInstructions).not.toHaveBeenCalledWith("codex_global");
+    confirmSpy.mockRestore();
   });
 });

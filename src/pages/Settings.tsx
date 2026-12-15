@@ -102,11 +102,13 @@ export function Settings() {
     [searchParams, setSearchParams]
   );
   const [theme, setThemeState] = useState(() => readStoredTheme());
+  const [loadError, setLoadError] = useState<string | null>(null);
   // gateway settings / pricing 走全局 store——跨页只读,Gateway 页改 host:port
   // 后 store.refetch() 同步给这里。
   const settings = useGatewaySettings(
     (s) => s.value
   ) as GatewaySettingsType | null;
+  const settingsError = useGatewaySettings((s) => s.error);
   const pricing = usePricing((s) => s.items);
   const setPricing = (
     next: ModelPricing[] | ((prev: ModelPricing[]) => ModelPricing[])
@@ -149,6 +151,7 @@ export function Settings() {
   }, []);
 
   const load = useCallback(async () => {
+    setLoadError(null);
     try {
       // gateway settings / pricing 走 store.refetch()——确保 mutation 后值是新的;
       // auth / pet 是这页专属、暂不进 store。
@@ -162,9 +165,21 @@ export function Settings() {
       setAuth(a);
       setPetSettings(pet);
       setWakeStatus(wake);
+      const storeErr = useGatewaySettings.getState().error;
+      if (storeErr) setLoadError(storeErr);
     } catch (err) {
-      toast("error", (err as api.AppError).message);
+      const message = (err as api.AppError).message;
+      setLoadError(message);
+      toast("error", message);
     }
+  }, []);
+
+  // 命令面板切换主题时同步这里的主题选择器。
+  useEffect(() => {
+    const onThemeChanged = () => setThemeState(readStoredTheme());
+    window.addEventListener("agentgate-theme-changed", onThemeChanged);
+    return () =>
+      window.removeEventListener("agentgate-theme-changed", onThemeChanged);
   }, []);
 
   useEffect(() => {
@@ -349,7 +364,24 @@ export function Settings() {
     localStorage.setItem("agentgate_theme", t);
   };
 
-  if (!settings)
+  if (!settings) {
+    const message = loadError ?? settingsError;
+    if (message) {
+      return (
+        <div className="desktop-page mx-auto w-full max-w-[860px]">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-error/30 bg-error-soft p-4 text-xs text-error">
+            <span>{message}</span>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded border border-error/30 px-2.5 py-1 font-medium hover:bg-error/10"
+            >
+              {t("common.retry")}
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="space-y-5">
         <div className="flex gap-2">
@@ -360,6 +392,7 @@ export function Settings() {
         <div className="skeleton mx-auto h-80 max-w-[860px] rounded-lg" />
       </div>
     );
+  }
 
   return (
     <div className="desktop-page mx-auto min-h-0 w-full max-w-[1100px]">
@@ -727,9 +760,11 @@ export function PetTypeCard({
   desc: string;
   onClick: () => void;
 }) {
+  const { t } = useI18n();
   const Preview = PET_PREVIEWS[type];
   return (
     <button
+      type="button"
       onClick={onClick}
       className={`flex flex-col items-center gap-2 rounded-lg border p-4 transition-all duration-150 hover:scale-[1.02] ${
         selected
@@ -751,7 +786,9 @@ export function PetTypeCard({
         <p className="mt-0.5 text-xs text-text-muted leading-tight">{desc}</p>
       </div>
       {selected && (
-        <span className="text-xs text-accent font-medium">● Active</span>
+        <span className="text-xs text-accent font-medium">
+          ● {t("settings.pet.active")}
+        </span>
       )}
     </button>
   );
@@ -784,7 +821,9 @@ function ToggleSwitch({
 
 export function CheckUpdateButton({ t }: { t: (key: string) => string }) {
   const [checking, setChecking] = useState(false);
-  const [status, setStatus] = useState<"idle" | "latest" | "available">("idle");
+  const [status, setStatus] = useState<
+    "idle" | "latest" | "available" | "error"
+  >("idle");
   const [newVersion, setNewVersion] = useState("");
 
   const handleCheck = async () => {
@@ -798,8 +837,14 @@ export function CheckUpdateButton({ t }: { t: (key: string) => string }) {
       } else {
         setStatus("latest");
       }
-    } catch {
-      setStatus("latest");
+    } catch (err) {
+      setStatus("error");
+      toast(
+        "error",
+        `${t("update.check_failed")}: ${
+          (err as { message?: string }).message ?? String(err)
+        }`
+      );
     } finally {
       setChecking(false);
     }
@@ -851,6 +896,9 @@ export function CheckUpdateButton({ t }: { t: (key: string) => string }) {
       )}
       {status === "latest" && (
         <span className="text-xs text-green-400">{t("update.is_latest")}</span>
+      )}
+      {status === "error" && (
+        <span className="text-xs text-error">{t("update.check_failed")}</span>
       )}
     </div>
   );

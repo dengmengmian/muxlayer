@@ -226,7 +226,11 @@ impl Projection {
             }
             "approval_resolved" => {
                 let id = event.get("id").and_then(Value::as_str).unwrap_or("");
-                if self.approval.as_ref().is_some_and(|item| item.request_id == id) {
+                if self
+                    .approval
+                    .as_ref()
+                    .is_some_and(|item| item.request_id == id)
+                {
                     self.approval = None;
                 }
             }
@@ -254,7 +258,10 @@ impl Projection {
             self.last_sequence = Some(sequence);
         }
         self.goal = text(snapshot, "goal");
-        if let Some(objective) = snapshot.pointer("/execution_task/objective").and_then(Value::as_str) {
+        if let Some(objective) = snapshot
+            .pointer("/execution_task/objective")
+            .and_then(Value::as_str)
+        {
             if !objective.is_empty() {
                 self.goal = objective.to_string();
             }
@@ -400,7 +407,11 @@ impl Projection {
         let row = LiveMessage {
             key: key.clone(),
             role: "tool".into(),
-            kind: if done { "completed".into() } else { "started".into() },
+            kind: if done {
+                "completed".into()
+            } else {
+                "started".into()
+            },
             text: String::new(),
             tool_name: name,
             tool_detail: detail,
@@ -466,7 +477,10 @@ fn snapshot_rows(snapshot: &Value) -> Vec<LiveMessage> {
             streaming: false,
         });
     }
-    if let Some(entries) = snapshot.pointer("/history/entries").and_then(Value::as_array) {
+    if let Some(entries) = snapshot
+        .pointer("/history/entries")
+        .and_then(Value::as_array)
+    {
         for entry in entries {
             let event = entry.get("event").unwrap_or(entry);
             if event.get("type").and_then(Value::as_str) != Some("tool_call_started") {
@@ -491,7 +505,11 @@ fn snapshot_rows(snapshot: &Value) -> Vec<LiveMessage> {
 }
 
 fn turn_running(snapshot: &Value) -> bool {
-    if snapshot.pointer("/execution_task/running").and_then(Value::as_bool) == Some(true) {
+    if snapshot
+        .pointer("/execution_task/running")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
         return true;
     }
     if snapshot
@@ -768,7 +786,10 @@ mod tests {
             "arguments": "{\"program\":\"sh\"}"
         }));
         assert!(projection.turn_running);
-        assert!(projection.rows().iter().any(|row| row.tool_name == "run_command"));
+        assert!(projection
+            .rows()
+            .iter()
+            .any(|row| row.tool_name == "run_command"));
         projection.apply_event(&json!({"type": "turn_answered"}));
         assert!(!projection.turn_running);
     }
@@ -776,7 +797,8 @@ mod tests {
     #[test]
     fn session_updated_advances_the_log_sequence() {
         let mut projection = Projection::default();
-        projection.replace_snapshot(&json!({"status": "idle", "last_sequence": 15, "messages": []}));
+        projection
+            .replace_snapshot(&json!({"status": "idle", "last_sequence": 15, "messages": []}));
         projection.apply_event(&json!({
             "type": "session_updated",
             "session": {"status": "completed", "last_sequence": 30, "messages": []}
@@ -800,7 +822,9 @@ mod tests {
     fn delivery_committed_does_not_append_a_second_copy() {
         let mut projection = Projection::default();
         projection.apply_event(&json!({"type": "assistant_message_started", "message_id": "m"}));
-        projection.apply_event(&json!({"type": "assistant_text_delta", "message_id": "m", "delta": "answer"}));
+        projection.apply_event(
+            &json!({"type": "assistant_text_delta", "message_id": "m", "delta": "answer"}),
+        );
         projection.apply_event(&json!({"type": "delivery_committed", "text": "answer"}));
         assert_eq!(projection.rows().len(), 1);
     }

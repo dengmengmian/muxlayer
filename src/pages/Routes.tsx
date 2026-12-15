@@ -173,6 +173,9 @@ export function Routes() {
     const seq = ++detailSeqRef.current;
     // 点击即记录选择：详情返回前触发的轮询也会去拉这个 profile。
     selectedIdRef.current = id;
+    // 切换 profile 时退出重命名态，避免把 A 的名字写到 B 上。
+    setEditingName(false);
+    setEditName("");
     inFlightRef.current += 1;
     try {
       const d = await api.getRouteProfile(id);

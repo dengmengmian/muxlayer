@@ -114,6 +114,27 @@ pub fn extract_gemini(upstream: &Value) -> (Option<i64>, Option<i64>) {
     (input, output)
 }
 
+/// Gemini 流式 SSE 里最后一个带 `usageMetadata` 的 JSON chunk（通常在末尾）。
+pub fn extract_gemini_stream_usage(sse_text: &str) -> (Option<i64>, Option<i64>) {
+    let mut last: Option<Value> = None;
+    for line in sse_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let data = trimmed
+            .strip_prefix("data:")
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        if let Ok(v) = serde_json::from_str::<Value>(data) {
+            if v.get("usageMetadata").is_some() {
+                last = Some(v);
+            }
+        }
+    }
+    last.map(|v| extract_gemini(&v)).unwrap_or((None, None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +156,16 @@ mod tests {
     fn anthropic_reads_input_output_tokens() {
         let v = json!({"usage": {"input_tokens": 100, "output_tokens": 200}});
         assert_eq!(extract_anthropic(&v), (Some(100), Some(200)));
+    }
+
+    #[test]
+    fn gemini_stream_usage_reads_last_usage_metadata() {
+        let sse = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
+            "data: {\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5}}\n\n"
+        );
+        assert_eq!(extract_gemini_stream_usage(sse), (Some(12), Some(5)));
+        assert_eq!(extract_gemini_stream_usage("data: {}\n\n"), (None, None));
     }
 
     #[test]

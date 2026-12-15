@@ -4,9 +4,9 @@ use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::session_host::leveler_discover::{self, RuntimeProbe};
 use crate::session_host::{
-    leveler_shared, list_page, projects, read_page, scan, scan_status, ControlError, ControlOutcome,
-    LiveSessionView, ScanReport, SessionListPage, SessionListQuery, SessionReadPage, SessionReadQuery,
-    SessionRef,
+    leveler_shared, list_page, projects, read_page, scan, scan_status, ControlError,
+    ControlOutcome, LiveSessionView, ScanReport, SessionListPage, SessionListQuery,
+    SessionReadPage, SessionReadQuery, SessionRef,
 };
 
 fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, AppError> {
@@ -106,8 +106,11 @@ fn map_control(err: ControlError) -> AppError {
     AppError::new(code, err.to_string())
 }
 
-fn load_sockets(data_dir: &std::path::Path) -> Result<Vec<leveler_discover::CustomSocket>, AppError> {
-    leveler_discover::load_custom(&sockets_path(data_dir)).map_err(|message| AppError::new("LEVELER_PROTOCOL", message))
+fn load_sockets(
+    data_dir: &std::path::Path,
+) -> Result<Vec<leveler_discover::CustomSocket>, AppError> {
+    leveler_discover::load_custom(&sockets_path(data_dir))
+        .map_err(|message| AppError::new("LEVELER_PROTOCOL", message))
 }
 
 #[tauri::command]
@@ -123,7 +126,9 @@ pub async fn session_leveler_probe(app: tauri::AppHandle) -> Result<Vec<RuntimeP
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_leveler_view(session: SessionRef) -> Result<Option<LiveSessionView>, AppError> {
+pub async fn session_leveler_view(
+    session: SessionRef,
+) -> Result<Option<LiveSessionView>, AppError> {
     super::run_blocking(move || Ok(leveler_shared().reconcile_view(&session))).await
 }
 
@@ -162,8 +167,16 @@ pub async fn session_leveler_open(session: SessionRef) -> Result<LiveSessionView
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_leveler_resume(session: SessionRef, content: String) -> Result<ControlOutcome, AppError> {
-    super::run_blocking(move || leveler_shared().resume_task(&session, &content).map_err(map_control)).await
+pub async fn session_leveler_resume(
+    session: SessionRef,
+    content: String,
+) -> Result<ControlOutcome, AppError> {
+    super::run_blocking(move || {
+        leveler_shared()
+            .resume_task(&session, &content)
+            .map_err(map_control)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -173,7 +186,12 @@ pub async fn session_leveler_send(
     content: String,
     message_id: String,
 ) -> Result<ControlOutcome, AppError> {
-    super::run_blocking(move || leveler_shared().send(&session, &content, &message_id).map_err(map_control)).await
+    super::run_blocking(move || {
+        leveler_shared()
+            .send(&session, &content, &message_id)
+            .map_err(map_control)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -46,17 +46,24 @@ export function Instructions() {
   const [backupExport, setBackupExport] = useState("");
   const [backupImport, setBackupImport] = useState("");
   const [backupPending, setBackupPending] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const loadStatus = useCallback(async (s: api.InstructionsScope) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    // 先清空旧 scope 的内容，避免加载期间把旧文件草稿写进新 scope。
+    setStatus(null);
+    setDraft("");
     try {
       const next = await api.readGlobalInstructions(s);
+      if (seq !== loadSeqRef.current) return;
       setStatus(next);
       setDraft(next.content);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       toast("error", (err as api.AppError).message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -135,8 +142,17 @@ export function Instructions() {
 
   const dirty = status !== null && draft !== status.content;
 
+  const confirmDiscardUnsaved = () =>
+    !dirty || window.confirm(t("instructions.discard_unsaved_confirm"));
+
+  const switchScope = (next: api.InstructionsScope) => {
+    if (next === scope) return;
+    if (!confirmDiscardUnsaved()) return;
+    setScope(next);
+  };
+
   const handleSave = async () => {
-    if (!status) return;
+    if (!status || loading) return;
     setSaving(true);
     try {
       const next = await api.writeGlobalInstructions(scope, draft);
@@ -155,6 +171,7 @@ export function Instructions() {
     mode: api.InstructionsApplyMode
   ) => {
     setTemplateMenuOpen(false);
+    if (!confirmDiscardUnsaved()) return;
     // append 不会丢数据，直接应用；overwrite 弹确认。
     if (mode === "append") {
       try {
@@ -231,7 +248,7 @@ export function Instructions() {
           ).map((it) => (
             <button
               key={it.id}
-              onClick={() => setScope(it.id)}
+              onClick={() => switchScope(it.id)}
               className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                 scope === it.id
                   ? "border-accent/40 bg-accent-soft text-accent"
@@ -382,7 +399,10 @@ export function Instructions() {
             </div>
 
             <button
-              onClick={() => loadStatus(scope)}
+              onClick={() => {
+                if (!confirmDiscardUnsaved()) return;
+                void loadStatus(scope);
+              }}
               disabled={loading}
               className="btn-secondary"
             >
@@ -404,11 +424,13 @@ export function Instructions() {
             <ClientHistoryButton
               clientId={historyClientId}
               clientName={historyClientName}
-              onRollbackDone={() => loadStatus(scope)}
+              onRollbackDone={() => {
+                if (confirmDiscardUnsaved()) void loadStatus(scope);
+              }}
             />
             <button
               onClick={handleSave}
-              disabled={saving || !dirty}
+              disabled={saving || !dirty || loading || !status}
               className="btn-primary"
             >
               {saving ? (
@@ -430,7 +452,8 @@ export function Instructions() {
             onChange={(e) => setDraft(e.target.value)}
             placeholder={t("instructions.editor.placeholder")}
             spellCheck={false}
-            className="w-full min-h-0 flex-1 resize-none bg-transparent p-4 font-mono text-xs leading-relaxed text-text-primary outline-none placeholder:text-text-muted"
+            disabled={loading || !status}
+            className="w-full min-h-0 flex-1 resize-none bg-transparent p-4 font-mono text-xs leading-relaxed text-text-primary outline-none placeholder:text-text-muted disabled:opacity-60"
           />
         ) : (
           <div className="surface-scroll min-h-0 flex-1 p-4 text-sm text-text-primary">
@@ -466,9 +489,17 @@ export function Instructions() {
             <div className="flex items-center gap-2">
               {backupMode === "export" ? (
                 <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(backupExport);
-                    toast("success", t("common.copied"));
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(backupExport);
+                      toast("success", t("common.copied"));
+                    } catch (err) {
+                      toast(
+                        "error",
+                        (err as { message?: string }).message ??
+                          t("common.copy_failed")
+                      );
+                    }
                   }}
                   className="btn-secondary"
                 >

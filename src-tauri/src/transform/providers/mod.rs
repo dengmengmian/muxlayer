@@ -15,7 +15,7 @@ mod quirk_matrix;
 mod sensenova;
 
 pub use anthropic::AnthropicProvider;
-pub use deepseek::DeepSeekProvider;
+pub use deepseek::{map_reasoning_effort_value as deepseek_map_reasoning_effort, DeepSeekProvider};
 pub use default::DefaultProvider;
 pub use gemini::GeminiProvider;
 pub use kimi::KimiProvider;

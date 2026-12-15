@@ -17,6 +17,8 @@ import {
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { useI18n } from "@/lib/i18n";
 import * as api from "@/lib/api";
+import { useProviders } from "@/store/global";
+import { toast } from "@/components/common/Toast";
 import { detectProvider } from "@/lib/keyDetection";
 import { fetchDetectAndPersistProviderModels } from "@/lib/providerAutoSetup";
 import {
@@ -65,6 +67,7 @@ export function QuickSetup() {
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customModel, setCustomModel] = useState("");
   const [tools, setTools] = useState<ToolDetection[]>([]);
+  const [detectingTools, setDetectingTools] = useState(false);
   const [setupLog, setSetupLog] = useState<SetupLogEntry[]>([]);
   const [appliedClientIds, setAppliedClientIds] = useState<string[]>([]);
   const [criteria, setCriteria] = useState<SetupCriteria>({
@@ -84,6 +87,8 @@ export function QuickSetup() {
   } | null>(null);
   /// 本次 mount 只检测一次，避免用户切回 step="key" 又弹一遍。
   const clipboardChecked = useRef(false);
+  /// 重试 / 修改 Key 时复用第一次创建的 provider，避免重复创建。
+  const createdProviderId = useRef<string | null>(null);
 
   useEffect(() => {
     if (clipboardChecked.current) return;
@@ -134,6 +139,8 @@ export function QuickSetup() {
   };
 
   const handleGoToTools = async () => {
+    setDetectingTools(true);
+    setTools([]);
     setStep("tools");
     const results: ToolDetection[] = [];
     try {
@@ -217,10 +224,10 @@ export function QuickSetup() {
       });
     }
     setTools(results);
+    setDetectingTools(false);
   };
 
   const handleSetup = async () => {
-    setStep("setup");
     const log: SetupLogEntry[] = [];
     const addLog = (
       label: string,
@@ -240,8 +247,7 @@ export function QuickSetup() {
     const hadClientTarget = checkedTools.length > 0;
     setAppliedClientIds([]);
 
-    const isCustom =
-      detectedProvider!.type === "custom_openai_compatible";
+    const isCustom = detectedProvider!.type === "custom_openai_compatible";
     const preset = isCustom
       ? {
           baseUrl: customBaseUrl.trim(),
@@ -249,7 +255,11 @@ export function QuickSetup() {
           defaultModel: customModel.trim(),
         }
       : resolveProviderPresetForKey(detectedProvider!.type, apiKey.trim());
-    if (!preset || !preset.baseUrl || !preset.defaultModel) return;
+    if (!preset || !preset.baseUrl || !preset.defaultModel) {
+      toast("error", t("onboarding.error_missing_config"));
+      return;
+    }
+    setStep("setup");
 
     let customCapabilities: Partial<Record<string, string[]>> | null = null;
     if (isCustom) {
@@ -258,10 +268,10 @@ export function QuickSetup() {
         .catch(() => null);
     }
 
-    // 1. Create provider
+    // 1. Create or reuse provider（重试 / 修改 Key 时复用第一次创建的记录）
     addLog(t("onboarding.creating_provider"), "running");
     try {
-      const provider = await api.createProvider({
+      const providerInput = {
         name: detectedProvider!.name,
         provider_type: detectedProvider!.type,
         base_url: preset.baseUrl,
@@ -281,9 +291,21 @@ export function QuickSetup() {
         responses_base_url: preset.responsesBaseUrl ?? undefined,
         extra_headers: preset.extraHeaders ?? undefined,
         auto_cache_control: true,
-      });
-      await api.setActiveProvider(provider.id);
+      };
+      let providerId = createdProviderId.current;
+      if (providerId) {
+        await api.updateProvider(providerId, providerInput);
+      } else {
+        const provider = await api.createProvider(providerInput);
+        providerId = provider.id;
+        createdProviderId.current = providerId;
+        await api.setActiveProvider(providerId);
+      }
       addLog(t("onboarding.creating_provider"), "ok");
+      await useProviders
+        .getState()
+        .refetch()
+        .catch(() => {});
 
       addLog(t("onboarding.detecting_capabilities"), "running");
       if (isCustom) {
@@ -297,7 +319,7 @@ export function QuickSetup() {
       } else {
         try {
           const { models } = await fetchDetectAndPersistProviderModels(
-            provider.id,
+            providerId,
             detectedProvider!.type
           );
           const detail = models.length
@@ -313,8 +335,12 @@ export function QuickSetup() {
           );
         }
       }
-    } catch {
-      addLog(t("onboarding.creating_provider"), "error");
+    } catch (err) {
+      addLog(
+        t("onboarding.creating_provider"),
+        "error",
+        (err as api.AppError)?.message ?? String(err)
+      );
       setCriteria({
         provider: false,
         gateway: false,
@@ -341,10 +367,18 @@ export function QuickSetup() {
           addLog(t("onboarding.starting_gateway"), "ok");
           gatewayOk = true;
         } else {
-          addLog(t("onboarding.starting_gateway"), "error", "not running");
+          addLog(
+            t("onboarding.starting_gateway"),
+            "error",
+            t("onboarding.error_gateway_not_running")
+          );
         }
-      } catch {
-        addLog(t("onboarding.starting_gateway"), "error");
+      } catch (err) {
+        addLog(
+          t("onboarding.starting_gateway"),
+          "error",
+          (err as api.AppError)?.message ?? String(err)
+        );
       }
     }
 
@@ -355,9 +389,9 @@ export function QuickSetup() {
     const applied: string[] = [];
     if (!hadClientTarget) {
       addLog(
-        `${t("onboarding.configuring")} client`,
+        t("onboarding.configuring"),
         "error",
-        "Select and apply at least one client"
+        t("onboarding.error_client_required")
       );
     }
     for (const tool of checkedTools) {
@@ -397,7 +431,7 @@ export function QuickSetup() {
       const test = await api.testToolConnection();
       const detail = test.provider_ok
         ? undefined
-        : (test.error ?? "Gateway or provider test failed");
+        : (test.error ?? t("onboarding.error_probe_failed"));
       addLog(
         t("onboarding.testing"),
         test.provider_ok ? "ok" : "error",
@@ -542,7 +576,7 @@ export function QuickSetup() {
                   type="button"
                   onClick={() => setClipboardHint(null)}
                   className="rounded p-1 text-text-muted hover:bg-hover hover:text-text-secondary"
-                  aria-label="dismiss"
+                  aria-label={t("common.dismiss")}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -672,6 +706,12 @@ export function QuickSetup() {
           </div>
 
           <div className="space-y-2">
+            {detectingTools && tools.length === 0 && (
+              <p className="flex items-center gap-2 text-xs text-text-muted">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {t("common.loading")}
+              </p>
+            )}
             {tools.map((tool) => (
               <label
                 key={tool.id}
@@ -719,7 +759,15 @@ export function QuickSetup() {
             >
               ← {t("onboarding.back")}
             </button>
-            <button onClick={handleSetup} className="btn-primary">
+            <button
+              onClick={handleSetup}
+              disabled={
+                detectingTools ||
+                tools.length === 0 ||
+                !tools.some((tool) => tool.checked)
+              }
+              className="btn-primary disabled:opacity-40"
+            >
               <Rocket className="h-3 w-3" /> {t("onboarding.start_setup")}
             </button>
           </div>

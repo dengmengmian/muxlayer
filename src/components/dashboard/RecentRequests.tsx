@@ -10,7 +10,7 @@ interface RecentRequestsProps {
 }
 
 export function RecentRequests({ requests, tools }: RecentRequestsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   if (requests.length === 0) return null;
 
@@ -72,7 +72,7 @@ export function RecentRequests({ requests, tools }: RecentRequestsProps) {
                   className="border-b border-border/50 transition-colors hover:bg-accent/5"
                 >
                   <td className="px-5 py-2.5 font-mono text-text-muted">
-                    {formatTimestamp(req.timestamp)}
+                    {formatTimestamp(req.timestamp, locale)}
                   </td>
                   <td className="px-5 py-2.5 text-text-primary">
                     {req.client ?? "—"}
