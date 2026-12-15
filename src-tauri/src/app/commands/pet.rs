@@ -2,6 +2,7 @@ use tauri::{Manager, State};
 use tauri_specta::Event;
 
 use crate::app::events::{PetClickThroughChanged, PetOpenSettings, PetSettingsChanged};
+use crate::app::pet_gate::{PetPresence, PetProactiveStatus};
 use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::storage;
@@ -27,13 +28,51 @@ pub fn update_pet_settings(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::models::pet::PetSettings, AppError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|_| AppError::internal("DB lock failed"))?;
-    let result = storage::pet_settings::update(&conn, input)?;
+    let result = save_pet_settings(&state.db, input)?;
     let _ = PetSettingsChanged(result.clone()).emit(&app_handle);
     Ok(result)
+}
+
+/// 改宠物设置的唯一入口。隐藏或关掉主动调用时,先存设置再取消在途请求
+/// (顺序的原因见 `PetGate::proactive`)。存失败也取消:用户要的是让它停。
+pub(crate) fn save_pet_settings(
+    db: &crate::storage::db::DbPool,
+    input: crate::models::pet::UpdatePetSettingsInput,
+) -> Result<crate::models::pet::PetSettings, AppError> {
+    let gate = crate::app::pet_gate::shared();
+    let stops = input.visible == Some(false) || input.proactive_enabled == Some(false);
+    let turns_on = input.proactive_enabled == Some(true);
+    let result = db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))
+        .and_then(|conn| {
+            let was_on = storage::pet_settings::get(&conn)?.proactive_enabled;
+            let saved = storage::pet_settings::update(&conn, input)?;
+            if turns_on && !was_on {
+                gate.forget_failures();
+            }
+            Ok(saved)
+        });
+    if stops {
+        gate.cancel_proactive();
+    }
+    result
+}
+
+fn pet_presence(
+    app_handle: &tauri::AppHandle,
+    db: &crate::storage::db::DbPool,
+) -> Result<PetPresence, AppError> {
+    let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+    let settings = storage::pet_settings::get(&conn)?;
+    // 设置和窗口都说可见才算:窗口已经藏起来、设置还没存上的瞬间也不能发。
+    let window_visible = app_handle
+        .get_webview_window("pet")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    Ok(PetPresence {
+        proactive_enabled: settings.proactive_enabled,
+        visible: settings.visible && window_visible,
+    })
 }
 
 #[tauri::command]
@@ -52,19 +91,31 @@ pub fn set_pet_visible(
             let _ = pet_win.hide();
         }
     }
-    let conn = state
-        .db
-        .get()
-        .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::pet_settings::update(
-        &conn,
+    save_pet_settings(
+        &state.db,
         crate::models::pet::UpdatePetSettingsInput {
-            pet_type: None,
             visible: Some(visible),
-            pos_x: None,
-            pos_y: None,
+            ..Default::default()
         },
     )
+}
+
+/// 网关最近一次报错。不算宠物自己的请求:否则它的失败会被当成新错误,再触发一次调用。
+fn last_gateway_error(conn: &rusqlite::Connection) -> Option<serde_json::Value> {
+    conn.query_row(
+        "SELECT error_message, provider, timestamp FROM request_logs
+         WHERE error_message IS NOT NULL AND error_message != ''
+           AND COALESCE(client, '') != 'Pet'
+         ORDER BY timestamp DESC LIMIT 1",
+        [],
+        |row| {
+            let msg: String = row.get(0)?;
+            let provider: Option<String> = row.get(1)?;
+            let ts: String = row.get(2)?;
+            Ok(serde_json::json!({ "message": msg, "provider": provider, "timestamp": ts }))
+        },
+    )
+    .ok()
 }
 
 /// 轻量版:只返回 state + last_error,**不**做全表 stats 聚合。
@@ -102,19 +153,7 @@ pub fn get_pet_gateway_state_lite(
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        conn.query_row(
-            "SELECT error_message, provider, timestamp FROM request_logs
-             WHERE error_message IS NOT NULL AND error_message != ''
-             ORDER BY timestamp DESC LIMIT 1",
-            [],
-            |row| {
-                let msg: String = row.get(0)?;
-                let provider: Option<String> = row.get(1)?;
-                let ts: String = row.get(2)?;
-                Ok(serde_json::json!({ "message": msg, "provider": provider, "timestamp": ts }))
-            },
-        )
-        .ok()
+        last_gateway_error(&conn)
     } else {
         None
     };
@@ -170,19 +209,7 @@ pub fn get_pet_gateway_state(state: State<'_, AppState>) -> Result<serde_json::V
     };
 
     let last_error = if running {
-        conn.query_row(
-            "SELECT error_message, provider, timestamp FROM request_logs
-             WHERE error_message IS NOT NULL AND error_message != ''
-             ORDER BY timestamp DESC LIMIT 1",
-            [],
-            |row| {
-                let msg: String = row.get(0)?;
-                let provider: Option<String> = row.get(1)?;
-                let ts: String = row.get(2)?;
-                Ok(serde_json::json!({ "message": msg, "provider": provider, "timestamp": ts }))
-            },
-        )
-        .ok()
+        last_gateway_error(&conn)
     } else {
         None
     };
@@ -598,35 +625,68 @@ pub fn save_pet_chat_history(
     Ok(normalized)
 }
 
+/// 用户自己发的消息。
 #[tauri::command]
 #[specta::specta]
 pub async fn pet_chat(
     messages: Vec<serde_json::Value>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let (host, port) = {
-        let runtime = state
-            .gateway_runtime
-            .lock()
-            .map_err(|_| AppError::internal("Runtime lock failed"))?;
-        if !runtime.running {
-            return Err(AppError::new(
-                crate::errors::codes::GATEWAY_NOT_RUNNING,
-                "Gateway is not running",
-            )
-            .with_suggestion("Start the gateway from the pet menu or Gateway page"));
-        }
-        (runtime.host.clone(), runtime.port)
-    };
+    let url = pet_chat_url(&state)?;
+    crate::app::pet_gate::shared()
+        .user(send_pet_chat(url, messages))
+        .await
+}
 
-    let token = crate::security::local_token::ensure_token()?;
-    let host = gateway_client_host(&host);
-    let url = format!(
+/// 宠物自己发起的调用(问候、播报、错误解读、搭话、记忆提取)。能不能发由后端判定。
+#[tauri::command]
+#[specta::specta]
+pub async fn pet_proactive_chat(
+    messages: Vec<serde_json::Value>,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let url = pet_chat_url(&state)?;
+    crate::app::pet_gate::shared()
+        .proactive(
+            || pet_presence(&app_handle, &state.db),
+            send_pet_chat(url, messages),
+        )
+        .await
+}
+
+/// 宠物现在能不能主动调用模型;不能的话是什么原因、还要等多久。
+#[tauri::command]
+#[specta::specta]
+pub fn get_pet_proactive_status(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PetProactiveStatus, AppError> {
+    let presence = pet_presence(&app_handle, &state.db)?;
+    Ok(crate::app::pet_gate::shared().status(presence, std::time::Instant::now()))
+}
+
+fn pet_chat_url(state: &AppState) -> Result<String, AppError> {
+    let runtime = state
+        .gateway_runtime
+        .lock()
+        .map_err(|_| AppError::internal("Runtime lock failed"))?;
+    if !runtime.running {
+        return Err(AppError::new(
+            crate::errors::codes::GATEWAY_NOT_RUNNING,
+            "Gateway is not running",
+        )
+        .with_suggestion("Start the gateway from the pet menu or Gateway page"));
+    }
+    Ok(format!(
         "http://{}:{}/v1/chat/completions",
-        format_host_for_url(&host),
-        port
-    );
+        format_host_for_url(&gateway_client_host(&runtime.host)),
+        runtime.port
+    ))
+}
 
+async fn send_pet_chat(url: String, messages: Vec<serde_json::Value>) -> Result<String, AppError> {
+    let token = crate::security::local_token::ensure_token()?;
     let client = local_http_client(std::time::Duration::from_secs(120))?;
 
     let body = pet_chat_body(messages);
@@ -875,5 +935,32 @@ mod pet_chat_tests {
         assert_eq!(err.code, "PET_GATEWAY_CHAT_ERROR");
         assert_eq!(err.message, "Gateway chat failed with HTTP 500");
         assert_eq!(err.detail, Some("plain failure".to_string()));
+    }
+
+    /// 宠物自己的失败如果算作「网关报错」,前端会为它再调一次模型,循环放大。
+    #[test]
+    fn the_pets_own_failures_are_not_reported_back_to_it() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        let log = |id: &str, at: &str, client: Option<&str>| {
+            conn.execute(
+                "INSERT INTO request_logs (id, request_id, timestamp, client, error_message)
+                 VALUES (?1, ?1, ?2, ?3, ?1)",
+                rusqlite::params![id, at, client],
+            )
+            .unwrap();
+        };
+        log("pet failed", "2026-01-01T00:00:09Z", Some("Pet"));
+        assert_eq!(last_gateway_error(&conn), None);
+        log("unknown client failed", "2026-01-01T00:00:01Z", None);
+        assert_eq!(
+            last_gateway_error(&conn).unwrap()["message"],
+            "unknown client failed"
+        );
+        log("codex failed", "2026-01-01T00:00:02Z", Some("Codex"));
+        assert_eq!(
+            last_gateway_error(&conn).unwrap()["message"],
+            "codex failed"
+        );
     }
 }

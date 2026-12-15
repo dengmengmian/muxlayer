@@ -328,6 +328,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_pet_chat_history,
             commands::save_pet_chat_history,
             commands::pet_chat,
+            commands::pet_proactive_chat,
+            commands::get_pet_proactive_status,
             commands::pet_open_settings,
             commands::get_pet_click_through,
             commands::set_pet_click_through,
@@ -482,9 +484,7 @@ pub fn run() {
                     let state: tauri::State<'_, AppState> = app_handle.state();
                     let input = crate::models::pet::UpdatePetSettingsInput {
                         pet_type: Some(pet_type),
-                        visible: None,
-                        pos_x: None,
-                        pos_y: None,
+                        ..Default::default()
                     };
                     let _ = commands::update_pet_settings(input, app_handle.clone(), state);
                 });
@@ -572,18 +572,13 @@ pub fn run() {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state: tauri::State<'_, AppState> = app_handle.state();
-                        let lock = state.db.get();
-                        if let Ok(conn) = lock {
-                            let _ = storage::pet_settings::update(
-                                &conn,
-                                crate::models::pet::UpdatePetSettingsInput {
-                                    pet_type: None,
-                                    visible: Some(false),
-                                    pos_x: None,
-                                    pos_y: None,
-                                },
-                            );
-                        }
+                        let _ = commands::save_pet_settings(
+                            &state.db,
+                            crate::models::pet::UpdatePetSettingsInput {
+                                visible: Some(false),
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
                 _ => {}
@@ -769,7 +764,7 @@ pub fn run() {
                     .ok()
                     .and_then(|conn| storage::pet_settings::get(&conn).ok());
 
-                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(true);
+                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(false);
                 let saved_x = pet_settings.as_ref().map(|s| s.pos_x).unwrap_or(PET_DEFAULT_X);
                 let saved_y = pet_settings.as_ref().map(|s| s.pos_y).unwrap_or(PET_DEFAULT_Y);
                 let monitors = app.available_monitors().unwrap_or_default();
@@ -1068,18 +1063,13 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state: tauri::State<'_, AppState> = app_handle.state();
-                            let db = state.db.clone();
-                            if let Ok(conn) = db.get() {
-                                let _ = storage::pet_settings::update(
-                                    &conn,
-                                    crate::models::pet::UpdatePetSettingsInput {
-                                        pet_type: None,
-                                        visible: Some(new_visible),
-                                        pos_x: None,
-                                        pos_y: None,
-                                    },
-                                );
-                            }
+                            let _ = commands::save_pet_settings(
+                                &state.db,
+                                crate::models::pet::UpdatePetSettingsInput {
+                                    visible: Some(new_visible),
+                                    ..Default::default()
+                                },
+                            );
                         });
                     }
                 }

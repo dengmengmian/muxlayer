@@ -158,3 +158,12 @@ pub const AGENT_GATEWAY_CLIENT_NOT_INSTALLED: &str = "AGENT_GATEWAY_CLIENT_NOT_I
 pub const AGENT_GATEWAY_MCP_CONFLICT: &str = "AGENT_GATEWAY_MCP_CONFLICT";
 pub const AGENT_GATEWAY_MCP_WRITE_FAILED: &str = "AGENT_GATEWAY_MCP_WRITE_FAILED";
 pub const AGENT_GATEWAY_TEST_FAILED: &str = "AGENT_GATEWAY_TEST_FAILED";
+
+// ── 宠物 ──────────────────────────────────────────────────────
+pub const PET_PROACTIVE_DISABLED: &str = "PET_PROACTIVE_DISABLED";
+pub const PET_HIDDEN: &str = "PET_HIDDEN";
+pub const PET_BUSY: &str = "PET_BUSY";
+pub const PET_RATE_LIMITED: &str = "PET_RATE_LIMITED";
+pub const PET_BACKING_OFF: &str = "PET_BACKING_OFF";
+pub const PET_CIRCUIT_OPEN: &str = "PET_CIRCUIT_OPEN";
+pub const PET_CANCELLED: &str = "PET_CANCELLED";

@@ -814,6 +814,12 @@ export const savePetChatHistory = (history: string) =>
   unwrap(bindings.savePetChatHistory(history));
 export const petChat = (messages: Array<{ role: string; content: string }>) =>
   unwrap(bindings.petChat(messages));
+/// 宠物自己发起的调用。关闭、隐藏、限速、退避、熔断都由后端拒绝。
+export const petProactiveChat = (
+  messages: Array<{ role: string; content: string }>
+) => unwrap(bindings.petProactiveChat(messages));
+export const getPetProactiveStatus = () =>
+  unwrap(bindings.getPetProactiveStatus());
 export const petOpenSettings = () => unwrap(bindings.petOpenSettings());
 export const getPetClickThrough = () => unwrap(bindings.getPetClickThrough());
 export const setPetClickThrough = (value: boolean) =>

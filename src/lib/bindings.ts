@@ -1508,9 +1508,34 @@ async savePetChatHistory(history: string) : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 用户自己发的消息。
+ */
 async petChat(messages: JsonValue[]) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pet_chat", { messages }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 宠物自己发起的调用(问候、播报、错误解读、搭话、记忆提取)。能不能发由后端判定。
+ */
+async petProactiveChat(messages: JsonValue[]) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pet_proactive_chat", { messages }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 宠物现在能不能主动调用模型;不能的话是什么原因、还要等多久。
+ */
+async getPetProactiveStatus() : Promise<Result<PetProactiveStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_pet_proactive_status") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2388,7 +2413,17 @@ export type PetOpenLogs = null
  * Pet 右键菜单的「打开设置」,主窗口路由到 /settings?tab=pet。
  */
 export type PetOpenSettings = null
-export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; pos_y: number }
+export type PetProactiveState = "ready" | "disabled" | "hidden" | "busy" | "rate_limited" | "backing_off" | "circuit_open"
+export type PetProactiveStatus = { state: PetProactiveState; consecutive_failures: number; 
+/**
+ * 多少秒后可以再试。只有限速、退避和熔断时有值。
+ */
+retry_after_secs: number | null }
+export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; pos_y: number; 
+/**
+ * 宠物能不能自己调用模型(问候、播报、搭话等)。用户主动聊天不受影响。
+ */
+proactive_enabled: boolean }
 /**
  * 宠物 settings 改了——pet 窗口跨实例同步用。
  */
@@ -2590,7 +2625,7 @@ export type TaskSummary = { task_id: string; session_id: string; agent: string; 
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }
-export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null }
+export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null; proactive_enabled: boolean | null }
 export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null }
 export type UpdateRouteProfileInput = { name: string | null; mode: string | null; selection_strategy: string | null; enabled: boolean | null }
 export type UpsertMcpServerInput = { client: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
