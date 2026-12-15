@@ -27,6 +27,11 @@ pub mod storage;
 // 客户端接入(写 ~/.codex 等配置)只由桌面命令调用,headless cli 不编译。
 #[cfg(feature = "desktop")]
 mod tools;
+/// 接入客户端的对外入口,供真实客户端验收(tests/real_clients.rs)使用。
+#[cfg(feature = "desktop")]
+pub mod client_access {
+    pub use crate::tools::{client_change, client_registry, client_status};
+}
 pub mod transform;
 pub mod wake;
 

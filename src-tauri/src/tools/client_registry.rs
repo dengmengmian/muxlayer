@@ -16,7 +16,8 @@ use crate::tools::{
 };
 
 /// 接入 Claude Code 时写入的默认模型名(网关再映射到实际供应商模型)。
-pub const CLAUDE_CODE_MODEL: &str = "claude-sonnet-4-7";
+/// 必须是 Claude Code 认识的名字,否则它每次启动都警告并猜一个上下文窗口。
+pub const CLAUDE_CODE_MODEL: &str = "claude-sonnet-5-5";
 
 /// 客户端 id。序列化后的字符串也是 `client_apply_history.client_id` 的取值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]

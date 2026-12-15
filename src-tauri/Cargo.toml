@@ -73,7 +73,6 @@ axum-server = { version = "0.7", features = ["tls-rustls"] }
 # transitively 通过 axum/reqwest 已经在依赖图里——这里显式声明只是稳定 API。
 http-body = "1"
 futures = "0.3"
-async-stream = "0.3"
 tokio-stream = "0.1"
 bytes = "1"
 flate2 = "1"

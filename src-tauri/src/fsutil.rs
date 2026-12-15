@@ -44,6 +44,7 @@ pub fn home_dir() -> Result<PathBuf, AppError> {
 ///
 /// 同一线程可重入(toggle → apply、sync → upsert 这类嵌套调用不会自锁死);
 /// 不按路径细分:配置变更是低频的用户操作,全局串行最简单也最不容易漏。
+#[cfg(any(feature = "desktop", test))]
 pub fn lock_client_configs() -> ClientConfigLock {
     use std::sync::Mutex;
     static LOCK: Mutex<()> = Mutex::new(());
@@ -61,16 +62,19 @@ pub fn lock_client_configs() -> ClientConfigLock {
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 thread_local! {
     static CONFIG_LOCK_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// [`lock_client_configs`] 的守卫;drop 时释放(嵌套时只减计数)。不可跨线程。
+#[cfg(any(feature = "desktop", test))]
 pub struct ClientConfigLock {
     _guard: Option<std::sync::MutexGuard<'static, ()>>,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
+#[cfg(any(feature = "desktop", test))]
 impl Drop for ClientConfigLock {
     fn drop(&mut self) {
         CONFIG_LOCK_DEPTH.with(|d| d.set(d.get() - 1));

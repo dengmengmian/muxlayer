@@ -776,7 +776,8 @@ pub(crate) fn log_request_error(
 
 /// 网关自身产生的错误 → HTTP 状态码。响应与日志共用这一张表,两处不会各说各话。
 ///
-/// 预算拦截用 402:这是计费限制而不是服务端故障,5xx / 429 会让客户端自动重试。
+/// 预算拦截用 400:这是计费限制而不是服务端故障。5xx / 429 会让客户端自动重试,
+/// Codex 连 402 也重试(实测 6 次);Anthropic 官方的「余额不足」同样是 400。
 pub(crate) fn status_for_code(code: &str) -> StatusCode {
     use crate::errors::codes;
     match code {
@@ -785,12 +786,12 @@ pub(crate) fn status_for_code(code: &str) -> StatusCode {
         | codes::MESSAGES_PARSE_ERROR
         | codes::GEMINI_PARSE_ERROR
         | codes::TRANSFORM_ERROR
+        | codes::DAILY_BUDGET_EXCEEDED
         | "TOOL_OUTPUT_NOT_FOUND"
         | "TOOL_CALL_NOT_FOUND" => StatusCode::BAD_REQUEST,
         "PROVIDER_API_KEY_MISSING" | "GATEWAY_AUTH_MISSING" | "GATEWAY_AUTH_INVALID" => {
             StatusCode::UNAUTHORIZED
         }
-        codes::DAILY_BUDGET_EXCEEDED => StatusCode::PAYMENT_REQUIRED,
         "REQUEST_BODY_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
         "ACTIVE_PROVIDER_NOT_FOUND" | codes::ROUTE_PROFILE_EMPTY | codes::NO_PROVIDER_CANDIDATE => {
             StatusCode::SERVICE_UNAVAILABLE
@@ -1182,6 +1183,7 @@ pub(crate) fn messages_error_response(err: AppError) -> Response {
     };
     let error_type = frame_type.unwrap_or_else(|| {
         match status {
+            _ if err.code == crate::errors::codes::DAILY_BUDGET_EXCEEDED => "billing_error",
             400 => "invalid_request_error",
             401 => "authentication_error",
             402 => "billing_error",
@@ -1207,6 +1209,7 @@ pub(crate) fn gemini_error_response(err: AppError) -> Response {
     }
     let status = status_for_code(&err.code);
     let google_status = match status.as_u16() {
+        _ if err.code == crate::errors::codes::DAILY_BUDGET_EXCEEDED => "FAILED_PRECONDITION",
         400 | 413 => "INVALID_ARGUMENT",
         401 => "UNAUTHENTICATED",
         402 => "FAILED_PRECONDITION",

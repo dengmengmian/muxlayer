@@ -114,7 +114,7 @@ async fn budget_block_is_not_a_retryable_server_error_and_is_recorded() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 402);
+    assert_eq!(resp.status().as_u16(), 400, "Codex 会重试 402");
     let body: Value = resp.json().await.unwrap();
     assert_eq!(
         body["type"], "error",
@@ -130,14 +130,14 @@ async fn budget_block_is_not_a_retryable_server_error_and_is_recorded() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 402);
+    assert_eq!(resp.status().as_u16(), 400, "Codex 会重试 402");
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"]["code"], "DAILY_BUDGET_EXCEEDED");
 
     assert!(mock.received().await.is_empty(), "拦截后不能再打上游");
     let rows = wait_rows(&h, 3).await;
     assert_eq!(rows.len(), 3, "两次拦截都要留下记录: {rows:?}");
-    assert!(rows[1..].iter().all(|r| r.1 == 402));
+    assert!(rows[1..].iter().all(|r| r.1 == 400));
     h.shutdown().await;
 }
 
