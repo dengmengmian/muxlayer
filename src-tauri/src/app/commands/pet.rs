@@ -875,11 +875,34 @@ mod pet_chat_tests {
         );
     }
 
+    /// 指向一个必然拒绝连接的地址,模拟"代理劫持回环请求"。
+    const BROKEN_PROXY: &str = "http://127.0.0.1:1";
+
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn local_http_client_ignores_proxy_env() {
         // 系统代理(如 Clash)通常连不回宿主回环端口,会吐空 502;
         // 宠物 → 网关的回环请求必须绕过代理。
+        // 代理变量对整个进程生效,在本进程里设会让同时在跑的其他测试连错地址,
+        // 所以带着变量重新运行自己,在子进程里验证。
+        if std::env::var("HTTP_PROXY").as_deref() != Ok(BROKEN_PROXY) {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(module_path!(), "::local_http_client_ignores_proxy_env")
+                        .split_once("::")
+                        .unwrap()
+                        .1,
+                ])
+                .env("http_proxy", BROKEN_PROXY)
+                .env("HTTP_PROXY", BROKEN_PROXY)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "子进程没有跑到测试: {stdout}");
+            return;
+        }
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -890,16 +913,12 @@ mod pet_chat_tests {
                 let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
             }
         });
-
-        // 指向一个必然拒绝连接的地址,模拟"代理劫持回环请求"
-        std::env::set_var("http_proxy", "http://127.0.0.1:1");
-        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
         let client = local_http_client(std::time::Duration::from_secs(5)).unwrap();
-        let resp = client.get(format!("http://{addr}/")).send().await;
-        std::env::remove_var("http_proxy");
-        std::env::remove_var("HTTP_PROXY");
-
-        let resp = resp.expect("回环请求不应被代理劫持");
+        let resp = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect("回环请求不应被代理劫持");
         assert_eq!(resp.status(), 200);
     }
 
