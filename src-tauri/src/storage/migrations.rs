@@ -236,6 +236,9 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
     )?;
     // Session Host 的操作台账：应用重启后仍能说清每条命令有没有结果。
     conn.execute_batch(crate::session_host::OPERATIONS_DDL)?;
+    // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
+    add_column_if_missing(conn, "agent_tasks", "started_at", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
     Ok(())
 }
 

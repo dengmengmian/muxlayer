@@ -1029,7 +1029,7 @@ async startAgentGatewayService() : Promise<Result<AgentGatewayServiceStatus, App
     else return { status: "error", error: e  as any };
 }
 },
-async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServiceStatus, AppError>> {
+async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayStopOutcome, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("stop_agent_gateway_service", { force }) };
 } catch (e) {
@@ -1037,9 +1037,36 @@ async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServi
     else return { status: "error", error: e  as any };
 }
 },
-async restartAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServiceStatus, AppError>> {
+async restartAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayStopOutcome, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("restart_agent_gateway_service", { force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Agent 任务列表。服务没在跑也能看历史。
+ */
+async listAgentGatewayTasks(query: TaskQuery) : Promise<Result<AgentGatewayTaskList, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_agent_gateway_tasks", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentGatewayTask(taskId: string) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_gateway_task", { taskId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelAgentGatewayTask(taskId: string) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_agent_gateway_task", { taskId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1920,6 +1947,11 @@ petSettingsChanged: "pet-settings-changed"
 /** user-defined types **/
 
 export type AddProviderToRouteInput = { priority: number | null; model_override: string | null; cooldown_seconds: number | null; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null }
+export type AgentError = { code: ErrorCode; message: string; 
+/**
+ * 因为等太久而结束。单独成字段而不是新错误码：旧版本读到不认识的错误码会解码失败。
+ */
+timed_out: boolean }
 export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null }
 export type AgentGatewayCliStatus = { installed: boolean; path: string | null; version: string | null; detection: string; error: string | null; install_hint: string; download_url: string }
 export type AgentGatewayClientStatus = { id: string; name: string; installed: boolean; version: string | null; executable: string | null; config_path: string; config_exists: boolean; mcp_name: string; config_status: string; configured: boolean; managed: boolean; matching: boolean; command: string | null; args: string[]; copy_command: string; copy_args: string[]; copy_json: string; copy_toml: string; compatibility: string; requires_upgrade: boolean; warning: string | null; error: string | null; live_status_available: boolean; live_status_note: string }
@@ -1929,6 +1961,19 @@ export type AgentGatewayOverview = { cli: AgentGatewayCliStatus; data_dir: strin
 export type AgentGatewayPathResult = { status: AgentGatewayAgentStatus; requires_service_restart: boolean }
 export type AgentGatewayServiceAgent = { id: string; name: string; permissions: string[] }
 export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string | null; cli_version: string | null; data_dir: string; running: boolean; service_version: string | null; running_tasks: string[]; agents: AgentGatewayServiceAgent[]; last_error: string | null; error: string | null; install_hint: string; download_url: string }
+/**
+ * 停止或重启的结果。正常停止遇到任务在跑时不停，`stopped` 为假，由调用方决定要不要强制。
+ */
+export type AgentGatewayStopOutcome = { stopped: boolean; 
+/**
+ * 没停时是仍在运行的任务，强制停止时是被中断的任务。
+ */
+running_task_count: number; running_task_ids: string[]; status: AgentGatewayServiceStatus }
+/**
+ * 一条任务的完整记录。
+ */
+export type AgentGatewayTaskDetail = { task_id: string; session_id: string; state: TaskState; prompt: string; final_answer: string | null; error: AgentError | null; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null }
+export type AgentGatewayTaskList = { page: TaskPage; service_running: boolean }
 export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; duration_ms: number; started_service: boolean }
 export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
 export type AppError = { code: string; message: string; detail: string | null; suggestion: string | null }
@@ -2058,6 +2103,15 @@ export type CreateRouteProfileInput = { name: string; input_protocol: string; mo
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type DeepSeekHarnessConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type ErrorCode = "invalid_request" | "unsupported_permission" | "unknown_agent" | "not_found" | "busy" | "closed" | "adapter" | "protocol" | "process_exited" | 
+/**
+ * 持久化失败：写入不可靠时不允许把任务报告为成功（第二阶段新增）。
+ */
+"storage" | 
+/**
+ * 本地 IPC 未通过认证（第二阶段新增）。
+ */
+"unauthorized"
 export type ExportResult = { success: boolean; path: string; files: string[]; warnings: string[] }
 export type FullSelfTestReport = { overall_status: string; reports: CheckReport[]; summary: string; created_at: string }
 export type GatewayAuthSettings = { gateway_auth_enabled: boolean; auth_mode: string; token_path: string; masked_token: string; codex_auth_type: string; claude_code_auth_type: string }
@@ -2519,6 +2573,20 @@ export type SyncMcpServerInput = { from_client: string; name: string; to_clients
  * the GUI's "synced X conversations, Y new messages" status.
  */
 export type SyncResult = { files_scanned: number; imported: number; skipped: number; errors: string[] }
+export type TaskPage = { tasks: TaskSummary[]; total: number; next_offset: number | null; 
+/**
+ * 不受筛选影响的未结束任务数。
+ */
+running: number }
+/**
+ * 任务列表的查询条件。都不填就是全部，新的在前。
+ */
+export type TaskQuery = { states?: TaskState[]; agent?: string | null; session_id?: string | null; offset?: number; limit?: number | null }
+export type TaskState = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted"
+/**
+ * 列表里的一条任务。不带完整提示词、回答和过程事件，那些用 `agent_status` 取。
+ */
+export type TaskSummary = { task_id: string; session_id: string; agent: string; state: TaskState; prompt_preview: string; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; has_final_answer: boolean; error: AgentError | null }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }

@@ -863,6 +863,12 @@ export const stopAgentGatewayService = (force: boolean) =>
   unwrap(bindings.stopAgentGatewayService(force));
 export const restartAgentGatewayService = (force: boolean) =>
   unwrap(bindings.restartAgentGatewayService(force));
+export const listAgentGatewayTasks = (query: Bindings.TaskQuery) =>
+  unwrap(bindings.listAgentGatewayTasks(query));
+export const getAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.getAgentGatewayTask(taskId));
+export const cancelAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.cancelAgentGatewayTask(taskId));
 export const configureAgentGatewayMcp = (client: string, confirmed: boolean) =>
   unwrap(bindings.configureAgentGatewayMcp(client, confirmed));
 export const removeAgentGatewayMcp = (client: string, confirmed: boolean) =>
