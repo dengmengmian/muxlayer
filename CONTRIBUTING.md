@@ -57,7 +57,6 @@ AG_RUN_SMOKE_TESTS=1 bash scripts/release-smoke.sh
 
 真实 smoke 要从本地 SQLite 拿 provider key，永远不会在 GitHub 上跑。env 参数（`AG_SMOKE_ANTHROPIC_PROVIDER_ID` 等）在 `src-tauri/tests/smoke_test.rs` 顶部有说明。
 
-Release operations notes live in [`docs/release-operations.md`](./docs/release-operations.md), including how to interpret GitHub download counts and how bilingual release notes are generated.
 
 ### Adding a New Provider
 

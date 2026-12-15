@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MuxLayer · 新 UI 交互原型（R7.5）</title>
+  <link rel="stylesheet" href="./prototype.css" />
+</head>
+<body>
+  <div class="demo-bar" id="demo-bar">
+    <span class="brand">MuxLayer 新 UI 原型</span>
+    <span class="tag">R7.5 · 交互原型，非正式产品；数据为演示夹具，非真实统计</span>
+    <span class="spacer"></span>
+    <span class="tag">主题</span>
+    <span class="seg" data-seg="theme">
+      <button data-theme-set="light">浅色</button>
+      <button data-theme-set="dark">深色</button>
+    </span>
+    <span class="tag">窗口</span>
+    <span class="seg" data-seg="viewport">
+      <button data-viewport="1280">1280</button>
+      <button data-viewport="1024">1024</button>
+      <button data-viewport="860">860</button>
+    </span>
+    <span class="tag">状态</span>
+    <select id="mode-select" aria-label="页面状态">
+      <option value="normal">正常</option>
+      <option value="running">运行中</option>
+      <option value="loading">加载中</option>
+      <option value="empty">空数据</option>
+      <option value="error">错误</option>
+    </select>
+  </div>
+
+  <div class="stage" id="stage" style="--stage-w:1280px">
+    <div class="app" id="app" data-theme="light"></div>
+  </div>
+
+  <div id="overlay-root"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="./prototype.js"></script>
+</body>
+</html>

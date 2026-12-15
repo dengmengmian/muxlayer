@@ -182,7 +182,7 @@ pnpm build
 
 ## Compatibility
 
-MuxLayer was formerly AgentGate. Existing desktop update identity, data directories, and legacy headless names remain compatible; see the [brand migration plan](./docs/brand-migration.md).
+MuxLayer was formerly AgentGate. Existing desktop update identity, data directories, and legacy headless names remain compatible.
 
 ## License
 

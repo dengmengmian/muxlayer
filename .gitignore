@@ -67,3 +67,20 @@ openspec/
 lessons.md
 
 src-tauri/binaries/
+
+# Internal verification evidence / private docs (keep only public UI prototype)
+docs/evidence/*
+!docs/evidence/ui-ux-redesign/
+docs/evidence/ui-ux-redesign/*
+!docs/evidence/ui-ux-redesign/prototype/
+docs/evidence/ui-ux-redesign/prototype/*
+!docs/evidence/ui-ux-redesign/prototype/index.html
+!docs/evidence/ui-ux-redesign/prototype/prototype.css
+!docs/evidence/ui-ux-redesign/prototype/prototype.js
+docs/muxlayer-remote-phase0.md
+docs/muxlayer-remote-phase1.md
+docs/muxlayer-remote-phase2.md
+docs/agent-gateway-desktop.md
+docs/ui-testing.md
+docs/release-operations.md
+docs/brand-migration.md

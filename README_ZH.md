@@ -182,7 +182,7 @@ pnpm build
 
 ## 兼容说明
 
-MuxLayer 原名 AgentGate。现有桌面更新身份、数据目录和历史无界面命名继续兼容，详见 [品牌迁移方案](./docs/brand-migration.md)。
+MuxLayer 原名 AgentGate。现有桌面更新身份、数据目录和历史无界面命名继续兼容。
 
 ## License
 
