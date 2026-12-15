@@ -492,21 +492,16 @@ export const listClientApplyHistory = (clientId: string) =>
 export const clientsWithApplyHistory = () =>
   unwrap(bindings.clientsWithApplyHistory());
 
-export const listMcpServers = () => unwrap(bindings.listMcpServers());
-export const upsertMcpServer = (
-  input: import("./bindings").UpsertMcpServerInput
-) => unwrap(bindings.upsertMcpServer(input));
-export const renameMcpServer = (
-  input: import("./bindings").RenameMcpServerInput
-) => unwrap(bindings.renameMcpServer(input));
-export const deleteMcpServer = (client: string, name: string) =>
-  unwrap(bindings.deleteMcpServer(client, name));
-export const syncMcpServer = (input: import("./bindings").SyncMcpServerInput) =>
-  unwrap(bindings.syncMcpServer(input));
+export const getMcpMatrix = () => unwrap(bindings.getMcpMatrix());
+export const previewMcpChange = (
+  request: import("./bindings").McpChangeRequest
+) => unwrap(bindings.previewMcpChange(request));
+export const executeMcpChange = (
+  request: import("./bindings").McpChangeRequest,
+  expected: import("./bindings").McpExpectedTarget[]
+) => unwrap(bindings.executeMcpChange(request, expected));
 export const exportMcpServers = (includeSecrets: boolean) =>
   unwrap(bindings.exportMcpServers(includeSecrets));
-export const importMcpServers = (payload: string, targetClients: string[]) =>
-  unwrap(bindings.importMcpServers(payload, targetClients));
 
 export const rollbackClientApply = (historyId: string) =>
   unwrap(bindings.rollbackClientApply(historyId));
@@ -532,27 +527,22 @@ export const writeGlobalInstructions = (
   expectedFingerprint: string | null = null
 ) =>
   unwrap(bindings.writeGlobalInstructions(scope, content, expectedFingerprint));
-export const applyInstructionsTemplate = (
-  scope: InstructionsScope,
-  templateId: string,
-  mode: InstructionsApplyMode,
-  expectedFingerprint: string | null = null
-) =>
-  unwrap(
-    bindings.applyInstructionsTemplate(
-      scope,
-      templateId,
-      mode,
-      expectedFingerprint
-    )
-  );
 export const exportInstructions = () => unwrap(bindings.exportInstructions());
 export const importInstructions = (payload: string) =>
   unwrap(bindings.importInstructions(payload));
 
+// ── 窗口：退出前确认、存导出文件 ──────────────────────────────
+
+export const setUnsavedChanges = (hasUnsavedChanges: boolean) =>
+  bindings.setUnsavedChanges(hasUnsavedChanges);
+export const confirmQuit = () => bindings.confirmQuit();
+export const cancelQuit = () => bindings.cancelQuit();
+export const saveExportFile = (fileName: string, content: string) =>
+  unwrap(bindings.saveExportFile(fileName, content));
+
 // ── Local Skills (~/.claude/skills) ────────────────────────────
 
-export const listSkills = () => unwrap(bindings.listSkills());
+export const getSkillsOverview = () => unwrap(bindings.getSkillsOverview());
 export const setSkillEnabled = (source: string, id: string, enabled: boolean) =>
   unwrap(bindings.setSkillEnabled(source, id, enabled));
 export const deleteSkill = (source: string, id: string) =>

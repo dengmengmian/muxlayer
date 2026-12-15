@@ -8,7 +8,6 @@ import {
   Menu,
   MenuDivider,
   MenuItem,
-  useConfirm,
   type Tone,
 } from "@/components/ui";
 import { toast } from "@/components/common/Toast";
@@ -19,6 +18,7 @@ import { useGatewaySettings, useGatewayStatus } from "@/store/global";
 import { useGatewayControl } from "@/store/gatewayControl";
 import { activeRequestCount, useLines } from "@/store/lines";
 import type { AppError } from "@/lib/api";
+import { GatewayConfirm } from "./GatewayConfirm";
 
 const PORT_IN_USE = "GATEWAY_PORT_IN_USE";
 
@@ -33,11 +33,10 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
   const navigate = useNavigate();
   const status = useGatewayStatus((s) => s.value);
   const statusError = useGatewayStatus((s) => s.error);
-  const { pending, startError, start, stop, restart, loadStartError } =
+  const { pending, startError, start, askStop, askRestart, loadStartError } =
     useGatewayControl();
   const settings = useGatewaySettings((s) => s.value);
   const active = activeRequestCount(useLines((s) => s.value));
-  const [ask, dialog] = useConfirm();
   // 运行时长按打开菜单那一刻算，菜单开着时不跳动。
   const [openedAt, setOpenedAt] = useState<number | null>(null);
 
@@ -84,20 +83,6 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
 
   const act = (action: () => Promise<void>) =>
     action().catch((error: AppError) => toast("error", error.message));
-
-  const confirmIfBusy = (title: string, label: string, body: string) =>
-    ask({
-      title,
-      confirmLabel: label,
-      danger: true,
-      body: (
-        <>
-          <p>{body}</p>
-          {active ? <p>{t("gw.active_warning", { n: active })}</p> : null}
-        </>
-      ),
-      run: title === t("gw.stop_title") ? stop : restart,
-    });
 
   const copy = async (text: string) => {
     try {
@@ -164,12 +149,7 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
                       disabled={pending !== null}
                       onClick={() => {
                         close();
-                        if (!active) return void act(restart);
-                        confirmIfBusy(
-                          t("gw.restart_title"),
-                          t("gw.restart"),
-                          ""
-                        );
+                        void act(askRestart);
                       }}
                     >
                       {t("gw.restart")}
@@ -179,11 +159,7 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
                       disabled={pending !== null}
                       onClick={() => {
                         close();
-                        confirmIfBusy(
-                          t("gw.stop_title"),
-                          t("gw.stop"),
-                          t("gw.stop_body")
-                        );
+                        askStop();
                       }}
                     >
                       {t("gw.stop")}
@@ -277,7 +253,7 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
           </>
         )}
       </Menu>
-      {dialog}
+      <GatewayConfirm />
     </>
   );
 }

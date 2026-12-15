@@ -5,16 +5,23 @@ import { cn } from "@/lib/utils";
 import { Diagnostics } from "@/pages/Diagnostics";
 import { Gateway } from "@/pages/Gateway";
 import { PetChat } from "@/pages/PetChat";
-import { Settings } from "@/pages/Settings";
+import { About } from "@/pages/settings/About";
+import { Data } from "@/pages/settings/Data";
+import { General } from "@/pages/settings/General";
+import { PetSettings } from "@/pages/settings/PetSettings";
+import { Security } from "@/pages/settings/Security";
 
-function Content({ section, rest }: { section: string; rest: string }) {
-  if (section === "gateway") return <Gateway />;
-  if (section === "diagnostics") return <Diagnostics />;
-  if (section === "pet" && rest === "chat") return <PetChat />;
-  return (
-    <Settings section={section as Parameters<typeof Settings>[0]["section"]} />
-  );
-}
+type Section = (typeof SETTING_SECTIONS)[number];
+
+const CONTENT: Record<Section, () => React.ReactNode> = {
+  general: General,
+  gateway: Gateway,
+  security: Security,
+  data: Data,
+  diagnostics: Diagnostics,
+  pet: PetSettings,
+  about: About,
+};
 
 export function SettingsHome() {
   const { t } = useI18n();
@@ -22,6 +29,8 @@ export function SettingsHome() {
   const section = SETTING_SECTIONS.find((key) => key === params.section);
   if (!section) return <Navigate replace to="/settings/general" />;
 
+  const isPetChat = section === "pet" && params["*"] === "chat";
+  const Content = isPetChat ? PetChat : CONTENT[section];
   return (
     <div className="flex min-h-0 flex-1">
       <nav
@@ -48,8 +57,13 @@ export function SettingsHome() {
           </NavLink>
         ))}
       </nav>
-      <div className="min-w-0 flex-1 overflow-y-auto px-6 py-4">
-        <Content section={section} rest={params["*"] ?? ""} />
+      <div
+        key={section}
+        className="min-w-0 flex-1 overflow-y-auto px-6 py-4 [scrollbar-gutter:stable]"
+      >
+        <div className={isPetChat ? "h-full max-w-[760px]" : "max-w-[760px]"}>
+          <Content />
+        </div>
       </div>
     </div>
   );

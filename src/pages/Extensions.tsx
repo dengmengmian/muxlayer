@@ -23,7 +23,7 @@ export function Extensions() {
   if (!section) return <Navigate replace to="/extensions/mcp" />;
 
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col">
       <PageHead
         title={t("shell.extensions")}
         actions={
@@ -37,9 +37,7 @@ export function Extensions() {
           />
         }
       />
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8">
-        {CONTENT[section]}
-      </div>
-    </>
+      <div className="flex min-h-0 flex-1">{CONTENT[section]}</div>
+    </div>
   );
 }

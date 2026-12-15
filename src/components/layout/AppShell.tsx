@@ -7,6 +7,7 @@ import { usePolling } from "@/lib/usePolling";
 import { useGatewaySettings, useGatewayStatus } from "@/store/global";
 import { useLines } from "@/store/lines";
 import { useSessionAttention } from "@/store/sessionAttention";
+import { QuitDialog } from "./QuitDialog";
 import { Sidebar } from "./Sidebar";
 
 const CommandPalette = lazy(() =>
@@ -64,6 +65,7 @@ export function AppShell() {
           </Suspense>
         </ErrorBoundary>
       </main>
+      <QuitDialog />
       {searchOpen && (
         <Suspense fallback={null}>
           <CommandPalette onClose={() => setSearchOpen(false)} />

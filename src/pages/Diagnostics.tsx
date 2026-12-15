@@ -1,254 +1,263 @@
 import { useState } from "react";
-import {
-  Activity,
-  Play,
-  Download,
-  FolderOpen,
-  CheckCircle,
-  XCircle,
-  AlertTriangle,
-  MinusCircle,
-} from "lucide-react";
-import { StatusBadge } from "@/components/common/StatusBadge";
-import { toast } from "@/components/common/Toast";
-import { useI18n } from "@/lib/i18n";
 import * as api from "@/lib/api";
-import type {
-  FullSelfTestReport,
-  CheckReport,
-  CheckItem,
-} from "@/types/diagnostics";
+import {
+  Button,
+  Notice,
+  SettingRow,
+  Tag,
+  TONE_TEXT,
+  type Tone,
+} from "@/components/ui";
+import { useFiles } from "@/lib/files";
+import { useI18n } from "@/lib/i18n";
+import type { CheckReport, ExportResult } from "@/types/diagnostics";
+import { SettingGroup } from "./settings/parts";
 
-const statusIcon = (s: string) => {
-  switch (s) {
-    case "ok":
-      return <CheckCircle className="h-3.5 w-3.5 text-success" />;
-    case "warning":
-      return <AlertTriangle className="h-3.5 w-3.5 text-warning" />;
-    case "failed":
-      return <XCircle className="h-3.5 w-3.5 text-error" />;
-    default:
-      return <MinusCircle className="h-3.5 w-3.5 text-text-muted" />;
-  }
-};
+const BUNDLE_RECORDS = 50;
 
-const statusVariant = (
-  s: string
-): "success" | "warning" | "error" | "muted" => {
-  switch (s) {
-    case "ok":
-      return "success";
-    case "warning":
-      return "warning";
-    case "failed":
-      return "error";
-    default:
-      return "muted";
-  }
+/// `report` 是后端报告里的名字，一键自检时靠它对上是哪一项。
+const CHECKS = [
+  { key: "health", report: "Health Check", run: api.runHealthCheck },
+  { key: "database", report: "Database Check", run: api.runDatabaseCheck },
+  { key: "auth", report: "Gateway Auth Check", run: api.runGatewayAuthCheck },
+  { key: "provider", report: "Provider Check", run: api.runProviderCheck },
+  {
+    key: "route",
+    report: "Route Profile Check",
+    run: api.runRouteProfileCheck,
+  },
+  { key: "codex", report: "Codex Config Check", run: api.runCodexConfigCheck },
+  {
+    key: "claude",
+    report: "Claude Code Config Check",
+    run: api.runClaudeCodeConfigCheck,
+  },
+] as const;
+
+type CheckKey = (typeof CHECKS)[number]["key"];
+type Outcome = { report: CheckReport } | { error: string };
+
+const TONES: Record<string, Tone> = {
+  ok: "live",
+  warning: "warn",
+  failed: "bad",
 };
 
 export function Diagnostics() {
   const { t } = useI18n();
-  const [report, setReport] = useState<FullSelfTestReport | null>(null);
-  const [running, setRunning] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [outcomes, setOutcomes] = useState<Partial<Record<CheckKey, Outcome>>>(
+    {}
+  );
+  const [running, setRunning] = useState<CheckKey | "all" | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleRunTest = async () => {
-    setRunning(true);
+  const runAll = async () => {
+    setRunning("all");
+    setError(null);
     try {
-      const r = await api.runFullSelfTest();
-      setReport(r);
-      toast(
-        r.overall_status === "ok"
-          ? "success"
-          : r.overall_status === "warning"
-            ? "warning"
-            : "error",
-        r.summary
+      const { reports } = await api.runFullSelfTest();
+      setOutcomes(
+        Object.fromEntries(
+          CHECKS.flatMap(({ key, report: name }) => {
+            const report = reports.find((item) => item.name === name);
+            return report ? [[key, { report }]] : [];
+          })
+        )
       );
-    } catch (err) {
-      toast("error", (err as api.AppError).message);
+    } catch (reason) {
+      setError((reason as api.AppError).message);
     } finally {
-      setRunning(false);
+      setRunning(null);
     }
   };
+  const runOne = async ({ key, run }: (typeof CHECKS)[number]) => {
+    setRunning(key);
+    const outcome: Outcome = await run()
+      .then((report) => ({ report }))
+      .catch((reason: api.AppError) => ({ error: reason.message }));
+    setOutcomes((current) => ({ ...current, [key]: outcome }));
+    setRunning(null);
+  };
+  const hasResults = Object.keys(outcomes).length > 0;
 
-  const handleExport = async () => {
+  return (
+    <>
+      <SettingGroup title={t("diag.title")} hint={t("diag.hint")}>
+        <div className="py-2">
+          <Button
+            kind="primary"
+            busy={running === "all"}
+            disabled={running !== null}
+            onClick={() => void runAll()}
+          >
+            {t(hasResults ? "diag.run_again" : "diag.run")}
+          </Button>
+        </div>
+        {error && <Notice tone="bad">{t("diag.error", { error })}</Notice>}
+        {CHECKS.map((check) => (
+          <CheckRow
+            key={check.key}
+            name={t(`diag.check.${check.key}`)}
+            outcome={outcomes[check.key]}
+            isRunning={running === "all" || running === check.key}
+            isLocked={running !== null}
+            onRun={() => void runOne(check)}
+          />
+        ))}
+      </SettingGroup>
+      <Bundle />
+    </>
+  );
+}
+
+function CheckRow({
+  name,
+  outcome,
+  isRunning,
+  isLocked,
+  onRun,
+}: {
+  name: string;
+  outcome?: Outcome;
+  isRunning: boolean;
+  isLocked: boolean;
+  onRun: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const report = outcome && "report" in outcome ? outcome.report : null;
+  const hint = (() => {
+    if (isRunning) return t("diag.running");
+    if (!outcome) return t("diag.not_run");
+    if ("error" in outcome) {
+      return (
+        <span className="text-error">
+          {t("diag.error", { error: outcome.error })}
+        </span>
+      );
+    }
+    const passed = outcome.report.checks.filter(
+      ({ status }) => status === "ok"
+    );
+    const time = new Date(outcome.report.created_at).toLocaleTimeString(
+      locale === "zh" ? "zh-CN" : "en",
+      { timeStyle: "short" }
+    );
+    if (outcome.report.checks.length === 0) return t("diag.at", { time });
+    return `${t("diag.result", {
+      ok: passed.length,
+      total: outcome.report.checks.length,
+    })} · ${t("diag.at", { time })}`;
+  })();
+  return (
+    <div className="border-t border-border first:border-t-0">
+      <SettingRow title={name} hint={hint}>
+        {report && !isRunning && <StatusTag status={report.status} />}
+        <Button
+          aria-label={t("diag.run_one", { name })}
+          disabled={isLocked}
+          onClick={onRun}
+        >
+          {t("diag.one")}
+        </Button>
+      </SettingRow>
+      {report && !isRunning && report.checks.length > 0 && (
+        <details open={report.status !== "ok"} className="pb-3">
+          <summary className="cursor-pointer text-xs text-text-secondary">
+            {t("diag.details")}
+          </summary>
+          <ul className="mt-1.5 flex flex-col gap-1.5">
+            {report.checks.map((check, index) => (
+              <li key={`${check.id}-${index}`} className="flex gap-2">
+                <span
+                  className={`w-20 flex-none text-xs leading-5 ${TONE_TEXT[TONES[check.status] ?? "neutral"]}`}
+                >
+                  {t(`diag.status.${check.status}`, check.status)}
+                </span>
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  {check.name}
+                  {" · "}
+                  <span className="text-text-secondary">{check.message}</span>
+                  {check.detail && (
+                    <p className="text-xs text-text-muted">{check.detail}</p>
+                  )}
+                  {check.suggestion && (
+                    <p className="text-xs">{check.suggestion}</p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function StatusTag({ status }: { status: string }) {
+  const { t } = useI18n();
+  return (
+    <Tag tone={TONES[status] ?? "neutral"}>
+      {t(`diag.status.${status}`, status)}
+    </Tag>
+  );
+}
+
+function Bundle() {
+  const { t } = useI18n();
+  const { reveal } = useFiles();
+  const [isExporting, setExporting] = useState(false);
+  const [result, setResult] = useState<ExportResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
     setExporting(true);
+    setError(null);
+    setResult(null);
     try {
-      const result = await api.exportDiagnosticBundle(true, 50);
-      if (result.success) {
-        toast(
-          "success",
-          `${t("diag.exported")}: ${
-            result.path.split(/[\\/]/).filter(Boolean).pop() ?? result.path
-          }`
-        );
-      } else {
-        toast(
-          "error",
-          result.warnings.length > 0
-            ? `${t("diag.export_failed")}: ${result.warnings.join("; ")}`
-            : t("diag.export_failed")
-        );
-      }
-    } catch (err) {
-      toast("error", (err as api.AppError).message);
+      const exported = await api.exportDiagnosticBundle(true, BUNDLE_RECORDS);
+      if (exported.success) setResult(exported);
+      else setError(exported.warnings.join("; "));
+    } catch (reason) {
+      setError((reason as api.AppError).message);
     } finally {
       setExporting(false);
     }
   };
-
+  const warnings = result?.warnings ?? [];
   return (
-    <div className="desktop-page">
-      {/* Actions */}
-      <div
-        className="desktop-page-header command-strip relative overflow-hidden border-accent/25"
-        style={{
-          background:
-            "linear-gradient(135deg, var(--color-card) 0%, var(--color-accent-soft) 100%)",
-        }}
-      >
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/50 to-transparent" />
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">
-              {t("diag.diagnostic_console")}
-            </p>
-            <h3 className="mt-1 text-sm font-semibold text-text-primary">
-              {t("diag.self_test")}
-            </h3>
-            <p className="mt-0.5 text-xs text-text-muted">
-              {report?.summary ?? t("diag.run_prompt")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={handleRunTest}
-              disabled={running}
-              className="btn-primary"
-            >
-              {running ? (
-                <Activity className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5" />
-              )}
-              {t("diag.run_self_test")}
-            </button>
-            <button
-              onClick={handleExport}
-              disabled={exporting}
-              className="btn-secondary"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {t("diag.export_bundle")}
-            </button>
-            <button
-              onClick={() =>
-                api
-                  .openAppDataDir()
-                  .catch((err: api.AppError) => toast("error", err.message))
-              }
-              className="btn-secondary"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              {t("diag.open_data_dir")}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Overall status */}
-      {report && (
-        <div className="surface-panel p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              {statusIcon(report.overall_status)}
-              <div>
-                <h3 className="text-sm font-semibold text-text-primary">
-                  {t("diag.self_test")}
-                </h3>
-                <p className="text-xs text-text-muted">{report.summary}</p>
-              </div>
-            </div>
-            <StatusBadge variant={statusVariant(report.overall_status)}>
-              {report.overall_status}
-            </StatusBadge>
-          </div>
-          <p className="text-xs text-text-muted">{report.created_at}</p>
-        </div>
+    <SettingGroup title={t("diag.bundle")}>
+      <SettingRow title={t("diag.export")} hint={t("diag.bundle_hint")}>
+        <Button busy={isExporting} onClick={() => void run()}>
+          {t("diag.export")}
+        </Button>
+      </SettingRow>
+      {error !== null && (
+        <Notice tone="bad">{t("diag.export_failed", { error })}</Notice>
       )}
-
-      {/* Individual reports */}
-      {report?.reports.map((r) => (
-        <ReportCard key={r.name} report={r} />
-      ))}
-
-      {!report && (
-        <div className="py-16 text-center">
-          <Activity className="mx-auto mb-4 h-10 w-10 text-text-muted" />
-          <h3 className="mb-1 text-sm font-medium text-text-primary">
-            {t("diag.no_report")}
-          </h3>
-          <p className="text-xs text-text-muted">{t("diag.run_prompt")}</p>
-        </div>
+      {result && (
+        <Notice
+          tone={warnings.length > 0 ? "warn" : "live"}
+          action={
+            <Button onClick={() => void reveal(result.path)}>
+              {t("diag.reveal")}
+            </Button>
+          }
+        >
+          {warnings.length > 0
+            ? t("diag.exported_partial", { path: result.path })
+            : t("diag.exported", {
+                n: result.files.length,
+                path: result.path,
+              })}
+          {warnings.length > 0 && (
+            <ul>
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          )}
+        </Notice>
       )}
-    </div>
-  );
-}
-
-function ReportCard({ report }: { report: CheckReport }) {
-  const [expanded, setExpanded] = useState(report.status !== "ok");
-
-  return (
-    <div className="surface-panel">
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center justify-between px-5 py-3 text-left"
-      >
-        <div className="flex items-center gap-3">
-          {statusIcon(report.status)}
-          <span className="text-sm font-medium text-text-primary">
-            {report.name}
-          </span>
-          <span className="text-xs text-text-muted">{report.summary}</span>
-        </div>
-        <StatusBadge variant={statusVariant(report.status)}>
-          {report.status}
-        </StatusBadge>
-      </button>
-
-      {expanded && (
-        <div className="border-t border-border px-5 py-3">
-          <div className="space-y-1.5">
-            {report.checks.map((check, i) => (
-              <CheckItemRow key={`${check.id}-${i}`} check={check} />
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CheckItemRow({ check }: { check: CheckItem }) {
-  return (
-    <div className="flex items-start gap-2 py-1">
-      <div className="mt-0.5 shrink-0">{statusIcon(check.status)}</div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-text-primary">
-            {check.name}
-          </span>
-          <span className="text-xs text-text-secondary">{check.message}</span>
-        </div>
-        {check.detail && (
-          <p className="mt-0.5 text-xs text-text-muted">{check.detail}</p>
-        )}
-        {check.suggestion && (
-          <p className="mt-0.5 text-xs text-accent">{check.suggestion}</p>
-        )}
-      </div>
-    </div>
+    </SettingGroup>
   );
 }

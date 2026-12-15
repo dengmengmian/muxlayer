@@ -2039,11 +2039,42 @@ async exportSkills() : Promise<Result<SkillsExport, AppError>> {
 }
 },
 /**
- * 从备份 JSON 恢复 skill（已存在的目录跳过，不覆盖）。
+ * 从备份 JSON 恢复 skill。已存在的不覆盖，没导入的逐条带原因返回。
  */
-async importSkills(payload: string) : Promise<Result<Skill[], AppError>> {
+async importSkills(payload: string) : Promise<Result<SkillsImportResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("import_skills", { payload }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 界面上有没有没保存的修改。退出应用时据此决定要不要先问。
+ */
+async setUnsavedChanges(hasUnsavedChanges: boolean) : Promise<void> {
+    await TAURI_INVOKE("set_unsaved_changes", { hasUnsavedChanges });
+},
+/**
+ * 用户选择放弃修改并退出。
+ */
+async confirmQuit() : Promise<void> {
+    await TAURI_INVOKE("confirm_quit");
+},
+/**
+ * 用户选择留下继续编辑。
+ */
+async cancelQuit() : Promise<void> {
+    await TAURI_INVOKE("cancel_quit");
+},
+/**
+ * 把导出内容存进系统的「下载」文件夹,返回实际路径。
+ * 
+ * 应用内网页自带的下载在 macOS 上会被系统直接取消,而且不报错,所以由后端写。
+ */
+async saveExportFile(fileName: string, content: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_export_file", { fileName, content }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2259,7 +2290,8 @@ petMemoryReset: PetMemoryReset,
 petOpenGateway: PetOpenGateway,
 petOpenLogs: PetOpenLogs,
 petOpenSettings: PetOpenSettings,
-petSettingsChanged: PetSettingsChanged
+petSettingsChanged: PetSettingsChanged,
+quitRequested: QuitRequested
 }>({
 gatewayActivityChanged: "gateway-activity-changed",
 petBubble: "pet-bubble",
@@ -2271,7 +2303,8 @@ petMemoryReset: "pet-memory-reset",
 petOpenGateway: "pet-open-gateway",
 petOpenLogs: "pet-open-logs",
 petOpenSettings: "pet-open-settings",
-petSettingsChanged: "pet-settings-changed"
+petSettingsChanged: "pet-settings-changed",
+quitRequested: "quit-requested"
 })
 
 /** user-defined constants **/
@@ -3307,6 +3340,10 @@ requires_api_key: boolean; supports_vision: boolean | null; auto_cache_control: 
  * 供 auto_compact 计算压缩阈值;优先级高于内置 catalog。
  */
 model_context_windows: string | null; enabled: boolean; is_active: boolean; created_at: string; updated_at: string }
+/**
+ * 用户要退出应用,但界面上还有没保存的修改。主窗口收到后询问是否放弃。
+ */
+export type QuitRequested = null
 export type ReadFailureReason = "permission_denied" | "not_utf_8" | "invalid_syntax" | 
 /**
  * 家目录不可用等导致路径都定不下来。
@@ -3666,6 +3703,18 @@ export type SkillExportItem = {
 source?: string; name: string; description?: string; enabled: boolean; files: SkillFile[] }
 export type SkillFile = { rel_path: string; content: string }
 /**
+ * 备份里的一个 skill 为什么没导入。
+ */
+export type SkillSkipReason = 
+/**
+ * 同名 skill 已经在那里,不覆盖。
+ */
+"already_exists" | "unknown_source" | "invalid_name" | 
+/**
+ * 备份里这个 skill 没有 SKILL.md。
+ */
+"no_manifest" | "write_failed"
+/**
  * 一个 skills 根目录的读取结果。
  */
 export type SkillSource = { source: string; path: string; state: SkillSourceState; error: string | null; applicable_clients: ClientId[] }
@@ -3682,6 +3731,7 @@ export type SkillsExport = { version: number; skills: SkillExportItem[];
  * 导出时因非 UTF-8 被跳过的文件相对路径，不静默丢弃。
  */
 skipped_files?: string[] }
+export type SkillsImportResult = { imported: Skill[]; skipped: SkippedSkill[] }
 /**
  * 全部来源的状态与 skill;某个目录读不出来不影响其它来源。
  */
@@ -3695,6 +3745,7 @@ export type SkipReason =
  * 会产生费用,调用方没有同意。
  */
 "billable_not_confirmed"
+export type SkippedSkill = { source: string; name: string; reason: SkillSkipReason; error: string | null }
 export type SourceError = { agent: string; path: string; availability: string; message: string }
 export type StepFailure = "config_unreadable" | "not_connected" | "config_outdated" | 
 /**
