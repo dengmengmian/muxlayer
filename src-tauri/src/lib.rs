@@ -382,6 +382,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             // Session Host
             commands::session_list,
             commands::session_read,
+            commands::session_find,
             commands::session_refresh,
             commands::session_scan_status,
             commands::session_projects,

@@ -6,6 +6,7 @@ import { PRIMARY_NAV, type NavEntry } from "@/app/routes";
 import { IconButton } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { useSessionAttention } from "@/store/sessionAttention";
 import { GatewayMenu } from "./GatewayMenu";
 
 const COLLAPSED_KEY = "agentgate_sidebar_collapsed";
@@ -39,12 +40,11 @@ function itemClass(compact: boolean, isActive: boolean) {
 
 interface SidebarProps {
   onOpenSearch: () => void;
-  /// 在等用户处理的会话数；0 不显示。
-  waiting?: number;
 }
 
-export function Sidebar({ onOpenSearch, waiting = 0 }: SidebarProps) {
+export function Sidebar({ onOpenSearch }: SidebarProps) {
   const { t } = useI18n();
+  const waiting = useSessionAttention((s) => s.total) ?? 0;
   const narrow = useNarrowWindow();
   // 没选过时按窗口宽度决定；选过就一直听用户的。
   const [choice, setChoice] = useState<string | null>(() =>

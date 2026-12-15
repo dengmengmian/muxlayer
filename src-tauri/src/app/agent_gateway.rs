@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_gateway::{
     discovery, ipc, settings,
     settings::{CLAUDE_BIN_KEY, CODEX_BIN_KEY},
-    store, StatusQuery, TaskPage, TaskQuery, TaskRecord, TaskState,
+    store, AgentError, StatusQuery, TaskPage, TaskQuery, TaskRecord, TaskState,
 };
 use crate::errors::{codes, AppError};
 use crate::security::redaction::redact_text;
@@ -106,7 +106,7 @@ pub struct AgentGatewayTaskDetail {
     pub state: TaskState,
     pub prompt: String,
     pub final_answer: Option<String>,
-    pub error: Option<crate::agent_gateway::AgentError>,
+    pub error: Option<AgentError>,
     pub cancel_requested: bool,
     pub created_at: String,
     pub started_at: Option<String>,
@@ -200,8 +200,40 @@ pub struct AgentGatewayTestResult {
     pub session_id: Option<String>,
     pub final_answer: Option<String>,
     pub error: Option<String>,
+    /// 没通过时必有值。
+    pub failure: Option<AgentTestFailure>,
     pub duration_ms: u64,
     pub started_service: bool,
+}
+
+/// 连接测试没通过的原因，给界面选文案用，不用去认错误文本。
+#[derive(Debug, Clone, Copy, Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTestFailure {
+    TimedOut,
+    /// 跑完了，但回答不是要求的内容。
+    UnexpectedAnswer,
+    AgentFailed,
+    Cancelled,
+    Interrupted,
+}
+
+/// 没通过的原因。通过时返回空。
+fn test_failure(
+    state: &str,
+    final_answer: Option<&str>,
+    error: Option<&AgentError>,
+) -> Option<AgentTestFailure> {
+    if error.is_some_and(|error| error.timed_out) {
+        return Some(AgentTestFailure::TimedOut);
+    }
+    match state {
+        "completed" if final_answer.is_some_and(|answer| answer.contains("AGENTGATE_OK")) => None,
+        "completed" => Some(AgentTestFailure::UnexpectedAnswer),
+        "cancelled" => Some(AgentTestFailure::Cancelled),
+        "interrupted" => Some(AgentTestFailure::Interrupted),
+        _ => Some(AgentTestFailure::AgentFailed),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -223,7 +255,7 @@ fn internal(message: impl Into<String>) -> AppError {
     AppError::internal(message)
 }
 
-fn agent_error(error: crate::agent_gateway::AgentError) -> AppError {
+fn agent_error(error: AgentError) -> AppError {
     AppError::new(format!("{:?}", error.code), error.message)
 }
 
@@ -805,9 +837,7 @@ fn service_agents(value: &Value) -> Vec<AgentGatewayServiceAgent> {
         .unwrap_or_default()
 }
 
-async fn connect_service(
-    db_dir: &Path,
-) -> Result<ipc::IpcClient, crate::agent_gateway::AgentError> {
+async fn connect_service(db_dir: &Path) -> Result<ipc::IpcClient, AgentError> {
     ipc::IpcClient::connect(&ipc::ServicePaths::new(db_dir)).await
 }
 
@@ -1007,11 +1037,7 @@ async fn running_client(db_dir: &Path) -> Result<Option<ipc::IpcClient>, AppErro
     }
     tokio::time::timeout(Duration::from_secs(5), connect_service(db_dir))
         .await
-        .map_err(|_| {
-            agent_error(crate::agent_gateway::AgentError::timeout(
-                "Agent Service connection timed out",
-            ))
-        })?
+        .map_err(|_| agent_error(AgentError::timeout("Agent Service connection timed out")))?
         .map(Some)
         .map_err(agent_error)
 }
@@ -1832,7 +1858,7 @@ pub(crate) async fn test_agent(
     let deadline = Instant::now() + TEST_TIMEOUT;
     let mut last_state = "queued".to_string();
     let mut final_answer = None;
-    let mut error = None;
+    let mut error: Option<AgentError> = None;
     while Instant::now() < deadline {
         let status = match client
             .call("agent_status", json!({ "task_id": task_id }))
@@ -1840,18 +1866,18 @@ pub(crate) async fn test_agent(
         {
             Ok(Ok(value)) => value,
             Ok(Err(agent_error_value)) => {
-                error = Some(agent_error_value.message);
+                error = Some(agent_error_value);
                 break;
             }
             Err(transport_error) => {
-                error = Some(transport_error.message);
+                error = Some(transport_error);
                 break;
             }
         };
         last_state = status["state"].as_str().unwrap_or("unknown").to_string();
         final_answer = status["final_answer"].as_str().map(str::to_string);
-        if status["error"]["message"].as_str().is_some() {
-            error = status["error"]["message"].as_str().map(str::to_string);
+        if let Ok(reported) = AgentError::deserialize(&status["error"]) {
+            error = Some(reported);
         }
         if matches!(
             last_state.as_str(),
@@ -1868,25 +1894,25 @@ pub(crate) async fn test_agent(
         let _ = client
             .call("agent_cancel", json!({ "task_id": task_id }))
             .await;
-        error = Some("Agent test timed out and was cancelled".into());
+        // 中途断开也会走到这里，那时已经有原因了，不能改说成超时。
+        error.get_or_insert_with(|| AgentError::timeout("Agent test timed out and was cancelled"));
     }
     let _ = std::fs::remove_dir_all(&repo);
-    let success = last_state == "completed"
-        && final_answer
-            .as_deref()
-            .is_some_and(|answer| answer.contains("AGENTGATE_OK"));
+    let failure = test_failure(&last_state, final_answer.as_deref(), error.as_ref());
     Ok(AgentGatewayTestResult {
-        success,
+        success: failure.is_none(),
         agent: agent_id.into(),
         state: last_state,
         task_id: Some(task_id),
         session_id: Some(session_id),
         final_answer,
-        error: if success {
-            None
-        } else {
-            Some(error.unwrap_or_else(|| "Agent did not return AGENTGATE_OK".into()))
-        },
+        error: failure.map(|_| {
+            error.map_or_else(
+                || "Agent did not return AGENTGATE_OK".into(),
+                |error| redact_text(&error.message),
+            )
+        }),
+        failure,
         duration_ms: started.elapsed().as_millis() as u64,
         started_service,
     })
@@ -2049,12 +2075,62 @@ pub(crate) async fn diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_gateway::ErrorCode;
 
     #[test]
     fn semver_parsing_handles_codeleveler_version_strings() {
         assert_eq!(parse_semver("1.0.16 (abc)"), Some((1, 0, 16)));
         assert_eq!(parse_semver("1.0.18 (e58c-dirty)"), Some((1, 0, 18)));
         assert_eq!(parse_semver("not a version"), None);
+    }
+
+    #[test]
+    fn a_failed_agent_test_reports_why_without_parsing_text() {
+        let failed = |timed_out| AgentError {
+            timed_out,
+            ..AgentError::new(ErrorCode::Adapter, "x")
+        };
+        let cases = [
+            ("completed", Some("AGENTGATE_OK"), None, None),
+            (
+                "completed",
+                Some("hello"),
+                None,
+                Some(AgentTestFailure::UnexpectedAnswer),
+            ),
+            (
+                "failed",
+                None,
+                Some(failed(false)),
+                Some(AgentTestFailure::AgentFailed),
+            ),
+            (
+                "failed",
+                None,
+                Some(failed(true)),
+                Some(AgentTestFailure::TimedOut),
+            ),
+            (
+                "running",
+                None,
+                Some(failed(true)),
+                Some(AgentTestFailure::TimedOut),
+            ),
+            ("cancelled", None, None, Some(AgentTestFailure::Cancelled)),
+            (
+                "interrupted",
+                None,
+                None,
+                Some(AgentTestFailure::Interrupted),
+            ),
+        ];
+        for (state, answer, error, expected) in cases {
+            assert_eq!(
+                test_failure(state, answer, error.as_ref()),
+                expected,
+                "{state}"
+            );
+        }
     }
 
     #[test]
@@ -2594,10 +2670,7 @@ mod tests {
             &self,
         ) -> crate::agent_gateway::BoxFuture<
             '_,
-            Result<
-                std::sync::Arc<dyn crate::agent_gateway::AgentAdapter>,
-                crate::agent_gateway::AgentError,
-            >,
+            Result<std::sync::Arc<dyn crate::agent_gateway::AgentAdapter>, AgentError>,
         > {
             Box::pin(std::future::pending())
         }

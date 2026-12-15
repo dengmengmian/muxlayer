@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +23,14 @@ struct ListCursor {
     native_session_id: String,
     namespace: String,
 }
+
+/// `map_list_item` 按这里的列序取值。
+const SELECT_ITEM: &str =
+    "SELECT device_id, agent, native_session_id, namespace, title, title_source, project, cwd,
+            created_at, updated_at, last_message_summary, locator_json, read_status,
+            source_availability, last_error, native_history_status, native_status_source,
+            conflict, message_count, bad_line_count
+     FROM session_host_sessions";
 
 pub fn list_page(
     conn: &Connection,
@@ -55,12 +63,8 @@ pub fn list_page(
         .as_ref()
         .map(|item| item.namespace.clone())
         .unwrap_or_default();
-    let mut stmt = conn.prepare(
-        "SELECT device_id, agent, native_session_id, namespace, title, title_source, project, cwd,
-                created_at, updated_at, last_message_summary, locator_json, read_status,
-                source_availability, last_error, native_history_status, native_status_source,
-                conflict, message_count, bad_line_count
-         FROM session_host_sessions
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_ITEM}
          WHERE device_id = ?1
            AND (?2 = '' OR agent = ?2)
            AND (?3 = '' OR project = ?3)
@@ -73,8 +77,8 @@ pub fn list_page(
                 OR (COALESCE(updated_at, '') = ?7 AND agent = ?8 AND native_session_id = ?9 AND namespace > ?10)
            )
          ORDER BY COALESCE(updated_at, '') DESC, agent ASC, native_session_id ASC, namespace ASC
-         LIMIT ?11",
-    )?;
+         LIMIT ?11"
+    ))?;
     let rows = stmt.query_map(
         params![
             device_id,
@@ -114,6 +118,32 @@ pub fn list_page(
         scan: scan::read_scan_row(conn)?,
         source_errors: source_errors(conn)?,
     })
+}
+
+/// 按身份取一条会话，不受筛选和分页影响。深链和待处理提醒指向的会话可能不在已加载的那几页里。
+/// 还没进索引（例如刚新建）时返回空。
+pub fn find_item(
+    conn: &Connection,
+    data_dir: &Path,
+    agent: &str,
+    native_session_id: &str,
+    namespace: &str,
+) -> Result<Option<SessionListItem>, AppError> {
+    let device_id = identity::device_id(conn, data_dir)?;
+    let mut item = conn
+        .query_row(
+            &format!(
+                "{SELECT_ITEM}
+                 WHERE device_id = ?1 AND agent = ?2 AND native_session_id = ?3 AND namespace = ?4"
+            ),
+            params![device_id, agent, native_session_id, namespace],
+            map_list_item,
+        )
+        .optional()?;
+    if let Some(item) = item.as_mut() {
+        super::leveler_control::shared().stamp_list(std::slice::from_mut(item));
+    }
+    Ok(item)
 }
 
 pub fn projects(conn: &Connection, data_dir: &Path) -> Result<Vec<String>, AppError> {

@@ -451,7 +451,10 @@ function tauriMockScript() {
       list_skills: [],
       get_line_overview: { lines: [], budget: "normal", unassigned_active: [] },
       list_requests: { items: [], total: 0 },
-      session_list: { device_id: "d", items: [], next_cursor: null, scan, source_errors: [] },
+      session_list: {
+        device_id: "d", items: [], next_cursor: null, sort: "updated_at_desc",
+        attention: [], attention_total: 0, scan, source_errors: [],
+      },
       session_scan_status: scan,
       session_refresh: scan,
       session_projects: [],
@@ -464,6 +467,10 @@ function tauriMockScript() {
         service: agentService,
       },
       get_agent_gateway_service_status: agentService,
+      list_agent_gateway_tasks: {
+        page: { tasks: [], total: 0, next_offset: null, running: 0 },
+        service_running: false,
+      },
       get_gateway_manager_status: {
         model: gatewayStatus, model_error: null, model_start_error: null,
         model_starting: false, model_auto_start: true,

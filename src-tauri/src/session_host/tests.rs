@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 
 use super::model::{SessionListQuery, SessionReadQuery};
-use super::query::{list_page, read_page};
+use super::query::{find_item, list_page, read_page};
 use super::registry::load_session;
 use super::scan::{scan, scan_with_roots, ScanRoots};
 use crate::storage::migrations::run_migrations;
@@ -223,6 +223,20 @@ fn reads_three_agent_histories_without_changing_bytes() {
         .find(|item| item.agent == "codeleveler")
         .unwrap();
     assert_eq!(leveler_item.native_session_id, "lvl-1");
+    let found = find_item(
+        &conn,
+        &data,
+        "codeleveler",
+        "lvl-1",
+        &leveler_item.namespace,
+    )
+    .unwrap()
+    .expect("an indexed session can be looked up without paging");
+    assert_eq!(found.title, leveler_item.title);
+    assert_eq!(found.project, leveler_item.project);
+    assert!(find_item(&conn, &data, "codeleveler", "lvl-1", "elsewhere")
+        .unwrap()
+        .is_none());
     assert_eq!(leveler_item.title, "Plan the parser");
     assert_eq!(leveler_item.title_source, "goal");
     assert_eq!(leveler_item.cwd, "/work/leveler");

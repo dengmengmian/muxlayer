@@ -34,12 +34,15 @@ export function Inspector({
   subtitle,
   onClose,
   actions,
+  narrow = false,
   children,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
   onClose: () => void;
   actions?: ReactNode;
+  /// 主内容更需要宽度时用窄栏，例如会话。
+  narrow?: boolean;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -63,7 +66,10 @@ export function Inspector({
     <aside
       ref={ref}
       aria-label={typeof title === "string" ? title : undefined}
-      className="inspector w-[372px] flex-none overflow-y-auto border-l border-border bg-bg"
+      className={cn(
+        "inspector flex-none overflow-y-auto border-l border-border bg-bg",
+        narrow ? "w-[288px]" : "w-[372px]"
+      )}
     >
       <div className="sticky top-0 z-[2] flex items-start gap-2 bg-bg px-5 pb-3 pt-4">
         <div className="min-w-0 flex-1">

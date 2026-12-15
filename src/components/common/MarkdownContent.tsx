@@ -14,12 +14,12 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
         remarkPlugins={[remarkGfm]}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-base font-semibold leading-snug text-text-primary">
+            <h1 className="text-sm font-semibold leading-snug text-text-primary">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-[15px] font-semibold leading-snug text-text-primary">
+            <h2 className="text-sm font-semibold leading-snug text-text-primary">
               {children}
             </h2>
           ),
@@ -76,7 +76,7 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
           code: ({ children, className }) => (
             <code
               className={cn(
-                "rounded bg-card-secondary px-1 py-0.5 font-mono text-[0.92em]",
+                "rounded bg-card-secondary px-1 py-0.5 font-mono text-xs",
                 className
               )}
             >
@@ -84,7 +84,7 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
             </code>
           ),
           pre: ({ children }) => (
-            <pre className="overflow-auto rounded-md border border-border bg-card-secondary px-3 py-2 font-mono text-[11px] leading-relaxed text-text-secondary">
+            <pre className="overflow-auto rounded-md border border-border bg-card-secondary px-3 py-2 font-mono text-xs leading-relaxed text-text-secondary">
               {children}
             </pre>
           ),

@@ -15,6 +15,7 @@ vi.mock("@/lib/bindings", () => {
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
+  sessionList: vi.fn().mockResolvedValue({ attention_total: 3 }),
   listProviders: vi.fn().mockResolvedValue([]),
   getGatewaySettings: vi.fn().mockResolvedValue({ port: 8080 }),
   getLineOverview: vi
@@ -54,6 +55,13 @@ describe("AppShell", () => {
     expect(screen.getByText("Hello World")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Lines" })).toBeInTheDocument();
     expect(await screen.findByText("Gateway running")).toBeInTheDocument();
+  });
+
+  it("shows how many sessions wait for the user on every page", async () => {
+    await renderShell("/");
+    expect(
+      await screen.findByLabelText("3 sessions waiting for you")
+    ).toBeInTheDocument();
   });
 
   it("opens and closes search with the shortcut", async () => {
