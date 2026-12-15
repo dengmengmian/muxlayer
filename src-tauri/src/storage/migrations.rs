@@ -1828,6 +1828,9 @@ mod tests {
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_session_id;
              DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_enabled;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_url;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;",
@@ -1914,6 +1917,9 @@ mod tests {
         run_migrations(&conn).unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;
              INSERT INTO request_logs (id, request_id, timestamp, trace_json)
                VALUES ('bad', 'bad', '2026-01-01T00:00:00+00:00', '{\"route_decision\":{\"profile_id\":\"rp');
