@@ -187,6 +187,13 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::sync_gemini_sessions,
             // Tools
             commands::list_tools,
+            commands::list_clients,
+            commands::get_client_statuses,
+            commands::get_client_status,
+            commands::preview_client_change,
+            commands::execute_client_change,
+            commands::plan_client_connection_test,
+            commands::run_client_connection_test,
             commands::generate_codex_config,
             // Gateway Auth
             commands::get_gateway_auth_settings,
@@ -261,6 +268,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::list_client_apply_history,
             commands::clients_with_apply_history,
             commands::list_mcp_servers,
+            commands::get_mcp_matrix,
+            commands::preview_mcp_change,
+            commands::execute_mcp_change,
             commands::upsert_mcp_server,
             commands::rename_mcp_server,
             commands::delete_mcp_server,
@@ -353,6 +363,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::import_instructions,
             // Local skills (~/.claude/skills)
             commands::list_skills,
+            commands::get_skills_overview,
             commands::set_skill_enabled,
             commands::delete_skill,
             commands::import_skill_from_zip,

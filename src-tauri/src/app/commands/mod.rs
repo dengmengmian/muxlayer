@@ -1,5 +1,4 @@
 use crate::errors::AppError;
-use crate::storage;
 
 pub mod agent_gateway;
 pub mod clients;
@@ -31,7 +30,7 @@ pub use providers::*;
 pub use route_profiles::*;
 pub use sessions::*;
 
-// ── Client apply history helper ────────────────────────────────
+pub(crate) use crate::tools::client_change::with_config_backup;
 
 /// 在 blocking 线程池执行同步 I/O(读写客户端配置、spawn 子进程、sleep、阻塞 HTTP)。
 /// Tauri v2 的同步 `#[tauri::command]` 跑在主线程,慢 I/O 会冻结整个 UI。
@@ -45,30 +44,6 @@ where
         .map_err(|e| AppError::internal(format!("blocking task failed: {e}")))?
 }
 
-/// Snapshot the client's on-disk config files **before** the apply/disable/
-/// toggle path rewrites them, and append one row to `client_apply_history`.
-///
-/// 记录失败不阻断 apply(丢一个回滚点不该让接入失败),但必须留下告警:
-/// tracing 给 headless / 有订阅者的场景,stderr 给桌面端(未初始化 tracing)。
-pub(super) fn record_pre_apply(
-    db: &storage::db::DbPool,
-    client_id: &str,
-    action: &str,
-    paths: Vec<(&'static str, std::path::PathBuf)>,
-    summary: &str,
-) {
-    // Read off disk before acquiring the DB lock — file I/O may be slow.
-    let snap = storage::apply_history::snapshot_files_at(&paths);
-    let result = db
-        .get()
-        .map_err(|e| AppError::internal(format!("DB pool unavailable: {e}")))
-        .and_then(|conn| storage::apply_history::record(&conn, client_id, action, &snap, summary));
-    if let Err(e) = result {
-        tracing::warn!(client_id, action, error = %e, "failed to record client apply history; rollback point lost");
-        eprintln!("[apply-history] failed to record {client_id}/{action}: {e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -78,6 +53,7 @@ mod tests {
 
     use super::*;
     use crate::app::state::AppState;
+    use crate::storage;
     use crate::test_utils::{cleanup, setup_temp_home, FS_LOCK};
 
     fn test_state() -> AppState {
@@ -97,25 +73,60 @@ mod tests {
         }
     }
 
+    /// 旧实现:备份失败只打一行日志,照样改用户的文件。
     #[test]
-    fn record_pre_apply_creates_history_entry() {
+    fn nothing_is_changed_when_the_backup_cannot_be_saved() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        let state = test_state();
+        state
+            .db
+            .get()
+            .unwrap()
+            .execute_batch("DROP TABLE client_apply_history")
+            .unwrap();
+        let mut has_run = false;
+        let err = with_config_backup(
+            &state.db,
+            "codex",
+            "apply",
+            vec![("config.toml", temp.join("config.toml"))],
+            "apply",
+            || {
+                has_run = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::errors::codes::CLIENT_BACKUP_FAILED);
+        assert!(!has_run);
+        cleanup(&temp);
+    }
+
+    #[test]
+    fn config_backup_is_recorded_before_the_change_and_dropped_when_it_fails() {
         let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp = setup_temp_home();
         let state = test_state();
         let cfg_path = temp.join("test-config.toml");
         std::fs::write(&cfg_path, "model_provider = \"openai\"\n").unwrap();
 
-        record_pre_apply(
-            &state.db,
-            "codex",
-            "apply",
-            vec![("config.toml", cfg_path)],
-            "apply test config",
-        );
+        let run = |change: fn() -> Result<(), AppError>| {
+            with_config_backup(
+                &state.db,
+                "codex",
+                "apply",
+                vec![("config.toml", cfg_path.clone())],
+                "apply test config",
+                change,
+            )
+        };
+        run(|| Ok(())).unwrap();
+        assert!(run(|| Err(AppError::validation("nope"))).is_err());
 
         let conn = state.db.get().unwrap();
         let history = storage::apply_history::list(&conn, "codex").unwrap();
-        assert!(!history.is_empty());
+        assert_eq!(history.len(), 1, "失败的改动不留记录");
         assert_eq!(history[0].action, "apply");
         assert!(history[0].is_initial);
         cleanup(&temp);

@@ -1230,11 +1230,6 @@ mod tests {
             (good.config_ok, good.client_process_ok),
             (Some(true), Some(true))
         );
-
-        let config = r#"base_url = "http://127.0.0.1:9090/v1""#;
-        assert!(points_to_local_port(config, 9090));
-        assert!(!points_to_local_port(config, 909));
-        assert!(!points_to_local_port(config, 9091));
     }
 
     #[test]
@@ -1815,10 +1810,19 @@ pub async fn test_tool_connection(
         ));
     }
 
-    let clients = super::run_blocking(move || Ok(check_connected_clients(port as i64))).await?;
+    let db = state.db.clone();
+    let clients = super::run_blocking(move || {
+        let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+        Ok(check_connected_clients(
+            &crate::tools::client_status::list_statuses(&conn)?,
+        ))
+    })
+    .await?;
     let mut result = ToolConnectionTestResult::with_clients(clients);
 
     let client = reqwest::Client::builder()
+        // 不带 User-Agent 会被网关记成客户端自己的真实请求。
+        .user_agent(crate::tools::client_probe::USER_AGENT)
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
@@ -1913,72 +1917,27 @@ async fn run_connection_probe(
     }
 }
 
-/// 检查每个已接入客户端:配置里的地址是否指向当前网关,以及进程是否在运行。
-/// 只读配置文件;进程读不到环境变量,无法判断它是否已重新加载配置。
-fn check_connected_clients(gateway_port: i64) -> Vec<ClientConnectionCheck> {
-    use crate::tools;
-    let claude = tools::claude_code::detect_env();
-    let codex = tools::codex::detect();
-    let opencode = tools::opencode::detect();
-    let gemini = tools::gemini_cli::detect();
-    let atomcode = tools::atomcode::detect();
-    let kimi = tools::kimi_cli::detect();
-    let grok = tools::grok_build::detect();
-    let dsh = tools::deepseek_harness::detect();
-    let leveler = tools::codeleveler::detect();
-    [
-        ("codex", "codex", codex.has_agentgate, codex.config_path),
-        (
-            "claude_code",
-            "claude",
-            claude.has_agentgate,
-            claude.settings_path,
-        ),
-        (
-            "opencode",
-            "opencode",
-            opencode.has_agentgate,
-            opencode.config_path,
-        ),
-        ("gemini", "gemini", gemini.has_agentgate, gemini.config_path),
-        (
-            "atomcode",
-            "atomcode",
-            atomcode.has_agentgate,
-            atomcode.config_path,
-        ),
-        ("kimi", "kimi", kimi.has_agentgate, kimi.config_path),
-        ("grok", "grok", grok.has_agentgate, grok.config_path),
-        ("dsh", "dsh", dsh.has_agentgate, dsh.config_path),
-        (
-            "codeleveler",
-            "leveler",
-            leveler.has_agentgate,
-            leveler.config_path,
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, _, connected, _)| *connected)
-    .map(|(client_id, process, _, path)| {
-        let count = tools::process_detect::find_running(&[process]).len();
-        let config = std::fs::read_to_string(path).unwrap_or_default();
-        ClientConnectionCheck {
-            client_id: client_id.to_string(),
-            config_ok: points_to_local_port(&config, gateway_port),
-            running: count > 0,
-            count: count as u32,
-        }
-    })
-    .collect()
-}
-
-/// 配置文本里是否有指向本机该端口的地址。
-fn points_to_local_port(config: &str, port: i64) -> bool {
-    ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
-        let needle = format!("://{host}:{port}");
-        config.match_indices(&needle).any(|(at, _)| {
-            // 9090 不能匹配到 90901。
-            !config[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit())
+/// 每个写入过 MuxLayer 配置的客户端:地址和令牌是否与当前网关一致,以及进程是否在运行。
+/// 无法判断运行中的进程是否已重新加载配置。
+fn check_connected_clients(
+    statuses: &[crate::tools::client_status::ClientStatus],
+) -> Vec<ClientConnectionCheck> {
+    statuses
+        .iter()
+        .filter(|status| status.is_config_written)
+        .map(|status| {
+            let names = status.client.process_names();
+            let count = if names.is_empty() {
+                0
+            } else {
+                crate::tools::process_detect::find_running(names).len()
+            };
+            ClientConnectionCheck {
+                client_id: status.client.as_str().to_string(),
+                config_ok: status.matches_current_gateway,
+                running: count > 0,
+                count: count as u32,
+            }
         })
-    })
+        .collect()
 }

@@ -508,13 +508,24 @@ export const readGlobalInstructions = (scope: InstructionsScope) =>
   unwrap(bindings.readGlobalInstructions(scope));
 export const writeGlobalInstructions = (
   scope: InstructionsScope,
-  content: string
-) => unwrap(bindings.writeGlobalInstructions(scope, content));
+  content: string,
+  expectedFingerprint: string | null = null
+) =>
+  unwrap(bindings.writeGlobalInstructions(scope, content, expectedFingerprint));
 export const applyInstructionsTemplate = (
   scope: InstructionsScope,
   templateId: string,
-  mode: InstructionsApplyMode
-) => unwrap(bindings.applyInstructionsTemplate(scope, templateId, mode));
+  mode: InstructionsApplyMode,
+  expectedFingerprint: string | null = null
+) =>
+  unwrap(
+    bindings.applyInstructionsTemplate(
+      scope,
+      templateId,
+      mode,
+      expectedFingerprint
+    )
+  );
 export const exportInstructions = () => unwrap(bindings.exportInstructions());
 export const importInstructions = (payload: string) =>
   unwrap(bindings.importInstructions(payload));

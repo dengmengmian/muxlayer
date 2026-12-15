@@ -290,12 +290,14 @@ pub(crate) fn validate_token(headers: &HeaderMap) -> Result<(), GatewayError> {
         .unwrap_or("");
 
     let (token, source) = if auth_header.is_empty() {
-        // 2. Fallback to x-api-key (used by some Anthropic SDK versions / Claude Code)
-        let x_api_key = headers
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        (x_api_key, "x-api-key")
+        // 2. Anthropic 客户端用 x-api-key,Gemini CLI 用 x-goog-api-key
+        ["x-api-key", "x-goog-api-key"]
+            .into_iter()
+            .find_map(|name| {
+                let value = headers.get(name)?.to_str().ok()?;
+                (!value.is_empty()).then_some((value, name))
+            })
+            .unwrap_or(("", "x-api-key"))
     } else {
         (
             auth_header.strip_prefix("Bearer ").unwrap_or(auth_header),
@@ -310,7 +312,7 @@ pub(crate) fn validate_token(headers: &HeaderMap) -> Result<(), GatewayError> {
                 "Gateway access token is missing",
             )
             .with_detail(
-                "The request does not include Authorization: Bearer <token> or X-Api-Key <token>",
+                "The request does not include Authorization: Bearer <token>, X-Api-Key or X-Goog-Api-Key",
             )
             .with_suggestion(
                 "Re-apply the tool configuration from MuxLayer or check the token file",

@@ -14,7 +14,13 @@ use serde::Serialize;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+    TomlSelector,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 use crate::tools::toml_merge;
 
 const MODEL_ID: &str = "muxlayer";
@@ -35,6 +41,12 @@ pub fn data_dir() -> Result<PathBuf, AppError> {
 
 pub fn config_path() -> Result<PathBuf, AppError> {
     Ok(data_dir()?.join("config.toml"))
+}
+
+fn saved_config_path() -> PathBuf {
+    local_token::token_dir()
+        .join("grok_build_official")
+        .join("config.toml")
 }
 
 pub fn snapshot_paths() -> Vec<(&'static str, PathBuf)> {
@@ -92,37 +104,135 @@ pub fn detect() -> GrokBuildConfigStatus {
     }
 }
 
+/// 接入计划。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
+    let code = codes::GROK_CONFIG_WRITE_FAILED;
+    let path = config_path()?;
+    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
+    let current = cf::read_optional(&path, code)?;
+    let existing = current.as_deref().unwrap_or_default();
+    cc::require_toml(existing, &path, code)?;
+    let mut own_backups = Vec::new();
+    if !is_ours(existing) {
+        own_backups.push(cc::own_backup(
+            &saved_config_path(),
+            current.as_deref(),
+            code,
+        )?);
+    }
+    let mut merged =
+        toml_merge::upsert_section_key(existing, "models", "default", &format!("\"{MODEL_ID}\""));
+    let body = format!(
+        "model = \"{UPSTREAM_MODEL}\"\n\
+         base_url = \"{}\"\n\
+         name = \"MuxLayer\"\n\
+         description = \"Local MuxLayer gateway\"\n\
+         api_key = \"{}\"\n\
+         api_backend = \"responses\"\n",
+        target.url("/v1"),
+        target.token
+    );
+    merged = toml_merge::upsert_section(&merged, &format!("model.{MODEL_ID}"), &body);
+    Ok(ChangePlan {
+        own_backups,
+        changed_keys: vec!["models.default".into(), format!("model.{MODEL_ID}")],
+        // config.toml 里带着 gateway token → 0600。
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            Some(merged),
+            Some(cf::SECRET_FILE_MODE),
+        )],
+        ..Default::default()
+    })
+}
+
 pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-    let path = config_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&path, codes::GROK_CONFIG_WRITE_FAILED)?;
-    let mut merged =
-        toml_merge::upsert_section_key(&existing, "models", "default", &format!("\"{MODEL_ID}\""));
-    let body = format!(
-        "model = \"{UPSTREAM_MODEL}\"\n\
-         base_url = \"http://{host}:{port}/v1\"\n\
-         name = \"MuxLayer\"\n\
-         description = \"Local MuxLayer gateway\"\n\
-         api_key = \"{token}\"\n\
-         api_backend = \"responses\"\n"
-    );
-    merged = toml_merge::upsert_section(&merged, &format!("model.{MODEL_ID}"), &body);
-    // config.toml 里带着 gateway token → 0600。
-    cf::write_verified(
-        &path,
-        merged.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::GROK_CONFIG_WRITE_FAILED,
-    )?;
+    let token = cf::gateway_token("Grok Build", codes::GROK_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token))?;
+    plan.commit(codes::GROK_CONFIG_WRITE_FAILED)?;
     Ok(ApplyConfigResult {
         success: true,
-        config_path: path_str,
+        config_path: config_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
+    })
+}
+
+/// 切回官方的计划:默认模型还原,我们写的段删除,其它内容保留。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::GROK_RESTORE_FAILED;
+    let path = config_path()?;
+    let current = cf::read_optional(&path, code)?;
+    let official = cc::official_source(&saved_config_path(), fallback, "config.toml", code)?
+        .filter(|text| !is_ours(text));
+    let restored = match current.as_deref().filter(|text| is_ours(text)) {
+        Some(text) => Some(
+            cc::restore_toml(
+                text,
+                official.as_deref(),
+                &TomlSelector::InSection("models", "default"),
+                &[MODEL_ID, LEGACY_MODEL_ID],
+                &[
+                    format!("model.{MODEL_ID}"),
+                    format!("model.{LEGACY_MODEL_ID}"),
+                ],
+            )
+            .map_err(|e| {
+                AppError::new(
+                    code,
+                    format!("{} is not valid TOML: {}", path.display(), e.message()),
+                )
+            })?,
+        ),
+        None => current.clone(),
+    };
+    Ok(ChangePlan {
         changed_keys: vec!["models.default".into(), format!("model.{MODEL_ID}")],
-        warnings: vec![],
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            restored,
+            None,
+        )],
+        ..Default::default()
+    })
+}
+
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "config.toml";
+    let doc = cc::read_document(&config_path()?)?;
+    let doc = doc.as_ref();
+    let selected = cc::string_at(doc, &["models", "default"]);
+    let id = selected
+        .as_deref()
+        .filter(|id| [MODEL_ID, LEGACY_MODEL_ID].contains(id))
+        .unwrap_or_else(|| {
+            if cc::has_path(doc, &["model", MODEL_ID])
+                || !cc::has_path(doc, &["model", LEGACY_MODEL_ID])
+            {
+                MODEL_ID
+            } else {
+                LEGACY_MODEL_ID
+            }
+        })
+        .to_string();
+    let field = |key: &str| cc::string_at(doc, &["model", &id, key]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: cc::has_path(doc, &["model", &id]),
+        base_url: ConfigValue::new(FILE, format!("model.{id}.base_url"), field("base_url")),
+        url_path: "/v1",
+        token: ConfigValue::new(FILE, format!("model.{id}.api_key"), field("api_key")),
+        model: field("model"),
+        selection: Some(Selection {
+            is_selected: selected.as_deref() == Some(id.as_str()),
+            current: ConfigValue::new(FILE, "models.default", selected),
+            expected: MODEL_ID.into(),
+        }),
     })
 }
 

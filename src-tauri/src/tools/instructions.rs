@@ -5,7 +5,7 @@
 //!   不碰。
 //! - **读纯文本，写整文件**。Markdown 不解析、不渲染，原样回显给前端 textarea。
 //! - **写盘前不在本模块打 snapshot**。snapshot + DB 记录在 `commands.rs` 里
-//!   走 `record_pre_apply`，和其他 5 个客户端的处理方式保持一致；本模块只负责
+//!   走 `with_config_backup`，和其他 5 个客户端的处理方式保持一致；本模块只负责
 //!   纯粹的文件 I/O，方便单测。
 //! - **文件不存在时自动 `mkdir -p` 后创建**。用户首次打开页面就能用，不需要
 //!   先去 CLI 里跑一次。
@@ -15,6 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::errors::AppError;
 
@@ -73,6 +74,8 @@ pub struct InstructionsStatus {
     /// 文件 UTF-8 原文。`exists=false` 时为空字符串。
     pub content: String,
     pub size_bytes: u64,
+    /// 保存时原样传回,用来发现文件在编辑期间被别的程序改过。
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type)]
@@ -94,23 +97,59 @@ impl ApplyMode {
     }
 }
 
-pub fn read(scope: InstructionsScope) -> InstructionsStatus {
-    // 只读展示:家目录不可用时路径为空,按「不存在」展示。
-    let path = scope.path().unwrap_or_default();
-    let (exists, content, size_bytes) = match fs::read_to_string(&path) {
-        Ok(s) => {
-            let len = s.len() as u64;
-            (true, s, len)
-        }
-        Err(_) => (false, String::new(), 0),
-    };
-    InstructionsStatus {
-        scope: scope_string(scope),
-        path: path.to_string_lossy().to_string(),
-        exists,
-        content,
-        size_bytes,
+/// 当前内容;文件不存在 → `None`,读不出来(权限 / 编码)→ 错误。
+fn read_content(scope: InstructionsScope) -> Result<Option<String>, AppError> {
+    let path = scope.path()?;
+    match fs::read_to_string(&path) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AppError::new(
+            crate::errors::codes::INSTRUCTIONS_READ_FAILED,
+            format!("Cannot read {}: {e}", path.display()),
+        )),
     }
+}
+
+/// 读取失败必须报错:显示成「不存在」会让用户一保存就覆盖掉原文件。
+pub fn read(scope: InstructionsScope) -> Result<InstructionsStatus, AppError> {
+    let content = read_content(scope)?;
+    Ok(InstructionsStatus {
+        scope: scope_string(scope),
+        path: scope.path()?.to_string_lossy().to_string(),
+        exists: content.is_some(),
+        fingerprint: fingerprint(content.as_deref()),
+        size_bytes: content.as_ref().map_or(0, |text| text.len() as u64),
+        content: content.unwrap_or_default(),
+    })
+}
+
+/// 内容指纹;「不存在」和「空文件」不同。
+fn fingerprint(content: Option<&str>) -> String {
+    content.map_or_else(
+        || "missing".to_string(),
+        |text| format!("{:x}", Sha256::digest(text.as_bytes())),
+    )
+}
+
+/// 保存前核对:文件还是打开编辑器时看到的那一份吗。`None` = 调用方没有提供基准。
+pub fn check_unchanged(
+    scope: InstructionsScope,
+    expected_fingerprint: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(expected) = expected_fingerprint else {
+        return Ok(());
+    };
+    if fingerprint(read_content(scope)?.as_deref()) == expected {
+        return Ok(());
+    }
+    Err(AppError::new(
+        crate::errors::codes::INSTRUCTIONS_CHANGED,
+        format!(
+            "{} was changed by another program after it was opened, so nothing was saved",
+            scope.file_name()
+        ),
+    )
+    .with_suggestion("Reload the file, merge your edits and save again"))
 }
 
 /// 写入整文件。如果父目录不存在会自动 `mkdir -p`——首次使用 Claude Code
@@ -134,7 +173,7 @@ pub fn write(scope: InstructionsScope, content: &str) -> Result<InstructionsStat
             format!("Cannot write {}: {e}", path.display()),
         )
     })?;
-    Ok(read(scope))
+    read(scope)
 }
 
 /// 把模板按 mode 应用到目标 scope。
@@ -158,13 +197,7 @@ pub fn apply_template(
         ApplyMode::Overwrite => tpl.content.to_string(),
         ApplyMode::Append => {
             // 读失败(权限 / 非 UTF-8)必须中止,不能当成空文件用模板覆盖。
-            let path = scope.path()?;
-            let existing = crate::fsutil::read_config_or_empty(&path).map_err(|e| {
-                AppError::new(
-                    crate::errors::codes::INSTRUCTIONS_WRITE_FAILED,
-                    format!("Cannot read {}: {e}", path.display()),
-                )
-            })?;
+            let existing = read_content(scope)?.unwrap_or_default();
             if existing.trim().is_empty() {
                 tpl.content.to_string()
             } else {
@@ -200,12 +233,12 @@ pub struct InstructionsBackup {
 }
 
 /// 导出两个 scope 的指令内容。
-pub fn export_backup() -> InstructionsBackup {
-    InstructionsBackup {
+pub fn export_backup() -> Result<InstructionsBackup, AppError> {
+    Ok(InstructionsBackup {
         version: 1,
-        claude: read(InstructionsScope::ClaudeGlobal).content,
-        codex: read(InstructionsScope::CodexGlobal).content,
-    }
+        claude: read(InstructionsScope::ClaudeGlobal)?.content,
+        codex: read(InstructionsScope::CodexGlobal)?.content,
+    })
 }
 
 fn scope_string(scope: InstructionsScope) -> String {
@@ -231,7 +264,7 @@ mod tests {
     #[test]
     fn read_returns_not_exists_when_file_missing() {
         with_temp_home(|| {
-            let s = read(InstructionsScope::ClaudeGlobal);
+            let s = read(InstructionsScope::ClaudeGlobal).unwrap();
             assert!(!s.exists);
             assert_eq!(s.content, "");
             assert_eq!(s.size_bytes, 0);
@@ -311,6 +344,21 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(err.code, "INSTRUCTIONS_TEMPLATE_NOT_FOUND");
+        });
+    }
+
+    #[test]
+    fn saving_over_a_file_changed_elsewhere_is_refused() {
+        with_temp_home(|| {
+            let scope = InstructionsScope::CodexGlobal;
+            let missing = read(scope).unwrap();
+            check_unchanged(scope, Some(&missing.fingerprint)).unwrap();
+            let opened = write(scope, "mine").unwrap();
+            assert_ne!(opened.fingerprint, missing.fingerprint);
+            fs::write(scope.path().unwrap(), "theirs").unwrap();
+            let err = check_unchanged(scope, Some(&opened.fingerprint)).unwrap_err();
+            assert_eq!(err.code, crate::errors::codes::INSTRUCTIONS_CHANGED);
+            check_unchanged(scope, None).unwrap();
         });
     }
 }

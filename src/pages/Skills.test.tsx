@@ -23,6 +23,9 @@ function skill(id: string, source: string): api.Skill {
     description: "Local skill",
     enabled: true,
     path: `/tmp/${source}/${id}`,
+    link_target: null,
+    applicable_clients: [],
+    read_error: null,
   };
 }
 

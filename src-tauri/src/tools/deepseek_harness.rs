@@ -18,7 +18,12 @@ use serde_yaml::Value;
 
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 
 const CRED_REF: &str = "MUXLAYER_TOKEN";
 const PROVIDER_ID: &str = "muxlayer";
@@ -41,6 +46,12 @@ pub fn settings_path() -> Result<PathBuf, AppError> {
 
 pub fn credentials_path() -> Result<PathBuf, AppError> {
     Ok(data_dir()?.join(".credentials.yaml"))
+}
+
+fn saved_path(name: &str) -> PathBuf {
+    local_token::token_dir()
+        .join("deepseek_harness_official")
+        .join(name)
 }
 
 pub fn snapshot_paths() -> Vec<(&'static str, PathBuf)> {
@@ -116,10 +127,75 @@ pub fn detect() -> DeepSeekHarnessConfigStatus {
     }
 }
 
+/// 接入计划:settings.yaml 写 provider 与默认模型,令牌只进 .credentials.yaml。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
+    let code = crate::errors::codes::DSH_CONFIG_WRITE_FAILED;
+    // 两个文件都先读:任何一个读不出来(权限 / 编码)都中止,绝不拿空内容覆盖。
+    let settings = settings_path()?;
+    let creds_path = credentials_path()?;
+    let existing = cf::read_optional(&settings, code)?;
+    let creds_existing = cf::read_optional(&creds_path, code)?;
+    let merged = merge_settings(
+        existing.as_deref().unwrap_or_default(),
+        &target.host,
+        target.port,
+    )?;
+    let creds = upsert_credential(
+        creds_existing.as_deref().unwrap_or_default(),
+        CRED_REF,
+        &target.token,
+    )?;
+    let mut own_backups = Vec::new();
+    if !existing.as_deref().is_some_and(settings_is_ours) {
+        own_backups.push(cc::own_backup(
+            &saved_path("settings.yaml"),
+            existing.as_deref(),
+            code,
+        )?);
+    }
+    Ok(ChangePlan {
+        own_backups,
+        changed_keys: vec![
+            format!("llm-pi-ai.providers.{PROVIDER_ID}"),
+            format!(".credentials.yaml {CRED_REF}"),
+        ],
+        warnings: vec![
+            "settings.yaml is merged as YAML; comments in that file may be rewritten.".into(),
+        ],
+        files: vec![
+            PlannedFile::new("settings.yaml", settings, existing, Some(merged), None),
+            // 凭据文件从创建起就是 0600,没有先宽后收的窗口。
+            PlannedFile::new(
+                ".credentials.yaml",
+                creds_path,
+                creds_existing,
+                Some(creds),
+                Some(cf::SECRET_FILE_MODE),
+            ),
+        ],
+    })
+}
+
 pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
+    let token = cf::gateway_token(
+        "DeepSeek Harness",
+        crate::errors::codes::DSH_TOKEN_UNAVAILABLE,
+    )?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token))?;
+    restrict_data_dir()?;
+    plan.commit(crate::errors::codes::DSH_CONFIG_WRITE_FAILED)?;
+    Ok(ApplyConfigResult {
+        success: true,
+        config_path: settings_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
+    })
+}
+
+/// 家目录里有凭据文件:建目录并收紧到 0700。
+pub fn restrict_data_dir() -> Result<(), AppError> {
     let dir = data_dir()?;
     fs::create_dir_all(&dir).map_err(|e| {
         AppError::new(
@@ -131,40 +207,169 @@ pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
     {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
+    Ok(())
+}
 
-    // 两个文件都先读:任何一个读不出来(权限 / 编码)都中止,绝不拿空内容覆盖。
+/// 切回官方的计划:默认模型还原,删除我们的 provider 与凭据引用。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = crate::errors::codes::DSH_RESTORE_FAILED;
     let settings = settings_path()?;
     let creds_path = credentials_path()?;
-    let existing = cf::read_for_update(&settings, crate::errors::codes::DSH_CONFIG_WRITE_FAILED)?;
-    let creds_existing =
-        cf::read_for_update(&creds_path, crate::errors::codes::DSH_CONFIG_WRITE_FAILED)?;
-    let merged = merge_settings(&existing, host, port)?;
-    let creds = upsert_credential(&creds_existing, CRED_REF, &token)?;
-
-    cf::write_verified(
-        &settings,
-        merged.as_bytes(),
-        None,
-        crate::errors::codes::DSH_CONFIG_WRITE_FAILED,
-    )?;
-    // 凭据文件从创建起就是 0600,没有先宽后收的窗口。
-    cf::write_verified(
-        &creds_path,
-        creds.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        crate::errors::codes::DSH_CONFIG_WRITE_FAILED,
-    )?;
-
-    Ok(ApplyConfigResult {
-        success: true,
-        config_path: settings.to_string_lossy().to_string(),
+    let current = cf::read_optional(&settings, code)?;
+    let current_creds = cf::read_optional(&creds_path, code)?;
+    let official = cc::official_source(
+        &saved_path("settings.yaml"),
+        fallback,
+        "settings.yaml",
+        code,
+    )?
+    .filter(|text| !settings_is_ours(text))
+    .and_then(|text| serde_yaml::from_str::<Value>(&text).ok());
+    let restored = current
+        .as_deref()
+        .map(|text| restore_settings(text, official.as_ref()))
+        .transpose()?;
+    let restored_creds = current_creds
+        .as_deref()
+        .map(remove_credential)
+        .transpose()?;
+    Ok(ChangePlan {
         changed_keys: vec![
+            "agent-default-model".into(),
             format!("llm-pi-ai.providers.{PROVIDER_ID}"),
             format!(".credentials.yaml {CRED_REF}"),
         ],
         warnings: vec![
             "settings.yaml is merged as YAML; comments in that file may be rewritten.".into(),
         ],
+        files: vec![
+            PlannedFile::new("settings.yaml", settings, current, restored, None),
+            PlannedFile::new(
+                ".credentials.yaml",
+                creds_path,
+                current_creds,
+                restored_creds,
+                None,
+            ),
+        ],
+        ..Default::default()
+    })
+}
+
+fn restore_settings(content: &str, official: Option<&Value>) -> Result<String, AppError> {
+    if !settings_is_ours(content) {
+        return Ok(content.to_string());
+    }
+    let mut root = parse_yaml(content, "settings.yaml")?;
+    let is_default_ours = root
+        .get("agent-default-model")
+        .and_then(|m| m.get("provider"))
+        .and_then(|p| p.as_str())
+        == Some(PROVIDER_ID);
+    let Some(mapping) = root.as_mapping_mut() else {
+        return Ok(content.to_string());
+    };
+    if is_default_ours {
+        match official.and_then(|o| o.get("agent-default-model")) {
+            Some(original) => {
+                mapping.insert("agent-default-model".into(), original.clone());
+            }
+            None => {
+                mapping.remove("agent-default-model");
+            }
+        }
+    }
+    if let Some(llm) = mapping
+        .get_mut("llm-pi-ai")
+        .and_then(|v| v.as_mapping_mut())
+    {
+        let is_providers_empty = llm
+            .get_mut("providers")
+            .and_then(|v| v.as_mapping_mut())
+            .is_some_and(|providers| {
+                providers.remove(PROVIDER_ID);
+                providers.is_empty()
+            });
+        if is_providers_empty {
+            llm.remove("providers");
+        }
+        if llm.is_empty() {
+            mapping.remove("llm-pi-ai");
+        }
+    }
+    if mapping.is_empty() {
+        return Ok(String::new());
+    }
+    yaml_text(&root, "settings.yaml")
+}
+
+fn remove_credential(content: &str) -> Result<String, AppError> {
+    if !credentials_is_ours(content) {
+        return Ok(content.to_string());
+    }
+    let mut root = parse_yaml(content, ".credentials.yaml")?;
+    if let Some(refs) = root.get_mut("refs").and_then(|r| r.as_mapping_mut()) {
+        refs.remove(CRED_REF);
+    }
+    if let Some(mapping) = root.as_mapping_mut() {
+        mapping.remove(CRED_REF);
+    }
+    yaml_text(&root, ".credentials.yaml")
+}
+
+fn parse_yaml(content: &str, name: &str) -> Result<Value, AppError> {
+    serde_yaml::from_str(content).map_err(|e| {
+        AppError::new(
+            crate::errors::codes::DSH_CONFIG_PARSE_ERROR,
+            format!("Cannot parse {name}: {e}"),
+        )
+    })
+}
+
+fn yaml_text(value: &Value, name: &str) -> Result<String, AppError> {
+    serde_yaml::to_string(value).map_err(|e| {
+        AppError::new(
+            crate::errors::codes::DSH_CONFIG_WRITE_FAILED,
+            format!("Cannot serialize {name}: {e}"),
+        )
+    })
+}
+
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const SETTINGS: &str = "settings.yaml";
+    const PROVIDER_PATH: [&str; 3] = ["llm-pi-ai", "providers", PROVIDER_ID];
+    let settings = cc::read_document(&settings_path()?)?;
+    let settings = settings.as_ref();
+    let creds = cc::read_document(&credentials_path()?)?;
+    let creds = creds.as_ref();
+    let selected = cc::string_at(settings, &["agent-default-model", "provider"]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: cc::has_path(settings, &PROVIDER_PATH),
+        base_url: ConfigValue::new(
+            SETTINGS,
+            format!("{}.baseURL", PROVIDER_PATH.join(".")),
+            cc::string_at(
+                settings,
+                &[
+                    PROVIDER_PATH[0],
+                    PROVIDER_PATH[1],
+                    PROVIDER_PATH[2],
+                    "baseURL",
+                ],
+            ),
+        ),
+        url_path: "/v1",
+        token: ConfigValue::new(
+            ".credentials.yaml",
+            CRED_REF,
+            cc::string_at(creds, &["refs", CRED_REF]).or_else(|| cc::string_at(creds, &[CRED_REF])),
+        ),
+        selection: Some(Selection {
+            is_selected: selected.as_deref() == Some(PROVIDER_ID),
+            current: ConfigValue::new(SETTINGS, "agent-default-model.provider", selected),
+            expected: PROVIDER_ID.into(),
+        }),
+        model: cc::string_at(settings, &["agent-default-model", "model"]),
     })
 }
 

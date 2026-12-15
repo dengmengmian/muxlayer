@@ -6,7 +6,12 @@ use serde_json::Value;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 
 const AGENTGATE_MODEL: &str = "openai/muxlayer";
 
@@ -15,6 +20,12 @@ pub fn config_path() -> Result<PathBuf, AppError> {
         .join(".config")
         .join("opencode")
         .join("opencode.json"))
+}
+
+fn saved_config_path() -> PathBuf {
+    local_token::token_dir()
+        .join("opencode_official")
+        .join("opencode.json")
 }
 
 pub fn snapshot_paths() -> Vec<(&'static str, PathBuf)> {
@@ -106,29 +117,32 @@ fn object_entry<'a>(
         .expect("entry was just normalised to an object")
 }
 
-pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-
-    let path = config_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    let warnings = Vec::new();
-
-    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&path, codes::OPENCODE_CONFIG_WRITE_FAILED)?;
-    let existing = if existing.trim().is_empty() {
-        "{}".to_string()
-    } else {
-        existing
-    };
-
-    let mut doc: Value = serde_json::from_str(&existing).map_err(|e| {
+fn parse_config(content: &str) -> Result<Value, AppError> {
+    if content.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    serde_json::from_str(content).map_err(|e| {
         AppError::new(
             codes::OPENCODE_CONFIG_PARSE_ERROR,
             format!("Cannot parse opencode.json: {e}"),
         )
-    })?;
+    })
+}
+
+/// 接入计划:顶层 `model` 与 `provider.openai.options` 的两个字段。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
+    let path = config_path()?;
+    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
+    let current = cf::read_optional(&path, codes::OPENCODE_CONFIG_WRITE_FAILED)?;
+    let mut doc = parse_config(current.as_deref().unwrap_or_default())?;
+    let mut own_backups = Vec::new();
+    if !doc_is_ours(&doc) {
+        own_backups.push(cc::own_backup(
+            &saved_config_path(),
+            current.as_deref(),
+            codes::OPENCODE_CONFIG_WRITE_FAILED,
+        )?);
+    }
     let root = doc.as_object_mut().ok_or_else(|| {
         AppError::new(
             codes::OPENCODE_CONFIG_PARSE_ERROR,
@@ -145,11 +159,8 @@ pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
         object_entry(object_entry(root, "provider"), "openai"),
         "options",
     );
-    options.insert("apiKey".to_string(), serde_json::json!(token));
-    options.insert(
-        "baseURL".to_string(),
-        serde_json::json!(format!("http://{host}:{port}/v1")),
-    );
+    options.insert("apiKey".to_string(), serde_json::json!(target.token));
+    options.insert("baseURL".to_string(), serde_json::json!(target.url("/v1")));
 
     let new_content = serde_json::to_string_pretty(&doc).map_err(|e| {
         AppError::new(
@@ -158,25 +169,124 @@ pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
         )
     })?;
 
-    // opencode.json 里带着 gateway token → 0600。
-    cf::write_verified(
-        &path,
-        format!("{new_content}\n").as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::OPENCODE_CONFIG_WRITE_FAILED,
-    )?;
+    Ok(ChangePlan {
+        own_backups,
+        changed_keys: vec![
+            "model".to_string(),
+            "provider.openai.options.apiKey".to_string(),
+            "provider.openai.options.baseURL".to_string(),
+        ],
+        // opencode.json 里带着 gateway token → 0600。
+        files: vec![PlannedFile::new(
+            "opencode.json",
+            path,
+            current,
+            Some(format!("{new_content}\n")),
+            Some(cf::SECRET_FILE_MODE),
+        )],
+        ..Default::default()
+    })
+}
 
-    let changed_keys = vec![
-        "model".to_string(),
-        "provider.openai.options.apiKey".to_string(),
-        "provider.openai.options.baseURL".to_string(),
-    ];
-
+pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let token = cf::gateway_token("OpenCode", codes::OPENCODE_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token))?;
+    plan.commit(codes::OPENCODE_CONFIG_WRITE_FAILED)?;
     Ok(ApplyConfigResult {
         success: true,
-        config_path: path_str,
-        changed_keys,
-        warnings,
+        config_path: config_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
+    })
+}
+
+/// 切回官方的计划:只撤销接入写过的三个值,空掉的父对象一并清理。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::OPENCODE_RESTORE_FAILED;
+    let path = config_path()?;
+    let current = cf::read_optional(&path, code)?;
+    let mut doc = parse_config(current.as_deref().unwrap_or_default())?;
+    let official = cc::official_source(&saved_config_path(), fallback, "opencode.json", code)?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|doc| !doc_is_ours(doc));
+    let mut restored = current.clone();
+    if doc_is_ours(&doc) {
+        restore_doc(&mut doc, official.as_ref());
+        let text = serde_json::to_string_pretty(&doc)
+            .map_err(|e| AppError::new(code, format!("Cannot serialize: {e}")))?;
+        restored = Some(format!("{text}\n"));
+    }
+    Ok(ChangePlan {
+        changed_keys: vec!["model".into(), "provider.openai.options".into()],
+        files: vec![PlannedFile::new(
+            "opencode.json",
+            path,
+            current,
+            restored,
+            None,
+        )],
+        ..Default::default()
+    })
+}
+
+fn restore_doc(doc: &mut Value, official: Option<&Value>) {
+    let Some(root) = doc.as_object_mut() else {
+        return;
+    };
+    if root.get("model").and_then(Value::as_str) == Some(AGENTGATE_MODEL) {
+        match official.and_then(|o| o.get("model")) {
+            Some(original) => root.insert("model".into(), original.clone()),
+            None => root.remove("model"),
+        };
+    }
+    let official_options = official.and_then(|o| o.pointer("/provider/openai/options"));
+    let options = object_entry(
+        object_entry(object_entry(root, "provider"), "openai"),
+        "options",
+    );
+    for key in ["apiKey", "baseURL"] {
+        match official_options.and_then(|o| o.get(key)) {
+            Some(original) => options.insert(key.into(), original.clone()),
+            None => options.remove(key),
+        };
+    }
+    // 由内到外清掉接入时新建、现在空了的对象。
+    for depth in ["/provider/openai/options", "/provider/openai", "/provider"] {
+        let is_empty = doc
+            .pointer(depth)
+            .and_then(Value::as_object)
+            .is_some_and(|o| o.is_empty());
+        if !is_empty || official.is_some_and(|o| o.pointer(depth).is_some()) {
+            break;
+        }
+        let (parent, key) = depth.rsplit_once('/').unwrap_or(("", depth));
+        if let Some(parent) = doc.pointer_mut(parent).and_then(Value::as_object_mut) {
+            parent.remove(key);
+        }
+    }
+}
+
+/// 内置 openai provider 被改成了网关地址;默认模型属于 openai/ 时请求才会走它。
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "opencode.json";
+    const OPTIONS: [&str; 3] = ["provider", "openai", "options"];
+    let doc = cc::read_document(&config_path()?)?;
+    let option =
+        |key: &str| cc::string_at(doc.as_ref(), &[OPTIONS[0], OPTIONS[1], OPTIONS[2], key]);
+    let model = cc::string_at(doc.as_ref(), &["model"]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: false,
+        base_url: ConfigValue::new(FILE, "provider.openai.options.baseURL", option("baseURL")),
+        url_path: "/v1",
+        token: ConfigValue::new(FILE, "provider.openai.options.apiKey", option("apiKey")),
+        selection: Some(Selection {
+            is_selected: model.as_deref().is_some_and(|m| m.starts_with("openai/")),
+            current: ConfigValue::new(FILE, "model", model.clone()),
+            expected: AGENTGATE_MODEL.into(),
+        }),
+        model: model.map(|m| m.strip_prefix("openai/").unwrap_or(&m).to_string()),
     })
 }
 
