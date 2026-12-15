@@ -127,6 +127,10 @@ export function LinesPage() {
     (g) => !clients || (g.current && clientsOn(g.current).length > 0)
   );
   const down = used.filter(isDown);
+  // 线路通着但工具拿的是旧地址或旧令牌，对用户来说一样是用不了。
+  const stale = (clients ?? [])
+    .filter((c) => isConnected(c.status) && c.status.state !== "connected")
+    .map((c) => c.entry.display_name);
   const isOff = status !== null && !status.running;
   // 全新安装会自带一个没填密钥的供应商，所以看有没有能用的，不看数量。
   const needsSetup =
@@ -144,9 +148,11 @@ export function LinesPage() {
           ? t("lines.some_down", {
               names: down.map((g) => protocolName(g.protocol)).join("、"),
             })
-          : used.length === 0
-            ? t("lines.unused")
-            : t("lines.all_ok", { n: used.length });
+          : stale.length > 0
+            ? t("lines.some_stale", { names: stale.join("、") })
+            : used.length === 0
+              ? t("lines.unused")
+              : t("lines.all_ok", { n: used.length });
 
   return (
     <div className="flex h-full min-w-0">

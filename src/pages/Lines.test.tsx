@@ -213,6 +213,9 @@ describe("线路首页", () => {
       warnings: [],
     });
     await open("/?client=codex");
+    expect(
+      await screen.findByRole("heading", { name: "Codex 连不上，要更新配置" })
+    ).toBeInTheDocument();
     expect(await screen.findAllByText("地址过期")).not.toHaveLength(0);
     fireEvent.click(await screen.findByRole("button", { name: "更新配置…" }));
     const dialog = await screen.findByRole("dialog");

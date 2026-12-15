@@ -10,6 +10,10 @@ export const lines = {
     "{names} 现在接不了请求",
     "{names} cannot take requests right now",
   ],
+  "lines.some_stale": [
+    "{names} 连不上，要更新配置",
+    "{names} cannot connect until its config is updated",
+  ],
   "lines.gateway_off": [
     "网关没有运行，工具暂时连不上模型",
     "The gateway is off, so tools cannot reach any model",
