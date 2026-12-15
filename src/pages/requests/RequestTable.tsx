@@ -109,7 +109,8 @@ function RequestRow({
       </td>
       <td className="py-2 pr-3">
         <div className="truncate" title={providerPath(item)}>
-          {providerPath(item) || "—"}
+          {providerPath(item) ||
+            (item.outcome === "blocked" ? t("req.not_sent") : "—")}
         </div>
         <div
           className="truncate text-xs text-text-muted"

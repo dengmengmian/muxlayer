@@ -158,12 +158,18 @@ fn summary_columns() -> String {
     )
 }
 
+/// `log_request_error` 在不知道供应商或模型时写的占位词。
+const UNKNOWN: &str = "unknown";
+
 fn map_summary(row: &Row) -> rusqlite::Result<RequestSummary> {
     let source: String = row.get(13)?;
     let status_code: Option<i64> = row.get(9)?;
     let attempts: i64 = row.get::<_, i64>(15)?.max(1);
     let failure_kind = kind_from_sql(row.get(16)?);
     let imported = source != "gateway";
+    // 没发给任何供应商的请求(如被预算拦下)库里写的是占位词,不能当成名字展示。
+    let provider_id: Option<String> = row.get(7)?;
+    let known = |name: Option<String>| name.filter(|n| provider_id.is_some() || n != UNKNOWN);
     Ok(RequestSummary {
         log_id: row.get(0)?,
         request_id: row.get(1)?,
@@ -171,9 +177,9 @@ fn map_summary(row: &Row) -> rusqlite::Result<RequestSummary> {
         client: row.get(3)?,
         route: row.get(4)?,
         route_profile_id: row.get(5)?,
-        provider: row.get(6)?,
-        provider_id: row.get(7)?,
-        model: row.get(8)?,
+        provider: known(row.get(6)?),
+        model: known(row.get(8)?),
+        provider_id: provider_id.clone(),
         // 导入的记录没有真实状态和延迟,库里的 200 / 0 是占位值,不能展示成事实。
         status_code: status_code.filter(|_| !imported),
         latency_ms: row.get::<_, Option<i64>>(10)?.filter(|_| !imported),

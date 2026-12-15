@@ -138,6 +138,18 @@ async fn budget_block_is_not_a_retryable_server_error_and_is_recorded() {
     let rows = wait_rows(&h, 3).await;
     assert_eq!(rows.len(), 3, "两次拦截都要留下记录: {rows:?}");
     assert!(rows[1..].iter().all(|r| r.1 == 400));
+    {
+        let conn = h.db.get().unwrap();
+        let page = storage::request_logs::list_requests(&conn, &Default::default()).unwrap();
+        // 没发给任何供应商,列表里不能冒出一个叫 unknown 的供应商。
+        let mut blocked = page
+            .items
+            .iter()
+            .filter(|item| item.outcome == RequestOutcome::Blocked)
+            .peekable();
+        assert!(blocked.peek().is_some());
+        assert!(blocked.all(|item| item.provider.is_none() && item.model.is_none()));
+    }
     h.shutdown().await;
 }
 

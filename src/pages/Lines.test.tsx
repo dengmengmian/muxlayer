@@ -369,4 +369,17 @@ describe("线路首页", () => {
     );
     expect(router.state.location.search).toBe("?view=usage");
   });
+
+  it("预算拦下新请求时，标题不说线路都能用", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.getLineOverview).mockResolvedValue({
+      lines: [line([member("a")])],
+      budget: "blocking",
+      unassigned_active: [],
+    });
+    await open();
+    expect(
+      await screen.findByRole("heading", { name: "今天的预算用完了，请求暂停" })
+    ).toBeInTheDocument();
+  });
 });

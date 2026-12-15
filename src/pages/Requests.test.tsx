@@ -193,6 +193,7 @@ describe("请求页", () => {
           latency_ms: null,
           cost: null,
         }),
+        request("r4", { outcome: "blocked", provider: null }),
       ])
     );
     await open();
@@ -200,6 +201,7 @@ describe("请求页", () => {
     expect(within(table).getByText("B → A")).toBeInTheDocument();
     expect(within(table).getByText("限流")).toBeInTheDocument();
     expect(within(table).getAllByText("—").length).toBeGreaterThanOrEqual(5);
+    expect(within(table).getByText("没发给供应商")).toBeInTheDocument();
   });
 
   it("读取失败说失败并能重试，不当成没有记录", async () => {

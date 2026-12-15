@@ -41,6 +41,10 @@ export const lines = {
     "今天的花费已到上限，新请求会被拦下。",
     "Today's budget is used up. New requests are blocked.",
   ],
+  "lines.budget_stopped": [
+    "今天的预算用完了，请求暂停",
+    "Today's budget is used up, so requests are paused",
+  ],
   "lines.budget_cheapest": [
     "今天的花费已到上限，所有线路改用最便宜的供应商。",
     "Today's budget is used up. Every line now uses its cheapest provider.",

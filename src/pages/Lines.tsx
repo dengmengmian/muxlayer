@@ -144,15 +144,17 @@ export function LinesPage() {
       ? t("lines.gateway_off")
       : groups.length === 0
         ? t("lines.none")
-        : down.length > 0
-          ? t("lines.some_down", {
-              names: down.map((g) => protocolName(g.protocol)).join("、"),
-            })
-          : stale.length > 0
-            ? t("lines.some_stale", { names: stale.join("、") })
-            : used.length === 0
-              ? t("lines.unused")
-              : t("lines.all_ok", { n: used.length });
+        : overview.budget === "blocking"
+          ? t("lines.budget_stopped")
+          : down.length > 0
+            ? t("lines.some_down", {
+                names: down.map((g) => protocolName(g.protocol)).join("、"),
+              })
+            : stale.length > 0
+              ? t("lines.some_stale", { names: stale.join("、") })
+              : used.length === 0
+                ? t("lines.unused")
+                : t("lines.all_ok", { n: used.length });
 
   return (
     <div className="flex h-full min-w-0">

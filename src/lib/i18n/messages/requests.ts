@@ -320,6 +320,7 @@ export const requests = {
     "Counts calls that reported usage, including imported ones. A request that switched providers counts more than once.",
   ],
   "req.unpriced": ["{n} 次没算", "{n} not counted"],
+  "req.not_sent": ["没发给供应商", "Not sent to a provider"],
   "req.unpriced_today": [
     "另有 {n} 次没有价格，没算进去",
     "{n} more had no price and are not counted",
