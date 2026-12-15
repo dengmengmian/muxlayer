@@ -513,6 +513,32 @@ describe("供应商页", () => {
     expect(api.resetProviderRuntimeStatus).toHaveBeenCalledWith("a");
   });
 
+  it("列表里直接看出谁在冷却，定时检查的结果也看得到", async () => {
+    setup();
+    const runtime = {
+      provider_id: "a",
+      available: false,
+      consecutive_failures: 3,
+      last_error: "HTTP 503",
+      last_error_code: null,
+      last_error_at: null,
+      cooldown_until: new Date(Date.now() + 120_000).toISOString(),
+      quota_exhausted: false,
+      last_probe_ok: false,
+      last_probe_at: new Date(Date.now() - 180_000).toISOString(),
+      last_probe_latency_ms: null,
+      last_probe_error: "connection refused",
+      updated_at: "",
+    };
+    vi.mocked(api.listProviderRuntimeStatus).mockResolvedValue([runtime]);
+    await open("/providers?id=a");
+    const list = screen.getByRole("navigation", { name: "供应商列表" });
+    expect(list).toHaveTextContent("冷却中");
+    expect(
+      screen.getByText(/定时检查：3 分钟前没通过.*connection refused/)
+    ).toBeInTheDocument();
+  });
+
   it("没有价格要说没有；改价单独保存并写明计价方式", async () => {
     setup();
     vi.mocked(api.listPriceHistory).mockResolvedValue([]);

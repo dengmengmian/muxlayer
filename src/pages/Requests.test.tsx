@@ -542,6 +542,15 @@ describe("请求页", () => {
     expect(api.listRequests).toHaveBeenCalledTimes(3);
   });
 
+  it("失败时告诉他下一步怎么办", async () => {
+    setup();
+    vi.mocked(api.getRequestTrace).mockResolvedValue(
+      trace(request("r2", { outcome: "failed", failure_kind: "quota" }))
+    );
+    await open("/requests?request=r2");
+    expect(await screen.findByText(/去供应商的网站充值/)).toBeInTheDocument();
+  });
+
   describe("用量", () => {
     it("按供应商汇总，缺价的不显示成 $0，点名字看明细", async () => {
       setup();
@@ -558,6 +567,40 @@ describe("请求页", () => {
       expect(screen.getByText("75%")).toBeInTheDocument();
       await click("B");
       expect(router.state.location.search).toBe("?provider=B");
+    });
+
+    it("缺价的能直接去补；花费是 0 也看得到每天的请求和失败", async () => {
+      setup();
+      vi.mocked(api.listProviders).mockResolvedValue([
+        { id: "p-b", name: "B" },
+      ] as never);
+      vi.mocked(api.aggregateCostByProvider).mockResolvedValue([
+        usageRow({ key: "B", cost: 0, unpriced_count: 4 }),
+      ]);
+      const day = {
+        success: 7,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost: 0,
+        cache_write_tokens: 0,
+        cache_read_tokens: 0,
+      };
+      vi.mocked(api.getRequestStatsRange).mockResolvedValue({
+        ...stats,
+        daily: [
+          { ...day, date: "2026-04-01", total: 7, errors: 0 },
+          { ...day, date: "2026-04-02", total: 10, errors: 3 },
+        ],
+      });
+      const router = await open("/requests?view=usage");
+      expect(
+        screen.getByText(
+          "最多的是 2026-04-02，10 次请求。这段时间共失败 3 次。"
+        )
+      ).toBeInTheDocument();
+      await click("去补 B 的价格");
+      expect(router.state.location.pathname).toBe("/providers");
+      expect(router.state.location.search).toBe("?id=p-b");
     });
 
     it("按工具看时，跳明细用工具编号", async () => {

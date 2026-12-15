@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
 import { Cost, LoadFailed, Loading, Notice, Segmented } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cacheHitRatePercent } from "@/lib/requestLogDebug";
 import { cn, formatCost, formatLatency } from "@/lib/utils";
 import { useLines } from "@/store/lines";
-import { useRouteProfiles } from "@/store/global";
+import { useProviders, useRouteProfiles } from "@/store/global";
 import type {
   CostBreakdown,
   DailyStat,
@@ -104,7 +105,7 @@ export function UsagePanel({
               onPick={(value) => onShowRequests({ [dimension]: value })}
             />
           )}
-          {days !== "1" && <DailyCost daily={usage.stats.daily} />}
+          {days !== "1" && <DailyBars daily={usage.stats.daily} />}
           <Totals stats={usage.stats} />
         </>
       )}
@@ -167,10 +168,18 @@ function CostTable({
   onPick: (value: string) => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
+  const providers = useProviders((state) => state.items);
   if (rows.length === 0) {
     return <p className="text-text-secondary">{t("req.usage_none")}</p>;
   }
-  const hasUnpriced = rows.some((row) => unpricedOf(row) > 0);
+  const unpriced = rows.filter((row) => unpricedOf(row) > 0);
+  const hasUnpriced = unpriced.length > 0;
+  // 按模型、按工具汇总时不知道缺价的是哪一家，不指路。
+  const names = new Set(
+    dimension === "provider" ? unpriced.map((row) => row.key) : []
+  );
+  const toPrice = providers.filter((item) => names.has(item.name));
   return (
     <div>
       <table className="w-full table-fixed text-left tabular-nums">
@@ -231,6 +240,22 @@ function CostTable({
         {t("req.calls_note")}
         {hasUnpriced && ` ${t("req.unpriced_note")}`}
       </p>
+      {toPrice.length > 0 && (
+        <p className="flex flex-wrap gap-x-3 pt-1 text-xs">
+          {toPrice.map(({ id, name }) => (
+            <button
+              key={id}
+              type="button"
+              className="link"
+              onClick={() =>
+                navigate(`/providers?id=${encodeURIComponent(id)}`)
+              }
+            >
+              {t("req.price_fix", { name })}
+            </button>
+          ))}
+        </p>
+      )}
     </div>
   );
 }
@@ -308,20 +333,72 @@ function LineTable({
   );
 }
 
-function DailyCost({ daily }: { daily: DailyStat[] }) {
+/// 每天的请求和花费各一排柱子；没花钱也要看得到请求和失败。
+function DailyBars({ daily }: { daily: DailyStat[] }) {
   const { t } = useI18n();
-  const highest = Math.max(...daily.map((day) => day.cost), 0);
-  if (highest <= 0) return null;
-  const peak = daily.find((day) => day.cost === highest);
+  const busiest = peakOf(daily, (day) => day.total);
+  const dearest = peakOf(daily, (day) => day.cost);
+  if (!busiest) return null;
+  return (
+    <>
+      <DailyFigure
+        title={t("req.daily")}
+        label={t("req.daily_label", {
+          day: busiest.date,
+          n: busiest.total,
+          failed: daily.reduce((sum, day) => sum + day.errors, 0),
+        })}
+        daily={daily}
+        highest={busiest.total}
+        valueOf={(day) => day.total}
+        failedOf={(day) => day.errors}
+      />
+      {dearest && (
+        <DailyFigure
+          title={t("req.daily_cost")}
+          label={t("req.daily_cost_label", {
+            day: dearest.date,
+            cost: formatCost(dearest.cost),
+          })}
+          daily={daily}
+          highest={dearest.cost}
+          valueOf={(day) => day.cost}
+        />
+      )}
+    </>
+  );
+}
+
+/// 数值最大的一天；全是 0 就没有。
+const peakOf = (daily: DailyStat[], valueOf: (day: DailyStat) => number) =>
+  daily.reduce<DailyStat | null>(
+    (best, day) => (valueOf(day) > (best ? valueOf(best) : 0) ? day : best),
+    null
+  );
+
+function DailyFigure({
+  title,
+  label,
+  daily,
+  highest,
+  valueOf,
+  failedOf = () => 0,
+}: {
+  title: string;
+  label: string;
+  daily: DailyStat[];
+  highest: number;
+  valueOf: (day: DailyStat) => number;
+  failedOf?: (day: DailyStat) => number;
+}) {
+  const { t } = useI18n();
+  const heightOf = (value: number) => (value / highest) * BAR_PX;
   return (
     <figure className="flex flex-col gap-1">
-      <figcaption className="font-semibold">{t("req.daily")}</figcaption>
+      <figcaption className="font-semibold">{title}</figcaption>
       <div
         role="img"
-        aria-label={t("req.daily_label", {
-          day: peak?.date ?? "",
-          cost: formatCost(highest),
-        })}
+        aria-label={label}
         className="flex items-end gap-px"
         style={{ height: BAR_PX }}
       >
@@ -334,17 +411,19 @@ function DailyCost({ daily }: { daily: DailyStat[] }) {
               failed: day.errors,
               cost: formatCost(day.cost),
             })}
-            className="max-w-6 flex-1 bg-border-strong"
-            style={{ height: Math.max(1, (day.cost / highest) * BAR_PX) }}
-          />
+            className="flex max-w-6 flex-1 flex-col justify-end bg-border-strong"
+            style={{ height: Math.max(1, heightOf(valueOf(day))) }}
+          >
+            {failedOf(day) > 0 && (
+              <span
+                className="bg-error"
+                style={{ height: Math.max(2, heightOf(failedOf(day))) }}
+              />
+            )}
+          </span>
         ))}
       </div>
-      <p className="text-xs tabular-nums text-text-muted">
-        {t("req.daily_label", {
-          day: peak?.date ?? "",
-          cost: formatCost(highest),
-        })}
-      </p>
+      <p className="text-xs tabular-nums text-text-muted">{label}</p>
     </figure>
   );
 }

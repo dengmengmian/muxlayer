@@ -46,6 +46,7 @@ export const mcp = {
   ],
   "mcp.has_issue": ["有问题", "Problem"],
   "mcp.summary_issue": ["{n} 个有问题", "{n} with problems"],
+  "mcp.only_issues": ["只看有问题的", "Only problems"],
   "mcp.search": ["搜索服务器", "Search servers"],
   "mcp.search_none": ["没有找到「{q}」", "Nothing matches “{q}”"],
   "mcp.differs": ["内容不一样", "Differs"],

@@ -170,8 +170,8 @@ export const settings = {
   "gwset.retry_open": ["去线路", "Open lines"],
   "gwset.probe": ["定时检查供应商", "Check providers regularly"],
   "gwset.probe_hint": [
-    "每 10 分钟发一个很小的请求，有少量费用。只用来显示状态，不影响线路。",
-    "Sends a tiny request every 10 minutes at a small cost. Shown as status only.",
+    "每 10 分钟发一个很小的请求，有少量费用。结果显示在供应商页的用量里，不影响线路。",
+    "Sends a tiny request every 10 minutes at a small cost. Results appear under Usage on the provider page and do not affect lines.",
   ],
   "gwset.body_limit": ["单个请求最大", "Largest request"],
   "gwset.body_limit_hint": ["重启网关后生效。", "Applies after a restart."],
@@ -195,8 +195,8 @@ export const settings = {
 
   "gwset.rewrite": ["改写请求", "Request rewriting"],
   "gwset.rewrite_hint": [
-    "打开总开关后，还要在供应商那里打开对应的项才会生效。",
-    "Each one also has to be turned on for the provider.",
+    "打开后对所有供应商生效。每家需要改的地方不同，用不上的会自动跳过。",
+    "Applies to every provider. Changes a provider does not need are skipped.",
   ],
   "gwset.body_filter": ["去掉供应商不认识的内容", "Drop unsupported fields"],
   "gwset.thinking": ["统一思考强度的写法", "Translate thinking settings"],

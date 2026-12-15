@@ -8,12 +8,14 @@ import { AVAILABILITY_TONE, matchesSearch } from "./model";
 
 export function ProviderList({
   items,
+  coolingIds,
   selectedId,
   onSelect,
   onAdd,
   onSpeedtest,
 }: {
   items: ProviderView[];
+  coolingIds: ReadonlySet<string>;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onAdd: () => void;
@@ -81,6 +83,9 @@ export function ProviderList({
                 >
                   {item.name}
                 </span>
+                {item.enabled && coolingIds.has(item.id) && (
+                  <Tag tone="warn">{t("prov.cooling")}</Tag>
+                )}
                 {item.availability !== "verified" && (
                   <Tag tone={AVAILABILITY_TONE[item.availability]}>
                     {t(`prov.avail.${item.availability}`)}

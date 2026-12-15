@@ -4,8 +4,13 @@ import * as api from "@/lib/api";
 import { Cost, Button, InspectorSection, Notice } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { useClock } from "@/lib/useClock";
-import { untilMessage } from "@/lib/relativeTime";
-import { cn, formatLatency, formatTimestamp } from "@/lib/utils";
+import { agoMessage, untilMessage } from "@/lib/relativeTime";
+import {
+  cn,
+  formatLatency,
+  formatOptionalLatency,
+  formatTimestamp,
+} from "@/lib/utils";
 import { useLines } from "@/store/lines";
 import type {
   ProviderDetailStats,
@@ -98,6 +103,7 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
           onReset={() => setVersion(version + 1)}
         />
       )}
+      {data?.runtime && <ProbeResult runtime={data.runtime} />}
       {data && data.stats.latency_points.length === 0 && (
         <p className="text-text-secondary">{t("prov.usage_none")}</p>
       )}
@@ -110,6 +116,26 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
         </>
       )}
     </InspectorSection>
+  );
+}
+
+/// 设置里打开「定时检查供应商」后，最近一次的结果。没检查过就不显示。
+function ProbeResult({ runtime }: { runtime: ProviderRuntimeStatus }) {
+  const now = useClock();
+  const { t } = useI18n();
+  if (runtime.last_probe_at === null || runtime.last_probe_ok === null) {
+    return null;
+  }
+  const time = t(...agoMessage(runtime.last_probe_at, now));
+  return (
+    <p className="text-text-secondary [overflow-wrap:anywhere]">
+      {runtime.last_probe_ok
+        ? t("prov.probe_ok", {
+            time,
+            ms: formatOptionalLatency(runtime.last_probe_latency_ms),
+          })
+        : t("prov.probe_bad", { time, why: runtime.last_probe_error ?? "" })}
+    </p>
   );
 }
 

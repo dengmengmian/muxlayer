@@ -330,8 +330,17 @@ export const requests = {
     "The cost is unknown when a model has no price or the provider did not report usage. Missing prices can be added on the provider page.",
   ],
   "req.line_deleted": ["查不到名字的线路 {id}", "Unnamed line {id}"],
-  "req.daily": ["每天的花费", "Daily cost"],
-  "req.daily_label": ["最高的是 {day}，{cost}", "Highest on {day}: {cost}"],
+  "req.price_fix": ["去补 {name} 的价格", "Add prices for {name}"],
+  "req.daily": ["每天的请求", "Daily requests"],
+  "req.daily_label": [
+    "最多的是 {day}，{n} 次请求。这段时间共失败 {failed} 次。",
+    "Busiest on {day}: {n} requests. {failed} failed in this period.",
+  ],
+  "req.daily_cost": ["每天的花费", "Daily cost"],
+  "req.daily_cost_label": [
+    "最高的是 {day}，{cost}",
+    "Highest on {day}: {cost}",
+  ],
   "req.daily_item": [
     "{day}：{n} 次请求，{failed} 次失败，{cost}",
     "{day}: {n} requests, {failed} failed, {cost}",

@@ -144,6 +144,16 @@ describe("Mcp", () => {
     expect(screen.getByText("没有找到「zzz」")).toBeVisible();
   });
 
+  it("只看有问题的：没问题的收起来，再点一次恢复", async () => {
+    open();
+    await screen.findByText("github");
+    click("只看有问题的");
+    expect(screen.queryByRole("button", { name: "filesystem" })).toBeNull();
+    expect(screen.getByRole("button", { name: "github" })).toBeVisible();
+    click("只看有问题的");
+    expect(screen.getByRole("button", { name: "filesystem" })).toBeVisible();
+  });
+
   it("详情里并排列出差异、网址和打码的请求头", async () => {
     open("/mcp?server=github");
     const detail = await screen.findByRole("complementary", { name: "github" });

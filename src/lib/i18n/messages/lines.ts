@@ -163,6 +163,47 @@ export const lines = {
   "fail.invalid_request": ["请求不被接受", "Request rejected"],
   "fail.other": ["其他原因", "Other"],
 
+  "advice.budget": [
+    "今天的预算用完了。可以在「用量」里调高预算，或等明天。",
+    "Today's budget is used up. Raise it under Usage, or wait until tomorrow.",
+  ],
+  "advice.no_route": [
+    "这条线路上没有能用的供应商。去线路页加一家，或看看是不是都在冷却。",
+    "No provider on this line can take requests. Add one on the Lines page, or check whether they are all cooling down.",
+  ],
+  "advice.missing_credential": [
+    "去供应商页填上密钥。",
+    "Add the API key on the provider page.",
+  ],
+  "advice.network": [
+    "检查本机网络，以及访问这家供应商要不要代理。接口地址填错也会这样。",
+    "Check your network and whether this provider needs a proxy. A wrong address also causes this.",
+  ],
+  "advice.auth": [
+    "密钥可能填错、过期或没有权限。去供应商页换一个再测试。",
+    "The key may be wrong, expired or lack access. Replace it on the provider page and test again.",
+  ],
+  "advice.rate_limited": [
+    "等一会儿再试。给线路多加一家供应商并打开自动切换，下次会自动换过去。",
+    "Wait and try again. With a second provider and automatic switching, the line moves over by itself.",
+  ],
+  "advice.quota": [
+    "去供应商的网站充值或提高额度。",
+    "Top up or raise the limit on the provider's website.",
+  ],
+  "advice.timeout": [
+    "再试一次。经常这样，就在供应商页调长「最多等多久」。",
+    "Try again. If it keeps happening, raise the timeout on the provider page.",
+  ],
+  "advice.server": [
+    "是供应商那边出错，先再试一次。一直这样，就换一家或打开自动切换。",
+    "The provider had an error. Try again. If it continues, use another one or turn on automatic switching.",
+  ],
+  "advice.invalid_request": [
+    "常见原因是模型名不对、对话太长，或这家不支持某个参数。看上面供应商的原话。",
+    "Usually a wrong model name, a chat that is too long, or an unsupported setting. Check the provider's message.",
+  ],
+
   "ago.now": ["刚刚", "just now"],
   "ago.minutes": ["{n} 分钟前", "{n} min ago"],
   "ago.hours": ["{n} 小时前", "{n} h ago"],

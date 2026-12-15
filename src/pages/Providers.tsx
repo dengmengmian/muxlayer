@@ -9,6 +9,7 @@ import { ProviderDoc } from "./providers/ProviderDoc";
 import { ProviderList } from "./providers/ProviderList";
 import { SpeedtestDialog } from "./providers/SpeedtestDialog";
 import { useConnectionTests } from "./providers/useConnectionTests";
+import { useCoolingIds } from "./providers/useCoolingIds";
 
 /// 左边选供应商，右边看和改。选中项记在 ?id=，?new=1 打开新增。
 export function Providers() {
@@ -20,6 +21,7 @@ export function Providers() {
   const [hasLoaded, setLoaded] = useState(items.length > 0);
   const [isSpeedtestOpen, setSpeedtestOpen] = useState(false);
   const connection = useConnectionTests();
+  const coolingIds = useCoolingIds();
 
   useEffect(() => {
     void refetch().then(() => setLoaded(true));
@@ -82,6 +84,7 @@ export function Providers() {
     <div className="flex h-full min-w-0">
       <ProviderList
         items={items}
+        coolingIds={coolingIds}
         selectedId={selected?.id ?? null}
         onSelect={(next) => setParams({ id: next })}
         onAdd={openAdd}

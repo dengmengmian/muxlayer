@@ -19,7 +19,11 @@ import { buildReproPackage } from "@/lib/requestLogDebug";
 import { formatOptionalLatency, formatTimestamp } from "@/lib/utils";
 import { useGatewayStatus, useRouteProfiles } from "@/store/global";
 import { useLineText } from "../lines/useLineText";
-import type { RequestLogDetail, RequestTrace } from "@/lib/bindings";
+import type {
+  FailureKind,
+  RequestLogDetail,
+  RequestTrace,
+} from "@/lib/bindings";
 import { AttemptList, InternalCalls } from "./AttemptList";
 import { ContentDialog } from "./ContentDialog";
 import { ConversationDialog } from "./ConversationDialog";
@@ -92,6 +96,9 @@ export function RequestInspector({
   );
 }
 
+/// 自己取消的不用处理，原因不明的不乱猜。
+const NO_ADVICE: ReadonlySet<FailureKind> = new Set(["cancelled", "other"]);
+
 /// 一句话说清结果；失败时带上供应商的原话。
 function Verdict({ trace }: { trace: RequestTrace }) {
   const { t } = useI18n();
@@ -119,6 +126,11 @@ function Verdict({ trace }: { trace: RequestTrace }) {
         {summary.error_message && (
           <p className="text-xs">{summary.error_message}</p>
         )}
+        {summary.failure_kind &&
+          !hasSwitched &&
+          !NO_ADVICE.has(summary.failure_kind) && (
+            <p>{t(`advice.${summary.failure_kind}`)}</p>
+          )}
       </Notice>
     </div>
   );

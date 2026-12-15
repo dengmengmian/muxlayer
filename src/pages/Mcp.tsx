@@ -67,6 +67,7 @@ export function Mcp() {
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [change, setChange] = useState<McpChange | null>(null);
   const [query, setQuery] = useState("");
+  const [isOnlyIssues, setOnlyIssues] = useState(false);
 
   if (!matrix) {
     if (!error) return <Loading className="flex-1" />;
@@ -84,7 +85,10 @@ export function Mcp() {
   const select = (name: string | null) =>
     setParams(name ? { server: name } : {}, { replace: true });
   const needle = query.trim().toLowerCase();
-  const shown = matrix.servers.filter((row) =>
+  const troubled = matrix.servers.filter(needsLook);
+  // 问题都修好后开关会消失，列表也要跟着恢复。
+  const isFiltered = isOnlyIssues && troubled.length > 0;
+  const shown = (isFiltered ? troubled : matrix.servers).filter((row) =>
     [row.name, ...row.cells.map(summaryOf)].some((text) =>
       text.toLowerCase().includes(needle)
     )
@@ -105,6 +109,14 @@ export function Mcp() {
             {differing > 0 && ` · ${t("mcp.summary_differ", { n: differing })}`}
             {broken > 0 && ` · ${t("mcp.summary_issue", { n: broken })}`}
           </p>
+          {troubled.length > 0 && (
+            <Button
+              aria-pressed={isFiltered}
+              onClick={() => setOnlyIssues(!isFiltered)}
+            >
+              {t("mcp.only_issues")}
+            </Button>
+          )}
           {matrix.servers.length > 0 && (
             <input
               type="search"
@@ -209,6 +221,8 @@ export function Mcp() {
     </>
   );
 }
+
+const needsLook = (row: McpRow) => hasIssue(row) || !row.is_consistent;
 
 const hasIssue = (row: McpRow) =>
   row.cells.some((cell) => cell.issues.length > 0);

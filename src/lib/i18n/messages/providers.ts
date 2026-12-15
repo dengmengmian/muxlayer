@@ -410,6 +410,15 @@ export const providers = {
     "连续失败 {n} 次，最近一次：{why}",
     "{n} failures in a row. Latest: {why}",
   ],
+  "prov.cooling": ["冷却中", "Cooling down"],
+  "prov.probe_ok": [
+    "定时检查：{time}通过，用了 {ms}",
+    "Regular check: passed {time}, {ms}",
+  ],
+  "prov.probe_bad": [
+    "定时检查：{time}没通过。{why}",
+    "Regular check: failed {time}. {why}",
+  ],
   "prov.restore_now": ["现在就恢复", "Restore now"],
 
   "prov.advanced": ["高级", "Advanced"],
