@@ -4,14 +4,17 @@
 //! think → background → main。同一 provider 不能出现两次（表约束），思考槽与
 //! 主对话相同则跳过思考槽并给出 warning，不假成功。
 //!
-//! 回滚只恢复「第一次套用模板前」的成员；再次套用不会覆盖这份快照。
+//! 撤销恢复「最近一次套用前」的状态:每次套用都重新保存快照。套用后又改过线路的,
+//! 撤销会丢掉这些修改,必须由用户明确同意。
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{codes, AppError};
-use crate::models::route_profile::{AddProviderToRouteInput, RouteProfileView};
-use crate::storage::{providers, route_profiles};
+use crate::models::route_profile::{
+    AddProviderToRouteInput, RouteProfileVersion, RouteProfileView,
+};
+use crate::storage::{providers, route_primary, route_profiles};
 
 pub const TEMPLATE_TASK_SPLIT: &str = "task_split";
 pub const TEMPLATE_LOCAL_CLOUD: &str = "local_cloud";
@@ -48,6 +51,26 @@ pub struct RouteTemplateInput {
     pub background_provider_id: Option<String>,
     #[serde(default)]
     pub apply_to_all_defaults: bool,
+    /// 预览返回的 `versions` 原样带回;线路在预览后被改过则拒绝。
+    #[serde(default)]
+    pub expected_versions: Option<Vec<RouteProfileVersion>>,
+}
+
+/// 可撤销的模板套用记录。
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct RouteTemplateRollback {
+    pub template_id: String,
+    pub applied_at: String,
+    /// 套用后线路又被改过。旧版本留下的记录无法判断,为 null。
+    pub changed_since_apply: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct RouteTemplateRollbackResult {
+    /// 快照里有、但已被删除的供应商数量,这些成员没有恢复。
+    pub skipped_members: u32,
+    /// 原来的首选已被删除。线路不会自动换成别人,需要用户重新指定。
+    pub primary_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -70,6 +93,8 @@ pub struct RouteTemplatePreview {
     pub can_apply: bool,
     pub can_rollback: bool,
     pub switches_to_failover: bool,
+    /// 各线路当前版本,套用时带回。
+    pub versions: Vec<RouteProfileVersion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,54 +154,131 @@ pub fn apply(
     }
 
     let tx = conn.unchecked_transaction()?;
+    for expected in input.expected_versions.iter().flatten() {
+        route_primary::check_version(&tx, &expected.profile_id, Some(&expected.version))?;
+    }
+    if input.expected_versions.is_some() {
+        let covered = |id: &String| {
+            input
+                .expected_versions
+                .iter()
+                .flatten()
+                .any(|v| v.profile_id == *id)
+        };
+        if !preview.profile_ids.iter().all(covered) {
+            return Err(AppError::new(
+                codes::ROUTE_PROFILE_VERSION_CONFLICT,
+                "The set of default routes changed after the preview",
+            ));
+        }
+    }
     for profile_id in &preview.profile_ids {
-        if !snapshot_exists(&tx, profile_id)? {
-            save_snapshot(&tx, profile_id, &preview.template_id)?;
-        }
+        save_snapshot(&tx, profile_id, &preview.template_id)?;
         replace_members(&tx, profile_id, &preview.roles)?;
-        route_profiles::update(
-            &tx,
-            profile_id,
-            crate::models::route_profile::UpdateRouteProfileInput {
-                name: None,
-                mode: Some("failover".into()),
-                selection_strategy: None,
-                enabled: None,
-            },
-        )?;
+        write_mode(&tx, profile_id, "failover", None)?;
         if let Some(main) = preview.roles.iter().find(|r| r.role == ROLE_MAIN) {
-            let _ = route_profiles::set_active_provider(&tx, profile_id, &main.provider_id);
+            route_profiles::set_active_provider(&tx, profile_id, &main.provider_id)?;
         }
+        tx.execute(
+            "UPDATE route_template_snapshots SET applied_version = ?1 WHERE route_profile_id = ?2",
+            params![route_primary::version_of(&tx, profile_id)?, profile_id],
+        )?;
     }
     tx.commit()?;
     let mut out = preview;
     out.can_rollback = true;
+    out.versions = versions_of(conn, &out.profile_ids)?;
     Ok(out)
 }
 
-pub fn rollback(conn: &Connection, profile_id: &str) -> Result<(), AppError> {
-    let snap = load_snapshot(conn, profile_id)?.ok_or_else(|| {
+/// 撤销最近一次套用。套用后线路又被改过(或旧记录无法判断)时,
+/// 只有 `discard_changes` 为真才执行。
+pub fn rollback(
+    conn: &Connection,
+    profile_id: &str,
+    discard_changes: bool,
+) -> Result<RouteTemplateRollbackResult, AppError> {
+    let tx = conn.unchecked_transaction()?;
+    let snap = load_snapshot(&tx, profile_id)?.ok_or_else(|| {
         AppError::new(
             codes::ROUTE_TEMPLATE_NOTHING_TO_ROLLBACK,
             "No route template snapshot to restore",
         )
         .with_suggestion("Apply a template first, then rollback.")
     })?;
+    if !discard_changes && snap.changed_since_apply(&tx, profile_id)? != Some(false) {
+        return Err(AppError::new(
+            codes::ROUTE_TEMPLATE_CHANGED_SINCE_APPLY,
+            "The route was changed after the template was applied",
+        )
+        .with_suggestion("Confirm that these changes can be discarded."));
+    }
     let parsed: ProfileSnapshot = serde_json::from_str(&snap.snapshot_json)
         .map_err(|e| AppError::internal(format!("corrupt route template snapshot: {e}")))?;
 
-    let tx = conn.unchecked_transaction()?;
-    restore_snapshot(&tx, profile_id, &parsed)?;
+    let result = restore_snapshot(&tx, profile_id, &parsed)?;
     tx.execute(
         "DELETE FROM route_template_snapshots WHERE route_profile_id = ?1",
         [profile_id],
     )?;
     tx.commit()?;
-    Ok(())
+    Ok(result)
 }
 
 pub fn has_rollback(conn: &Connection, profile_id: &str) -> Result<bool, AppError> {
     snapshot_exists(conn, profile_id)
+}
+
+pub fn rollback_info(
+    conn: &Connection,
+    profile_id: &str,
+) -> Result<Option<RouteTemplateRollback>, AppError> {
+    let Some(snap) = load_snapshot(conn, profile_id)? else {
+        return Ok(None);
+    };
+    let changed_since_apply = snap.changed_since_apply(conn, profile_id)?;
+    Ok(Some(RouteTemplateRollback {
+        template_id: snap.template_id,
+        applied_at: snap.applied_at,
+        changed_since_apply,
+    }))
+}
+
+/// 直接写模式。不走 `route_profiles::update`:它会在切换模式时保留原首选,
+/// 而套用模板和撤销都要写入确定的成员顺序。
+fn write_mode(
+    conn: &Connection,
+    profile_id: &str,
+    mode: &str,
+    selection_strategy: Option<&str>,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE route_profiles SET mode = ?1,
+                selection_strategy = COALESCE(?2, selection_strategy), updated_at = ?3
+         WHERE id = ?4",
+        params![
+            mode,
+            selection_strategy,
+            chrono::Utc::now().to_rfc3339(),
+            profile_id
+        ],
+    )?;
+    Ok(())
+}
+
+fn versions_of(
+    conn: &Connection,
+    profile_ids: &[String],
+) -> Result<Vec<RouteProfileVersion>, AppError> {
+    profile_ids
+        .iter()
+        .map(|id| {
+            Ok(RouteProfileVersion {
+                profile_id: id.clone(),
+                version: route_primary::version_of(conn, id)?,
+            })
+        })
+        .collect()
 }
 
 fn resolve(
@@ -191,27 +293,14 @@ fn resolve(
         .with_suggestion("Use task_split or local_cloud."));
     }
 
-    let current = route_profiles::get_by_id(conn, &input.profile_id)?;
+    let current = route_primary::view(conn, &input.profile_id)?;
     let targets = if input.apply_to_all_defaults {
         route_profiles::list_all(conn)?
             .into_iter()
             .filter(|p| p.is_default)
             .collect::<Vec<_>>()
     } else {
-        vec![RouteProfileView {
-            id: current.id.clone(),
-            name: current.name.clone(),
-            input_protocol: current.input_protocol.clone(),
-            mode: current.mode.clone(),
-            selection_strategy: current.selection_strategy.clone(),
-            active_provider_id: current.active_provider_id.clone(),
-            active_provider_name: None,
-            enabled: current.enabled,
-            is_default: current.is_default,
-            providers_count: 0,
-            created_at: current.created_at.clone(),
-            updated_at: current.updated_at.clone(),
-        }]
+        vec![current]
     };
 
     let all_providers = providers::list_all(conn)?;
@@ -325,7 +414,18 @@ fn resolve(
         can_apply,
         can_rollback: snapshot_exists(conn, &input.profile_id)?,
         switches_to_failover: true,
+        versions: target_versions(&targets),
     })
+}
+
+fn target_versions(targets: &[RouteProfileView]) -> Vec<RouteProfileVersion> {
+    targets
+        .iter()
+        .map(|p| RouteProfileVersion {
+            profile_id: p.id.clone(),
+            version: p.version.clone(),
+        })
+        .collect()
 }
 
 struct Suggested {
@@ -414,6 +514,7 @@ fn unusable_preview(
         can_apply: false,
         can_rollback: false,
         switches_to_failover: true,
+        versions: target_versions(targets),
     }
 }
 
@@ -441,16 +542,34 @@ fn snapshot_exists(conn: &Connection, profile_id: &str) -> Result<bool, AppError
 }
 
 struct StoredSnapshot {
+    template_id: String,
     snapshot_json: String,
+    applied_at: String,
+    applied_version: Option<String>,
+}
+
+impl StoredSnapshot {
+    fn changed_since_apply(
+        &self,
+        conn: &Connection,
+        profile_id: &str,
+    ) -> Result<Option<bool>, AppError> {
+        let current = route_primary::version_of(conn, profile_id)?;
+        Ok(self.applied_version.as_ref().map(|v| *v != current))
+    }
 }
 
 fn load_snapshot(conn: &Connection, profile_id: &str) -> Result<Option<StoredSnapshot>, AppError> {
     let result = conn.query_row(
-        "SELECT snapshot_json FROM route_template_snapshots WHERE route_profile_id = ?1",
+        "SELECT template_id, snapshot_json, applied_at, applied_version
+         FROM route_template_snapshots WHERE route_profile_id = ?1",
         [profile_id],
         |r| {
             Ok(StoredSnapshot {
-                snapshot_json: r.get(0)?,
+                template_id: r.get(0)?,
+                snapshot_json: r.get(1)?,
+                applied_at: r.get(2)?,
+                applied_version: r.get(3)?,
             })
         },
     );
@@ -485,7 +604,7 @@ fn save_snapshot(conn: &Connection, profile_id: &str, template_id: &str) -> Resu
     let json = serde_json::to_string(&snap).map_err(|e| AppError::internal(e.to_string()))?;
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
-        "INSERT INTO route_template_snapshots (route_profile_id, template_id, snapshot_json, applied_at)
+        "INSERT OR REPLACE INTO route_template_snapshots (route_profile_id, template_id, snapshot_json, applied_at)
          VALUES (?1, ?2, ?3, ?4)",
         params![profile_id, template_id, json, now],
     )?;
@@ -523,13 +642,21 @@ fn restore_snapshot(
     conn: &Connection,
     profile_id: &str,
     snap: &ProfileSnapshot,
-) -> Result<(), AppError> {
+) -> Result<RouteTemplateRollbackResult, AppError> {
     conn.execute(
         "DELETE FROM route_profile_providers WHERE route_profile_id = ?1",
         [profile_id],
     )?;
     let now = chrono::Utc::now().to_rfc3339();
-    for m in &snap.members {
+    let existing: std::collections::HashSet<String> = providers::list_all(conn)?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let (restorable, missing): (Vec<_>, Vec<_>) = snap
+        .members
+        .iter()
+        .partition(|m| existing.contains(&m.provider_id));
+    for m in restorable {
         conn.execute(
             "INSERT INTO route_profile_providers (
                 id, route_profile_id, provider_id, priority, enabled, model_override,
@@ -551,20 +678,19 @@ fn restore_snapshot(
             ],
         )?;
     }
-    route_profiles::update(
-        conn,
-        profile_id,
-        crate::models::route_profile::UpdateRouteProfileInput {
-            name: None,
-            mode: Some(snap.mode.clone()),
-            selection_strategy: Some(snap.selection_strategy.clone()),
-            enabled: None,
-        },
+    write_mode(conn, profile_id, &snap.mode, Some(&snap.selection_strategy))?;
+    // 原首选已被删除时仍写回它的 id:手动线路会报「首选不可用」,而不是悄悄换一家付费。
+    conn.execute(
+        "UPDATE route_profiles SET active_provider_id = ?1 WHERE id = ?2",
+        params![snap.active_provider_id, profile_id],
     )?;
-    if let Some(active) = &snap.active_provider_id {
-        let _ = route_profiles::set_active_provider(conn, profile_id, active);
-    }
-    Ok(())
+    Ok(RouteTemplateRollbackResult {
+        skipped_members: missing.len() as u32,
+        primary_missing: snap
+            .active_provider_id
+            .as_ref()
+            .is_some_and(|id| !existing.contains(id)),
+    })
 }
 
 #[cfg(test)]
@@ -632,6 +758,7 @@ mod tests {
             think_provider_id: think.map(|s| s.to_string()),
             background_provider_id: Some(background.into()),
             apply_to_all_defaults: all,
+            expected_versions: None,
         }
     }
 
@@ -779,7 +906,7 @@ mod tests {
             2
         );
 
-        rollback(&conn, &profile_id).unwrap();
+        rollback(&conn, &profile_id, false).unwrap();
         let after = route_profiles::list_providers(&conn, &profile_id).unwrap();
         assert_eq!(after.len(), before.len());
         assert_eq!(
@@ -790,33 +917,147 @@ mod tests {
     }
 
     #[test]
-    fn second_apply_keeps_original_snapshot() {
+    fn rollback_returns_to_state_right_before_latest_apply() {
         let conn = conn();
         let main = add_provider(&conn, "Main", "https://api.main.example", true);
         let bg = add_provider(&conn, "Bg", "https://api.bg.example", false);
-        let other = add_provider(&conn, "Other", "https://api.other.example", false);
         let profile_id = default_responses_id(&conn);
-        let original_count = route_profiles::list_providers(&conn, &profile_id)
-            .unwrap()
-            .len();
-
         apply(
             &conn,
             &input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &bg, None, false),
         )
         .unwrap();
+        // 第一次套用后用户自己调整过条件,再套一次。
+        route_profiles::update_provider_conditions(
+            &conn,
+            &profile_id,
+            &bg,
+            Some(r#"{"has_images":true}"#),
+        )
+        .unwrap();
+        apply(
+            &conn,
+            &input(TEMPLATE_TASK_SPLIT, &profile_id, &bg, &main, None, false),
+        )
+        .unwrap();
+        rollback(&conn, &profile_id, false).unwrap();
+        let members = route_profiles::list_providers(&conn, &profile_id).unwrap();
+        let bg_member = members.iter().find(|m| m.provider_id == bg).unwrap();
+        assert_eq!(
+            bg_member.routing_conditions.as_deref(),
+            Some(r#"{"has_images":true}"#),
+            "应回到第二次套用前(含用户调整),而不是首次套用前"
+        );
+    }
+
+    #[test]
+    fn second_apply_is_undone_one_step_at_a_time() {
+        let conn = conn();
+        let main = add_provider(&conn, "Main", "https://api.main.example", true);
+        let bg = add_provider(&conn, "Bg", "https://api.bg.example", false);
+        let other = add_provider(&conn, "Other", "https://api.other.example", false);
+        let profile_id = default_responses_id(&conn);
+        apply(
+            &conn,
+            &input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &bg, None, false),
+        )
+        .unwrap();
+        let after_first = route_primary::version_of(&conn, &profile_id).unwrap();
         apply(
             &conn,
             &input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &other, None, false),
         )
         .unwrap();
-        rollback(&conn, &profile_id).unwrap();
+        rollback(&conn, &profile_id, false).unwrap();
         assert_eq!(
-            route_profiles::list_providers(&conn, &profile_id)
-                .unwrap()
-                .len(),
-            original_count
+            route_primary::version_of(&conn, &profile_id).unwrap(),
+            after_first
         );
+    }
+
+    #[test]
+    fn rollback_never_discards_later_edits_without_consent() {
+        let conn = conn();
+        let main = add_provider(&conn, "Main", "https://api.main.example", true);
+        let bg = add_provider(&conn, "Bg", "https://api.bg.example", false);
+        let profile_id = default_responses_id(&conn);
+        let original = route_primary::version_of(&conn, &profile_id).unwrap();
+        apply(
+            &conn,
+            &input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &bg, None, false),
+        )
+        .unwrap();
+        let changed = || {
+            rollback_info(&conn, &profile_id)
+                .unwrap()
+                .unwrap()
+                .changed_since_apply
+        };
+        assert_eq!(changed(), Some(false));
+        route_profiles::update_provider_conditions(&conn, &profile_id, &bg, None).unwrap();
+        assert_eq!(changed(), Some(true));
+        assert_eq!(
+            rollback(&conn, &profile_id, false).unwrap_err().code,
+            codes::ROUTE_TEMPLATE_CHANGED_SINCE_APPLY
+        );
+        // 旧版本留下的记录没有版本,判断不了就不擅自丢弃。
+        conn.execute(
+            "UPDATE route_template_snapshots SET applied_version = NULL",
+            [],
+        )
+        .unwrap();
+        assert_eq!(changed(), None);
+        assert!(rollback(&conn, &profile_id, false).is_err());
+        rollback(&conn, &profile_id, true).unwrap();
+        assert_eq!(
+            route_primary::version_of(&conn, &profile_id).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn rollback_does_not_resurrect_or_replace_a_deleted_primary() {
+        let conn = conn();
+        let gone = add_provider(&conn, "Gone", "https://api.gone.example", false);
+        let main = add_provider(&conn, "Main", "https://api.main.example", true);
+        let bg = add_provider(&conn, "Bg", "https://api.bg.example", false);
+        let profile_id = default_responses_id(&conn);
+        route_primary::set_primary(&conn, &profile_id, &gone).unwrap();
+        apply(
+            &conn,
+            &input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &bg, None, false),
+        )
+        .unwrap();
+        // 模板自动把它选进了思考槽,删除算一次修改。
+        providers::delete(&conn, &gone).unwrap();
+        let result = rollback(&conn, &profile_id, true).unwrap();
+        assert_eq!(
+            result,
+            RouteTemplateRollbackResult {
+                skipped_members: 1,
+                primary_missing: true
+            }
+        );
+        let view = route_primary::view(&conn, &profile_id).unwrap();
+        assert_eq!(view.primary_provider_id, Some(gone));
+        assert_eq!(view.primary_provider_name, None);
+    }
+
+    #[test]
+    fn apply_is_rejected_when_the_route_changed_after_preview() {
+        let conn = conn();
+        let main = add_provider(&conn, "Main", "https://api.main.example", true);
+        let bg = add_provider(&conn, "Bg", "https://api.bg.example", false);
+        let profile_id = default_responses_id(&conn);
+        let mut request = input(TEMPLATE_TASK_SPLIT, &profile_id, &main, &bg, None, false);
+        request.expected_versions = Some(preview(&conn, &request).unwrap().versions);
+        route_primary::set_primary(&conn, &profile_id, &bg).unwrap();
+        assert_eq!(
+            apply(&conn, &request).unwrap_err().code,
+            codes::ROUTE_PROFILE_VERSION_CONFLICT
+        );
+        request.expected_versions = Some(preview(&conn, &request).unwrap().versions);
+        apply(&conn, &request).unwrap();
     }
 
     #[test]
@@ -926,7 +1167,7 @@ mod tests {
     fn rollback_without_snapshot_errors() {
         let conn = conn();
         let profile_id = default_responses_id(&conn);
-        let err = rollback(&conn, &profile_id).unwrap_err();
+        let err = rollback(&conn, &profile_id, false).unwrap_err();
         assert_eq!(err.code, codes::ROUTE_TEMPLATE_NOTHING_TO_ROLLBACK);
     }
 

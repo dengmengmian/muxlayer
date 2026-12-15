@@ -220,8 +220,15 @@ export const updateProvider = (
       toBindingsInput<Bindings.UpdateProviderInput>(input)
     )
   );
-export const deleteProvider = (id: string) =>
-  unwrap(bindings.deleteProvider(id));
+export const deleteProvider = (
+  id: string,
+  replacements?: Bindings.RoutePrimaryReplacement[]
+) => unwrap(bindings.deleteProvider(id, replacements ?? null));
+export const previewProviderDelete = (id: string) =>
+  unwrap(bindings.previewProviderDelete(id));
+export const previewProviderModels = (
+  input: Bindings.PreviewProviderModelsInput
+) => unwrap(bindings.previewProviderModels(input));
 export const setActiveProvider = (id: string) =>
   unwrap(bindings.setActiveProvider(id));
 export const fetchProviderModels = (id: string) =>
@@ -535,54 +542,87 @@ export const createRouteProfile = (
   );
 export const updateRouteProfile = (
   id: string,
-  input: import("@/types/route-profile").UpdateRouteProfileInput
+  input: import("@/types/route-profile").UpdateRouteProfileInput,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.updateRouteProfile(
       id,
-      toBindingsInput<Bindings.UpdateRouteProfileInput>(input)
+      toBindingsInput<Bindings.UpdateRouteProfileInput>(input),
+      expectedVersion ?? null
     )
   );
-export const deleteRouteProfile = (id: string) =>
-  unwrap(bindings.deleteRouteProfile(id));
-export const setDefaultRouteProfile = (id: string) =>
-  unwrap(bindings.setDefaultRouteProfile(id));
-export const setRouteProfileMode = (id: string, mode: string) =>
-  unwrap(bindings.setRouteProfileMode(id, mode));
+export const deleteRouteProfile = (id: string, expectedVersion?: string) =>
+  unwrap(bindings.deleteRouteProfile(id, expectedVersion ?? null));
+export const setDefaultRouteProfile = (id: string, expectedVersion?: string) =>
+  unwrap(bindings.setDefaultRouteProfile(id, expectedVersion ?? null));
+export const setRouteProfileMode = (
+  id: string,
+  mode: string,
+  expectedVersion?: string
+) => unwrap(bindings.setRouteProfileMode(id, mode, expectedVersion ?? null));
 export const setRouteActiveProvider = (
   routeProfileId: string,
-  providerId: string
-) => unwrap(bindings.setRouteActiveProvider(routeProfileId, providerId));
+  providerId: string,
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.setRouteActiveProvider(
+      routeProfileId,
+      providerId,
+      expectedVersion ?? null
+    )
+  );
 export const addProviderToRoute = (
   routeProfileId: string,
   providerId: string,
-  input: import("@/types/route-profile").AddProviderToRouteInput
+  input: import("@/types/route-profile").AddProviderToRouteInput,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.addProviderToRoute(
       routeProfileId,
       providerId,
-      toBindingsInput<Bindings.AddProviderToRouteInput>(input)
+      toBindingsInput<Bindings.AddProviderToRouteInput>(input),
+      expectedVersion ?? null
     )
   );
 export const removeProviderFromRoute = (
   routeProfileId: string,
-  providerId: string
-) => unwrap(bindings.removeProviderFromRoute(routeProfileId, providerId));
+  providerId: string,
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.removeProviderFromRoute(
+      routeProfileId,
+      providerId,
+      expectedVersion ?? null
+    )
+  );
 export const reorderRouteProviders = (
   routeProfileId: string,
-  providerIds: string[]
-) => unwrap(bindings.reorderRouteProviders(routeProfileId, providerIds));
+  providerIds: string[],
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.reorderRouteProviders(
+      routeProfileId,
+      providerIds,
+      expectedVersion ?? null
+    )
+  );
 export const updateRouteProviderConditions = (
   routeProfileId: string,
   providerId: string,
-  routingConditions: string | null
+  routingConditions: string | null,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.updateRouteProviderConditions(
       routeProfileId,
       providerId,
-      routingConditions
+      routingConditions,
+      expectedVersion ?? null
     )
   );
 export const listProviderRuntimeStatus = () =>
@@ -597,8 +637,20 @@ export const previewRouteTemplate = (
 export const applyRouteTemplate = (
   input: import("@/lib/bindings").RouteTemplateInput
 ) => unwrap(bindings.applyRouteTemplate(input));
-export const rollbackRouteTemplate = (profileId: string) =>
-  unwrap(bindings.rollbackRouteTemplate(profileId));
+export const rollbackRouteTemplate = (
+  profileId: string,
+  discardChanges?: boolean
+) => unwrap(bindings.rollbackRouteTemplate(profileId, discardChanges ?? null));
+export const getRouteTemplateRollback = (profileId: string) =>
+  unwrap(bindings.getRouteTemplateRollback(profileId));
+export const previewRoutePrimaryChange = (
+  providerId: string,
+  profileIds?: string[]
+) => unwrap(bindings.previewRoutePrimaryChange(providerId, profileIds ?? null));
+export const applyRoutePrimaryChange = (
+  providerId: string,
+  targets: Bindings.RouteProfileVersion[]
+) => unwrap(bindings.applyRoutePrimaryChange(providerId, targets));
 export const hasRouteTemplateRollback = (profileId: string) =>
   unwrap(bindings.hasRouteTemplateRollback(profileId));
 

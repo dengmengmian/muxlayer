@@ -304,6 +304,26 @@ export function QuickSetup() {
       // Activation is part of setup on every attempt: a retry after a failed
       // activation must not leave the new provider inactive.
       await api.setActiveProvider(providerId);
+      // 设为全局备用不会动线路。默认线路还没有可用首选时(全新安装的占位供应商没有密钥),
+      // 才把刚配好的这家设为首选;用户已经配好的线路不改。
+      const routeChanges = await api.previewRoutePrimaryChange(providerId);
+      const unusableRoutes = routeChanges.filter(
+        (route) =>
+          route.is_default &&
+          route.changed &&
+          !route.blocked_code &&
+          (!route.from_availability ||
+            route.from_availability === "missing_credentials")
+      );
+      if (unusableRoutes.length) {
+        await api.applyRoutePrimaryChange(
+          providerId,
+          unusableRoutes.map(({ profile_id, version }) => ({
+            profile_id,
+            version,
+          }))
+        );
+      }
       addLog(t("onboarding.creating_provider"), "ok");
       await useProviders
         .getState()

@@ -844,7 +844,7 @@ fn cmd_provider_add(
     match agentgate_lib::storage::providers::create(&conn, input) {
         Ok(p) => {
             if active {
-                if let Err(e) = agentgate_lib::storage::providers::set_active(&conn, &p.id) {
+                if let Err(e) = agentgate_lib::storage::route_primary::switch_global(&conn, &p.id) {
                     eprintln!("Provider created, but activation failed: {}", e.message);
                     std::process::exit(1);
                 }
@@ -1024,7 +1024,7 @@ fn cmd_provider_set_active(cli: &Cli, name: &str) {
             std::process::exit(1);
         }
     };
-    match agentgate_lib::storage::providers::set_active(&conn, &target.id) {
+    match agentgate_lib::storage::route_primary::switch_global(&conn, &target.id) {
         Ok(_) => println!("Activated provider '{name}'."),
         Err(e) => {
             eprintln!("Activate failed: {}", e.message);

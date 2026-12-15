@@ -57,9 +57,13 @@ async updateProvider(id: string, input: UpdateProviderInput) : Promise<Result<Pr
     else return { status: "error", error: e  as any };
 }
 },
-async deleteProvider(id: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 删除供应商。`preview_provider_delete` 里 `needs_replacement` 的线路必须在
+ * `replacements` 里指定新首选,否则拒绝并返回 `PROVIDER_DELETE_NEEDS_REPLACEMENT`。
+ */
+async deleteProvider(id: string, replacements: RoutePrimaryReplacement[] | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id, replacements }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -663,9 +667,9 @@ async getProviderHealth(provider: string) : Promise<Result<ProviderHealth, AppEr
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null) : Promise<Result<boolean, AppError>> {
+async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1166,65 +1170,68 @@ async createRouteProfile(input: CreateRouteProfileInput) : Promise<Result<RouteP
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProfile(id: string, input: UpdateRouteProfileInput) : Promise<Result<RouteProfileView, AppError>> {
+async updateRouteProfile(id: string, input: UpdateRouteProfileInput, expectedVersion: string | null) : Promise<Result<RouteProfileView, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async deleteRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async deleteRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setDefaultRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async setDefaultRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteProfileMode(id: string, mode: string) : Promise<Result<boolean, AppError>> {
+async setRouteProfileMode(id: string, mode: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteActiveProvider(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 设置这条线路的首选(手动与故障转移模式都生效);不在线路里的供应商会加入。
+ */
+async setRouteActiveProvider(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput) : Promise<Result<boolean, AppError>> {
+async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async removeProviderFromRoute(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+async removeProviderFromRoute(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async reorderRouteProviders(routeProfileId: string, providerIds: string[]) : Promise<Result<boolean, AppError>> {
+async reorderRouteProviders(routeProfileId: string, providerIds: string[], expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds }) };
+    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1246,9 +1253,9 @@ async applyRouteTemplate(input: RouteTemplateInput) : Promise<Result<RouteTempla
     else return { status: "error", error: e  as any };
 }
 },
-async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppError>> {
+async rollbackRouteTemplate(profileId: string, discardChanges: boolean | null) : Promise<Result<RouteTemplateRollbackResult, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId }) };
+    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId, discardChanges }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1257,6 +1264,51 @@ async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppErro
 async hasRouteTemplateRollback(profileId: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 可撤销的模板套用记录;没有可撤销的则为 null。
+ */
+async getRouteTemplateRollback(profileId: string) : Promise<Result<RouteTemplateRollback | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览把供应商设为首选会影响哪些线路、从谁换到谁。`profile_ids` 为空表示全部线路。
+ * 只读;用户选定后把要改的线路和版本交给 `apply_route_primary_change`。
+ */
+async previewRoutePrimaryChange(providerId: string, profileIds: string[] | null) : Promise<Result<RoutePrimaryChange[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_route_primary_change", { providerId, profileIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的首选变更。任何一条线路在预览后被改过,整批都不生效。
+ */
+async applyRoutePrimaryChange(providerId: string, targets: RouteProfileVersion[]) : Promise<Result<RouteProfileView[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_route_primary_change", { providerId, targets }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 删除前查看影响:涉及哪些线路、是不是首选、删后还剩谁。只读。
+ */
+async previewProviderDelete(id: string) : Promise<Result<ProviderDeleteImpact, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_delete", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2287,6 +2339,11 @@ export type ProviderAvailability = "missing_credentials" | "unverified" | "verif
  * 表示清空;字段缺省或为 null 一律表示「不改」。
  */
 export type ProviderClearField = "api_key" | "reasoning_model" | "supported_models" | "model_mapping" | "extra_headers" | "anthropic_base_url" | "responses_base_url" | "auto_cache_control" | "model_capabilities" | "provider_quirks" | "body_filter_enabled" | "thinking_rectifier_enabled" | "error_mapper_enabled" | "model_degradation_chain" | "model_context_windows"
+export type ProviderDeleteImpact = { provider_id: string; provider_name: string; 
+/**
+ * 是全局备用;删除后全局备用为空,不会自动换成别人。
+ */
+is_global_fallback: boolean; routes: RouteDeleteImpact[] }
 export type ProviderDetailStats = { provider: string; latency_points: ProviderLatencyPoint[]; model_stats: ProviderModelStats[] }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
 export type ProviderLatencyPoint = { timestamp: string; model: string | null; latency_ms: number; status_code: number | null }
@@ -2366,13 +2423,112 @@ export type RequestStats = { total: number; success: number; errors: number; suc
  * 今日触发本地 Codex remote compaction 的次数(trace.mode = "codex_compact")。
  */
 today_codex_compact: number; daily: DailyStat[]; providers: ProviderStat[] }
+/**
+ * 删除供应商对一条线路的影响。
+ */
+export type RouteDeleteImpact = { profile_id: string; profile_name: string; input_protocol: string; in_effect: boolean; version: string; 
+/**
+ * 是这条线路的首选。
+ */
+is_primary: boolean; 
+/**
+ * 删除后线路里还剩谁。
+ */
+remaining_members: RouteMemberBrief[]; 
+/**
+ * 删除后线路为空,经过它的请求会失败。
+ */
+becomes_empty: boolean; 
+/**
+ * 删除时必须为这条线路指定新的首选。
+ */
+needs_replacement: boolean }
+export type RouteMemberBrief = { provider_id: string; provider_name: string }
+/**
+ * 线路当前不处理请求的原因。
+ */
+export type RouteNotInEffectReason = 
+/**
+ * 同一入口协议只有默认方案会处理请求。
+ */
+"not_default" | "disabled" | "no_members"
+/**
+ * 把某供应商设为某条线路首选的影响。
+ */
+export type RoutePrimaryChange = { profile_id: string; profile_name: string; input_protocol: string; is_default: boolean; in_effect: boolean; mode: string; version: string; from_provider_id: string | null; from_provider_name: string | null; from_availability: ProviderAvailability | null; to_provider_id: string; to_provider_name: string; to_availability: ProviderAvailability; 
+/**
+ * false = 已经是首选,执行也不会改动。
+ */
+changed: boolean; 
+/**
+ * 目标供应商目前不在这条线路里,执行后会加入。
+ */
+joins_route: boolean; 
+/**
+ * 目标供应商在这条线路里带有附加条件,执行后会清除(首选要能接所有请求)。
+ */
+clears_conditions: boolean; 
+/**
+ * 不能执行的原因(错误码)。
+ */
+blocked_code: string | null }
+/**
+ * 删除供应商时,为它担任首选的线路指定接替者。
+ */
+export type RoutePrimaryReplacement = { profile_id: string; version: string; new_primary_id: string }
 export type RouteProfileDetail = { profile: RouteProfileView; providers: RouteProfileProviderView[] }
 export type RouteProfileProviderView = { id: string; provider_id: string; provider_name: string; provider_type: string; provider_protocol: string; has_anthropic_url: boolean; supports_vision: boolean | null; model_capabilities: string | null; priority: number; enabled: boolean; model_override: string | null; cooldown_seconds: number; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null; runtime_available: boolean; cooldown_until: string | null; consecutive_failures: number }
 export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
-export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string }
-export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean }
-export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean }
+/**
+ * 预览时拿到的线路版本,执行时带回。
+ */
+export type RouteProfileVersion = { profile_id: string; version: string }
+export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string; 
+/**
+ * 没有附加条件的请求先交给谁(手动与故障转移模式统一口径)。
+ * 线路为空,或由「最便宜/最快」策略逐次决定时为 null。
+ */
+primary_provider_id: string | null; 
+/**
+ * 首选供应商的名字;首选已不存在时为 null。
+ */
+primary_provider_name: string | null; 
+/**
+ * 这条线路现在是否真的在处理请求。
+ */
+in_effect: boolean; not_in_effect_reason: RouteNotInEffectReason | null; 
+/**
+ * 线路配置的版本。修改时原样带回,线路已被改过则拒绝。
+ */
+version: string }
+export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean; 
+/**
+ * 预览返回的 `versions` 原样带回;线路在预览后被改过则拒绝。
+ */
+expected_versions?: RouteProfileVersion[] | null }
+export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean; 
+/**
+ * 各线路当前版本,套用时带回。
+ */
+versions: RouteProfileVersion[] }
 export type RouteTemplateRole = { role: string; provider_id: string; provider_name: string; is_local: boolean; routing_conditions: string | null; priority: number }
+/**
+ * 可撤销的模板套用记录。
+ */
+export type RouteTemplateRollback = { template_id: string; applied_at: string; 
+/**
+ * 套用后线路又被改过。旧版本留下的记录无法判断,为 null。
+ */
+changed_since_apply: boolean | null }
+export type RouteTemplateRollbackResult = { 
+/**
+ * 快照里有、但已被删除的供应商数量,这些成员没有恢复。
+ */
+skipped_members: number; 
+/**
+ * 原来的首选已被删除。线路不会自动换成别人,需要用户重新指定。
+ */
+primary_missing: boolean }
 export type RunningProcess = { pid: number; command: string }
 /**
  * Live runtime KPIs surfaced in the bottom footer of Dashboard / Routes.

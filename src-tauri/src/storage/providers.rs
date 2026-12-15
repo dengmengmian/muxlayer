@@ -5,6 +5,7 @@ use crate::models::provider::{
     split_api_keys, CreateProviderInput, Provider, ProviderClearField, ProviderView,
     UpdateProviderInput, VerificationRecord,
 };
+use crate::models::route_profile::RoutePrimaryReplacement;
 
 const PROVIDER_COLUMNS: &str = "id, name, provider_type, base_url, api_key, default_model, reasoning_model, supported_models, model_mapping, extra_headers, anthropic_base_url, responses_base_url, \
                                  protocol, timeout_seconds, status, supports_vision, auto_cache_control, supports_cache, model_capabilities, provider_quirks, body_filter_enabled, thinking_rectifier_enabled, error_mapper_enabled, model_degradation_chain, model_context_windows, enabled, is_active, created_at, updated_at";
@@ -437,141 +438,82 @@ pub fn record_verification(
     Ok(changed > 0)
 }
 
+/// 删除供应商。它是某条线路的首选且线路里还有别人时拒绝,不替用户决定换谁付费。
 pub fn delete(conn: &Connection, id: &str) -> Result<bool, AppError> {
-    let provider = get_by_id(conn, id)?;
-    let was_active = provider.is_active;
-
-    conn.execute("DELETE FROM providers WHERE id = ?1", [id])?;
-
-    // Clean up route_profile_providers references to this provider
-    conn.execute(
-        "DELETE FROM route_profile_providers WHERE provider_id = ?1",
-        [id],
-    )?;
-
-    if was_active {
-        // Set next enabled provider as active
-        let next_id: Option<String> = conn
-            .query_row(
-                "SELECT id FROM providers WHERE enabled = 1 ORDER BY created_at ASC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-
-        if let Some(next) = &next_id {
-            conn.execute(
-                "UPDATE providers SET is_active = 1, updated_at = ?1 WHERE id = ?2",
-                params![chrono::Utc::now().to_rfc3339(), next],
-            )?;
-        }
-
-        // Update gateway_settings
-        let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE gateway_settings SET active_provider_id = ?1, updated_at = ?2 WHERE id = 1",
-            params![next_id, &now],
-        )?;
-    }
-
-    Ok(true)
+    delete_with_replacements(conn, id, &[])
 }
 
-pub fn set_active(conn: &Connection, id: &str) -> Result<Provider, AppError> {
-    let _provider = get_by_id(conn, id)?;
-    let now = chrono::Utc::now().to_rfc3339();
-    let previous_global = crate::storage::gateway_settings::get(conn)
-        .ok()
-        .and_then(|settings| settings.active_provider_id)
-        .or_else(|| {
-            conn.query_row(
-                "SELECT id FROM providers WHERE is_active = 1 LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .ok()
-        });
-
-    // Clear all active
-    conn.execute(
-        "UPDATE providers SET is_active = 0, updated_at = ?1 WHERE is_active = 1",
-        [&now],
-    )?;
-
-    // Set new active
-    conn.execute(
-        "UPDATE providers SET is_active = 1, updated_at = ?1 WHERE id = ?2",
-        params![&now, id],
-    )?;
-
-    // Sync gateway_settings
-    conn.execute(
-        "UPDATE gateway_settings SET active_provider_id = ?1, updated_at = ?2 WHERE id = 1",
-        params![id, &now],
-    )?;
-
-    ensure_provider_in_default_route_profiles(conn, id, &now)?;
-
-    // Follow the global Active Provider only on default profiles that were still
-    // tracking the previous global choice. A protocol profile whose user picked a
-    // different provider keeps that independent selection.
-    if let Some(previous) = previous_global.as_deref() {
-        conn.execute(
-            "UPDATE route_profiles SET active_provider_id = ?1, updated_at = ?2
-             WHERE is_default = 1 AND active_provider_id = ?3",
-            params![id, &now, previous],
-        )?;
-    }
-
-    get_by_id(conn, id)
-}
-
-fn ensure_provider_in_default_route_profiles(
+/// 删除供应商,并按 `replacements` 为受影响的线路换上用户指定的首选。
+pub fn delete_with_replacements(
     conn: &Connection,
-    provider_id: &str,
-    now: &str,
-) -> Result<(), AppError> {
-    let mut stmt = conn.prepare("SELECT id FROM route_profiles WHERE is_default = 1")?;
-    let profile_ids = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    for profile_id in profile_ids {
-        let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM route_profile_providers WHERE route_profile_id = ?1 AND provider_id = ?2",
-            params![&profile_id, provider_id],
-            |row| row.get(0),
-        )?;
-        if exists > 0 {
-            continue;
+    id: &str,
+    replacements: &[RoutePrimaryReplacement],
+) -> Result<bool, AppError> {
+    use crate::storage::route_primary;
+    crate::storage::route_profiles::in_savepoint(conn, |c| {
+        for r in replacements {
+            if r.new_primary_id == id {
+                return Err(AppError::validation(
+                    "The provider being deleted cannot replace itself",
+                ));
+            }
+            route_primary::check_version(c, &r.profile_id, Some(&r.version))?;
+        }
+        for r in replacements {
+            route_primary::set_primary(c, &r.profile_id, &r.new_primary_id)?;
+        }
+        let unresolved: Vec<_> = route_primary::delete_impact(c, id)?
+            .routes
+            .into_iter()
+            .filter(|r| r.needs_replacement)
+            .map(|r| r.profile_name)
+            .collect();
+        if !unresolved.is_empty() {
+            return Err(AppError::new(
+                crate::errors::codes::PROVIDER_DELETE_NEEDS_REPLACEMENT,
+                "The provider is the primary of some routes",
+            )
+            .with_detail(unresolved.join(", "))
+            .with_suggestion("Choose a new primary for these routes first."));
         }
 
-        let priority: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(priority), 0) + 1 FROM route_profile_providers WHERE route_profile_id = ?1",
-            [&profile_id],
-            |row| row.get(0),
+        let now = chrono::Utc::now().to_rfc3339();
+        c.execute(
+            "DELETE FROM route_profile_providers WHERE provider_id = ?1",
+            [id],
         )?;
-        let default_codes = "[402,429,500,502,503,504]";
-
-        conn.execute(
-            "INSERT INTO route_profile_providers (
-                id, route_profile_id, provider_id, priority, enabled,
-                cooldown_seconds, failover_on_status_codes,
-                created_at, updated_at
-             )
-             VALUES (?1, ?2, ?3, ?4, 1, 600, ?5, ?6, ?6)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                &profile_id,
-                provider_id,
-                priority,
-                default_codes,
-                now,
-            ],
+        c.execute(
+            "UPDATE route_profiles SET active_provider_id = NULL, updated_at = ?1
+             WHERE active_provider_id = ?2",
+            params![&now, id],
         )?;
-    }
+        c.execute(
+            "UPDATE gateway_settings SET active_provider_id = NULL, updated_at = ?1
+             WHERE id = 1 AND active_provider_id = ?2",
+            params![&now, id],
+        )?;
+        c.execute("DELETE FROM providers WHERE id = ?1", [id])?;
+        Ok(true)
+    })
+}
 
-    Ok(())
+/// 设为全局备用(线路没有首选时才用)。不加入、不修改任何线路。
+pub fn set_active(conn: &Connection, id: &str) -> Result<Provider, AppError> {
+    get_by_id(conn, id)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    crate::storage::route_profiles::in_savepoint(conn, |c| {
+        c.execute(
+            "UPDATE providers SET is_active = (id = ?2), updated_at = ?1
+             WHERE is_active = 1 OR id = ?2",
+            params![&now, id],
+        )?;
+        c.execute(
+            "UPDATE gateway_settings SET active_provider_id = ?1, updated_at = ?2 WHERE id = 1",
+            params![id, &now],
+        )?;
+        Ok(())
+    })?;
+    get_by_id(conn, id)
 }
 
 #[cfg(test)]
@@ -730,17 +672,14 @@ mod tests {
     }
 
     #[test]
-    fn test_set_active_adds_provider_to_default_route_candidates() {
+    fn explicit_switch_adds_provider_to_default_route_candidates() {
         let conn = setup_db();
         let provider = create_test_provider(&conn, "QuickstartProvider");
 
-        set_active(&conn, &provider.id).unwrap();
+        crate::storage::route_primary::switch_global(&conn, &provider.id).unwrap();
 
         let profiles = crate::storage::route_profiles::list_all(&conn).unwrap();
-        let default_profiles: Vec<_> = profiles
-            .into_iter()
-            .filter(|profile| profile.is_default)
-            .collect();
+        let default_profiles: Vec<_> = profiles.into_iter().filter(|p| p.is_default).collect();
         assert!(!default_profiles.is_empty());
 
         for profile in default_profiles {
@@ -750,7 +689,7 @@ mod tests {
                 providers
                     .iter()
                     .any(|candidate| candidate.provider_id == provider.id),
-                "active provider should be available in default route profile {}",
+                "switched provider should be available in default route profile {}",
                 profile.name
             );
         }
@@ -863,7 +802,7 @@ mod tests {
         let p2 = create_test_provider(&conn, "Global2");
         let independent = create_test_provider(&conn, "Independent");
 
-        set_active(&conn, &p1.id).unwrap();
+        crate::storage::route_primary::switch_global(&conn, &p1.id).unwrap();
         let responses =
             crate::storage::route_profiles::get_default_for_protocol(&conn, "openai_responses")
                 .unwrap()
@@ -872,11 +811,10 @@ mod tests {
             crate::storage::route_profiles::get_default_for_protocol(&conn, "anthropic_messages")
                 .unwrap()
                 .unwrap();
-        crate::storage::route_profiles::set_active_provider(&conn, &anthropic.id, &independent.id)
-            .unwrap();
-        crate::storage::route_profiles::set_active_provider(&conn, &responses.id, &p1.id).unwrap();
+        crate::storage::route_primary::set_primary(&conn, &anthropic.id, &independent.id).unwrap();
+        crate::storage::route_primary::set_primary(&conn, &responses.id, &p1.id).unwrap();
 
-        set_active(&conn, &p2.id).unwrap();
+        crate::storage::route_primary::switch_global(&conn, &p2.id).unwrap();
 
         let updated_responses =
             crate::storage::route_profiles::get_by_id(&conn, &responses.id).unwrap();
@@ -898,6 +836,34 @@ mod tests {
                 .as_deref(),
             Some(p2.id.as_str())
         );
+    }
+
+    #[test]
+    fn set_active_never_joins_or_changes_any_route() {
+        let conn = setup_db();
+        let before: Vec<_> = route_state(&conn);
+        let provider = create_test_provider(&conn, "Newcomer");
+        set_active(&conn, &provider.id).unwrap();
+        assert_eq!(
+            route_state(&conn),
+            before,
+            "设为全局备用不能悄悄加入线路或改线路首选"
+        );
+    }
+
+    fn route_state(conn: &Connection) -> Vec<(String, Option<String>, Vec<String>)> {
+        crate::storage::route_profiles::list_all(conn)
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let members = crate::storage::route_profiles::list_providers(conn, &p.id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|m| m.provider_id)
+                    .collect();
+                (p.id, p.active_provider_id, members)
+            })
+            .collect()
     }
 
     #[test]
@@ -1173,6 +1139,22 @@ mod tests {
         assert_eq!(v.availability, ProviderAvailability::Unverified);
         assert_eq!(v.last_verified_at, None);
         assert_eq!(v.last_verify_error_code, None);
+    }
+
+    #[test]
+    fn deleting_global_fallback_does_not_pick_another_paid_provider() {
+        let conn = setup_db();
+        let a = create_test_provider(&conn, "A");
+        create_test_provider(&conn, "B");
+        set_active(&conn, &a.id).unwrap();
+        delete(&conn, &a.id).unwrap();
+        assert!(list_all(&conn).unwrap().iter().all(|p| !p.is_active));
+        assert_eq!(
+            crate::storage::gateway_settings::get(&conn)
+                .unwrap()
+                .active_provider_id,
+            None
+        );
     }
 
     #[test]

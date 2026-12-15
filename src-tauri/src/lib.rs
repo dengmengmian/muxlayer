@@ -292,6 +292,10 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::apply_route_template,
             commands::rollback_route_template,
             commands::has_route_template_rollback,
+            commands::get_route_template_rollback,
+            commands::preview_route_primary_change,
+            commands::apply_route_primary_change,
+            commands::preview_provider_delete,
             // Runtime Status
             commands::list_provider_runtime_status,
             commands::reset_provider_runtime_status,

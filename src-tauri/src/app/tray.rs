@@ -428,7 +428,7 @@ pub fn handle_switch_active(app: &AppHandle, menu_id: &str) {
     tauri::async_runtime::spawn_blocking(move || {
         let state: tauri::State<'_, AppState> = app_clone.state();
         let result = match state.db.get() {
-            Ok(conn) => storage::providers::set_active(&conn, &provider_id),
+            Ok(conn) => storage::route_primary::switch_global(&conn, &provider_id),
             Err(e) => {
                 eprintln!("[tray] set_active({provider_id}) failed: DB pool: {e}");
                 return;

@@ -7,6 +7,7 @@ use crate::models::provider::{
     split_api_keys, CreateProviderInput, KeyTestResult, PreviewProviderModelsInput,
     ProviderTestResult, ProviderView, UpdateProviderInput,
 };
+use crate::models::route_profile::{ProviderDeleteImpact, RoutePrimaryReplacement};
 use crate::storage;
 
 // ── Provider Commands ──────────────────────────────────────────
@@ -228,14 +229,38 @@ pub fn update_provider(
     storage::providers::view(&conn, &provider)
 }
 
+/// 删除供应商。`preview_provider_delete` 里 `needs_replacement` 的线路必须在
+/// `replacements` 里指定新首选,否则拒绝并返回 `PROVIDER_DELETE_NEEDS_REPLACEMENT`。
 #[tauri::command]
 #[specta::specta]
-pub fn delete_provider(id: String, state: State<'_, AppState>) -> Result<bool, AppError> {
+pub fn delete_provider(
+    id: String,
+    replacements: Option<Vec<RoutePrimaryReplacement>>,
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::providers::delete(&conn, &id)
+    storage::providers::delete_with_replacements(
+        &conn,
+        &id,
+        replacements.as_deref().unwrap_or_default(),
+    )
+}
+
+/// 删除前查看影响:涉及哪些线路、是不是首选、删后还剩谁。只读。
+#[tauri::command]
+#[specta::specta]
+pub fn preview_provider_delete(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<ProviderDeleteImpact, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    storage::route_primary::delete_impact(&conn, &id)
 }
 
 /// 设为全局备用:只在某条线路没有自己的首选时才会用到。不改任何线路;
@@ -1276,7 +1301,7 @@ mod tests {
     fn delete_provider_removes_record() {
         let state = test_state();
         let view = create_provider(sample_create_input(), unsafe { as_state(&state) }).unwrap();
-        let deleted = delete_provider(view.id.clone(), unsafe { as_state(&state) }).unwrap();
+        let deleted = delete_provider(view.id.clone(), None, unsafe { as_state(&state) }).unwrap();
         assert!(deleted);
         let err = get_provider(view.id, unsafe { as_state(&state) }).unwrap_err();
         assert_eq!(err.code, "NOT_FOUND");
