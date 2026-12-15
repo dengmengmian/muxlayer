@@ -556,12 +556,17 @@ fn run_versioned_migrations(conn: &Connection, from_version: u32) -> Result<(), 
     }
     if from_version < 10 {
         run_versioned_step(conn, 10, |conn| {
-            // v10: auto-compact user knobs (enabled + context usage %). Env vars still override.
+            // v10: auto-compact user knobs (enabled + context usage %).
+            // New databases default OFF: the agent owns context management, the
+            // gateway only compacts when explicitly authorized. Legacy DBs that
+            // already ran this migration keep their stored value, which may reflect
+            // the old default-on; that ambiguity is disclosed in the closeout report
+            // rather than silently rewriting an explicit user choice.
             add_column_if_missing(
                 conn,
                 "gateway_settings",
                 "auto_compact_enabled",
-                "INTEGER NOT NULL DEFAULT 1",
+                "INTEGER NOT NULL DEFAULT 0",
             )?;
             add_column_if_missing(
                 conn,

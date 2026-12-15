@@ -164,6 +164,29 @@ mod tests {
     }
 
     #[test]
+    fn export_redacts_nested_route_decision_and_error_mapper_objects() {
+        let mut input = sample(true);
+        let secret = "AIzaSyNestedNoPrefixKey0123456789";
+        input.known_secrets = vec![secret.into()];
+        input.trace_json = Some(
+            serde_json::json!({
+                "route_decision": {
+                    "profile_name": "default",
+                    "headers": {"authorization": format!("Bearer {secret}")},
+                    "nested": [{"note": format!("leaked {secret}")}]
+                },
+                "error_mapper": {
+                    "mapped_code": "AUTH",
+                    "detail": format!("upstream echoed {secret}")
+                }
+            })
+            .to_string(),
+        );
+        let pkg = build_repro_package(&input);
+        assert!(!pkg.contains(secret), "nested trace secrets leaked: {pkg}");
+    }
+
+    #[test]
     fn export_strips_bearer_tokens() {
         let mut input = sample(true);
         input.raw_request = Some("Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz\n".into());

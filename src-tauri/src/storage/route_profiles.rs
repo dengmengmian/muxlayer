@@ -186,24 +186,19 @@ pub fn set_active_provider(
 ) -> Result<RouteProfile, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
     in_savepoint(conn, |c| {
-        c.execute(
+        // A protocol route profile owns only its own active provider. The
+        // global Active Provider is an independent fallback and must not be
+        // overwritten by this protocol-specific choice.
+        let changed = c.execute(
             "UPDATE route_profiles SET active_provider_id = ?1, updated_at = ?2 WHERE id = ?3",
             params![provider_id, &now, profile_id],
         )?;
-
-        // Sync providers.is_active + gateway_settings
-        c.execute(
-            "UPDATE providers SET is_active = 0, updated_at = ?1 WHERE is_active = 1",
-            [&now],
-        )?;
-        c.execute(
-            "UPDATE providers SET is_active = 1, updated_at = ?1 WHERE id = ?2",
-            params![&now, provider_id],
-        )?;
-        c.execute(
-            "UPDATE gateway_settings SET active_provider_id = ?1, updated_at = ?2 WHERE id = 1",
-            params![provider_id, &now],
-        )?;
+        if changed == 0 {
+            return Err(AppError::new(
+                crate::errors::codes::ROUTE_PROFILE_NOT_FOUND,
+                format!("Route profile '{profile_id}' not found"),
+            ));
+        }
         Ok(())
     })?;
 
@@ -749,12 +744,15 @@ mod tests {
     }
 
     #[test]
-    fn set_active_provider_is_atomic_when_settings_update_fails() {
+    fn set_active_provider_does_not_overwrite_global_active_provider() {
         let conn = setup_db();
         let new_provider = create_test_provider(&conn);
         let profile = get_default_for_protocol(&conn, "openai_responses")
             .unwrap()
             .unwrap();
+        let global_before = crate::storage::gateway_settings::get(&conn)
+            .unwrap()
+            .active_provider_id;
         let active_before: Vec<String> = conn
             .prepare("SELECT id FROM providers WHERE is_active = 1")
             .unwrap()
@@ -762,13 +760,21 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        conn.execute_batch(
-            "CREATE TRIGGER fail_settings BEFORE UPDATE ON gateway_settings
-             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-        )
-        .unwrap();
 
-        assert!(set_active_provider(&conn, &profile.id, &new_provider).is_err());
+        set_active_provider(&conn, &profile.id, &new_provider).unwrap();
+
+        let rp = get_by_id(&conn, &profile.id).unwrap();
+        assert_eq!(
+            rp.active_provider_id.as_deref(),
+            Some(new_provider.as_str())
+        );
+        assert_eq!(
+            crate::storage::gateway_settings::get(&conn)
+                .unwrap()
+                .active_provider_id,
+            global_before,
+            "protocol-level active provider must not overwrite global Active Provider"
+        );
         let active_after: Vec<String> = conn
             .prepare("SELECT id FROM providers WHERE is_active = 1")
             .unwrap()
@@ -776,12 +782,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(
-            active_after, active_before,
-            "失败后 providers.is_active 必须回滚"
-        );
-        let rp = get_by_id(&conn, &profile.id).unwrap();
-        assert_eq!(rp.active_provider_id, profile.active_provider_id);
+        assert_eq!(active_after, active_before);
     }
 
     #[test]

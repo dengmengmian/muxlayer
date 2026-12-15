@@ -315,7 +315,48 @@ describe("QuickSetup", () => {
       "p1",
       expect.objectContaining({ provider_type: "openai" })
     );
-    expect(api.setActiveProvider).toHaveBeenCalledTimes(1);
+    expect(api.setActiveProvider).toHaveBeenCalledTimes(2);
+    const updateOrder = vi.mocked(api.updateProvider).mock
+      .invocationCallOrder[0];
+    const activateOrder = vi.mocked(api.setActiveProvider).mock
+      .invocationCallOrder[1];
+    expect(activateOrder).toBeGreaterThan(updateOrder);
+  });
+
+  it("does not complete when one selected client fails to apply", async () => {
+    vi.mocked(api.applyClaudeCodeConfig).mockRejectedValue(
+      new Error("claude config failed")
+    );
+
+    await goThroughKeyAndTools();
+    const setup = screen.getAllByText("onboarding.start_setup").pop()!;
+    await act(async () => setup.click());
+
+    await waitFor(() => expect(api.applyClaudeCodeConfig).toHaveBeenCalled());
+    expect(
+      await screen.findByText("onboarding.incomplete")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("onboarding.complete")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "onboarding.next_clients" })
+    ).toBeInTheDocument();
+  });
+
+  it("does not complete when capability detection fails after provider creation", async () => {
+    const auto = await import("@/lib/providerAutoSetup");
+    vi.mocked(auto.fetchDetectAndPersistProviderModels).mockRejectedValueOnce(
+      new Error("models endpoint failed")
+    );
+
+    await goThroughKeyAndTools();
+    const setup = screen.getAllByText("onboarding.start_setup").pop()!;
+    await act(async () => setup.click());
+
+    await waitFor(() => expect(api.createProvider).toHaveBeenCalled());
+    expect(
+      await screen.findByText("onboarding.incomplete")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("onboarding.complete")).not.toBeInTheDocument();
   });
 
   it("shows providers CTA when create provider fails", async () => {

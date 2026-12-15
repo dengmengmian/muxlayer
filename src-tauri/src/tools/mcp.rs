@@ -75,6 +75,18 @@ pub struct UpsertMcpServerInput {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
+pub struct RenameMcpServerInput {
+    pub client: String,
+    pub old_name: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<McpEnvInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, specta::Type)]
 pub struct McpEnvInput {
     pub key: String,
     pub value: String,
@@ -366,6 +378,13 @@ pub fn delete(client: &str, name: &str) -> Result<bool, AppError> {
     delete_in_home(&home()?, client, name)
 }
 
+/// Atomically rename a server inside one client config. Validates old/new
+/// state before writing and performs one atomic file replacement.
+pub fn rename(input: RenameMcpServerInput) -> Result<McpServer, AppError> {
+    let _config_lock = crate::fsutil::lock_client_configs();
+    rename_in_home(&home()?, input)
+}
+
 pub fn sync(input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
@@ -452,6 +471,238 @@ fn delete_in_home(home: &Path, client: &str, name: &str) -> Result<bool, AppErro
             "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
         )),
     }
+}
+
+fn rename_in_home(home: &Path, input: RenameMcpServerInput) -> Result<McpServer, AppError> {
+    let mut upsert = UpsertMcpServerInput {
+        client: input.client,
+        name: input.name,
+        command: input.command,
+        args: input.args,
+        env: input.env,
+    };
+    normalize_client(&mut upsert);
+    let old_name = input.old_name.trim().to_string();
+    if old_name.is_empty() {
+        return Err(AppError::validation("Original MCP server name is required"));
+    }
+    validate_input(&upsert)?;
+    if old_name == upsert.name {
+        return write_validated(home, upsert);
+    }
+    let old = read_raw_server(home, &upsert.client, &old_name)?;
+    match read_raw_server(home, &upsert.client, &upsert.name) {
+        Ok(_) => {
+            return Err(AppError::validation(format!(
+                "MCP server '{}' already exists for client {}",
+                upsert.name, upsert.client
+            )))
+        }
+        Err(err) if err.code == "NOT_FOUND" => {}
+        Err(err) => return Err(err),
+    }
+    let env = merge_rename_env(&upsert.env, &old.env);
+    match upsert.client.as_str() {
+        "codex" => rename_codex(home, &old_name, &upsert, &env)?,
+        "claude_code" => rename_json_mcp_server(
+            &home.join(".claude.json"),
+            "mcpServers",
+            &old_name,
+            &upsert,
+            &env,
+            "Claude Code",
+        )?,
+        "gemini" | "gemini_cli" => rename_json_mcp_server(
+            &home.join(".gemini").join("settings.json"),
+            "mcpServers",
+            &old_name,
+            &upsert,
+            &env,
+            "Gemini CLI",
+        )?,
+        "opencode" => rename_opencode(home, &old_name, &upsert, &env)?,
+        _ => {
+            return Err(AppError::validation(
+                "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
+            ))
+        }
+    }
+    let id = format!("{}:{}", upsert.client, upsert.name);
+    list_all_from_home(home)
+        .into_iter()
+        .find(|server| server.id == id)
+        .ok_or_else(|| AppError::internal("MCP server was renamed but could not be read back"))
+}
+
+fn merge_rename_env(input: &[McpEnvInput], old: &[McpEnvInput]) -> Vec<McpEnvInput> {
+    input
+        .iter()
+        .map(|item| McpEnvInput {
+            key: item.key.clone(),
+            value: if item.value.is_empty() {
+                old.iter()
+                    .find(|existing| existing.key == item.key)
+                    .map(|existing| existing.value.clone())
+                    .unwrap_or_default()
+            } else {
+                item.value.clone()
+            },
+        })
+        .collect()
+}
+
+fn rename_codex(
+    home: &Path,
+    old_name: &str,
+    input: &UpsertMcpServerInput,
+    env: &[McpEnvInput],
+) -> Result<(), AppError> {
+    let path = home.join(".codex").join("config.toml");
+    ensure_parent(&path)?;
+    let content = read_for_write(&path)?;
+    let doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        AppError::new(
+            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
+            format!("Cannot parse Codex MCP config: {e}"),
+        )
+    })?;
+    let servers = doc
+        .get("mcp_servers")
+        .and_then(|value| value.as_table())
+        .ok_or_else(|| AppError::not_found("Codex MCP server", old_name))?;
+    if !servers.contains_key(old_name) {
+        return Err(AppError::not_found("Codex MCP server", old_name));
+    }
+    if servers.contains_key(&input.name) {
+        return Err(AppError::validation(format!(
+            "MCP server '{}' already exists for client codex",
+            input.name
+        )));
+    }
+    let without_old_env =
+        toml_merge::remove_section(&content, &format!("mcp_servers.{old_name}.env"));
+    let mut next = toml_merge::remove_section(&without_old_env, &format!("mcp_servers.{old_name}"));
+    next = if env.is_empty() {
+        toml_merge::remove_section(&next, &format!("mcp_servers.{}.env", input.name))
+    } else {
+        toml_merge::upsert_section(
+            &next,
+            &format!("mcp_servers.{}.env", input.name),
+            &codex_env_body(env),
+        )
+    };
+    next = toml_merge::upsert_section(
+        &next,
+        &format!("mcp_servers.{}", input.name),
+        &codex_server_body(input),
+    );
+    write_config(&path, next.as_bytes(), "Codex")
+}
+
+fn rename_json_mcp_server(
+    path: &Path,
+    key: &str,
+    old_name: &str,
+    input: &UpsertMcpServerInput,
+    env: &[McpEnvInput],
+    label: &str,
+) -> Result<(), AppError> {
+    ensure_parent(path)?;
+    let content = read_json_for_write(path)?;
+    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
+        AppError::new(
+            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
+            format!("Cannot parse {label} MCP config: {e}"),
+        )
+    })?;
+    if !json.is_object() {
+        return Err(AppError::validation("MCP config root must be an object"));
+    }
+    let servers = json
+        .get_mut(key)
+        .and_then(|value| value.as_object_mut())
+        .ok_or_else(|| AppError::not_found(&format!("{label} MCP server"), old_name))?;
+    if !servers.contains_key(old_name) {
+        return Err(AppError::not_found(
+            &format!("{label} MCP server"),
+            old_name,
+        ));
+    }
+    if servers.contains_key(&input.name) {
+        return Err(AppError::validation(format!(
+            "MCP server '{}' already exists for client {}",
+            input.name, input.client
+        )));
+    }
+    let value = claude_server_value(input, env);
+    servers.remove(old_name);
+    servers.insert(input.name.clone(), value);
+    write_pretty_json(path, &json)
+}
+
+fn rename_opencode(
+    home: &Path,
+    old_name: &str,
+    input: &UpsertMcpServerInput,
+    env: &[McpEnvInput],
+) -> Result<(), AppError> {
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    ensure_parent(&path)?;
+    let content = read_json_for_write(&path)?;
+    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
+        AppError::new(
+            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
+            format!("Cannot parse OpenCode MCP config: {e}"),
+        )
+    })?;
+    if !json.is_object() {
+        return Err(AppError::validation(
+            "OpenCode config root must be an object",
+        ));
+    }
+    let use_servers = json
+        .get("mcp")
+        .and_then(|value| value.get("servers"))
+        .and_then(|value| value.as_object())
+        .is_some();
+    let servers = if use_servers {
+        json.get_mut("mcp")
+            .and_then(|value| value.get_mut("servers"))
+            .and_then(|value| value.as_object_mut())
+    } else {
+        json.get_mut("mcp").and_then(|value| value.as_object_mut())
+    }
+    .ok_or_else(|| AppError::not_found("OpenCode MCP server", old_name))?;
+    if !servers.contains_key(old_name) {
+        return Err(AppError::not_found("OpenCode MCP server", old_name));
+    }
+    if servers.contains_key(&input.name) {
+        return Err(AppError::validation(format!(
+            "MCP server '{}' already exists for client opencode",
+            input.name
+        )));
+    }
+    let value = opencode_server_value(input, env);
+    servers.remove(old_name);
+    servers.insert(input.name.clone(), value);
+    write_pretty_json(&path, &json)
+}
+
+fn opencode_server_value(input: &UpsertMcpServerInput, env: &[McpEnvInput]) -> serde_json::Value {
+    let mut cmd = vec![input.command.clone()];
+    cmd.extend(input.args.iter().cloned());
+    let mut value = serde_json::json!({
+        "type": "local",
+        "command": cmd,
+    });
+    if !env.is_empty() {
+        let environment = env
+            .iter()
+            .map(|item| (item.key.clone(), serde_json::json!(item.value)))
+            .collect::<serde_json::Map<String, serde_json::Value>>();
+        value["environment"] = serde_json::Value::Object(environment);
+    }
+    value
 }
 
 fn sync_in_home(home: &Path, input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
@@ -1778,6 +2029,64 @@ PLAIN = "visible-value"
         assert!(!after.contains("[mcp_servers.node_repl]"));
         assert!(!after.contains("[mcp_servers.node_repl.env]"));
         assert!(after.contains("[mcp_servers.old]"));
+    }
+
+    #[test]
+    fn rename_codex_mcp_server_is_atomic_and_preserves_env_and_siblings() {
+        let temp = tempfile::tempdir().unwrap();
+        let codex_dir = temp.path().join(".codex");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model = \"gpt-5\"\n\n[mcp_servers.old]\ncommand = \"old-bin\"\nargs = [\"a\"]\n\n[mcp_servers.old.env]\nTOKEN = \"secret-token\"\n\n[mcp_servers.sibling]\ncommand = \"keep\"\n",
+        )
+        .unwrap();
+        let renamed = rename_in_home(
+            temp.path(),
+            RenameMcpServerInput {
+                client: "codex".into(),
+                old_name: "old".into(),
+                name: "fresh".into(),
+                command: "new-bin".into(),
+                args: vec!["b".into()],
+                env: vec![McpEnvInput {
+                    key: "TOKEN".into(),
+                    value: String::new(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(renamed.name, "fresh");
+        let content = fs::read_to_string(codex_dir.join("config.toml")).unwrap();
+        assert!(!content.contains("[mcp_servers.old]"));
+        assert!(content.contains("[mcp_servers.fresh]"));
+        assert!(content.contains("TOKEN = \"secret-token\""));
+        assert!(content.contains("[mcp_servers.sibling]"));
+    }
+
+    #[test]
+    fn rename_conflict_rejects_without_touching_config() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join(".claude.json"),
+            r#"{"mcpServers":{"old":{"command":"old"},"taken":{"command":"keep","env":{"TOKEN":"value"}}}}"#,
+        )
+        .unwrap();
+        let before = fs::read(temp.path().join(".claude.json")).unwrap();
+        let err = rename_in_home(
+            temp.path(),
+            RenameMcpServerInput {
+                client: "claude_code".into(),
+                old_name: "old".into(),
+                name: "taken".into(),
+                command: "new".into(),
+                args: vec![],
+                env: vec![],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "VALIDATION_ERROR");
+        assert_eq!(fs::read(temp.path().join(".claude.json")).unwrap(), before);
     }
 
     #[test]

@@ -624,6 +624,15 @@ pub fn select_for_failover_with_conn(
                         "Manual: active not in candidates, using first",
                     )
                 }
+            } else if let Some(global_id) = storage::gateway_settings::get(conn)
+                .ok()
+                .and_then(|s| s.active_provider_id)
+            {
+                if let Some(c) = candidates.iter().find(|c| c.provider_id == global_id) {
+                    (c, "Manual: global active provider")
+                } else {
+                    (&candidates[0], "Manual: no active set, using first")
+                }
             } else {
                 (&candidates[0], "Manual: no active set, using first")
             }

@@ -734,6 +734,9 @@ async fn finalize(
         )
         .await;
     }
+    if tx.is_closed() {
+        return Err(CLIENT_DISCONNECTED.to_string());
+    }
     Ok(())
 }
 

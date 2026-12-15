@@ -234,6 +234,10 @@ mod tests {
         assert_eq!(settings.cost_budget_strategy, "notify_only");
         assert!(!settings.outbound_proxy_enabled);
         assert!(settings.outbound_proxy_url.is_none());
+        assert!(
+            !settings.auto_compact_enabled,
+            "new configurations default auto-compact off"
+        );
     }
 
     #[test]

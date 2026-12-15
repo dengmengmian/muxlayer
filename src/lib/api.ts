@@ -464,6 +464,9 @@ export const listMcpServers = () => unwrap(bindings.listMcpServers());
 export const upsertMcpServer = (
   input: import("./bindings").UpsertMcpServerInput
 ) => unwrap(bindings.upsertMcpServer(input));
+export const renameMcpServer = (
+  input: import("./bindings").RenameMcpServerInput
+) => unwrap(bindings.renameMcpServer(input));
 export const deleteMcpServer = (client: string, name: string) =>
   unwrap(bindings.deleteMcpServer(client, name));
 export const syncMcpServer = (input: import("./bindings").SyncMcpServerInput) =>

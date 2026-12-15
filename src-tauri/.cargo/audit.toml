@@ -13,4 +13,9 @@ ignore = [
     "RUSTSEC-2026-0367",
     "RUSTSEC-2026-0368",
     "RUSTSEC-2026-0369",
+    # tauri-plugin-updater 2.14.0 的 Windows 专用 zip 4.6.1 仍固定 ^4；本条为
+    # ZipArchive::extract 在恶意 symlink 大尺寸条目上的进程中止问题。更新包先经
+    # Tauri 签名校验且只来自官方 Release，不对攻击者可控 zip 调用 extract；直接
+    # 依赖 zip 已是 9.0.5。上游 updater 切换 zip 9 后删除豁免。
+    "RUSTSEC-2026-0429",
 ]

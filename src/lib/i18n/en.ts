@@ -1136,6 +1136,8 @@ export const en = {
     "env (KEY=value; leave value empty when editing to keep the original)",
   "mcp.missing": "missing",
   "mcp.name_command_required": "name and command are required",
+  "mcp.name_conflict":
+    "An MCP server with this name already exists for this client",
   "mcp.saved": "MCP server saved",
   "mcp.deleted": "MCP server deleted",
   "mcp.delete_confirm": "Delete {name}?",
@@ -1336,7 +1338,7 @@ export const en = {
   "settings.auto_compact": "Long-session auto-compact",
   "settings.auto_compact.enabled": "Enable auto-compact",
   "settings.auto_compact.enabled_desc":
-    "When history exceeds the model window threshold, summarize the middle (keep system + recent turns). Visible in request logs.",
+    "Opt-in compatibility compression (default off). When enabled and history exceeds the model window threshold, summarizes the middle (keeps system + recent turns). Visible in request logs and billed as extra usage.",
   "settings.auto_compact.usage_percent":
     "History threshold (% of context window)",
   "settings.auto_compact.usage_percent_desc":

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use specta::Type;
 
 use super::leveler_client::{self, is_conflict, is_outcome_unknown, is_session_missing};
@@ -122,10 +123,28 @@ struct Live {
     projection: Projection,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperationState {
+    InFlight,
+    Accepted,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+struct OperationRecord {
+    command_id: String,
+    fingerprint: String,
+    state: OperationState,
+    pre_sequence: Option<i64>,
+    pre_user_count: usize,
+    target: String,
+}
+
 struct Inner {
     home: PathBuf,
     probes: Vec<RuntimeProbe>,
     sessions: HashMap<String, Live>,
+    operations: HashMap<String, OperationRecord>,
     launcher: Arc<dyn Fn(&LaunchRequest) -> Result<(), String> + Send + Sync>,
     spawn_count: u64,
 }
@@ -145,6 +164,7 @@ impl Controller {
                 home,
                 probes: Vec::new(),
                 sessions: HashMap::new(),
+                operations: HashMap::new(),
                 launcher,
                 spawn_count: 0,
             })),
@@ -224,6 +244,7 @@ impl Controller {
                 })),
             ),
             &request_id,
+            None,
         )?;
         let snapshot =
             created
@@ -262,6 +283,7 @@ impl Controller {
                     }),
                 ),
                 &command_id,
+                Some(&session.native_session_id),
             )?;
         }
         self.view_required(&session)
@@ -285,6 +307,7 @@ impl Controller {
                 json!({"type": "open_session", "session_id": session.native_session_id}),
             ),
             &command_id,
+            Some(&session.native_session_id),
         )?;
         let info = self.runtime_info(&socket)?;
         let snapshot = self.snapshot(&socket, &session.native_session_id)?;
@@ -323,6 +346,7 @@ impl Controller {
                 }),
             ),
             &command_id,
+            Some(&session.native_session_id),
         )?;
         Ok(ControlOutcome {
             outcome: "accepted".into(),
@@ -343,24 +367,73 @@ impl Controller {
                 message: "message is empty".into(),
             });
         }
-        let view = if self.view(session).is_some() {
-            self.view_required(session)?
-        } else {
-            self.attach(session)?
-        };
-        let view = self.refresh_snapshot(session, &view)?;
-        let message_id = if message_id.is_empty() {
+        let command_id = if message_id.is_empty() {
             new_id()
         } else {
             message_id.to_string()
         };
-        let command_id = new_id();
-        let command = if view.turn_running {
+        let fingerprint = operation_fingerprint(&[
+            "send",
+            &session.native_session_id,
+            &session.namespace,
+            content,
+        ]);
+        let op_key = operation_key(session, &command_id);
+        if let Some(record) = self.operation(&op_key) {
+            if record.fingerprint != fingerprint {
+                return Err(ControlError::Conflict {
+                    message: "operation id was reused with different content".into(),
+                });
+            }
+            return match record.state {
+                OperationState::Accepted => Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: "operation was already accepted".into(),
+                    view: self.view_required(session)?,
+                }),
+                OperationState::Unknown => {
+                    // Outcome unknown: never send the command again. Query the
+                    // authoritative snapshot and reconcile only when evidence proves it landed.
+                    let (snapshot, _) = self.fetch_snapshot_fenced(session)?;
+                    if send_applied_in_snapshot(
+                        &snapshot,
+                        &record.command_id,
+                        &record.target,
+                        record.pre_sequence,
+                        record.pre_user_count,
+                    ) {
+                        self.update_operation_state(&op_key, OperationState::Accepted);
+                        Ok(ControlOutcome {
+                            outcome: "reconciled".into(),
+                            command_id: record.command_id,
+                            message: "operation was reconciled as accepted".into(),
+                            view: self.view_required(session)?,
+                        })
+                    } else {
+                        Err(ControlError::OutcomeUnknown {
+                            command_id: record.command_id,
+                        })
+                    }
+                }
+                OperationState::InFlight => Err(ControlError::OutcomeUnknown { command_id }),
+            };
+        }
+        let _view = if self.view(session).is_some() {
+            self.view_required(session)?
+        } else {
+            self.attach(session)?
+        };
+        let (snapshot, view) = self.fetch_snapshot_fenced(session)?;
+        let pre_sequence = view_sequence(&view);
+        let pre_user_count = snapshot_user_count(&snapshot);
+        let turn_running = view.turn_running;
+        let command = if turn_running {
             json!({
                 "type": "steer_current_turn",
                 "session_id": session.native_session_id,
                 "content": content,
-                "message_id": message_id,
+                "message_id": command_id,
             })
         } else {
             json!({
@@ -370,33 +443,116 @@ impl Controller {
                 "attachments": [],
             })
         };
-        let outcome = self.roundtrip(
+        self.insert_operation(
+            op_key.clone(),
+            OperationRecord {
+                command_id: command_id.clone(),
+                fingerprint: fingerprint.clone(),
+                state: OperationState::InFlight,
+                pre_sequence,
+                pre_user_count,
+                target: content.to_string(),
+            },
+        );
+        let result = self.roundtrip(
             Path::new(&view.socket),
             &deliver(
                 &command_id,
                 &session.native_session_id,
-                view_sequence(&view),
+                pre_sequence,
                 command,
             ),
             &command_id,
+            Some(&session.native_session_id),
         );
-        self.outcome(session, command_id, outcome)
+        match result {
+            Ok(_) => {
+                self.update_operation_state(&op_key, OperationState::Accepted);
+                Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: String::new(),
+                    view: self.view_required(session)?,
+                })
+            }
+            Err(ControlError::OutcomeUnknown { .. }) => {
+                self.update_operation_state(&op_key, OperationState::Unknown);
+                Err(ControlError::OutcomeUnknown { command_id })
+            }
+            Err(err) => {
+                self.clear_operation(&op_key);
+                Err(err)
+            }
+        }
     }
 
     pub fn interrupt(&self, session: &SessionRef) -> Result<ControlOutcome, ControlError> {
+        let interrupt_key = format!("{}\u{0}__interrupt", session_key(session));
+        if let Some(record) = self.operation(&interrupt_key) {
+            if matches!(
+                record.state,
+                OperationState::InFlight | OperationState::Unknown
+            ) {
+                let (snapshot, view) = self.fetch_snapshot_fenced(session)?;
+                let still_running = turn_running_in_snapshot(&snapshot) || view.turn_running;
+                if !still_running {
+                    self.update_operation_state(&interrupt_key, OperationState::Accepted);
+                    return Ok(ControlOutcome {
+                        outcome: "reconciled".into(),
+                        command_id: record.command_id,
+                        message: "turn is no longer running".into(),
+                        view,
+                    });
+                }
+                return Err(ControlError::OutcomeUnknown {
+                    command_id: record.command_id,
+                });
+            }
+        }
         let view = self.refresh_snapshot(session, &self.view_required(session)?)?;
         let command_id = new_id();
+        let pre_sequence = view_sequence(&view);
+        self.insert_operation(
+            interrupt_key.clone(),
+            OperationRecord {
+                command_id: command_id.clone(),
+                fingerprint: operation_fingerprint(&["interrupt", &session.native_session_id]),
+                state: OperationState::InFlight,
+                pre_sequence,
+                pre_user_count: 0,
+                target: "interrupt".into(),
+            },
+        );
         let outcome = self.roundtrip(
             Path::new(&view.socket),
             &deliver(
                 &command_id,
                 &session.native_session_id,
-                view_sequence(&view),
+                pre_sequence,
                 json!({"type": "cancel_current_turn", "session_id": session.native_session_id}),
             ),
             &command_id,
+            Some(&session.native_session_id),
         );
-        self.outcome(session, command_id, outcome)
+        match outcome {
+            Ok(_) => {
+                self.update_operation_state(&interrupt_key, OperationState::Accepted);
+                Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: String::new(),
+                    view: self.view_required(session)?,
+                })
+            }
+            Err(ControlError::OutcomeUnknown { .. }) => {
+                self.update_operation_state(&interrupt_key, OperationState::Unknown);
+                Err(ControlError::OutcomeUnknown { command_id })
+            }
+            Err(err) => {
+                self.clear_operation(&interrupt_key);
+                Err(err)
+            }
+        }
     }
 
     pub fn approval(
@@ -405,6 +561,36 @@ impl Controller {
         request_id: &str,
         decision: &str,
     ) -> Result<ControlOutcome, ControlError> {
+        let fingerprint =
+            operation_fingerprint(&["approval", &session.native_session_id, request_id, decision]);
+        let command_id = format!("appr_{fingerprint}");
+        let op_key = operation_key(session, &command_id);
+        if let Some(record) = self.operation(&op_key) {
+            if record.fingerprint != fingerprint {
+                return Err(ControlError::Conflict {
+                    message: "operation id was reused with different payload".into(),
+                });
+            }
+            if record.state == OperationState::Accepted {
+                return Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: "approval was already resolved".into(),
+                    view: self.view_required(session)?,
+                });
+            }
+            let (snapshot, view) = self.fetch_snapshot_fenced(session)?;
+            if approval_pending_in_snapshot(&snapshot, request_id) {
+                return Err(ControlError::OutcomeUnknown { command_id });
+            }
+            self.update_operation_state(&op_key, OperationState::Accepted);
+            return Ok(ControlOutcome {
+                outcome: "reconciled".into(),
+                command_id,
+                message: "approval is no longer pending".into(),
+                view,
+            });
+        }
         let view = self.refresh_snapshot(session, &self.view_required(session)?)?;
         let approval = view
             .approval
@@ -422,7 +608,17 @@ impl Controller {
                 message: "approval option is not offered".into(),
             });
         }
-        let command_id = new_id();
+        self.insert_operation(
+            op_key.clone(),
+            OperationRecord {
+                command_id: command_id.clone(),
+                fingerprint: fingerprint.clone(),
+                state: OperationState::InFlight,
+                pre_sequence: view_sequence(&view),
+                pre_user_count: 0,
+                target: request_id.to_string(),
+            },
+        );
         let outcome = self.roundtrip(
             Path::new(&view.socket),
             &deliver(
@@ -432,8 +628,27 @@ impl Controller {
                 json!({"type": "approval_decision", "request_id": request_id, "decision": decision}),
             ),
             &command_id,
+            Some(&session.native_session_id),
         );
-        self.outcome(session, command_id, outcome)
+        match outcome {
+            Ok(_) => {
+                self.update_operation_state(&op_key, OperationState::Accepted);
+                Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: String::new(),
+                    view: self.view_required(session)?,
+                })
+            }
+            Err(ControlError::OutcomeUnknown { .. }) => {
+                self.update_operation_state(&op_key, OperationState::Unknown);
+                Err(ControlError::OutcomeUnknown { command_id })
+            }
+            Err(err) => {
+                self.clear_operation(&op_key);
+                Err(err)
+            }
+        }
     }
 
     pub fn clarify(
@@ -442,6 +657,37 @@ impl Controller {
         request_id: &str,
         answers: &[String],
     ) -> Result<ControlOutcome, ControlError> {
+        let joined = answers.join("\u{1f}");
+        let fingerprint =
+            operation_fingerprint(&["clarify", &session.native_session_id, request_id, &joined]);
+        let command_id = format!("clar_{fingerprint}");
+        let op_key = operation_key(session, &command_id);
+        if let Some(record) = self.operation(&op_key) {
+            if record.fingerprint != fingerprint {
+                return Err(ControlError::Conflict {
+                    message: "operation id was reused with different payload".into(),
+                });
+            }
+            if record.state == OperationState::Accepted {
+                return Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: "clarification was already answered".into(),
+                    view: self.view_required(session)?,
+                });
+            }
+            let (snapshot, view) = self.fetch_snapshot_fenced(session)?;
+            if clarification_pending_in_snapshot(&snapshot, request_id) {
+                return Err(ControlError::OutcomeUnknown { command_id });
+            }
+            self.update_operation_state(&op_key, OperationState::Accepted);
+            return Ok(ControlOutcome {
+                outcome: "reconciled".into(),
+                command_id,
+                message: "clarification is no longer pending".into(),
+                view,
+            });
+        }
         let view = self.refresh_snapshot(session, &self.view_required(session)?)?;
         let clarification = view
             .clarification
@@ -455,7 +701,17 @@ impl Controller {
             });
         }
         let answer = compose_answer(clarification, answers);
-        let command_id = new_id();
+        self.insert_operation(
+            op_key.clone(),
+            OperationRecord {
+                command_id: command_id.clone(),
+                fingerprint: fingerprint.clone(),
+                state: OperationState::InFlight,
+                pre_sequence: view_sequence(&view),
+                pre_user_count: 0,
+                target: request_id.to_string(),
+            },
+        );
         let outcome = self.roundtrip(
             Path::new(&view.socket),
             &deliver(
@@ -470,8 +726,27 @@ impl Controller {
                 }),
             ),
             &command_id,
+            Some(&session.native_session_id),
         );
-        self.outcome(session, command_id, outcome)
+        match outcome {
+            Ok(_) => {
+                self.update_operation_state(&op_key, OperationState::Accepted);
+                Ok(ControlOutcome {
+                    outcome: "accepted".into(),
+                    command_id,
+                    message: String::new(),
+                    view: self.view_required(session)?,
+                })
+            }
+            Err(ControlError::OutcomeUnknown { .. }) => {
+                self.update_operation_state(&op_key, OperationState::Unknown);
+                Err(ControlError::OutcomeUnknown { command_id })
+            }
+            Err(err) => {
+                self.clear_operation(&op_key);
+                Err(err)
+            }
+        }
     }
 
     pub fn shutdown(&self) -> ShutdownReport {
@@ -495,15 +770,17 @@ impl Controller {
     /// 打开的详情每秒对一次权威 Snapshot。事件流可能丢掉终态，不能让「运行中」一直留着。
     /// 只更新头信息，不替换已经投影的消息。快照失败时保留缓存，不断成完成。
     pub fn reconcile_view(&self, session: &SessionRef) -> Option<LiveSessionView> {
-        let socket = {
+        let key = session_key(session);
+        let (socket, generation) = {
             let inner = self.lock();
-            find_live(&inner.sessions, session)?.socket.clone()
+            let live = find_live(&inner.sessions, session)?;
+            (live.socket.clone(), live.generation)
         };
         if let Ok(snapshot) = self.snapshot(&socket, &session.native_session_id) {
             if snapshot_id(&snapshot) == session.native_session_id {
-                let key = session_key(session);
-                let generation = self.current_generation(&key).unwrap_or(0);
-                self.mark(&key, generation, |projection| {
+                // A delayed response from a previous installation must never
+                // update a newer generation/re-attached runtime.
+                self.update_if_current(&key, generation, &socket, |projection| {
                     projection.note_header(&snapshot);
                 });
             }
@@ -665,20 +942,44 @@ impl Controller {
     fn refresh_snapshot(
         &self,
         session: &SessionRef,
-        view: &LiveSessionView,
+        _view: &LiveSessionView,
     ) -> Result<LiveSessionView, ControlError> {
-        let snapshot = self.snapshot(Path::new(&view.socket), &session.native_session_id)?;
+        let (_, view) = self.fetch_snapshot_fenced(session)?;
+        Ok(view)
+    }
+
+    /// Fetch an authoritative snapshot and apply its header only when the live
+    /// installation (generation + socket) has not changed while the response was delayed.
+    fn fetch_snapshot_fenced(
+        &self,
+        session: &SessionRef,
+    ) -> Result<(Value, LiveSessionView), ControlError> {
+        let key = session_key(session);
+        let (socket, generation) = {
+            let inner = self.lock();
+            let live = find_live(&inner.sessions, session).ok_or_else(|| {
+                ControlError::SessionMissing {
+                    session_id: session.native_session_id.clone(),
+                }
+            })?;
+            (live.socket.clone(), live.generation)
+        };
+        let snapshot = self.snapshot(&socket, &session.native_session_id)?;
         if snapshot_id(&snapshot) != session.native_session_id {
             return Err(ControlError::SessionMissing {
                 session_id: session.native_session_id.clone(),
             });
         }
-        let key = session_key(session);
-        let generation = self.current_generation(&key).unwrap_or(0);
-        self.mark(&key, generation, |projection| {
+        let accepted = self.update_if_current(&key, generation, &socket, |projection| {
             projection.note_header(&snapshot);
         });
-        self.view_required(session)
+        if !accepted {
+            return Err(ControlError::Conflict {
+                message: "session was reattached while refreshing snapshot".into(),
+            });
+        }
+        let view = self.view_required(session)?;
+        Ok((snapshot, view))
     }
 
     fn runtime_info(&self, socket: &Path) -> Result<Value, ControlError> {
@@ -707,6 +1008,7 @@ impl Controller {
         socket: &Path,
         request: &Value,
         command_id: &str,
+        session_id: Option<&str>,
     ) -> Result<Value, ControlError> {
         match leveler_client::call(socket, TIMEOUT, request) {
             Ok(body) => Ok(body),
@@ -717,7 +1019,15 @@ impl Controller {
                 message: err.to_string(),
             }),
             Err(err) if is_session_missing(&err) => Err(ControlError::SessionMissing {
-                session_id: command_id.to_string(),
+                session_id: session_id
+                    .map(str::to_string)
+                    .or_else(|| {
+                        request
+                            .pointer("/body/body/session_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default(),
             }),
             Err(WireError::Timeout { .. }) => Err(ControlError::OutcomeUnknown {
                 command_id: command_id.to_string(),
@@ -796,14 +1106,11 @@ impl Controller {
                 }
                 Err(WireError::Timeout { .. }) => {}
                 Ok(None) | Err(_) => {
-                    if !self.resync(&key, &socket, &session_id, generation, &stop) {
-                        break;
-                    }
-                    match leveler_client::subscribe(&socket, TIMEOUT, Some(&session_id)) {
-                        Ok(next) => {
-                            subscription = next;
-                            let _ = subscription.set_timeout(Duration::from_millis(400));
-                        }
+                    // Re-subscribe BEFORE taking the resync snapshot so no event
+                    // emitted after the snapshot can fall into a gap.
+                    let next = match leveler_client::subscribe(&socket, TIMEOUT, Some(&session_id))
+                    {
+                        Ok(next) => next,
                         Err(_) => {
                             self.mark(&key, generation, |projection| {
                                 projection.connection = "offline".into();
@@ -811,7 +1118,12 @@ impl Controller {
                             });
                             break;
                         }
+                    };
+                    if !self.resync(&key, &socket, &session_id, generation, &stop) {
+                        break;
                     }
+                    subscription = next;
+                    let _ = subscription.set_timeout(Duration::from_millis(400));
                 }
             }
         }
@@ -868,25 +1180,44 @@ impl Controller {
         }
     }
 
-    fn current_generation(&self, key: &str) -> Option<u64> {
-        self.lock().sessions.get(key).map(|live| live.generation)
+    fn update_if_current(
+        &self,
+        key: &str,
+        generation: u64,
+        socket: &Path,
+        update: impl FnOnce(&mut Projection),
+    ) -> bool {
+        let mut inner = self.lock();
+        let Some(live) = inner.sessions.get_mut(key) else {
+            return false;
+        };
+        if live.generation != generation || live.socket != socket {
+            return false;
+        }
+        update(&mut live.projection);
+        true
     }
 
-    fn outcome(
-        &self,
-        session: &SessionRef,
-        command_id: String,
-        result: Result<Value, ControlError>,
-    ) -> Result<ControlOutcome, ControlError> {
-        match result {
-            Ok(_) => Ok(ControlOutcome {
-                outcome: "accepted".into(),
-                command_id,
-                message: String::new(),
-                view: self.view_required(session)?,
-            }),
-            Err(err) => Err(err),
+    fn operation(&self, key: &str) -> Option<OperationRecord> {
+        self.lock().operations.get(key).cloned()
+    }
+
+    fn insert_operation(&self, key: String, record: OperationRecord) {
+        self.lock().operations.insert(key, record);
+    }
+
+    fn update_operation_state(&self, key: &str, state: OperationState) {
+        if let Some(record) = self.lock().operations.get_mut(key) {
+            record.state = state;
         }
+    }
+
+    fn clear_operation(&self, key: &str) {
+        self.lock().operations.remove(key);
+    }
+
+    fn current_generation(&self, key: &str) -> Option<u64> {
+        self.lock().sessions.get(key).map(|live| live.generation)
     }
 
     fn view_required(&self, session: &SessionRef) -> Result<LiveSessionView, ControlError> {
@@ -978,12 +1309,12 @@ fn find_live<'a>(sessions: &'a HashMap<String, Live>, session: &SessionRef) -> O
     if let Some(live) = sessions.get(&exact) {
         return Some(live);
     }
-    let mut matches = sessions.iter().filter(|(key, live)| {
-        key_matches(key, session)
-            || (!session.project.is_empty()
-                && live.project == session.project
-                && key.contains(&session.native_session_id))
-    });
+    // Only an empty namespace may fall back to a unique agent+session match.
+    // Never match by project or substring: two namespaces can share a project.
+    if !session.namespace.is_empty() {
+        return None;
+    }
+    let mut matches = sessions.iter().filter(|(key, _)| key_matches(key, session));
     let first = matches.next()?;
     if matches.next().is_some() {
         return None;
@@ -1141,6 +1472,11 @@ fn map_wire(err: WireError) -> ControlError {
         };
     }
     match err {
+        WireError::IncompatibleMajor { got, ours } => ControlError::Unsupported {
+            message: format!(
+                "incompatible CodeLeveler protocol major: runtime {got}, MuxLayer {ours}"
+            ),
+        },
         WireError::Timeout { operation } => ControlError::Protocol {
             message: format!("{operation} timed out"),
         },
@@ -1150,12 +1486,119 @@ fn map_wire(err: WireError) -> ControlError {
     }
 }
 
+fn operation_key(session: &SessionRef, command_id: &str) -> String {
+    format!("{}\u{0}{}", session_key(session), command_id)
+}
+
+fn operation_fingerprint(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn snapshot_user_count(snapshot: &Value) -> usize {
+    snapshot
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn snapshot_last_user_text(snapshot: &Value) -> String {
+    snapshot
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        })
+        .and_then(|message| message.get("text").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn send_applied_in_snapshot(
+    snapshot: &Value,
+    command_id: &str,
+    content: &str,
+    pre_sequence: Option<i64>,
+    pre_user_count: usize,
+) -> bool {
+    if let Some(messages) = snapshot.get("messages").and_then(Value::as_array) {
+        if messages.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("user")
+                && message.get("id").and_then(Value::as_str) == Some(command_id)
+        }) {
+            return true;
+        }
+    }
+    let user_count = snapshot_user_count(snapshot);
+    let sequence_moved = match (
+        pre_sequence,
+        snapshot.get("last_sequence").and_then(Value::as_i64),
+    ) {
+        (Some(before), Some(after)) => after > before,
+        _ => false,
+    };
+    (sequence_moved || user_count > pre_user_count) && snapshot_last_user_text(snapshot) == content
+}
+
+fn turn_running_in_snapshot(snapshot: &Value) -> bool {
+    snapshot
+        .pointer("/execution_task/running")
+        .and_then(Value::as_bool)
+        == Some(true)
+        || snapshot
+            .get("finalization_stage")
+            .is_some_and(|value| !value.is_null())
+        || snapshot
+            .get("active_tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| !tools.is_empty())
+        || snapshot.get("status").and_then(Value::as_str) == Some("running")
+}
+
+fn approval_pending_in_snapshot(snapshot: &Value, request_id: &str) -> bool {
+    snapshot
+        .get("pending_interactions")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("type").and_then(Value::as_str) == Some("approval")
+                    && item.pointer("/request/id").and_then(Value::as_str) == Some(request_id)
+            })
+        })
+}
+
+fn clarification_pending_in_snapshot(snapshot: &Value, request_id: &str) -> bool {
+    snapshot
+        .get("pending_interactions")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("type").and_then(Value::as_str) == Some("clarification")
+                    && item.pointer("/request/id").and_then(Value::as_str) == Some(request_id)
+            })
+        })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::session_host::leveler_client::script::{Reply, Script};
     use serde_json::json;
-    use std::sync::atomic::{AtomicI64, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
+    use std::sync::Arc;
 
     fn info() -> Value {
         json!({
@@ -1560,6 +2003,248 @@ mod tests {
             controller.attach(&foreign).unwrap_err(),
             ControlError::NotCodeleveler
         ));
+    }
+
+    #[test]
+    fn reused_message_id_with_different_content_is_rejected() {
+        let script = script_for("idle");
+        let controller = controller(&script, "/tmp/project-a");
+        let target = session("/tmp/project-a");
+        controller.attach(&target).unwrap();
+        controller.send(&target, "first", "msg-stable").unwrap();
+        let err = controller
+            .send(&target, "changed", "msg-stable")
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Conflict { .. }));
+        let deliveries = script
+            .requests()
+            .iter()
+            .filter(|request| request["type"] == "deliver")
+            .count();
+        assert_eq!(deliveries, 1, "conflicting replay must not send again");
+    }
+
+    #[test]
+    fn outcome_unknown_reconciles_from_snapshot_without_resent_send() {
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let snapshots_in_handler = Arc::clone(&snapshots);
+        let script = Script::spawn(move |request| match request["type"].as_str() {
+            Some("runtime_info") => Reply::Json(info()),
+            Some("snapshot") => {
+                let count = snapshots_in_handler.fetch_add(1, Ordering::SeqCst) + 1;
+                Reply::Json(json!({
+                    "type": "snapshot",
+                    "body": {
+                        "id": "sess-1",
+                        "status": "running",
+                        "last_sequence": count,
+                        "messages": if count >= 3 {
+                            vec![json!({
+                                "id": "msg-1",
+                                "role": "user",
+                                "text": "retry me",
+                                "kind": "delivered_input"
+                            })]
+                        } else { vec![] }
+                    }
+                }))
+            }
+            Some("subscribe") => Reply::Subscribe(vec![]),
+            Some("deliver") => Reply::Json(json!({
+                "type": "error",
+                "body": {"message": "lost", "outcome_unknown": true}
+            })),
+            _ => Reply::Json(json!({"type": "error", "body": {"message": "no"}})),
+        });
+        let controller = controller(&script, "/tmp/project-a");
+        let target = session("/tmp/project-a");
+        controller.attach(&target).unwrap();
+        let first = controller.send(&target, "retry me", "msg-1").unwrap_err();
+        assert!(matches!(first, ControlError::OutcomeUnknown { .. }));
+        let reconciled = controller.send(&target, "retry me", "msg-1").unwrap();
+        assert_eq!(reconciled.outcome, "reconciled");
+        assert_eq!(
+            script
+                .requests()
+                .iter()
+                .filter(|request| request["type"] == "deliver")
+                .count(),
+            1,
+            "unknown outcome must be reconciled, never sent twice"
+        );
+    }
+
+    #[test]
+    fn outcome_unknown_without_snapshot_evidence_stays_unknown() {
+        let script = Script::spawn(|request| match request["type"].as_str() {
+            Some("runtime_info") => Reply::Json(info()),
+            Some("snapshot") => Reply::Json(snapshot("sess-1", "idle")),
+            Some("subscribe") => Reply::Subscribe(vec![]),
+            Some("deliver") => Reply::Json(json!({
+                "type": "error",
+                "body": {"message": "lost", "outcome_unknown": true}
+            })),
+            _ => Reply::Json(json!({"type": "error", "body": {"message": "no"}})),
+        });
+        let controller = controller(&script, "/tmp/project-a");
+        let target = session("/tmp/project-a");
+        controller.attach(&target).unwrap();
+        assert!(matches!(
+            controller.send(&target, "once", "msg-a").unwrap_err(),
+            ControlError::OutcomeUnknown { .. }
+        ));
+        assert!(matches!(
+            controller.send(&target, "once", "msg-a").unwrap_err(),
+            ControlError::OutcomeUnknown { .. }
+        ));
+        assert_eq!(
+            command_types(&script)
+                .iter()
+                .filter(|kind| *kind == "submit_message")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn approval_outcome_unknown_reconciles_when_pending_card_is_gone() {
+        let resolved = Arc::new(AtomicBool::new(false));
+        let resolved_flag = Arc::clone(&resolved);
+        let script = Script::spawn(move |request| match request["type"].as_str() {
+            Some("runtime_info") => Reply::Json(info()),
+            Some("snapshot") => {
+                let pending = if resolved_flag.load(Ordering::SeqCst) {
+                    json!([])
+                } else {
+                    json!([{
+                        "type": "approval",
+                        "request": {"id": "a1", "tool": "run_command", "summary": "list", "command": "ls", "risks": [], "requires_human_consent": true}
+                    }])
+                };
+                Reply::Json(json!({
+                    "type": "snapshot",
+                    "body": {
+                        "id": "sess-1",
+                        "status": "running",
+                        "messages": [],
+                        "pending_interactions": pending
+                    }
+                }))
+            }
+            Some("subscribe") => Reply::Subscribe(vec![]),
+            Some("deliver") => {
+                resolved_flag.store(true, Ordering::SeqCst);
+                Reply::Json(json!({
+                    "type": "error",
+                    "body": {"message": "lost", "outcome_unknown": true}
+                }))
+            }
+            _ => Reply::Json(json!({"type": "error", "body": {"message": "no"}})),
+        });
+        let controller = controller(&script, "/tmp/project-a");
+        let target = session("/tmp/project-a");
+        controller.attach(&target).unwrap();
+        assert!(matches!(
+            controller.approval(&target, "a1", "deny").unwrap_err(),
+            ControlError::OutcomeUnknown { .. }
+        ));
+        let reconciled = controller.approval(&target, "a1", "deny").unwrap();
+        assert_eq!(reconciled.outcome, "reconciled");
+        assert_eq!(
+            script
+                .requests()
+                .iter()
+                .filter(|request| request["type"] == "deliver")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn stale_snapshot_response_cannot_overwrite_new_generation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_handler = Arc::clone(&calls);
+        let script = Script::spawn(move |request| match request["type"].as_str() {
+            Some("runtime_info") => Reply::Json(info()),
+            Some("snapshot") => {
+                let call = calls_handler.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(180));
+                    return Reply::Json(json!({
+                        "type": "snapshot",
+                        "body": {
+                            "id": "sess-1",
+                            "status": "running",
+                            "messages": [],
+                            "last_sequence": 99
+                        }
+                    }));
+                }
+                let status = if call >= 3 { "completed" } else { "running" };
+                let seq = if call >= 3 { 2 } else { 1 };
+                Reply::Json(json!({
+                    "type": "snapshot",
+                    "body": {"id": "sess-1", "status": status, "messages": [], "last_sequence": seq}
+                }))
+            }
+            Some("subscribe") => Reply::Subscribe(vec![]),
+            _ => Reply::Json(json!({"type": "error", "body": {"message": "no"}})),
+        });
+        let controller = controller(&script, "/tmp/project-a");
+        let target = session("/tmp/project-a");
+        controller.attach(&target).unwrap();
+        let reconciler = controller.clone();
+        let target_for_thread = target.clone();
+        let handle = std::thread::spawn(move || reconciler.reconcile_view(&target_for_thread));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        // Reattach creates generation 2 while the old snapshot is still in flight.
+        controller.attach(&target).unwrap();
+        let view = handle.join().unwrap().unwrap();
+        assert_eq!(view.native_status, "completed");
+        assert_eq!(view.last_sequence, 2);
+        assert!(!view.turn_running);
+    }
+
+    #[test]
+    fn find_live_does_not_cross_namespaces_or_projects() {
+        let live = Live {
+            socket: PathBuf::from("/tmp/a.sock"),
+            project: "/tmp/project-a".into(),
+            attached: true,
+            generation: 1,
+            stop: Arc::new(AtomicBool::new(false)),
+            projection: Projection::default(),
+        };
+        let mut sessions = HashMap::new();
+        sessions.insert("codeleveler\u{0}sess-1\u{0}ns-a".to_string(), live);
+        let wrong = SessionRef {
+            agent: AGENT.into(),
+            native_session_id: "sess-1".into(),
+            namespace: "ns-b".into(),
+            project: "/tmp/project-a".into(),
+        };
+        assert!(find_live(&sessions, &wrong).is_none());
+        let exact = session("/tmp/project-a");
+        let mut exact_sessions = HashMap::new();
+        exact_sessions.insert(
+            session_key(&exact),
+            Live {
+                socket: PathBuf::from("/tmp/a.sock"),
+                project: "/tmp/project-a".into(),
+                attached: true,
+                generation: 1,
+                stop: Arc::new(AtomicBool::new(false)),
+                projection: Projection::default(),
+            },
+        );
+        assert!(find_live(&exact_sessions, &exact).is_some());
+    }
+
+    #[test]
+    fn incompatible_protocol_major_is_reported_unsupported() {
+        let err = map_wire(WireError::IncompatibleMajor { got: 9, ours: 1 });
+        assert!(matches!(err, ControlError::Unsupported { .. }));
+        assert!(err.to_string().contains("incompatible"));
     }
 
     #[test]

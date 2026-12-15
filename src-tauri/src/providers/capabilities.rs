@@ -135,9 +135,10 @@ fn catalog_capabilities(provider_type: &str, model_id: &str) -> Option<Vec<Strin
 /// 未收录的模型返回 None,调用方自行决定 fallback。
 pub fn context_window_for(provider_type: &str, model_id: &str) -> Option<u32> {
     let pt = catalog_provider_type(provider_type).unwrap_or(provider_type);
+    let base = crate::providers::model_id::strip_qualifier(model_id);
     catalog::MODEL_CONTEXT_WINDOW
         .iter()
-        .find(|(provider, model, _)| *provider == pt && *model == model_id)
+        .find(|(provider, model, _)| *provider == pt && (*model == model_id || *model == base))
         .map(|(_, _, window)| *window)
 }
 

@@ -222,7 +222,7 @@ export function GeneralTab({
             description={t("settings.auto_compact.enabled_desc")}
             control={
               <ToggleSwitch
-                checked={settings.auto_compact_enabled ?? true}
+                checked={settings.auto_compact_enabled ?? false}
                 label={t("settings.auto_compact.enabled")}
                 onChange={(v) =>
                   handleUpdateCostAlert({ auto_compact_enabled: v })
@@ -230,7 +230,7 @@ export function GeneralTab({
               />
             }
           />
-          {(settings.auto_compact_enabled ?? true) && (
+          {(settings.auto_compact_enabled ?? false) && (
             <SettingRow
               title={t("settings.auto_compact.usage_percent")}
               description={t("settings.auto_compact.usage_percent_desc")}

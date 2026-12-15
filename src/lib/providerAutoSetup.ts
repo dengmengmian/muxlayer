@@ -1,8 +1,5 @@
 import * as api from "@/lib/api";
-import {
-  normalizeModelsForProvider,
-  pickModelsForProvider,
-} from "@/lib/modelHeuristics";
+import { normalizeModelsForProvider } from "@/lib/modelHeuristics";
 
 export interface ProviderAutoSetupResult {
   models: string[];
@@ -22,12 +19,11 @@ export async function fetchDetectAndPersistProviderModels(
   const seeded = await api
     .seedModelCapabilities(providerType, models)
     .catch(() => null);
-  const picked = pickModelsForProvider(providerType, models);
 
+  // Background model discovery enriches the catalog and capabilities only.
+  // The user's manually chosen default/reasoning model stays untouched.
   await api.updateProvider(providerId, {
     supported_models: JSON.stringify(models),
-    default_model: picked.default,
-    reasoning_model: picked.reasoning,
     ...(seeded ? { model_capabilities: JSON.stringify(seeded) } : {}),
   });
 

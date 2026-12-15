@@ -95,10 +95,14 @@ impl ProviderConfig {
     }
 
     /// Sanitize all API keys from a string (for log redaction).
+    /// Very short keys (e.g. local `"local"`) are skipped so response JSON or
+    /// text fields containing the same substring are not corrupted.
     pub fn sanitize(&self, text: &str) -> String {
         let mut s = text.to_string();
         for key in &self.api_keys {
-            s = s.replace(key, "sk-***REDACTED***");
+            if key.len() > 4 {
+                s = s.replace(key, "sk-***REDACTED***");
+            }
         }
         s
     }

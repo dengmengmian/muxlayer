@@ -1,6 +1,6 @@
 [package]
 name = "agentgate"
-version = "2.0.12"
+version = "2.0.13"
 description = "Local gateway for AI coding agents"
 authors = ["dengmengmian"]
 edition = "2021"
@@ -50,9 +50,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 serde_yaml = "0.9"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 r2d2 = "0.8"
-r2d2_sqlite = "0.24"
+r2d2_sqlite = "0.38"
 # 自动从 Rust 推导 TS 类型 + 生成 invoke 客户端,前端不再手抄 type/api。
 specta = { version = "=2.0.0-rc.22", features = ["serde_json", "derive"] }
 specta-typescript = { version = "0.0.9", optional = true }

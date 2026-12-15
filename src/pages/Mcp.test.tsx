@@ -13,6 +13,7 @@ vi.mock("@/lib/api");
 
 import * as api from "@/lib/api";
 import { Mcp } from "./Mcp";
+import { ToastContainer } from "@/components/common/Toast";
 
 afterEach(() => cleanup());
 
@@ -31,8 +32,10 @@ function server(id: string): any {
 
 describe("Mcp", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(api.listMcpServers).mockResolvedValue([server("s1")]);
     vi.mocked(api.upsertMcpServer).mockResolvedValue(server("s1"));
+    vi.mocked(api.renameMcpServer).mockResolvedValue(server("s1"));
     vi.mocked(api.deleteMcpServer).mockResolvedValue(true);
     vi.mocked(api.syncMcpServer).mockResolvedValue([server("s1")]);
     vi.mocked(api.exportMcpServers).mockResolvedValue("{}");
@@ -98,7 +101,7 @@ describe("Mcp", () => {
   });
 
   it("keeps the old server when renaming fails", async () => {
-    vi.mocked(api.upsertMcpServer).mockRejectedValue({
+    vi.mocked(api.renameMcpServer).mockRejectedValue({
       code: "VALIDATION_ERROR",
       message: "invalid name",
     });
@@ -117,10 +120,66 @@ describe("Mcp", () => {
     await act(async () => screen.getByText("common.save").click());
 
     await waitFor(() =>
-      expect(api.upsertMcpServer).toHaveBeenCalledWith(
-        expect.objectContaining({ name: "bad.name" })
+      expect(api.renameMcpServer).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "bad.name", old_name: "filesystem" })
       )
     );
+    expect(api.upsertMcpServer).not.toHaveBeenCalled();
+    expect(api.deleteMcpServer).not.toHaveBeenCalled();
+  });
+
+  it("rejects renaming to an existing server name without calling the backend", async () => {
+    vi.mocked(api.listMcpServers).mockResolvedValue([
+      server("s1"),
+      { ...server("s2"), name: "taken" },
+    ]);
+    render(
+      <MemoryRouter>
+        <Mcp />
+        <ToastContainer />
+      </MemoryRouter>
+    );
+
+    await screen.findByText("filesystem");
+    await act(async () => screen.getAllByTitle("common.edit")[0].click());
+    const nameInput = screen.getByLabelText(
+      "mcp.field_name"
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "taken" } });
+    await act(async () => screen.getByText("common.save").click());
+
+    await waitFor(() =>
+      expect(screen.getByText("mcp.name_conflict")).toBeInTheDocument()
+    );
+    expect(api.renameMcpServer).not.toHaveBeenCalled();
+    expect(api.deleteMcpServer).not.toHaveBeenCalled();
+  });
+
+  it("renames atomically without a separate delete call", async () => {
+    render(
+      <MemoryRouter>
+        <Mcp />
+      </MemoryRouter>
+    );
+
+    await screen.findByText("filesystem");
+    await act(async () => screen.getByTitle("common.edit").click());
+    const nameInput = screen.getByLabelText(
+      "mcp.field_name"
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "renamed" } });
+    await act(async () => screen.getByText("common.save").click());
+
+    await waitFor(() =>
+      expect(api.renameMcpServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          old_name: "filesystem",
+          name: "renamed",
+          client: "codex",
+        })
+      )
+    );
+    expect(api.upsertMcpServer).not.toHaveBeenCalled();
     expect(api.deleteMcpServer).not.toHaveBeenCalled();
   });
 

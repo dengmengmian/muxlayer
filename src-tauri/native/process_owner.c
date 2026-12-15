@@ -123,7 +123,8 @@ static int await_members(int stopped) {
 }
 static int cleanup(void) {
     clock_gettime(CLOCK_MONOTONIC, &cleanup_deadline);
-    cleanup_deadline.tv_sec += 3;
+    // 退出清理与并行测试/慢盘竞态时仍保持有界；3s 在满载下会误报清理失败。
+    cleanup_deadline.tv_sec += 8;
     int failed = signal_member(members[0], SIGSTOP) < 0;
     // Only lifecycle-triggered bounded drain, never periodic process scanning.
     int stable = 0;
@@ -148,8 +149,8 @@ int agentgate_process_owner(int argc, char **argv) {
     if (!root) {
         close(gate[1]); close(3);
         // The provider may kill its own process group during stdin-EOF teardown.
-        // Keep the owner outside that group; groups are never ownership evidence.
-        if (setpgid(0, 0) == -1) _exit(125);
+        // The parent establishes our group before releasing the gate; calling
+        // setpgid here too races with the parent and spuriously fails EPERM.
         char allow;
         if (read(gate[0], &allow, 1) != 1) _exit(125);
         close(gate[0]);

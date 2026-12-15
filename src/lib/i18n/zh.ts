@@ -1087,6 +1087,7 @@ export const zh: Record<TranslationKey, string> = {
   "mcp.field_env": "env（KEY=value，编辑时 value 留空会保留原值）",
   "mcp.missing": "缺失",
   "mcp.name_command_required": "name 和 command 必填",
+  "mcp.name_conflict": "该客户端已存在同名 MCP Server",
   "mcp.saved": "MCP server 已保存",
   "mcp.deleted": "MCP server 已删除",
   "mcp.delete_confirm": "删除 {name}？",
@@ -1279,7 +1280,7 @@ export const zh: Record<TranslationKey, string> = {
   "settings.auto_compact": "长会话自压缩",
   "settings.auto_compact.enabled": "启用自压缩",
   "settings.auto_compact.enabled_desc":
-    "历史超过模型窗口阈值时摘要中间段（保留 system 与最近轮次）。可在请求日志中看到。",
+    "默认关闭的可选兼容压缩。启用后历史超过模型窗口阈值时摘要中间段（保留 system 与最近轮次），可在请求日志看到并计入额外用量与成本。",
   "settings.auto_compact.usage_percent": "历史阈值（占上下文窗口 %）",
   "settings.auto_compact.usage_percent_desc":
     "默认 85，留给 reasoning/输出余量。环境变量 AGENTGATE_AUTO_COMPACT_TOKENS 仍可覆盖。",

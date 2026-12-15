@@ -16,10 +16,10 @@ use crate::providers::adapter::{self, ProviderConfig};
 #[cfg(test)]
 use super::shared::native_model_override;
 use super::shared::{
-    check_budget, detect_client_from_ua, log_request_error, log_request_error_full,
-    log_request_success, native_model_override_for_images, refine_value_body,
-    request_body_or_gateway_error, sanitize_body, select_providers, trace_with_degradation_events,
-    truncate_str, GatewayError,
+    check_budget, client_disconnected_error, detect_client_from_ua, log_request_error,
+    log_request_error_full, log_request_success, native_model_override_for_images,
+    refine_value_body, request_body_or_gateway_error, sanitize_body, select_providers,
+    stream_error_status, trace_with_degradation_events, truncate_str, GatewayError,
 };
 use super::GatewayState;
 
@@ -494,14 +494,19 @@ async fn client_chat_to_anthropic_stream(
         let mut bootstrap_replayed = false;
         let mut total_text = String::new();
         let mut final_usage_json: Option<Value> = None;
-        let mut stream_err: Option<String> = None;
+        let mut stream_err: Option<AppError> = None;
+        let mut client_gone = false;
 
-        loop {
+        'stream: loop {
             if bootstrap_replayed {
                 let chunk = match stream.next().await {
                     Some(Ok(b)) => b,
                     Some(Err(e)) => {
-                        stream_err = Some(crate::gateway::sse_bootstrap::describe_stream_error(&e));
+                        let msg = crate::gateway::sse_bootstrap::describe_stream_error(&e);
+                        stream_err = Some(AppError::new(
+                            crate::errors::codes::UPSTREAM_STREAM_ERROR,
+                            msg,
+                        ));
                         break;
                     }
                     None => break,
@@ -579,23 +584,30 @@ async fn client_chat_to_anthropic_stream(
                 let chat_chunks = converter.process_event(&event_type, &data);
                 for chunk in chat_chunks {
                     if tx.send(chunk).await.is_err() {
-                        // client 断开
-                        return;
+                        client_gone = true;
+                        break 'stream;
                     }
                 }
             }
         }
 
         // 收尾
-        let final_chunks = converter.finalize();
-        for chunk in final_chunks {
-            if tx.send(chunk).await.is_err() {
-                return;
+        if !client_gone {
+            for chunk in converter.finalize() {
+                if tx.send(chunk).await.is_err() {
+                    client_gone = true;
+                    break;
+                }
             }
         }
 
         let latency = start.elapsed().as_millis() as i64;
-        match stream_err {
+        let terminal_err = if client_gone {
+            Some(client_disconnected_error())
+        } else {
+            stream_err
+        };
+        match terminal_err {
             None => {
                 let trace = json!({
                     "mode": "transform", "protocol": "chat_to_anthropic", "stream": true,
@@ -648,8 +660,7 @@ async fn client_chat_to_anthropic_stream(
                     },
                 );
             }
-            Some(msg) => {
-                let err = AppError::new(crate::errors::codes::UPSTREAM_STREAM_ERROR, &msg);
+            Some(err) => {
                 log_request_error_full(
                     &db,
                     &client_type_owned,
@@ -660,7 +671,7 @@ async fn client_chat_to_anthropic_stream(
                     &provider_name,
                     &model_clone,
                     &err,
-                    502,
+                    stream_error_status(&err),
                     latency,
                 );
             }

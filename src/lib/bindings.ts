@@ -927,6 +927,17 @@ async upsertMcpServer(input: UpsertMcpServerInput) : Promise<Result<McpServer, A
 }
 },
 /**
+ * Atomically rename an MCP server in one client config.
+ */
+async renameMcpServer(input: RenameMcpServerInput) : Promise<Result<McpServer, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_mcp_server", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 删除指定客户端的 MCP server。文件或 server 不存在时返回 false。
  */
 async deleteMcpServer(client: string, name: string) : Promise<Result<boolean, AppError>> {
@@ -2223,6 +2234,7 @@ export type ProviderView = { id: string; name: string; provider_type: string; ba
  */
 model_context_windows: string | null; enabled: boolean; is_active: boolean; created_at: string; updated_at: string }
 export type RecentError = { timestamp: string; status_code: number; message: string }
+export type RenameMcpServerInput = { client: string; old_name: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type RequestLogDetail = { id: string; request_id: string; timestamp: string; client: string | null; provider: string | null; model: string | null; route: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; cache_write_tokens: number | null; cache_read_tokens: number | null; raw_request: string | null; converted_request: string | null; raw_response: string | null; converted_response: string | null; sse_events: string | null; tool_calls: string | null; error_message: string | null; trace_json: string | null; source: string | null; session_id: string | null; external_id: string | null }
 export type RequestLogFilter = { client: string | null; provider: string | null; model: string | null; route_profile_id: string | null; status: string | null; error_type: string | null; keyword: string | null; 
 /**

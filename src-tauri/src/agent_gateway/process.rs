@@ -294,6 +294,22 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn parallel_owner_initialization_does_not_race_process_group() {
+        for _ in 0..2 {
+            let results = futures::future::join_all((0..32).map(|_| async {
+                let mut command = Command::new("/bin/sleep");
+                command.arg("120");
+                let mut owned = spawn(&mut command)?;
+                owned.kill().await
+            }))
+            .await;
+            for result in results {
+                result.expect("owner initialization must not race process-group setup");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn owner_ready_confirms_root_group_isolation_before_immediate_close() {
         futures::future::join_all((0..16).map(|_| async {
             let mut command = Command::new("/bin/sleep");

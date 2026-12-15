@@ -237,7 +237,13 @@ export function AgentGateway() {
 
   const loadManager = useCallback(async () => {
     try {
-      setManager(await api.getGatewayManagerStatus());
+      const next = await api.getGatewayManagerStatus();
+      setManager(next);
+      // Manager polls the live Agent Service directly. Keep the overview's
+      // copy in sync so the header badge/actions never show stale status.
+      setOverview((previous) =>
+        previous ? { ...previous, service: next.agent } : previous
+      );
     } catch (err) {
       setError(friendlyMessage(errorMessage(err), t));
     }

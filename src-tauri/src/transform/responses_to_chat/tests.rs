@@ -1302,3 +1302,56 @@ fn empty_matrix_keeps_images_back_compat() {
         "矩阵无条目时不动(与 web_search 门控同语义)"
     );
 }
+
+#[test]
+fn test_deepseek_v4_pro_dropped_web_search_emits_diagnostic() {
+    let req = ResponsesRequest {
+        model: Some("deepseek-v4-pro".to_string()),
+        input: json!("search the web"),
+        tools: Some(vec![json!({"type": "web_search"})]),
+        tool_choice: Some(json!({"type": "web_search"})),
+        ..Default::default()
+    };
+    let result = convert_with_provider(&req, "deepseek-v4-pro", &DeepSeekProvider).unwrap();
+    assert!(result.tools.as_ref().is_none_or(|tools| tools.is_empty()));
+    assert_eq!(result.tool_choice, None);
+    let event = result
+        .diagnostic_events
+        .iter()
+        .find(|event| event.capability == "web_search")
+        .expect("dropping DeepSeek web_search must emit a diagnostic");
+    assert_eq!(
+        event.reason.as_deref(),
+        Some("model_does_not_support_web_search")
+    );
+    assert_eq!(event.provider.as_deref(), Some("deepseek"));
+    assert_eq!(event.model.as_deref(), Some("deepseek-v4-pro"));
+}
+
+#[test]
+fn test_deepseek_flash_matrix_opt_out_emits_web_search_diagnostic() {
+    let matrix = std::collections::HashMap::from([(
+        "deepseek-flash".to_string(),
+        vec!["text".to_string(), "tools".to_string()],
+    )]);
+    let req = ResponsesRequest {
+        model: Some("deepseek-flash".to_string()),
+        input: json!("search the web"),
+        tools: Some(vec![json!({"type": "web_search_preview"})]),
+        tool_choice: Some(json!({"type": "web_search_preview"})),
+        ..Default::default()
+    };
+    let result =
+        convert_with_provider_matrix(&req, "deepseek-flash", &DeepSeekProvider, &matrix).unwrap();
+    assert!(result.tools.as_ref().is_none_or(|tools| tools.is_empty()));
+    assert_eq!(result.tool_choice, None);
+    let event = result
+        .diagnostic_events
+        .iter()
+        .find(|event| event.capability == "web_search")
+        .expect("matrix opt-out must emit a diagnostic");
+    assert_eq!(
+        event.reason.as_deref(),
+        Some("capability_matrix_disabled_web_search")
+    );
+}

@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## [2.0.13] - 2026-12-15
+
+### Fixed / 修复
+
+- **路由与供应商独立 / Independent route providers** —— Changing a protocol route's active provider no longer overwrites the global active provider, and changing the global active provider no longer overrides a protocol route that was set independently. 修改协议路由的当前供应商不再覆盖全局当前供应商；切换全局当前供应商也不会覆盖已独立设置的协议路由。
+- **连接测试 / Connection test** —— The clients page now probes the real gateway endpoint for each protocol and route model; HTTP 400/404 responses are reported as failures instead of success. 客户端页按协议和路由模型探测真实网关端点；HTTP 400/404 计为失败。
+- **快速设置 / Quick setup** —— Partial client apply failures and capability detection failures are reported as incomplete, and retries still activate the provider. 部分客户端应用失败或能力探测失败会判定为未完成，重试仍会启用供应商。
+- **MCP 重命名 / MCP rename** —— Renaming an MCP server rejects name conflicts, writes the config atomically, and keeps existing environment variables and sibling servers. 重命名 MCP 服务器时拒绝名称冲突、原子写入配置，并保留环境变量与其他服务器。
+- **Agent Gateway 状态 / Agent Gateway status** —— The overview and manager status stay consistent across polling. 轮询后总览与服务管理状态保持一致。
+- **流式终止状态 / Streaming termination** —— Client disconnects and upstream stream failures now end with explicit failure/cancel states instead of silent success. 客户端断开与上游流失败会以明确的取消/错误状态结束，不再静默成功。
+- **自动压缩 / Auto-compact** —— New installs default to automatic compression off, qualifier model windows are resolved correctly, failover no longer duplicates summaries, and summary usage is billed and logged. 新安装默认关闭自动压缩，正确解析带后缀的模型窗口，故障切换不重复生成摘要，摘要用量计入日志与花费。
+- **会话宿主幂等与恢复 / Session host idempotency and recovery** —— Operations with the same id and different payload are rejected; unknown outcomes reconcile from snapshots without resending; stale runtime snapshots cannot overwrite newer generations; incompatible protocol majors report unsupported. 同 id 不同内容会被拒绝；未知结果通过快照核对且不重发；旧运行时的快照不会覆盖新代际；不兼容协议主版本会明确报错。
+- **进程与依赖 / Process and dependencies** —— Fixed parallel process-owner initialization race, extended bounded cleanup for loaded machines, isolated session-store tests, upgraded vulnerable dependencies, and documented updater-only audit exceptions. 修复进程 owner 并行初始化竞态，放宽高负载下的有界清理期限，隔离会话存储测试，升级有漏洞的依赖并记录仅更新器相关的审计豁免。
+
 ## [2.0.12] - 2026-11-12
 
 ### Fixed / 修复

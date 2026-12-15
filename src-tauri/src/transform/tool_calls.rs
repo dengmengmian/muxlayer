@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use crate::errors::AppError;
-use crate::protocol::chat_completions::ChatMessage;
+use crate::protocol::chat_completions::{CapabilityDegradationEvent, ChatMessage};
 use crate::transform::schema_cleaner::clean_schema_for_deepseek;
 
 /// Tool call id 上限。OpenAI Responses API 规范长度上限 64；其它上游通常更宽松。
@@ -187,6 +187,43 @@ pub fn convert_tools(tools: &[Value], clean_for_deepseek: bool) -> Vec<Value> {
     convert_tools_with_matrix(tools, clean_for_deepseek, "", "", &Default::default())
 }
 
+/// Detailed variant that also reports explicit capability diagnostics
+/// (currently DeepSeek web_search dropped by model support / matrix opt-out).
+pub fn convert_tools_with_matrix_detailed(
+    tools: &[Value],
+    clean_for_deepseek: bool,
+    provider_type: &str,
+    model: &str,
+    matrix: &std::collections::HashMap<String, Vec<String>>,
+) -> (Vec<Value>, Vec<CapabilityDegradationEvent>) {
+    convert_tools_inner(
+        tools,
+        clean_for_deepseek,
+        provider_type,
+        model,
+        matrix,
+        true,
+    )
+}
+
+pub fn convert_tools_with_matrix(
+    tools: &[Value],
+    clean_for_deepseek: bool,
+    provider_type: &str,
+    model: &str,
+    matrix: &std::collections::HashMap<String, Vec<String>>,
+) -> Vec<Value> {
+    convert_tools_inner(
+        tools,
+        clean_for_deepseek,
+        provider_type,
+        model,
+        matrix,
+        false,
+    )
+    .0
+}
+
 /// Convert Responses API tools to Chat Completions tools format with provider-
 /// type + per-model capability matrix awareness. Handles structure A (flat),
 /// structure B (nested function), namespace tools, custom tools, and provider-
@@ -196,13 +233,14 @@ pub fn convert_tools(tools: &[Value], clean_for_deepseek: bool) -> Vec<Value> {
 /// 且该条目**不**包含 "web_search"，跳过 MiMo `web_search` 注入——允许用户
 /// 按模型禁用（例如 MiMo 账号没开 Web Search Plugin）。matrix 空时退化为
 /// 旧的"为 MiMo 总是 emit web_search"行为，向后兼容。
-pub fn convert_tools_with_matrix(
+fn convert_tools_inner(
     tools: &[Value],
     clean_for_deepseek: bool,
     provider_type: &str,
     model: &str,
     matrix: &std::collections::HashMap<String, Vec<String>>,
-) -> Vec<Value> {
+    collect_events: bool,
+) -> (Vec<Value>, Vec<CapabilityDegradationEvent>) {
     let is_kimi = provider_type == "kimi" || provider_type.contains("moonshot");
     let is_mimo =
         provider_type == "mimo" || provider_type == "xiaomi" || provider_type.contains("mimo");
@@ -210,11 +248,12 @@ pub fn convert_tools_with_matrix(
     // Strip [1m]/[...] qualifier before looking up in matrix (matrix keys use base id).
     let model_base = model_base(model);
     let is_deepseek = provider_type == "deepseek";
-    let deepseek_emit_web_search = is_deepseek
-        && model_base == "deepseek-flash"
-        && matrix
-            .get(model_base)
-            .is_none_or(|caps| caps.iter().any(|c| c == "web_search"));
+    let deepseek_matrix_caps = matrix.get(model_base);
+    let deepseek_web_search_opted_out =
+        deepseek_matrix_caps.is_some_and(|caps| !caps.iter().any(|c| c == "web_search"));
+    let deepseek_emit_web_search =
+        is_deepseek && model_base == "deepseek-flash" && !deepseek_web_search_opted_out;
+    let mut diagnostic_events: Vec<CapabilityDegradationEvent> = Vec::new();
     // Whether to emit web_search for MiMo: only suppress when matrix has an
     // explicit entry that excludes web_search. Empty matrix → emit (back-compat).
     let mimo_emit_web_search = matrix
@@ -331,6 +370,32 @@ pub fn convert_tools_with_matrix(
                     // DeepSeek's server-side web search server tool (recommended
                     // for deepseek-flash in Chat Completions).
                     result.push(json!({ "type": "deepseek_web_search" }));
+                } else if is_deepseek && collect_events {
+                    let (reason, message) = if deepseek_web_search_opted_out {
+                        (
+                            "capability_matrix_disabled_web_search",
+                            format!(
+                                "DeepSeek model {model_base} has web_search disabled in the capability matrix; the web_search tool was omitted"
+                            ),
+                        )
+                    } else {
+                        (
+                            "model_does_not_support_web_search",
+                            format!(
+                                "DeepSeek model {model_base} does not support native web_search in Chat Completions; the web_search tool was omitted"
+                            ),
+                        )
+                    };
+                    diagnostic_events.push(CapabilityDegradationEvent {
+                        kind: "capability_degradation".to_string(),
+                        capability: "web_search".to_string(),
+                        source: "tool_transform".to_string(),
+                        provider: Some(provider_type.to_string()),
+                        model: Some(model.to_string()),
+                        message,
+                        count: Some(1),
+                        reason: Some(reason.to_string()),
+                    });
                 }
                 // Other providers: skip (not supported by Chat Completions)
             }
@@ -339,7 +404,7 @@ pub fn convert_tools_with_matrix(
             }
         }
     }
-    dedupe_tools_by_name(result)
+    (dedupe_tools_by_name(result), diagnostic_events)
 }
 
 fn log_dropped_mcp_tool(tool: &Value) {

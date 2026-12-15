@@ -242,6 +242,7 @@ pub async fn handle_responses(
         .await
         .map_err(GatewayError)?;
 
+    let compact_scope = crate::gateway::auto_compact::CompactScope::default();
     let ctx = ResponsesAttemptCtx {
         state: &state,
         headers: &headers,
@@ -253,6 +254,7 @@ pub async fn handle_responses(
         start,
         client_type: &client_type,
         session_id: session_id.as_deref(),
+        compact_scope: &compact_scope,
     };
     let providers = &providers;
     crate::gateway::failover::run_attempts(
@@ -283,6 +285,7 @@ struct ResponsesAttemptCtx<'a> {
     start: Instant,
     client_type: &'a str,
     session_id: Option<&'a str>,
+    compact_scope: &'a crate::gateway::auto_compact::CompactScope,
 }
 
 /// Responses → 各上游协议的转换会按 `previous_response_id` 查 session_store
@@ -506,8 +509,8 @@ async fn attempt_responses_provider(
             Ok(r) => r,
             Err(e) => return Attempt::Abort(e),
         };
-        // 长历史自压缩:超阈值时摘要中段历史,落回上游窗口内。默认开启,阈值按模型
-        // 上下文窗口 × usage% 自适应(详见 auto_compact),内部按需额外调一次上游。
+        // 长历史自压缩（默认关闭，用户显式启用时的兼容能力）：超阈值时摘要中段历史，
+        // 落回上游窗口内。阈值按模型上下文窗口 × usage% 自适应（详见 auto_compact）。
         let compact_policy = match crate::runtime::db_blocking(&state.db, |conn| {
             crate::storage::gateway_settings::get(conn)
         })
@@ -522,12 +525,13 @@ async fn attempt_responses_provider(
                 crate::gateway::auto_compact::CompactPolicy::default()
             }
         };
-        crate::gateway::auto_compact::maybe_compact_with_policy(
+        crate::gateway::auto_compact::maybe_compact_with_scope(
             &state.http_client,
             &config,
             &mut chat_req,
             compact_policy,
             Some(&state.db),
+            Some(ctx.compact_scope.clone()),
         )
         .await;
         let _refiner_log = refine_struct_body(&state.db, provider, &mut chat_req);

@@ -281,6 +281,10 @@ mod tests {
 
     fn clear_l1() {
         with_l1(|map| map.clear());
+        // L2 连接是进程级缓存，会一直指向首次打开的临时 HOME；每个测试切换
+        // HOME 前必须关闭它，否则后续测试的写入仍落到已删除的旧目录。
+        *L2.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        LAST_L2_CLEANUP.store(0, Ordering::Relaxed);
     }
 
     #[test]
@@ -410,6 +414,35 @@ mod tests {
         // Now L1 should be warmed
         let history2 = get_history("resp_persistent").unwrap();
         assert_eq!(history2.len(), 2);
+        cleanup(&temp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_l2_database_and_directory_permissions_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_l1();
+        let temp = setup_temp_home();
+        let l2 = l2_path();
+        let dir = l2.parent().unwrap().to_path_buf();
+        let (msgs, asst) = dummy_messages();
+        store_turn("resp_private_perms", msgs, asst, None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !l2.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(l2.exists(), "L2 sessions.db must be created");
+        assert_eq!(
+            std::fs::metadata(&l2).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "sessions.db must be 0600"
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "session data directory must be 0700"
+        );
         cleanup(&temp);
     }
 

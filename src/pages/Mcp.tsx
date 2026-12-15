@@ -202,9 +202,18 @@ export function Mcp() {
       const renaming = Boolean(
         draft.originalName && draft.originalName !== newName
       );
-      // 先写新名并让后端校验；失败时旧记录仍在。成功后再删旧名，
-      // 删旧失败则回滚新记录，避免重命名失败导致原配置丢失。
-      await api.upsertMcpServer({
+      if (
+        renaming &&
+        servers.some(
+          (server) =>
+            server.name === newName &&
+            server.enabled_clients.includes(draft.client)
+        )
+      ) {
+        toast("error", t("mcp.name_conflict"));
+        return;
+      }
+      const input = {
         client: draft.client,
         name: newName,
         command: draft.command.trim(),
@@ -213,16 +222,16 @@ export function Mcp() {
           .map((item) => item.trim())
           .filter(Boolean),
         env: parseEnv(draft.envText),
-      });
+      };
+      // Renaming uses one backend atomic rewrite with conflict validation;
+      // editing keeps the idempotent upsert path.
       if (renaming && draft.originalName) {
-        try {
-          await api.deleteMcpServer(draft.client, draft.originalName);
-        } catch (err) {
-          await api
-            .deleteMcpServer(draft.client, newName)
-            .catch(() => undefined);
-          throw err;
-        }
+        await api.renameMcpServer({
+          ...input,
+          old_name: draft.originalName,
+        });
+      } else {
+        await api.upsertMcpServer(input);
       }
       toast("success", t("mcp.saved"));
       setDraft(null);

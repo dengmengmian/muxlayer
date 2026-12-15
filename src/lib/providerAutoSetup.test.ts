@@ -39,10 +39,15 @@ describe("fetchDetectAndPersistProviderModels", () => {
       "p1",
       expect.objectContaining({
         supported_models: JSON.stringify(["gpt-4", "gpt-3.5"]),
-        default_model: "gpt-4",
         model_capabilities: JSON.stringify({ "gpt-4": ["vision"] }),
       })
     );
+    const callArg = vi.mocked(api.updateProvider).mock.calls[0][1] as Record<
+      string,
+      unknown
+    >;
+    expect(callArg).not.toHaveProperty("default_model");
+    expect(callArg).not.toHaveProperty("reasoning_model");
   });
 
   it("still persists models when capability seeding fails", async () => {
@@ -58,13 +63,14 @@ describe("fetchDetectAndPersistProviderModels", () => {
       "p1",
       expect.objectContaining({
         supported_models: JSON.stringify(["gpt-4"]),
-        default_model: "gpt-4",
       })
     );
     const callArg = vi.mocked(api.updateProvider).mock.calls[0][1] as Record<
       string,
       unknown
     >;
+    expect(callArg).not.toHaveProperty("default_model");
+    expect(callArg).not.toHaveProperty("reasoning_model");
     expect(callArg.model_capabilities).toBeUndefined();
   });
 });

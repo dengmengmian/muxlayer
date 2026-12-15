@@ -809,6 +809,15 @@ pub async fn delete_mcp_server(client: String, name: String) -> Result<bool, App
     run_blocking(move || crate::tools::mcp::delete(&client, &name)).await
 }
 
+/// Atomically rename an MCP server in one client config.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_mcp_server(
+    input: crate::tools::mcp::RenameMcpServerInput,
+) -> Result<crate::tools::mcp::McpServer, AppError> {
+    run_blocking(move || crate::tools::mcp::rename(input)).await
+}
+
 /// 将一个客户端里的 MCP server 显式同步到一个或多个目标客户端。
 #[tauri::command]
 #[specta::specta]

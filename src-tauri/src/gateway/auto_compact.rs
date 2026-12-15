@@ -15,9 +15,10 @@
 //! 只作用于 Responses→Chat 路径(Codex → MiMo / OpenAI 兼容)。Claude Code 不需要网关侧
 //! 自压缩:它在客户端自己做 /compact,网关只在 messages 路由识别其压缩请求并关思考 +
 //! 去工具(见 routes/messages.rs 的 is_claude_code_compaction)。Gemini 走各自分支不经过这里。
-//! 默认开启。阈值按 provider-catalog 里模型的上下文窗口 ×85% 自适应(留 15% 给 reasoning +
-//! output),未收录的模型退回默认 110K。窗口自适应保证大窗口 provider 不会被过早压缩,所以
-//! 不再需要逐 provider 白名单。覆盖手段:`AGENTGATE_AUTO_COMPACT=off` 全关;
+//! 默认关闭（用户显式开启的兼容压缩能力）。阈值按 provider-catalog 里模型的上下文窗口
+//! ×85% 自适应(留 15% 给 reasoning + output),未收录的模型退回默认 110K。窗口自适应保证
+//! 大窗口 provider 不会被过早压缩,所以不再需要逐 provider 白名单。
+//! 环境变量 `AGENTGATE_AUTO_COMPACT=off` 仍可强制全关;
 //! `AGENTGATE_AUTO_COMPACT_PROVIDERS` 设置后收窄为白名单;`AGENTGATE_AUTO_COMPACT_TOKENS`
 //! 显式覆盖阈值。
 
@@ -49,8 +50,11 @@ pub struct CompactPolicy {
 
 impl Default for CompactPolicy {
     fn default() -> Self {
+        // New configuration default: gateway semantic compaction is opt-in.
+        // The agent owns context management; users enable this compatibility
+        // path explicitly when a provider needs it.
         Self {
-            enabled: true,
+            enabled: false,
             usage_percent: CONTEXT_WINDOW_USAGE_PERCENT,
         }
     }
@@ -64,6 +68,31 @@ impl CompactPolicy {
         }
     }
 }
+/// Per-request summary scope shared across failover attempts. Successful and
+/// failed transcript summaries are memoized for this request only, so a backup
+/// provider does not issue the same summary call twice.
+#[derive(Clone, Default)]
+pub struct CompactScope {
+    entries: std::sync::Arc<Mutex<HashMap<String, Result<String, String>>>>,
+}
+
+impl CompactScope {
+    fn get(&self, transcript: &str) -> Option<Result<String, String>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(transcript)
+            .cloned()
+    }
+
+    fn put(&self, transcript: &str, result: Result<String, String>) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(transcript.to_string(), result);
+    }
+}
+
 /// tail 预算:保留多少 token 的最近历史 verbatim。
 const TAIL_BUDGET_TOKENS: usize = 40_000;
 /// 单次摘要调用的 middle 输入分块预算(token)。须远小于上游上限,留空间给提示词+输出。
@@ -556,11 +585,14 @@ fn resolve_threshold(config: &ProviderConfig, model: &str, usage_percent: usize)
         return explicit;
     }
     let pct = usage_percent.clamp(1, 95);
+    let base = crate::providers::model_id::strip_qualifier(model);
     config
         .model_context_windows
         .get(model)
+        .or_else(|| config.model_context_windows.get(base))
         .copied()
         .or_else(|| capabilities::context_window_for(&config.provider_type, model))
+        .or_else(|| capabilities::context_window_for(&config.provider_type, base))
         .map(|window| (window as usize) * pct / 100)
         .unwrap_or(DEFAULT_THRESHOLD_TOKENS)
 }
@@ -584,6 +616,19 @@ pub async fn maybe_compact_with_policy(
     policy: CompactPolicy,
     db: Option<&crate::storage::db::DbPool>,
 ) {
+    maybe_compact_with_scope(client, config, chat_req, policy, db, None).await;
+}
+
+/// Scoped variant used by the Responses failover loop: one scope per client
+/// request prevents duplicate summary calls across provider attempts.
+pub async fn maybe_compact_with_scope(
+    client: &Client,
+    config: &ProviderConfig,
+    chat_req: &mut ChatCompletionsRequest,
+    policy: CompactPolicy,
+    db: Option<&crate::storage::db::DbPool>,
+    scope: Option<CompactScope>,
+) {
     let Some(threshold) = threshold_for(config, &chat_req.model, policy) else {
         return;
     };
@@ -601,8 +646,6 @@ pub async fn maybe_compact_with_policy(
     };
 
     let model = chat_req.model.clone();
-    // 分块摘要并发调用(join_all 保序):长对话首压可能有 3-4 块,串行要 30s+,
-    // 并发后墙钟时间 ≈ 最慢一块。
     let transcripts: Vec<String> = plan
         .middle_chunks
         .iter()
@@ -610,62 +653,91 @@ pub async fn maybe_compact_with_policy(
         .filter(|t| !t.is_empty())
         .collect();
     let chunk_count = transcripts.len();
-    // 并发上限 2：大请求体分很多块时，限制同时打向上游的摘要调用数，
-    // 避免放大费用/限流。
-    use futures::StreamExt;
-    let results: Vec<(
-        std::time::Duration,
-        Result<(String, Option<Value>), crate::errors::AppError>,
-    )> = futures::stream::iter(transcripts.into_iter().map(|transcript| {
-        let model = model.clone();
-        async move {
-            let started = std::time::Instant::now();
-            let result = summarize_chunk(client, config, &model, &transcript).await;
-            (started.elapsed(), result)
-        }
-    }))
-    .buffered(2)
-    .collect()
-    .await;
 
-    let mut summaries: Vec<String> = Vec::with_capacity(chunk_count);
+    // 并发上限 2：大请求体分很多块时,限制同时打向上游的摘要调用数,
+    // 避免放大费用/限流；任一块失败后不再发起后续块。
+    use futures::stream::FuturesUnordered;
+    use futures::StreamExt;
+    let mut pending = FuturesUnordered::new();
+    let mut iter = transcripts.into_iter().enumerate();
+    let mut results: Vec<Option<String>> = vec![None; chunk_count];
+    let mut in_flight = 0usize;
     let mut failed = false;
-    for (elapsed, r) in results {
-        match r {
-            Ok((s, usage)) => {
-                if let (Some(db), Some(usage)) = (db, usage.as_ref()) {
-                    let (in_tok, out_tok) =
-                        crate::gateway::usage::extract_chat(&json!({ "usage": usage }));
-                    let (cache_w, cache_r) =
-                        crate::storage::request_logs::extract_cache_tokens(usage);
-                    let request_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
-                    crate::gateway::routes::shared::log_request_success(
-                        db,
-                        "MuxLayer",
-                        "/internal/compact",
-                        &request_id,
-                        "",
-                        "",
-                        "",
-                        "",
-                        None,
-                        &config.name,
-                        &model,
-                        200,
-                        elapsed.as_millis() as i64,
-                        None,
-                        crate::gateway::usage::TokenUsage {
-                            input: in_tok,
-                            output: out_tok,
-                            cache_write: cache_w,
-                            cache_read: cache_r,
-                            input_semantics:
-                                crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                        },
-                    );
+    loop {
+        while !failed && in_flight < 2 {
+            let Some((index, transcript)) = iter.next() else {
+                break;
+            };
+            in_flight += 1;
+            let model = model.clone();
+            let scope = scope.clone();
+            let client = client.clone();
+            let config = config.clone();
+            pending.push(async move {
+                let started = std::time::Instant::now();
+                if let Some(scope) = scope.as_ref() {
+                    if let Some(previous) = scope.get(&transcript) {
+                        let result = previous.map(|summary| (summary, None)).map_err(|message| {
+                            crate::errors::AppError::new(
+                                crate::errors::codes::UPSTREAM_NON_STREAM_ERROR,
+                                message,
+                            )
+                        });
+                        return (index, started.elapsed(), result, false);
+                    }
+                }
+                let result = summarize_chunk(&client, &config, &model, &transcript).await;
+                let from_cache = result.as_ref().is_ok_and(|(_, usage)| usage.is_none());
+                if let Some(scope) = scope.as_ref() {
+                    match &result {
+                        Ok((summary, _)) => scope.put(&transcript, Ok(summary.clone())),
+                        Err(err) => scope.put(&transcript, Err(err.message.clone())),
+                    }
+                }
+                (index, started.elapsed(), result, from_cache)
+            });
+        }
+        let Some((index, elapsed, result, from_cache)) = pending.next().await else {
+            break;
+        };
+        in_flight -= 1;
+        match result {
+            Ok((summary, usage)) => {
+                if !from_cache {
+                    if let (Some(db), Some(usage)) = (db, usage.as_ref()) {
+                        let (in_tok, out_tok) =
+                            crate::gateway::usage::extract_chat(&json!({ "usage": usage }));
+                        let (cache_w, cache_r) =
+                            crate::storage::request_logs::extract_cache_tokens(usage);
+                        let request_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
+                        crate::gateway::routes::shared::log_request_success(
+                            db,
+                            "MuxLayer",
+                            "/internal/compact",
+                            &request_id,
+                            "",
+                            "",
+                            "",
+                            "",
+                            None,
+                            &config.name,
+                            &model,
+                            200,
+                            elapsed.as_millis() as i64,
+                            None,
+                            crate::gateway::usage::TokenUsage {
+                                input: in_tok,
+                                output: out_tok,
+                                cache_write: cache_w,
+                                cache_read: cache_r,
+                                input_semantics:
+                                    crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                            },
+                        );
+                    }
                 }
                 if !failed {
-                    summaries.push(s);
+                    results[index] = Some(summary);
                 }
             }
             Err(e) => {
@@ -679,6 +751,10 @@ pub async fn maybe_compact_with_policy(
         }
     }
 
+    let summaries: Vec<String> = results.into_iter().flatten().collect();
+    if !failed && summaries.len() != chunk_count {
+        failed = true;
+    }
     let (summary_text, kind, message) = if failed {
         (
             "[摘要生成失败,早前历史已省略]".to_string(),
@@ -841,6 +917,23 @@ mod tests {
         cfg.model_context_windows.insert("m".into(), 100_000);
         assert_eq!(resolve_threshold(&cfg, "m", 85), 85_000);
         assert_eq!(resolve_threshold(&cfg, "m", 50), 50_000);
+    }
+
+    #[test]
+    fn threshold_uses_base_model_for_qualified_ids() {
+        let mut cfg = test_config("deepseek", "deepseek");
+        cfg.model_context_windows
+            .insert("deepseek-flash".into(), 1_000_000);
+        assert_eq!(
+            resolve_threshold(&cfg, "deepseek-flash[1m]", 85),
+            850_000,
+            "qualified id must resolve the same configured window as its base model"
+        );
+        assert_eq!(
+            resolve_threshold(&cfg, "deepseek-v4-pro[1m]", 85),
+            1_048_576 * 85 / 100,
+            "catalog fallback must also strip the qualifier"
+        );
     }
 
     #[test]
@@ -1057,11 +1150,16 @@ mod tests {
     fn threshold_env_scenarios() {
         let config = test_config("mimo", "openai");
 
-        // 1. 默认(未设任何 env)→ 开启;未收录窗口的模型退回默认阈值
+        // 1. 默认策略关闭（网关不越权做语义压缩）；显式开启后未收录窗口退回默认阈值
         std::env::remove_var("AGENTGATE_AUTO_COMPACT");
         std::env::remove_var("AGENTGATE_AUTO_COMPACT_PROVIDERS");
         std::env::remove_var("AGENTGATE_AUTO_COMPACT_TOKENS");
-        let pol = CompactPolicy::default();
+        assert!(!CompactPolicy::default().enabled);
+        assert!(threshold_for(&config, "m", CompactPolicy::default()).is_none());
+        let pol = CompactPolicy {
+            enabled: true,
+            usage_percent: CONTEXT_WINDOW_USAGE_PERCENT,
+        };
         assert_eq!(
             threshold_for(&config, "m", pol),
             Some(DEFAULT_THRESHOLD_TOKENS)
@@ -1105,6 +1203,141 @@ mod tests {
             threshold_for(&custom, "mimo-v2.5-pro", pol),
             Some(256_000 * CONTEXT_WINDOW_USAGE_PERCENT / 100)
         );
+    }
+
+    #[tokio::test]
+    async fn summary_usage_is_logged_and_scoped_for_failover() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": "SUMMARY-OK"}}],
+                "usage": {"prompt_tokens": 3000, "completion_tokens": 1000, "total_tokens": 4000}
+            })))
+            .mount(&server)
+            .await;
+
+        let manager = r2d2_sqlite::SqliteConnectionManager::memory();
+        let pool = r2d2::Pool::builder().max_size(2).build(manager).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::storage::migrations::run_migrations(&conn).unwrap();
+        }
+
+        let mut config = test_config("deepseek", "deepseek");
+        config.api_keys = vec!["sk-test-123456".into()];
+        config.base_url = server.uri();
+        config
+            .model_context_windows
+            .insert("deepseek-flash".into(), 3000);
+        let messages = vec![
+            msg("system", "sys"),
+            msg("user", &format!("middle-one {}", "中".repeat(1400))),
+            msg("user", &format!("middle-two {}", "文".repeat(1400))),
+            msg("assistant", &format!("recent {}", "尾".repeat(500))),
+        ];
+        let policy = CompactPolicy {
+            enabled: true,
+            usage_percent: 85,
+        };
+        let scope = CompactScope::default();
+        let client = Client::new();
+        let mut first = ChatCompletionsRequest {
+            model: "deepseek-flash".into(),
+            messages: messages.clone(),
+            tools: None,
+            tool_choice: None,
+            stream: false,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            max_completion_tokens: None,
+            thinking: None,
+            stream_options: None,
+            response_format: None,
+            reasoning_effort: None,
+            seed: None,
+            stop: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            parallel_tool_calls: None,
+            diagnostic_events: Vec::new(),
+        };
+        maybe_compact_with_scope(
+            &client,
+            &config,
+            &mut first,
+            policy,
+            Some(&pool),
+            Some(scope.clone()),
+        )
+        .await;
+        assert!(first.messages.iter().any(|message| {
+            message
+                .content
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("SUMMARY-OK"))
+        }));
+
+        // A failover retry in the same request scope must reuse the summary
+        // without issuing another upstream summary call.
+        let mut second = ChatCompletionsRequest {
+            messages: messages.clone(),
+            ..first.clone()
+        };
+        second.messages = messages;
+        maybe_compact_with_scope(
+            &client,
+            &config,
+            &mut second,
+            policy,
+            Some(&pool),
+            Some(scope),
+        )
+        .await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "scope must prevent duplicate summary calls"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut logged = None;
+        while std::time::Instant::now() < deadline {
+            let conn = pool.get().unwrap();
+            if let Ok(row) = conn.query_row(
+                "SELECT input_tokens, output_tokens, cost, route FROM request_logs
+                 WHERE route = '/internal/compact' LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<f64>>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            ) {
+                logged = Some(row);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (input, output, cost, route) = logged.expect("summary usage must be logged");
+        assert_eq!(route, "/internal/compact");
+        assert_eq!(input, Some(3000));
+        assert_eq!(output, Some(1000));
+        assert!(cost.is_some_and(|value| value > 0.0));
+        let today = {
+            let conn = pool.get().unwrap();
+            crate::storage::request_logs::today_cost(&conn).unwrap()
+        };
+        assert!(today > 0.0, "summary cost must enter budget/global usage");
     }
 
     fn test_config(name: &str, ptype: &str) -> ProviderConfig {

@@ -71,13 +71,15 @@ pub fn convert_with_provider_matrix(
         .tools
         .as_ref()
         .map(|t| {
-            tool_calls::convert_tools_with_matrix(
+            let (converted, events) = tool_calls::convert_tools_with_matrix_detailed(
                 t,
                 provider.clean_schemas(),
                 provider.provider_type(),
                 model,
                 matrix,
-            )
+            );
+            diagnostic_events.extend(events);
+            converted
         })
         .filter(|t| !t.is_empty());
     inject_mcp_advisory_if_needed(&mut messages, req.tools.as_deref(), &mut diagnostic_events);
@@ -87,11 +89,31 @@ pub fn convert_with_provider_matrix(
         .tool_choice
         .as_ref()
         .map(tool_calls::convert_tool_choice);
-    if provider.provider_type().eq_ignore_ascii_case("deepseek")
-        && tool_calls::model_base(model) == "deepseek-flash"
-    {
-        if let Some(tc) = tool_choice.as_mut() {
-            tool_calls::rewrite_web_search_tool_choice(tc);
+    if provider.provider_type().eq_ignore_ascii_case("deepseek") {
+        let converted_has_deepseek_ws = converted_tools.as_ref().is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool.get("type").and_then(|value| value.as_str()) == Some("deepseek_web_search")
+            })
+        });
+        if tool_calls::model_base(model) == "deepseek-flash" && converted_has_deepseek_ws {
+            if let Some(tc) = tool_choice.as_mut() {
+                tool_calls::rewrite_web_search_tool_choice(tc);
+            }
+        } else if let Some(tc) = tool_choice.as_ref() {
+            let references_web_search = tc
+                .get("type")
+                .and_then(|value| value.as_str())
+                .is_some_and(|ty| matches!(ty, "web_search" | "web_search_preview"));
+            if references_web_search
+                && !converted_tools.as_ref().is_some_and(|tools| {
+                    tools.iter().any(|tool| {
+                        tool.get("type").and_then(|value| value.as_str())
+                            == Some("deepseek_web_search")
+                    })
+                })
+            {
+                tool_choice = None;
+            }
         }
     }
 

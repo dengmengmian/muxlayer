@@ -270,6 +270,7 @@ export function QuickSetup() {
 
     // 1. Create or reuse provider（重试 / 修改 Key 时复用第一次创建的记录）
     addLog(t("onboarding.creating_provider"), "running");
+    let providerOk = true;
     try {
       const providerInput = {
         name: detectedProvider!.name,
@@ -299,8 +300,10 @@ export function QuickSetup() {
         const provider = await api.createProvider(providerInput);
         providerId = provider.id;
         createdProviderId.current = providerId;
-        await api.setActiveProvider(providerId);
       }
+      // Activation is part of setup on every attempt: a retry after a failed
+      // activation must not leave the new provider inactive.
+      await api.setActiveProvider(providerId);
       addLog(t("onboarding.creating_provider"), "ok");
       await useProviders
         .getState()
@@ -327,7 +330,9 @@ export function QuickSetup() {
             : t("providers.test.autofill_none");
           addLog(t("onboarding.detecting_capabilities"), "ok", detail);
         } catch (err) {
-          // Capability detect is best-effort; provider is already created.
+          // Provider exists, but setup is only partially complete; do not
+          // mark the whole flow as successful.
+          providerOk = false;
           addLog(
             t("onboarding.detecting_capabilities"),
             "error",
@@ -351,8 +356,6 @@ export function QuickSetup() {
       setStep("done");
       return;
     }
-    const providerOk = true;
-
     // 2. Start gateway — never mark ok unless running is verified
     addLog(t("onboarding.starting_gateway"), "running");
     let gatewayOk = false;
@@ -384,8 +387,7 @@ export function QuickSetup() {
 
     await new Promise((r) => setTimeout(r, 500));
 
-    // 3. Apply tool configs — complete requires ≥1 successful apply when any selected
-    let anyClientOk = false;
+    // 3. Apply tool configs — every selected client must apply successfully.
     const applied: string[] = [];
     if (!hadClientTarget) {
       addLog(
@@ -415,14 +417,13 @@ export function QuickSetup() {
             break;
         }
         addLog(`${t("onboarding.configuring")} ${tool.name}`, "ok");
-        anyClientOk = true;
         applied.push(tool.id);
       } catch {
         addLog(`${t("onboarding.configuring")} ${tool.name}`, "error");
       }
     }
     setAppliedClientIds(applied);
-    const clientOk = hadClientTarget && anyClientOk;
+    const clientOk = hadClientTarget && applied.length === checkedTools.length;
 
     // 4. Probe — failure must not green completion
     addLog(t("onboarding.testing"), "running");

@@ -258,6 +258,17 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool, AppError> {
 pub fn set_active(conn: &Connection, id: &str) -> Result<Provider, AppError> {
     let _provider = get_by_id(conn, id)?;
     let now = chrono::Utc::now().to_rfc3339();
+    let previous_global = crate::storage::gateway_settings::get(conn)
+        .ok()
+        .and_then(|settings| settings.active_provider_id)
+        .or_else(|| {
+            conn.query_row(
+                "SELECT id FROM providers WHERE is_active = 1 LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+        });
 
     // Clear all active
     conn.execute(
@@ -279,11 +290,16 @@ pub fn set_active(conn: &Connection, id: &str) -> Result<Provider, AppError> {
 
     ensure_provider_in_default_route_profiles(conn, id, &now)?;
 
-    // Sync all default route profiles
-    conn.execute(
-        "UPDATE route_profiles SET active_provider_id = ?1, updated_at = ?2 WHERE is_default = 1",
-        params![id, &now],
-    )?;
+    // Follow the global Active Provider only on default profiles that were still
+    // tracking the previous global choice. A protocol profile whose user picked a
+    // different provider keeps that independent selection.
+    if let Some(previous) = previous_global.as_deref() {
+        conn.execute(
+            "UPDATE route_profiles SET active_provider_id = ?1, updated_at = ?2
+             WHERE is_default = 1 AND active_provider_id = ?3",
+            params![id, &now, previous],
+        )?;
+    }
 
     get_by_id(conn, id)
 }
@@ -613,6 +629,50 @@ mod tests {
         assert!(active2.is_active);
         let inactive1 = get_by_id(&conn, &p1.id).unwrap();
         assert!(!inactive1.is_active);
+    }
+
+    #[test]
+    fn global_active_provider_updates_only_profiles_tracking_previous_global() {
+        let conn = setup_db();
+        let p1 = create_test_provider(&conn, "Global1");
+        let p2 = create_test_provider(&conn, "Global2");
+        let independent = create_test_provider(&conn, "Independent");
+
+        set_active(&conn, &p1.id).unwrap();
+        let responses =
+            crate::storage::route_profiles::get_default_for_protocol(&conn, "openai_responses")
+                .unwrap()
+                .unwrap();
+        let anthropic =
+            crate::storage::route_profiles::get_default_for_protocol(&conn, "anthropic_messages")
+                .unwrap()
+                .unwrap();
+        crate::storage::route_profiles::set_active_provider(&conn, &anthropic.id, &independent.id)
+            .unwrap();
+        crate::storage::route_profiles::set_active_provider(&conn, &responses.id, &p1.id).unwrap();
+
+        set_active(&conn, &p2.id).unwrap();
+
+        let updated_responses =
+            crate::storage::route_profiles::get_by_id(&conn, &responses.id).unwrap();
+        let updated_anthropic =
+            crate::storage::route_profiles::get_by_id(&conn, &anthropic.id).unwrap();
+        assert_eq!(
+            updated_responses.active_provider_id.as_deref(),
+            Some(p2.id.as_str())
+        );
+        assert_eq!(
+            updated_anthropic.active_provider_id.as_deref(),
+            Some(independent.id.as_str()),
+            "independent protocol route selection must survive a global Active Provider change"
+        );
+        assert_eq!(
+            crate::storage::gateway_settings::get(&conn)
+                .unwrap()
+                .active_provider_id
+                .as_deref(),
+            Some(p2.id.as_str())
+        );
     }
 
     #[test]

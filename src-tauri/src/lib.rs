@@ -254,6 +254,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::clients_with_apply_history,
             commands::list_mcp_servers,
             commands::upsert_mcp_server,
+            commands::rename_mcp_server,
             commands::delete_mcp_server,
             commands::sync_mcp_server,
             commands::export_mcp_servers,

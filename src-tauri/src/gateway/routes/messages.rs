@@ -13,10 +13,11 @@ use crate::models::provider::Provider;
 use crate::providers::adapter::{self, ProviderConfig};
 
 use super::shared::{
-    check_budget, detect_client_from_ua, log_request_error, log_request_error_full,
-    log_request_success, messages_error_response, native_model_override_for_images,
-    refine_struct_body, request_body_or_gateway_error, sanitize_body, select_providers,
-    stream_error_status, trace_with_degradation_events, GatewayError,
+    check_budget, client_disconnected_error, detect_client_from_ua, log_request_error,
+    log_request_error_full, log_request_success, messages_error_response,
+    native_model_override_for_images, refine_struct_body, request_body_or_gateway_error,
+    sanitize_body, select_providers, stream_error_status, trace_with_degradation_events,
+    GatewayError,
 };
 use super::GatewayState;
 
@@ -584,7 +585,8 @@ async fn handle_anthropic_fallback_stream(
         }
 
         let mut stream_err: Option<AppError> = None;
-        loop {
+        let mut client_gone = false;
+        'stream: loop {
             // 先把 buffer 里完整的 SSE frame 全部处理掉
             for frame in crate::gateway::sse_buffer::take_complete_frames(&mut buffer) {
                 // 单 frame 内可能多行；只关心 data: 行
@@ -600,7 +602,8 @@ async fn handle_anthropic_fallback_stream(
                         )
                         .await
                         {
-                            return; // client 断开
+                            client_gone = true;
+                            break 'stream;
                         }
                     }
                 }
@@ -636,16 +639,24 @@ async fn handle_anthropic_fallback_stream(
         }
 
         // 关流前的收尾事件
-        for ev in converter.finalize() {
-            if tx.send(ev).await.is_err() {
-                break;
+        if !client_gone {
+            for ev in converter.finalize() {
+                if tx.send(ev).await.is_err() {
+                    client_gone = true;
+                    break;
+                }
             }
         }
 
         let _ = bootstrap_replayed; // 仅用于潜在 debug，无副作用
 
         let latency = start.elapsed().as_millis() as i64;
-        if let Some(err) = stream_err {
+        let terminal_err = if client_gone {
+            Some(client_disconnected_error())
+        } else {
+            stream_err
+        };
+        if let Some(err) = terminal_err {
             log_request_error_full(
                 &db,
                 &client_type_owned,

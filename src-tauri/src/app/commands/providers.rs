@@ -950,6 +950,68 @@ mod tests {
     }
 
     #[test]
+    fn tool_connection_probes_follow_each_protocol_and_route_model() {
+        let state = test_state();
+        let conn = state.db.get().unwrap();
+        let response_profile =
+            storage::route_profiles::get_default_for_protocol(&conn, "openai_responses")
+                .unwrap()
+                .unwrap();
+        let provider_id = storage::route_profiles::list_providers(&conn, &response_profile.id)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.enabled)
+            .unwrap()
+            .provider_id;
+        // Directly set a model override on the existing member to exercise resolution.
+        conn.execute(
+            "UPDATE route_profile_providers SET model_override = 'custom-responses-model'
+             WHERE route_profile_id = ?1 AND provider_id = ?2",
+            rusqlite::params![&response_profile.id, &provider_id],
+        )
+        .unwrap();
+        let probes = tool_connection_probes(&conn).unwrap();
+        let protocols: Vec<&str> = probes.iter().map(|probe| probe.protocol).collect();
+        assert_eq!(
+            protocols,
+            vec![
+                "openai_responses",
+                "anthropic_messages",
+                "openai_chat_completions"
+            ]
+        );
+        let responses = probes
+            .iter()
+            .find(|probe| probe.protocol == "openai_responses")
+            .unwrap();
+        assert_eq!(responses.model, "custom-responses-model");
+        assert_eq!(responses.path, "/v1/responses");
+        assert_eq!(responses.body["max_output_tokens"], 1);
+        let messages = probes
+            .iter()
+            .find(|probe| probe.protocol == "anthropic_messages")
+            .unwrap();
+        assert_eq!(messages.path, "/v1/messages");
+        assert_eq!(messages.body["max_tokens"], 1);
+        let chat = probes
+            .iter()
+            .find(|probe| probe.protocol == "openai_chat_completions")
+            .unwrap();
+        assert_eq!(chat.path, "/v1/chat/completions");
+        assert_eq!(chat.body["max_tokens"], 1);
+    }
+
+    #[test]
+    fn connection_test_rejects_http_400_and_404_as_failure() {
+        assert!(connection_probe_success(reqwest::StatusCode::OK));
+        assert!(!connection_probe_success(reqwest::StatusCode::BAD_REQUEST));
+        assert!(!connection_probe_success(reqwest::StatusCode::NOT_FOUND));
+        assert!(!connection_probe_success(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+    }
+
+    #[test]
     fn autofill_provider_capabilities_fills_missing_models() {
         let state = test_state();
         let view = create_provider(sample_create_input(), unsafe { as_state(&state) }).unwrap();
@@ -1184,6 +1246,132 @@ pub fn get_provider_health(
 
 // ── Tool Connection Test ──────────────────────────────────────
 
+#[derive(Debug, Clone, PartialEq)]
+struct ToolConnectionProbe {
+    protocol: &'static str,
+    model: String,
+    path: &'static str,
+    body: serde_json::Value,
+}
+
+/// Build minimal probes that match the real client protocols and the models
+/// resolved by each protocol's default route profile.
+fn tool_connection_probes(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<ToolConnectionProbe>, AppError> {
+    let mut probes = Vec::new();
+    for protocol in [
+        "openai_responses",
+        "anthropic_messages",
+        "openai_chat_completions",
+    ] {
+        let Some(profile) = storage::route_profiles::get_default_for_protocol(conn, protocol)?
+        else {
+            continue;
+        };
+        let members = storage::route_profiles::list_providers(conn, &profile.id)?;
+        let enabled: Vec<_> = members.into_iter().filter(|item| item.enabled).collect();
+        if enabled.is_empty() {
+            continue;
+        }
+        let picked = profile
+            .active_provider_id
+            .as_deref()
+            .and_then(|id| enabled.iter().find(|item| item.provider_id == id))
+            .or_else(|| enabled.first());
+        let Some(picked) = picked else {
+            continue;
+        };
+        let model = picked
+            .model_override
+            .clone()
+            .filter(|model| !model.trim().is_empty())
+            .unwrap_or_else(|| {
+                storage::providers::get_by_id(conn, &picked.provider_id)
+                    .map(|provider| provider.default_model)
+                    .unwrap_or_default()
+            });
+        if model.trim().is_empty() {
+            continue;
+        }
+        let (path, body) = match protocol {
+            "openai_responses" => (
+                "/v1/responses",
+                serde_json::json!({
+                    "model": model,
+                    "input": "hi",
+                    "max_output_tokens": 1,
+                    "stream": false,
+                }),
+            ),
+            "anthropic_messages" => (
+                "/v1/messages",
+                serde_json::json!({
+                    "model": model,
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "hi"}],
+                }),
+            ),
+            _ => (
+                "/v1/chat/completions",
+                serde_json::json!({
+                    "model": model,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1,
+                    "stream": false,
+                }),
+            ),
+        };
+        probes.push(ToolConnectionProbe {
+            protocol,
+            model,
+            path,
+            body,
+        });
+    }
+    if probes.is_empty() {
+        let fallback = {
+            let global = storage::gateway_settings::get(conn)
+                .ok()
+                .and_then(|settings| settings.active_provider_id);
+            global
+                .and_then(|id| storage::providers::get_by_id(conn, &id).ok())
+                .or_else(|| {
+                    storage::providers::list_all(conn)
+                        .ok()
+                        .and_then(|providers| {
+                            providers
+                                .into_iter()
+                                .find(|provider| provider.enabled && provider.is_active)
+                        })
+                })
+        };
+        if let Some(provider) = fallback {
+            if !provider.default_model.trim().is_empty() {
+                let model = provider.default_model;
+                probes.push(ToolConnectionProbe {
+                    protocol: "openai_chat_completions",
+                    model: model.clone(),
+                    path: "/v1/chat/completions",
+                    body: serde_json::json!({
+                        "model": model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 1,
+                        "stream": false,
+                    }),
+                });
+            }
+        }
+    }
+    Ok(probes)
+}
+
+fn connection_probe_success(status: reqwest::StatusCode) -> bool {
+    // 400/404 from the gateway mean the request failed (bad body/model/endpoint);
+    // connection tests must not report them as success.
+    status.is_success()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn test_tool_connection(
@@ -1209,7 +1397,7 @@ pub async fn test_tool_connection(
 
     // Step 2: Check gateway health
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
 
@@ -1230,70 +1418,82 @@ pub async fn test_tool_connection(
         }));
     }
 
-    // Step 3: Test provider with a minimal request
-    let test_model = {
+    // Step 3: Exercise every configured client protocol through the real
+    // gateway endpoints with the route profile's target model.
+    let probes = {
         let conn = state
             .db
             .get()
             .map_err(|_| AppError::internal("DB lock failed"))?;
-        let route_model =
-            storage::route_profiles::get_default_for_protocol(&conn, "openai_chat_completions")?
-                .and_then(|profile| profile.active_provider_id)
-                .and_then(|provider_id| storage::providers::get_by_id(&conn, &provider_id).ok())
-                .map(|provider| provider.default_model);
-        route_model
-            .or_else(|| {
-                storage::providers::list_all(&conn)
-                    .ok()
-                    .and_then(|providers| {
-                        providers
-                            .into_iter()
-                            .find(|provider| provider.enabled && provider.is_active)
-                            .map(|provider| provider.default_model)
-                    })
-            })
-            .unwrap_or_else(|| "test".to_string())
+        tool_connection_probes(&conn)?
     };
     let token = crate::security::local_token::read_token().unwrap_or_default();
-    let test_url = format!("http://{}:{}/v1/chat/completions", host, port);
-    let test_body = serde_json::json!({
-        "model": test_model,
-        "messages": [{"role": "user", "content": "hi"}],
-        "max_tokens": 1,
-    });
-
-    let resp = client
-        .post(&test_url)
-        .header("Authorization", format!("Bearer {}", token))
-        .header("Content-Type", "application/json")
-        .json(&test_body)
-        .send()
-        .await;
-
-    let (provider_ok, error) = match resp {
-        Ok(r) => {
-            let status = r.status();
-            if status.is_success() || status.as_u16() == 200 {
-                (true, None)
-            } else {
-                let body = r.text().await.unwrap_or_default();
-                // 400 with model error is ok — means provider is reachable
-                if status.as_u16() == 400 || status.as_u16() == 404 {
-                    (true, None)
+    let mut probe_results = Vec::new();
+    let mut provider_ok = !probes.is_empty();
+    let mut error: Option<String> = None;
+    for probe in &probes {
+        let url = format!("http://{}:{}{}", host, port, probe.path);
+        let mut request = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .json(&probe.body);
+        if probe.protocol == "anthropic_messages" {
+            request = request
+                .header("x-api-key", &token)
+                .header("anthropic-version", "2023-06-01");
+        } else {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let (ok, status_code, probe_error) = match request.send().await {
+            Ok(response) => {
+                let status = response.status();
+                if connection_probe_success(status) {
+                    (true, Some(status.as_u16()), None)
                 } else {
+                    let body = response.text().await.unwrap_or_default();
+                    let snippet: String = body.chars().take(200).collect();
+                    let redacted = crate::security::redaction::redact_text(&snippet);
                     (
                         false,
+                        Some(status.as_u16()),
                         Some(format!(
-                            "Provider error: {} {}",
+                            "{} ({} {}): HTTP {} {}",
+                            probe.protocol,
+                            probe.model,
+                            probe.path,
                             status.as_u16(),
-                            body.chars().take(100).collect::<String>()
+                            redacted
                         )),
                     )
                 }
             }
+            Err(err) => (
+                false,
+                None,
+                Some(format!(
+                    "{} ({} {}): request failed: {}",
+                    probe.protocol, probe.model, probe.path, err
+                )),
+            ),
+        };
+        if !ok {
+            provider_ok = false;
+            if error.is_none() {
+                error = probe_error.clone();
+            }
         }
-        Err(e) => (false, Some(format!("Request failed: {e}"))),
-    };
+        probe_results.push(serde_json::json!({
+            "protocol": probe.protocol,
+            "model": probe.model,
+            "path": probe.path,
+            "ok": ok,
+            "status_code": status_code,
+            "error": probe_error,
+        }));
+    }
+    if probes.is_empty() {
+        error = Some("No enabled provider is configured for connection testing".to_string());
+    }
 
     // Step 4: 已接入 AgentGate 的客户端是否有进程在跑。
     // 不能读进程 env 判断「是否热加载了配置」——能做的是：配置已写盘 + 进程是否存活。
@@ -1323,7 +1523,9 @@ pub async fn test_tool_connection(
         "provider_ok": provider_ok,
         "client_process_ok": client_process_ok,
         "client_processes": client_processes_json,
-        "test_model": test_body.get("model").and_then(|v| v.as_str()).unwrap_or("test"),
+        "test_model": probes.first().map(|probe| probe.model.as_str()).unwrap_or("test"),
+        "test_protocol": probes.first().map(|probe| probe.protocol).unwrap_or(""),
+        "probes": probe_results,
         "error": error,
     }))
 }

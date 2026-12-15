@@ -425,14 +425,16 @@ describe("AgentGateway product flow", () => {
   });
 
   it("keeps historical service errors out of the healthy summary", async () => {
+    const service = {
+      ...overview().service,
+      running: true,
+      last_error: "ERROR: database is locked",
+    };
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
-      overview({
-        service: {
-          ...overview().service,
-          running: true,
-          last_error: "ERROR: database is locked",
-        },
-      })
+      overview({ service })
+    );
+    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
+      manager({ agent: service })
     );
 
     renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
@@ -450,6 +452,33 @@ describe("AgentGateway product flow", () => {
       )
     ).toBeInTheDocument();
     expect(screen.getByText("ERROR: database is locked")).toBeInTheDocument();
+  });
+
+  it("shows the service as healthy when the manager reports it running despite a stale overview", async () => {
+    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
+      overview({
+        service: {
+          ...overview().service,
+          running: false,
+          error: "stale overview error",
+        },
+      })
+    );
+    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
+      manager({
+        agent: {
+          ...overview().service,
+          running: true,
+          error: null,
+        },
+      })
+    );
+
+    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
+
+    expect(
+      await screen.findByText("Agent service is healthy")
+    ).toBeInTheDocument();
   });
 
   it("warns before stopping a service with running tasks", async () => {
