@@ -108,9 +108,6 @@ export function Providers() {
     try {
       const created = await api.createProvider(input as CreateProviderInput);
       setFormOpen(false);
-      // Auto-detect vision support for new provider
-      api.detectProviderVision(created.id).catch(() => {});
-      api.detectProviderCache(created.id).catch(() => {});
       // 添加后总 provider ≥2 时提示用户可以做失败转移——跨页提示，避免
       // 用户配完想做 failover 还得自己探索"Routing"页在哪。
       if (providers.length >= 1) {
@@ -181,9 +178,6 @@ export function Providers() {
       toast("success", t("providers.updated"));
       setFormOpen(false);
       setEditTarget(null);
-      // Auto-detect vision support after update
-      api.detectProviderVision(editTarget.id).catch(() => {});
-      api.detectProviderCache(editTarget.id).catch(() => {});
       loadProviders();
     } catch (err) {
       toast("error", (err as api.AppError).message);

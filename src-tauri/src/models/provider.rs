@@ -66,6 +66,50 @@ pub struct ProviderQuirks {
     /// Error mapper consults this before falling back to its built-in heuristics.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub error_code_overrides: std::collections::HashMap<String, String>,
+    /// 用户明确声明「这个供应商不需要密钥」(Ollama / LM Studio 等)。只认这个声明,
+    /// 不按地址推断。读写走 `requires_api_key` 字段,不需要手写 JSON。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_api_key: bool,
+}
+
+/// 供应商可用性的唯一结论,由后端给出。按声明顺序判定:已停用 > 缺凭证 > 验证状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAvailability {
+    MissingCredentials,
+    Unverified,
+    Verified,
+    VerificationFailed,
+    Disabled,
+}
+
+/// 更新供应商时可以「明确清空」的字段。放进 `UpdateProviderInput::clear_fields`
+/// 表示清空;字段缺省或为 null 一律表示「不改」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderClearField {
+    ApiKey,
+    ReasoningModel,
+    SupportedModels,
+    ModelMapping,
+    ExtraHeaders,
+    AnthropicBaseUrl,
+    ResponsesBaseUrl,
+    AutoCacheControl,
+    ModelCapabilities,
+    ProviderQuirks,
+    BodyFilterEnabled,
+    ThinkingRectifierEnabled,
+    ErrorMapperEnabled,
+    ModelDegradationChain,
+    ModelContextWindows,
+}
+
+/// 最近一次显式验证(测试连接)的记录。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerificationRecord {
+    pub verified_at: Option<String>,
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type)]
@@ -91,6 +135,14 @@ pub struct ProviderView {
     pub protocol: String,
     pub timeout_seconds: i64,
     pub status: String,
+    /// 可用性结论。界面只看这个,不要自己用 status / masked_api_key 推断。
+    pub availability: ProviderAvailability,
+    /// 最近一次测试连接的时间(UTC)。旧版本测过的供应商没有记录时间,为 null。
+    pub last_verified_at: Option<String>,
+    /// 最近一次测试失败的错误码;成功或未测为 null。
+    pub last_verify_error_code: Option<String>,
+    /// false = 用户声明不需要密钥的供应商。
+    pub requires_api_key: bool,
     pub supports_vision: Option<bool>,
     pub auto_cache_control: Option<bool>,
     pub supports_cache: Option<bool>,
@@ -133,6 +185,9 @@ pub struct CreateProviderInput {
     pub model_degradation_chain: Option<String>,
     pub model_context_windows: Option<String>,
     pub enabled: Option<bool>,
+    /// false = 不需要密钥(本地模型服务)。缺省按需要密钥处理。
+    #[serde(default)]
+    pub requires_api_key: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Type)]
@@ -159,6 +214,11 @@ pub struct UpdateProviderInput {
     pub protocol: Option<String>,
     pub timeout_seconds: Option<i64>,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub requires_api_key: Option<bool>,
+    /// 要明确清空的字段。同一字段不能既赋值又清空。
+    #[serde(default)]
+    pub clear_fields: Vec<ProviderClearField>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -173,11 +233,73 @@ pub struct ProviderTestResult {
     /// string verbatim — backward compatible.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<crate::diagnostics::test_failure::TestDiagnostic>,
+    /// 失败原因的错误码;`some_keys_failed` 表示多把密钥里只有一部分不通。
+    pub error_code: Option<String>,
+    /// 测试连接时逐把密钥的结果;能力探测不填。
+    pub keys: Vec<KeyTestResult>,
+    /// 测试期间供应商配置被改过,本次结果没有写入可用性结论。
+    pub config_changed_during_test: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KeyTestResult {
+    /// 在密钥列表里的位置,从 0 开始。
+    pub index: u32,
+    /// 脱敏标识;不需要密钥的供应商为 null。
+    pub masked_key: Option<String>,
+    pub success: bool,
+    pub status_code: Option<u16>,
+    pub error_code: Option<String>,
+    pub message: Option<String>,
+    pub latency_ms: u64,
+}
+
+/// 用未保存的表单参数读取模型列表。
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct PreviewProviderModelsInput {
+    /// 编辑已有供应商时给出;`api_key` 为空就用它已保存的密钥。
+    pub provider_id: Option<String>,
+    pub provider_type: String,
+    pub base_url: String,
+    /// 单个密钥或 JSON 数组。
+    pub api_key: Option<String>,
+    pub extra_headers: Option<String>,
+    pub timeout_seconds: Option<i64>,
+    pub requires_api_key: Option<bool>,
 }
 
 impl Provider {
-    pub fn to_view(&self) -> ProviderView {
+    /// 已配置的全部密钥(兼容单个字符串与 JSON 数组两种存法),空白项剔除。
+    pub fn api_keys(&self) -> Vec<String> {
+        split_api_keys(self.api_key.as_deref())
+    }
+
+    pub fn requires_api_key(&self) -> bool {
+        !self.parse_quirks().no_api_key
+    }
+
+    /// 旧库 status 取值:`connected`(测过,通)、`ok`(更早版本的同义值)、`failed`、
+    /// `not_tested`;认不出的值按待验证处理,不冒充已验证。
+    pub fn availability(&self) -> ProviderAvailability {
+        if !self.enabled {
+            return ProviderAvailability::Disabled;
+        }
+        if self.requires_api_key() && self.api_keys().is_empty() {
+            return ProviderAvailability::MissingCredentials;
+        }
+        match self.status.as_str() {
+            "connected" | "ok" => ProviderAvailability::Verified,
+            "failed" => ProviderAvailability::VerificationFailed,
+            _ => ProviderAvailability::Unverified,
+        }
+    }
+
+    pub fn to_view(&self, verification: VerificationRecord) -> ProviderView {
         ProviderView {
+            availability: self.availability(),
+            last_verified_at: verification.verified_at,
+            last_verify_error_code: verification.error_code,
+            requires_api_key: self.requires_api_key(),
             id: self.id.clone(),
             name: self.name.clone(),
             provider_type: self.provider_type.clone(),
@@ -364,6 +486,20 @@ impl Provider {
     }
 }
 
+/// 拆出密钥列表:JSON 数组 → 多个,普通字符串 → 一个;空白项剔除。
+pub fn split_api_keys(raw: Option<&str>) -> Vec<String> {
+    let trimmed = raw.unwrap_or_default().trim();
+    let keys = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_else(|_| vec![trimmed.to_string()])
+    } else {
+        vec![trimmed.to_string()]
+    };
+    keys.into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
 pub fn mask_api_key(raw: &str) -> String {
     let trimmed = raw.trim();
     // JSON array: show first key masked + count
@@ -384,11 +520,13 @@ pub fn mask_api_key(raw: &str) -> String {
 }
 
 fn mask_single_key(key: &str) -> String {
-    if key.len() <= 8 {
-        return "*".repeat(key.len());
+    // 按字符而不是字节切:误粘了中文时按字节切会 panic。
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
     }
-    let prefix = &key[..4];
-    let suffix = &key[key.len() - 4..];
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
     format!("{prefix}****{suffix}")
 }
 
@@ -560,7 +698,7 @@ mod tests {
             updated_at: "2024-01-01".to_string(),
         };
 
-        let view = provider.to_view();
+        let view = provider.to_view(VerificationRecord::default());
         assert_eq!(view.masked_api_key, Some("sk-s****t123".to_string()));
     }
 

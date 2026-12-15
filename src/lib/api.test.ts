@@ -74,7 +74,10 @@ describe("API client", () => {
   it("deleteProvider passes id", async () => {
     vi.mocked(invoke).mockResolvedValue(true);
     const result = await deleteProvider("p1");
-    expect(invoke).toHaveBeenCalledWith("delete_provider", { id: "p1" });
+    expect(invoke).toHaveBeenCalledWith("delete_provider", {
+      id: "p1",
+      replacements: null,
+    });
     expect(result).toBe(true);
   });
 

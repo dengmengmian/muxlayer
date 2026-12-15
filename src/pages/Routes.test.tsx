@@ -84,7 +84,10 @@ describe("Routes", () => {
       switches_to_failover: true,
     } as never);
     vi.mocked(api.applyRouteTemplate).mockResolvedValue({} as never);
-    vi.mocked(api.rollbackRouteTemplate).mockResolvedValue(true);
+    vi.mocked(api.rollbackRouteTemplate).mockResolvedValue({
+      skipped_members: 0,
+      primary_missing: false,
+    });
     vi.mocked(api.resetProviderRuntimeStatus).mockResolvedValue({
       provider_id: "p1",
       available: true,

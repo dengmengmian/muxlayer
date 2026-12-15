@@ -138,6 +138,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             PetOpenGateway,
             PetOpenLogs,
         ])
+        .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
             // Providers
             commands::list_providers,
@@ -148,6 +149,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::delete_provider,
             commands::set_active_provider,
             commands::fetch_provider_models,
+            commands::preview_provider_models,
             commands::test_provider,
             commands::provider_speedtest,
             commands::provider_speedtest_all,
@@ -224,6 +226,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             // Pricing
             commands::list_model_pricing,
             commands::upsert_model_pricing,
+            commands::set_model_price,
+            commands::list_price_history,
             commands::delete_model_pricing,
             // AtomCode
             commands::detect_atomcode_config,
@@ -295,6 +299,10 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::apply_route_template,
             commands::rollback_route_template,
             commands::has_route_template_rollback,
+            commands::get_route_template_rollback,
+            commands::preview_route_primary_change,
+            commands::apply_route_primary_change,
+            commands::preview_provider_delete,
             // Runtime Status
             commands::list_provider_runtime_status,
             commands::reset_provider_runtime_status,

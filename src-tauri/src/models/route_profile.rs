@@ -55,6 +55,11 @@ mod tests {
             providers_count: 2,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-01-01".to_string(),
+            primary_provider_id: Some("p1".to_string()),
+            primary_provider_name: Some("OpenAI".to_string()),
+            in_effect: false,
+            not_in_effect_reason: Some(RouteNotInEffectReason::NotDefault),
+            version: "v".to_string(),
         };
         let json = serde_json::to_string(&view).unwrap();
         let de: RouteProfileView = serde_json::from_str(&json).unwrap();
@@ -112,6 +117,16 @@ mod tests {
     }
 }
 
+/// 线路当前不处理请求的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteNotInEffectReason {
+    /// 同一入口协议只有默认方案会处理请求。
+    NotDefault,
+    Disabled,
+    NoMembers,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RouteProfileView {
     pub id: String,
@@ -126,6 +141,90 @@ pub struct RouteProfileView {
     pub providers_count: i64,
     pub created_at: String,
     pub updated_at: String,
+    /// 没有附加条件的请求先交给谁(手动与故障转移模式统一口径)。
+    /// 线路为空,或由「最便宜/最快」策略逐次决定时为 null。
+    pub primary_provider_id: Option<String>,
+    /// 首选供应商的名字;首选已不存在时为 null。
+    pub primary_provider_name: Option<String>,
+    /// 这条线路现在是否真的在处理请求。
+    pub in_effect: bool,
+    pub not_in_effect_reason: Option<RouteNotInEffectReason>,
+    /// 线路配置的版本。修改时原样带回,线路已被改过则拒绝。
+    pub version: String,
+}
+
+/// 预览时拿到的线路版本,执行时带回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct RouteProfileVersion {
+    pub profile_id: String,
+    pub version: String,
+}
+
+/// 把某供应商设为某条线路首选的影响。
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RoutePrimaryChange {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub input_protocol: String,
+    pub is_default: bool,
+    pub in_effect: bool,
+    pub mode: String,
+    pub version: String,
+    pub from_provider_id: Option<String>,
+    pub from_provider_name: Option<String>,
+    pub from_availability: Option<crate::models::provider::ProviderAvailability>,
+    pub to_provider_id: String,
+    pub to_provider_name: String,
+    pub to_availability: crate::models::provider::ProviderAvailability,
+    /// false = 已经是首选,执行也不会改动。
+    pub changed: bool,
+    /// 目标供应商目前不在这条线路里,执行后会加入。
+    pub joins_route: bool,
+    /// 目标供应商在这条线路里带有附加条件,执行后会清除(首选要能接所有请求)。
+    pub clears_conditions: bool,
+    /// 不能执行的原因(错误码)。
+    pub blocked_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct RouteMemberBrief {
+    pub provider_id: String,
+    pub provider_name: String,
+}
+
+/// 删除供应商对一条线路的影响。
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RouteDeleteImpact {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub input_protocol: String,
+    pub in_effect: bool,
+    pub version: String,
+    /// 是这条线路的首选。
+    pub is_primary: bool,
+    /// 删除后线路里还剩谁。
+    pub remaining_members: Vec<RouteMemberBrief>,
+    /// 删除后线路为空,经过它的请求会失败。
+    pub becomes_empty: bool,
+    /// 删除时必须为这条线路指定新的首选。
+    pub needs_replacement: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct ProviderDeleteImpact {
+    pub provider_id: String,
+    pub provider_name: String,
+    /// 是全局备用;删除后全局备用为空,不会自动换成别人。
+    pub is_global_fallback: bool,
+    pub routes: Vec<RouteDeleteImpact>,
+}
+
+/// 删除供应商时,为它担任首选的线路指定接替者。
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RoutePrimaryReplacement {
+    pub profile_id: String,
+    pub version: String,
+    pub new_primary_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -163,7 +262,7 @@ pub struct CreateRouteProfileInput {
     pub mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 pub struct UpdateRouteProfileInput {
     pub name: Option<String>,
     pub mode: Option<String>,
@@ -171,7 +270,7 @@ pub struct UpdateRouteProfileInput {
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 pub struct AddProviderToRouteInput {
     pub priority: Option<i64>,
     pub model_override: Option<String>,

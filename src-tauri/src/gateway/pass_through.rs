@@ -602,13 +602,15 @@ async fn handle_stream(
             input_semantics: crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
         };
         let sse_events = truncate(&sanitized_sse, MAX_SSE_LOG);
-        let meta = trace_log_meta(&req_id, &trace);
+        let mut meta = trace_log_meta(&req_id, &trace);
         crate::runtime::db_blocking_detached(&db_clone, "pass_through_stream_log", move |conn| {
-            let cost = if inp.is_some() || out.is_some() {
-                crate::gateway::usage::cost_for_request(conn, &provider_name, &model_clone, &usage)
-            } else {
-                None
-            };
+            let cost = crate::gateway::usage::charge_request(
+                conn,
+                &provider_name,
+                &model_clone,
+                &usage,
+                &mut meta,
+            );
             crate::storage::request_logs::insert_with_meta(
                 conn,
                 &req_id,
@@ -870,15 +872,12 @@ fn log_to_db(
     let error_message = error_message.map(|s| s.to_string());
     let trace_json = trace_json.to_string();
 
-    let meta = trace_log_meta(&request_id, &trace_json);
+    let mut meta = trace_log_meta(&request_id, &trace_json);
     crate::runtime::db_blocking_detached(db, "pass_through_log", move |conn| {
         let enriched =
             with_route_decision(conn, &route, &provider, &model, &raw_request, &trace_json);
-        let cost = if usage.input.is_some() || usage.output.is_some() {
-            crate::gateway::usage::cost_for_request(conn, &provider, &model, &usage)
-        } else {
-            None
-        };
+        let cost =
+            crate::gateway::usage::charge_request(conn, &provider, &model, &usage, &mut meta);
         crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,
@@ -1183,21 +1182,18 @@ pub async fn handle_anthropic(
                     )
                 })
                 .unwrap_or_default();
-            let meta = trace_log_meta(&req_id, &trace);
+            let mut meta = trace_log_meta(&req_id, &trace);
             crate::runtime::db_blocking_detached(
                 &db_clone,
                 "anthropic_pass_through_stream_log",
                 move |conn| {
-                    let cost = if usage.input.is_some() || usage.output.is_some() {
-                        crate::gateway::usage::cost_for_request(
-                            conn,
-                            &provider_name,
-                            &model,
-                            &usage,
-                        )
-                    } else {
-                        None
-                    };
+                    let cost = crate::gateway::usage::charge_request(
+                        conn,
+                        &provider_name,
+                        &model,
+                        &usage,
+                        &mut meta,
+                    );
                     crate::storage::request_logs::insert_with_meta(
                         conn,
                         &req_id,
