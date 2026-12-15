@@ -3,7 +3,6 @@ import { Plus } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "@/lib/api";
 import {
-  Blank,
   Button,
   LoadFailed,
   Loading,
@@ -33,6 +32,7 @@ import { useLineText } from "./lines/useLineText";
 
 const CLOCK_MS = 1000;
 const NO_LINES: LineGroup[] = [];
+const NO_PROVIDERS: ProviderView[] = [];
 
 /// 首页。回答三个问题：谁接进来了、请求现在由谁应答、哪里断了。
 /// 详情开在右侧，用网址参数记住（?line= / ?client= / ?clients=1）。
@@ -45,7 +45,8 @@ export function LinesPage() {
   const clients = useClients((s) => s.value);
   const refreshClients = useClients((s) => s.refresh);
   const { value: status } = useGatewayStatus();
-  const [providers, setProviders] = useState<ProviderView[]>([]);
+  /// null = 还没读到，不能当成没有供应商。
+  const [providers, setProviders] = useState<ProviderView[] | null>(null);
   const [stats, setStats] = useState<RequestStats | null>(null);
   const [isChecking, setChecking] = useState(false);
   const now = useClock();
@@ -62,7 +63,10 @@ export function LinesPage() {
           lineProtocolOf(c.entry) === line.profile.input_protocol
       )
       .map((c) => c.entry.display_name);
-  const [actions, dialogs] = useLineActions(providers, clientsOn);
+  const [actions, dialogs] = useLineActions(
+    providers ?? NO_PROVIDERS,
+    clientsOn
+  );
 
   // 配置文件可能在窗口外被改（手工编辑、客户端自己写），切回来时重读。
   useEffect(() => {
@@ -115,17 +119,25 @@ export function LinesPage() {
   );
   const down = used.filter(isDown);
   const isOff = status !== null && !status.running;
-  const title = isOff
-    ? t("lines.gateway_off")
-    : groups.length === 0
-      ? t("lines.none")
-      : down.length > 0
-        ? t("lines.some_down", {
-            names: down.map((g) => protocolName(g.protocol)).join("、"),
-          })
-        : used.length === 0
-          ? t("lines.unused")
-          : t("lines.all_ok", { n: used.length });
+  // 全新安装会自带一个没填密钥的供应商，所以看有没有能用的，不看数量。
+  const needsSetup =
+    providers !== null &&
+    providers.every((p) => p.availability === "missing_credentials") &&
+    clients !== null &&
+    !clients.some((c) => isConnected(c.status));
+  const title = needsSetup
+    ? t("lines.setup_title")
+    : isOff
+      ? t("lines.gateway_off")
+      : groups.length === 0
+        ? t("lines.none")
+        : down.length > 0
+          ? t("lines.some_down", {
+              names: down.map((g) => protocolName(g.protocol)).join("、"),
+            })
+          : used.length === 0
+            ? t("lines.unused")
+            : t("lines.all_ok", { n: used.length });
 
   return (
     <div className="flex h-full min-w-0">
@@ -145,7 +157,24 @@ export function LinesPage() {
             </>
           }
         />
-        <Alerts overview={overview} error={error} isOff={isOff} />
+        {needsSetup && (
+          <div className="px-6 pb-3">
+            <Notice
+              action={
+                <Button kind="primary" onClick={() => navigate("/setup")}>
+                  {t("lines.setup_start")}
+                </Button>
+              }
+            >
+              {t("lines.setup_note")}
+            </Notice>
+          </div>
+        )}
+        <Alerts
+          overview={overview}
+          error={error}
+          isOff={isOff && !needsSetup}
+        />
         {groups.map((group) => (
           <Lane
             key={group.protocol}
@@ -162,16 +191,6 @@ export function LinesPage() {
             onOpenClient={(id) => open({ client: id })}
           />
         ))}
-        {providers.length === 0 && (
-          <Blank
-            title={t("lines.no_member")}
-            actions={
-              <Button kind="primary" onClick={() => navigate("/setup")}>
-                {t("cmd.quick_setup")}
-              </Button>
-            }
-          />
-        )}
         <Unconnected
           clients={clients}
           isFocused={params.has("clients")}

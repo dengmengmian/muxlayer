@@ -18,6 +18,12 @@ export const lines = {
     "线路设置都还在，启动后立即可用。",
     "Your lines are unchanged and work again once it starts.",
   ],
+  "lines.setup_title": ["还没有能用的供应商", "No usable provider yet"],
+  "lines.setup_note": [
+    "粘贴一个 API 密钥，选好要用的工具，就能接通。",
+    "Paste an API key and pick your tools to get connected.",
+  ],
+  "lines.setup_start": ["开始设置", "Set up"],
   "lines.none": ["还没有线路", "No lines yet"],
   "lines.today": ["今天 {n} 次请求", "{n} requests today"],
   "lines.today_failed": ["{n} 次失败", "{n} failed"],

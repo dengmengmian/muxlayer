@@ -17,6 +17,7 @@ import type {
   ClientRegistryEntry,
   ClientStatus,
   LineStatus,
+  ProviderView,
 } from "@/lib/bindings";
 import { LinesPage } from "./Lines";
 import { active, line, member } from "./lines/fixtures";
@@ -121,6 +122,9 @@ describe("线路首页", () => {
     setup([line([member("a")], { expected: null })], {
       state: "not_connected",
     });
+    vi.mocked(api.listProviders).mockResolvedValue([
+      { id: "a", availability: "verified" } as ProviderView,
+    ]);
     await open();
     expect(
       await screen.findByRole("heading", { name: "还没有工具接入" })
@@ -310,5 +314,33 @@ describe("线路首页", () => {
     await waitFor(() =>
       expect(api.removeProviderFromRoute).toHaveBeenCalledWith("p1", "a", "v1")
     );
+  });
+
+  // 全新安装自带一个没填密钥的 DeepSeek，供应商数量不是 0。
+  it("供应商都没有密钥、也没接工具时，首页带去首次引导", async () => {
+    setup([line([member("a", { state: "missing_credential" })])], {
+      state: "not_connected",
+    });
+    useGatewayStatus.setState({
+      value: { running: false } as api.GatewayStatus,
+    });
+    vi.mocked(api.listProviders).mockResolvedValue([
+      { id: "a", availability: "missing_credentials" } as ProviderView,
+    ]);
+    const router = await open();
+    expect(
+      await screen.findByRole("heading", { name: "还没有能用的供应商" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/线路设置都还在/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "开始设置" }));
+    expect(router.state.location.pathname).toBe("/setup");
+  });
+
+  it("供应商列表读不出来时，不说成没有供应商", async () => {
+    setup([line([member("a")])], { state: "not_connected" });
+    vi.mocked(api.listProviders).mockRejectedValue({ message: "x" });
+    await open();
+    await screen.findByRole("region", { name: "Responses 线路" });
+    expect(screen.queryByRole("button", { name: "开始设置" })).toBeNull();
   });
 });
