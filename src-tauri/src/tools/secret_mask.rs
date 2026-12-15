@@ -47,6 +47,10 @@ pub fn looks_secret(value: &str) -> bool {
     if lower.starts_with("bearer ") || lower.starts_with("basic ") {
         return true;
     }
+    // 数据库连接串之类。
+    if lower.contains("password=") || lower.contains("pwd=") {
+        return true;
+    }
     if PREFIXES.iter().any(|p| value.starts_with(p)) {
         return true;
     }

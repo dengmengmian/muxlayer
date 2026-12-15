@@ -20,6 +20,8 @@ pub struct PlannedFile {
     pub after: Option<String>,
     /// 语义同 [`crate::fsutil::atomic_write`]。
     pub mode: Option<u32>,
+    /// 备份时只存文件的这一部分(MCP 配置),而不是整个文件。
+    pub backup_section: Option<String>,
 }
 
 impl PlannedFile {
@@ -36,6 +38,7 @@ impl PlannedFile {
             before,
             after,
             mode,
+            backup_section: None,
         }
     }
 

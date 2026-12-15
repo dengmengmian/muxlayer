@@ -986,6 +986,40 @@ async listMcpServers() : Promise<Result<McpServer[], AppError>> {
 }
 },
 /**
+ * 跨客户端 MCP 总览:每个 server 在每个客户端、每个作用域的取值(已脱敏),是否一致,
+ * 哪些字段不同。读取失败的客户端单独给出错误。
+ */
+async getMcpMatrix() : Promise<Result<McpMatrix, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_mcp_matrix") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览 MCP 改动:逐客户端列出会变的键。不写任何文件。
+ */
+async previewMcpChange(request: McpChangeRequest) : Promise<Result<McpTargetPreview[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_mcp_change", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的 MCP 改动,`expected` 取自预览。每个客户端独立返回结果。
+ */
+async executeMcpChange(request: McpChangeRequest, expected: McpExpectedTarget[]) : Promise<Result<McpTargetResult[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("execute_mcp_change", { request, expected }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 添加或更新指定客户端的 MCP server。只写入一个客户端配置文件，不做跨客户端同步。
  */
 async upsertMcpServer(input: UpsertMcpServerInput) : Promise<Result<McpServer, AppError>> {
@@ -2358,17 +2392,133 @@ reachable: boolean;
  * Models from GET /v1/models when reachable and JSON-shaped.
  */
 models: string[]; hint: string }
+/**
+ * 一个 server 在某个客户端某个作用域里的取值。
+ */
+export type McpCell = { client: ClientId; scope: McpScope; transport: McpTransport; command: string; args: string[]; cwd: string | null; url: string | null; headers: McpMaskedValue[]; env: McpMaskedValue[]; is_enabled: boolean; 
+/**
+ * 该客户端特有、不参与比较的字段名。
+ */
+extra_fields: string[]; 
+/**
+ * 同一行里编号相同的格子配置完全相同。
+ */
+variant: number }
+export type McpChangeRequest = 
+/**
+ * 新增或编辑。
+ */
+{ kind: "upsert"; location: McpLocation; name: string; draft: McpServerDraft } | { kind: "rename"; location: McpLocation; name: string; new_name: string; draft?: McpServerDraft } | { kind: "delete"; location: McpLocation; name: string } | 
+/**
+ * 把源位置的 server 原样复制到每个目标(目标同名的会变成和源一致)。
+ */
+{ kind: "sync"; source: McpLocation; name: string; targets: McpLocation[] } | 
+/**
+ * 导入导出文件。同名 server 已有的 env / headers 不会被清空。
+ */
+{ kind: "import"; payload: string; targets?: ClientId[] }
+export type McpClientColumn = { client: ClientId; display_name: string; config_path: string; config_exists: boolean; supports_project_scope: boolean; supports_enabled: boolean; 
+/**
+ * 读不出来时,这个客户端有没有某个 server 是未知的。
+ */
+read_error: AppError | null }
 export type McpEnvInput = { key: string; value: string }
 export type McpEnvVar = { key: string; value?: string | null; is_sensitive: boolean; has_value: boolean }
+export type McpExpectedTarget = { client: ClientId; fingerprint: string }
+export type McpLocation = { client: ClientId; scope: McpScope }
+export type McpMaskedValue = { key: string; 
+/**
+ * 已脱敏;编辑时原样传回表示保留原值。
+ */
+value: string; is_secret: boolean }
+export type McpMatrix = { clients: McpClientColumn[]; servers: McpRow[] }
+/**
+ * 写入时需要用户知道的事。
+ */
+export type McpNotice = 
+/**
+ * 源里有、但目标客户端没有对应写法的字段,不会带过去。
+ */
+{ kind: "field_not_copied"; server: string; field: string } | 
+/**
+ * 导出文件里没有这个密钥的值,目标也没有旧值,需要手动补上。
+ */
+{ kind: "secret_missing"; server: string; key: string }
+export type McpRow = { name: string; cells: McpCell[]; 
+/**
+ * 出现的地方配置都相同(不代表每个客户端都有,见 `missing_clients`)。
+ */
+is_consistent: boolean; 
+/**
+ * 各处取值不同的字段,如 `url`、`env.TOKEN`。
+ */
+differing_fields: string[]; 
+/**
+ * 能读但没有这个 server 的客户端;读取失败的客户端不在其中。
+ */
+missing_clients: ClientId[] }
+/**
+ * 配置生效的范围。
+ */
+export type McpScope = 
+/**
+ * 对该用户的所有项目生效。
+ */
+{ kind: "user" } | 
+/**
+ * 只在一个项目里生效(Claude Code 的 local 作用域,也存在 `~/.claude.json`)。
+ */
+{ kind: "project"; path: string }
 /**
  * 一条 MCP server 配置(跨客户端归一后的形态)。
  */
-export type McpServer = { id: string; name: string; transport: string; command: string; args: string[]; 
+export type McpServer = { id: string; name: string; transport: string; command: string; 
+/**
+ * 密钥参数已脱敏;编辑时原样传回即保留原值。
+ */
+args: string[]; 
+/**
+ * 远程 server 的地址(已脱敏)。
+ */
+url: string | null; headers: McpEnvVar[]; 
 /**
  * 只暴露 env 元数据,value 不返回(常含敏感 token)。
  */
 env: McpEnvVar[]; enabled_clients: string[]; sources: McpServerSource[]; validation: McpValidationState }
+/**
+ * 编辑内容。`None` 的字段保持原样;headers / env 给出时是完整列表(没列出的键会删掉),
+ * 其中留空或脱敏的值保留原密钥。
+ */
+export type McpServerDraft = { transport?: McpTransport | null; command?: string | null; args?: string[] | null; 
+/**
+ * 空字符串 = 清除。
+ */
+cwd?: string | null; url?: string | null; headers?: McpEnvInput[] | null; env?: McpEnvInput[] | null; is_enabled?: boolean | null }
 export type McpServerSource = { client: string; source: string; config_path: string; raw_name: string }
+export type McpTargetOutcome = 
+/**
+ * 已写入;恢复 `undo_history_id` 可撤销。
+ */
+{ state: "written"; undo_history_id: string } | 
+/**
+ * 已经是目标状态,没有写文件。
+ */
+{ state: "unchanged" } | { state: "failed"; error: AppError }
+export type McpTargetPreview = { client: ClientId; config_path: string; 
+/**
+ * MCP 部分的键级差异(已脱敏)。
+ */
+changes: KeyChange[]; notices: McpNotice[]; 
+/**
+ * 执行时原样传回;算不出来(见 `error`)时为空。
+ */
+fingerprint: string | null; error: AppError | null }
+export type McpTargetResult = { client: ClientId; outcome: McpTargetOutcome }
+export type McpTransport = "stdio" | "http" | "sse" | 
+/**
+ * 既没有 command 也没有 url。
+ */
+"unknown"
 export type McpValidationIssue = { code: string; message: string; field?: string | null }
 export type McpValidationState = { status: string; issues: McpValidationIssue[] }
 export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }

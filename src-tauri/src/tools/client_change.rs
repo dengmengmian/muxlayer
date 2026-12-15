@@ -137,17 +137,24 @@ fn run(
 /// 备份用计划里读到的内容,不重读磁盘:写入前还会核对磁盘与它一致。
 fn snapshot_of(plan: &ChangePlan) -> ClientSnapshot {
     ClientSnapshot {
-        files: plan
-            .files
-            .iter()
-            .map(|file| SnapshotFile {
-                name: file.name.clone(),
-                absolute_path: file.path.to_string_lossy().to_string(),
-                existed: file.before.is_some(),
-                content: file.before.clone().unwrap_or_default(),
-                content_omitted: false,
-            })
-            .collect(),
+        files: plan.files.iter().map(SnapshotFile::from_planned).collect(),
+    }
+}
+
+impl SnapshotFile {
+    pub(crate) fn from_planned(file: &PlannedFile) -> Self {
+        let section = file.backup_section.as_ref();
+        Self {
+            name: file.name.clone(),
+            absolute_path: file.path.to_string_lossy().to_string(),
+            existed: file.before.is_some(),
+            content: section
+                .or(file.before.as_ref())
+                .cloned()
+                .unwrap_or_default(),
+            content_omitted: false,
+            section: section.map(|_| crate::tools::mcp_change::MCP_SECTION.to_string()),
+        }
     }
 }
 
@@ -227,10 +234,10 @@ fn prepare(db: &DbPool, request: &ClientChangeRequest) -> Result<PreparedChange,
         ClientChangeRequest::Restore { history_id } => {
             let entry = apply_history::get(&conn, history_id)?;
             Ok(PreparedChange {
+                plan: plan_restore(&entry.client_id, &parse_snapshot(&entry.snapshot_json)?)?,
                 client_id: entry.client_id,
                 action: "restore",
                 summary: format!("restore {}", entry.created_at),
-                plan: plan_restore(&parse_snapshot(&entry.snapshot_json)?)?,
                 error_code: codes::CLIENT_RESTORE_FAILED,
             })
         }
@@ -244,7 +251,7 @@ fn parse_snapshot(json: &str) -> Result<ClientSnapshot, AppError> {
 
 /// 恢复计划:逐字节写回快照内容,快照时不存在的文件删除。任何文件在快照时读不出
 /// (`content_omitted`)就整体拒绝。
-fn plan_restore(snapshot: &ClientSnapshot) -> Result<ChangePlan, AppError> {
+fn plan_restore(client_id: &str, snapshot: &ClientSnapshot) -> Result<ChangePlan, AppError> {
     let code = codes::CLIENT_RESTORE_FAILED;
     let mut plan = ChangePlan::default();
     for file in &snapshot.files {
@@ -253,6 +260,11 @@ fn plan_restore(snapshot: &ClientSnapshot) -> Result<ChangePlan, AppError> {
                 code,
                 format!("{} 在快照时无法读取,内容未保存,不能回滚到该记录", file.name),
             ));
+        }
+        if file.section.is_some() {
+            plan.files
+                .push(crate::tools::mcp_change::plan_restore(client_id, file)?);
+            continue;
         }
         let path = std::path::PathBuf::from(&file.absolute_path);
         let before = cf::read_optional(&path, code)?;
@@ -546,7 +558,7 @@ mod tests {
     // ── 恢复语义(原 apply_history::restore_files 的用例)──
 
     fn restore(snapshot: &ClientSnapshot) -> Result<(), AppError> {
-        plan_restore(snapshot)?.commit(codes::CLIENT_RESTORE_FAILED)
+        plan_restore("codex", snapshot)?.commit(codes::CLIENT_RESTORE_FAILED)
     }
 
     /// 回归:快照脱敏后回滚会把 gateway token 当成原 key 写回、丢掉

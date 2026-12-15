@@ -747,15 +747,19 @@ mod tests {
                 apply("127.0.0.1", 9090, &format!("model-{i}")).unwrap();
             }
         });
-        let b = std::thread::spawn(|| {
+        let db = crate::tools::mcp_change::tests::database();
+        let b = std::thread::spawn(move || {
             for i in 0..N {
-                crate::tools::mcp::upsert(crate::tools::mcp::UpsertMcpServerInput {
-                    client: "gemini".into(),
-                    name: format!("srv{i}"),
-                    command: "npx".into(),
-                    args: vec![],
-                    env: vec![],
-                })
+                crate::tools::mcp::upsert(
+                    &db,
+                    crate::tools::mcp::UpsertMcpServerInput {
+                        client: "gemini".into(),
+                        name: format!("srv{i}"),
+                        command: "npx".into(),
+                        args: vec![],
+                        env: vec![],
+                    },
+                )
                 .unwrap();
             }
         });

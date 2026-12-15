@@ -802,6 +802,35 @@ pub fn codex_desktop_available() -> bool {
     crate::tools::codex_restart::desktop_available()
 }
 
+/// 跨客户端 MCP 总览:每个 server 在每个客户端、每个作用域的取值(已脱敏),是否一致,
+/// 哪些字段不同。读取失败的客户端单独给出错误。
+#[tauri::command]
+#[specta::specta]
+pub async fn get_mcp_matrix() -> Result<crate::tools::mcp_change::McpMatrix, AppError> {
+    run_blocking(crate::tools::mcp_change::matrix).await
+}
+
+/// 预览 MCP 改动:逐客户端列出会变的键。不写任何文件。
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_mcp_change(
+    request: crate::tools::mcp_change::McpChangeRequest,
+) -> Result<Vec<crate::tools::mcp_change::McpTargetPreview>, AppError> {
+    run_blocking(move || crate::tools::mcp_change::preview(&request)).await
+}
+
+/// 执行预览过的 MCP 改动,`expected` 取自预览。每个客户端独立返回结果。
+#[tauri::command]
+#[specta::specta]
+pub async fn execute_mcp_change(
+    state: State<'_, AppState>,
+    request: crate::tools::mcp_change::McpChangeRequest,
+    expected: Vec<crate::tools::mcp_change::McpExpectedTarget>,
+) -> Result<Vec<crate::tools::mcp_change::McpTargetResult>, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp_change::execute(&db, &request, &expected)).await
+}
+
 /// 读取各客户端(Codex / Claude Code)现有的 MCP server 配置，汇总展示。
 /// 以客户端文件为真相源，只读不写；env 只返回 key 不返回 value。
 #[tauri::command]
@@ -814,34 +843,45 @@ pub async fn list_mcp_servers() -> Result<Vec<crate::tools::mcp::McpServer>, App
 #[tauri::command]
 #[specta::specta]
 pub async fn upsert_mcp_server(
+    state: State<'_, AppState>,
     input: crate::tools::mcp::UpsertMcpServerInput,
 ) -> Result<crate::tools::mcp::McpServer, AppError> {
-    run_blocking(move || crate::tools::mcp::upsert(input)).await
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp::upsert(&db, input)).await
 }
 
 /// 删除指定客户端的 MCP server。文件或 server 不存在时返回 false。
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_mcp_server(client: String, name: String) -> Result<bool, AppError> {
-    run_blocking(move || crate::tools::mcp::delete(&client, &name)).await
+pub async fn delete_mcp_server(
+    state: State<'_, AppState>,
+    client: String,
+    name: String,
+) -> Result<bool, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp::delete(&db, &client, &name)).await
 }
 
 /// Atomically rename an MCP server in one client config.
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_mcp_server(
+    state: State<'_, AppState>,
     input: crate::tools::mcp::RenameMcpServerInput,
 ) -> Result<crate::tools::mcp::McpServer, AppError> {
-    run_blocking(move || crate::tools::mcp::rename(input)).await
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp::rename(&db, input)).await
 }
 
 /// 将一个客户端里的 MCP server 显式同步到一个或多个目标客户端。
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_mcp_server(
+    state: State<'_, AppState>,
     input: crate::tools::mcp::SyncMcpServerInput,
 ) -> Result<Vec<crate::tools::mcp::McpServer>, AppError> {
-    run_blocking(move || crate::tools::mcp::sync(input)).await
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp::sync(&db, input)).await
 }
 
 /// 导出 MCP server 配置。默认由前端传 include_secrets=false，不导出 env value。
@@ -855,10 +895,12 @@ pub async fn export_mcp_servers(include_secrets: bool) -> Result<String, AppErro
 #[tauri::command]
 #[specta::specta]
 pub async fn import_mcp_servers(
+    state: State<'_, AppState>,
     payload: String,
     target_clients: Vec<String>,
 ) -> Result<Vec<crate::tools::mcp::McpServer>, AppError> {
-    run_blocking(move || crate::tools::mcp::import_config(&payload, target_clients)).await
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::mcp::import_config(&db, &payload, target_clients)).await
 }
 
 /// 曾经 apply 过配置的客户端 id 列表。前端用来判断「配置漂移」：客户端 detected
@@ -867,7 +909,10 @@ pub async fn import_mcp_servers(
 #[specta::specta]
 pub fn clients_with_apply_history(state: State<'_, AppState>) -> Result<Vec<String>, AppError> {
     let conn = db_conn(&state.db)?;
-    storage::apply_history::distinct_clients(&conn)
+    let mut clients = storage::apply_history::distinct_clients(&conn)?;
+    // MCP 改动的备份也在这张表里,它不代表接入过。
+    clients.retain(|id| !crate::tools::mcp_change::is_mcp_history(id));
+    Ok(clients)
 }
 
 /// 列出某客户端的 apply/disable/toggle 历史（按时间倒序）。前端用来

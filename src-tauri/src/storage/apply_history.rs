@@ -62,6 +62,10 @@ pub struct SnapshotFile {
     /// 不能记成 existed=false,否则回滚会把这个文件删掉。
     #[serde(default)]
     pub content_omitted: bool,
+    /// `content` 只是文件的一部分(目前只有 `"mcp"`),恢复时只换掉这一部分。
+    /// `None` = 整个文件;旧记录没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 /// Build a snapshot by reading each `(display_name, absolute_path)` off
@@ -85,6 +89,7 @@ pub fn snapshot_files_at(paths: &[(&str, std::path::PathBuf)]) -> ClientSnapshot
                 existed,
                 content,
                 content_omitted,
+                section: None,
             }
         })
         .collect();
@@ -280,6 +285,7 @@ mod tests {
                 existed: true,
                 content: content.to_string(),
                 content_omitted: false,
+                section: None,
             }],
         }
     }
@@ -381,6 +387,7 @@ mod tests {
                     existed: true,
                     content: "[k]\nv=1".into(),
                     content_omitted: false,
+                    section: None,
                 },
                 SnapshotFile {
                     name: "auth.json".into(),
@@ -388,6 +395,7 @@ mod tests {
                     existed: false,
                     content: "".into(),
                     content_omitted: false,
+                    section: None,
                 },
             ],
         };

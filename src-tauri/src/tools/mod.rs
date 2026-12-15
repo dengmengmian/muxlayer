@@ -21,6 +21,8 @@ pub mod instructions_templates;
 pub mod kimi_cli;
 pub mod local_discovery;
 pub mod mcp;
+pub mod mcp_change;
+pub mod mcp_store;
 pub mod opencode;
 pub mod process_detect;
 pub mod secret_mask;
