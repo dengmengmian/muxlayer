@@ -10,6 +10,9 @@ pub struct CheckItem {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// 这一项查到的具体数字、名字或地址。界面按 `id` 写说明,再带上它。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 impl CheckItem {
@@ -21,6 +24,7 @@ impl CheckItem {
             message: msg.into(),
             detail: None,
             suggestion: None,
+            value: None,
         }
     }
     pub fn warning(id: &str, name: &str, msg: &str) -> Self {
@@ -31,6 +35,7 @@ impl CheckItem {
             message: msg.into(),
             detail: None,
             suggestion: None,
+            value: None,
         }
     }
     pub fn failed(id: &str, name: &str, msg: &str) -> Self {
@@ -41,7 +46,12 @@ impl CheckItem {
             message: msg.into(),
             detail: None,
             suggestion: None,
+            value: None,
         }
+    }
+    pub fn with_value(mut self, value: impl ToString) -> Self {
+        self.value = Some(value.to_string());
+        self
     }
     pub fn with_suggestion(mut self, s: &str) -> Self {
         self.suggestion = Some(s.into());

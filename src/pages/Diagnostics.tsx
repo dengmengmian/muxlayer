@@ -10,10 +10,11 @@ import {
 } from "@/components/ui";
 import { useFiles } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
-import type { CheckReport, ExportResult } from "@/types/diagnostics";
+import type { CheckItem, CheckReport, ExportResult } from "@/types/diagnostics";
 import { SettingGroup } from "./settings/parts";
 
 const BUNDLE_RECORDS = 50;
+const TABLE_PREFIX = "table_";
 
 /// `report` 是后端报告里的名字，一键自检时靠它对上是哪一项。
 const CHECKS = [
@@ -174,15 +175,7 @@ function CheckRow({
                   {t(`diag.status.${check.status}`, check.status)}
                 </span>
                 <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {check.name}
-                  {" · "}
-                  <span className="text-text-secondary">{check.message}</span>
-                  {check.detail && (
-                    <p className="text-xs text-text-muted">{check.detail}</p>
-                  )}
-                  {check.suggestion && (
-                    <p className="text-xs">{check.suggestion}</p>
-                  )}
+                  <CheckText check={check} />
                 </div>
               </li>
             ))}
@@ -190,6 +183,38 @@ function CheckRow({
         </details>
       )}
     </div>
+  );
+}
+
+/// 后端的 `message` 是英文日志用语。界面按编号写说明，没见过的编号才用原文。
+function CheckText({ check }: { check: CheckItem }) {
+  const { t } = useI18n();
+  const isTable = check.id.startsWith(TABLE_PREFIX);
+  const id = isTable ? "table" : check.id;
+  const name = t(`diag.item.${id}`, {
+    name: isTable ? check.id.slice(TABLE_PREFIX.length) : "",
+  });
+  const isKnown = name !== `diag.item.${id}`;
+  if (!isKnown) {
+    return (
+      <>
+        {check.name}
+        {" · "}
+        <span className="text-text-secondary">{check.message}</span>
+        {check.suggestion && <p className="text-xs">{check.suggestion}</p>}
+      </>
+    );
+  }
+  return (
+    <>
+      {name}
+      {check.value && (
+        <span className="text-text-secondary"> · {check.value}</span>
+      )}
+      {check.status !== "ok" && (
+        <p className="text-xs">{t(`diag.fix.${id}`, check.message)}</p>
+      )}
+    </>
   );
 }
 

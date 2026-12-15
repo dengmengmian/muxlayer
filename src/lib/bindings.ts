@@ -2420,7 +2420,11 @@ limit: number | null;
  * `notify_only` | `block` | `force_cheapest`
  */
 strategy: string }
-export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
+export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null; 
+/**
+ * 这一项查到的具体数字、名字或地址。界面按 `id` 写说明,再带上它。
+ */
+value?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
 export type ClaudeCodeEnvStatus = { settings_path: string; settings_exists: boolean; current_env: Partial<{ [key in string]: string }>; detected_profiles: ProfileDetection[]; conflicts: string[]; active_base_url: string | null; active_model: string | null; has_api_key: boolean; has_auth_token: boolean; has_agentgate: boolean; auth_mode: string; recommendations: string[]; has_saved_official: boolean }

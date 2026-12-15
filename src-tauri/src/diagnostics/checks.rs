@@ -110,11 +110,9 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
         match conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)
         }) {
-            Ok(n) => checks.push(CheckItem::ok(
-                &format!("count_{table}"),
-                label,
-                &format!("{n} rows"),
-            )),
+            Ok(n) => checks.push(
+                CheckItem::ok(&format!("count_{table}"), label, &format!("{n} rows")).with_value(n),
+            ),
             Err(_) => checks.push(CheckItem::failed(
                 &format!("count_{table}"),
                 label,
@@ -134,6 +132,7 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
                     "Log size",
                     &format!("{n} logs - consider cleanup"),
                 )
+                .with_value(n)
                 .with_suggestion("Reduce log retention in Settings"),
             );
         }
@@ -145,11 +144,14 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
         [], |r| r.get(0),
     ).unwrap_or(0);
     if orphan_rpp > 0 {
-        checks.push(CheckItem::warning(
-            "orphan_rpp",
-            "Orphan route providers",
-            &format!("{orphan_rpp} route provider entries reference missing providers"),
-        ));
+        checks.push(
+            CheckItem::warning(
+                "orphan_rpp",
+                "Orphan route providers",
+                &format!("{orphan_rpp} route provider entries reference missing providers"),
+            )
+            .with_value(orphan_rpp),
+        );
     } else {
         checks.push(CheckItem::ok(
             "orphan_rpp",
@@ -213,6 +215,7 @@ pub fn gateway_auth_check(db: &crate::storage::db::DbPool) -> CheckReport {
                     "Token leakage",
                     &format!("Token found in {leaked} log entries!"),
                 )
+                .with_value(leaked)
                 .with_suggestion("Clear logs and check redaction logic"),
             );
         } else {
@@ -245,6 +248,7 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
             "Enabled providers",
             &format!("{enabled} enabled"),
         )
+        .with_value(enabled)
     } else {
         CheckItem::failed("enabled_count", "Enabled providers", "No enabled providers")
             .with_suggestion("Enable at least one provider in Providers page")
@@ -254,7 +258,7 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
     let active = providers.iter().find(|p| p.is_active);
     match active {
         Some(p) => {
-            checks.push(CheckItem::ok("active", "Active provider", &p.name));
+            checks.push(CheckItem::ok("active", "Active provider", &p.name).with_value(&p.name));
             if p.requires_api_key() && p.api_keys().is_empty() {
                 checks.push(
                     CheckItem::failed("active_key", "Active provider API key", "API key not set")
@@ -283,11 +287,14 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
         [chrono::Utc::now().to_rfc3339()], |r| r.get(0),
     ).unwrap_or(0);
     if cooldown_count > 0 {
-        checks.push(CheckItem::warning(
-            "cooldown",
-            "Providers in cooldown",
-            &format!("{cooldown_count} in cooldown"),
-        ));
+        checks.push(
+            CheckItem::warning(
+                "cooldown",
+                "Providers in cooldown",
+                &format!("{cooldown_count} in cooldown"),
+            )
+            .with_value(cooldown_count),
+        );
     } else {
         checks.push(CheckItem::ok(
             "cooldown",
@@ -329,32 +336,42 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
     //   requires_openai_auth = true
     // 旧设计是 model_provider = "agentgate"，两种都算正确，都不该 warn。
     match status.current_provider.as_deref() {
-        Some("OpenAI") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to OpenAI (hijack mode — IDE plugins compatible)",
-        )),
-        Some("deepseek") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to deepseek (historical session compatibility)",
-        )),
-        Some("agentgate") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to agentgate (legacy mode)",
-        )),
+        Some("OpenAI") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to OpenAI (hijack mode — IDE plugins compatible)",
+            )
+            .with_value("OpenAI"),
+        ),
+        Some("deepseek") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to deepseek (historical session compatibility)",
+            )
+            .with_value("deepseek"),
+        ),
+        Some("agentgate") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to agentgate (legacy mode)",
+            )
+            .with_value("agentgate"),
+        ),
         Some(other) => checks.push(
             CheckItem::warning(
                 "model_provider",
                 "model_provider",
                 &format!("Unexpected value: {other}"),
             )
-            .with_suggestion("Re-apply Codex config from Tools page"),
+            .with_value(other)
+            .with_suggestion("Reconnect Codex on the Lines page"),
         ),
         None => checks.push(
             CheckItem::warning("model_provider", "model_provider", "Not set")
-                .with_suggestion("Re-apply Codex config from Tools page"),
+                .with_suggestion("Reconnect Codex on the Lines page"),
         ),
     }
 
@@ -375,7 +392,7 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                 "Polluted: contains both MuxLayer token and ChatGPT tokens (legacy bug)",
             )
             .with_suggestion(
-                "Re-apply Codex config from Tools page — MuxLayer will restore from saved backup",
+                "Reconnect Codex on the Lines page — MuxLayer will restore from saved backup",
             ),
         );
     } else {
@@ -400,11 +417,14 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                 )
             });
             if active_url.as_deref() == Some(expected_url.as_str()) {
-                checks.push(CheckItem::ok(
-                    "base_url",
-                    "Base URL",
-                    &format!("Matches gateway: {expected_url}"),
-                ));
+                checks.push(
+                    CheckItem::ok(
+                        "base_url",
+                        "Base URL",
+                        &format!("Matches gateway: {expected_url}"),
+                    )
+                    .with_value(&expected_url),
+                );
             } else {
                 checks.push(
                     CheckItem::warning(
@@ -412,7 +432,9 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                         "Base URL",
                         "May not match current gateway settings",
                     )
-                    .with_suggestion("Re-apply config if gateway host/port changed"),
+                    .with_suggestion(
+                        "Reconnect Codex on the Lines page if the gateway address changed",
+                    ),
                 );
             }
         }
@@ -463,9 +485,7 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
                     "Token match",
                     "Token in settings doesn't match current token",
                 )
-                .with_suggestion(
-                    "Re-apply Claude Code config from Tools page (token was regenerated)",
-                ),
+                .with_suggestion("Reconnect Claude Code on the Lines page (token was regenerated)"),
             );
         }
     }
@@ -473,13 +493,16 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
     // Base URL
     if let Some(ref url) = status.active_base_url {
         if url.contains("127.0.0.1") || url.contains("localhost") {
-            checks.push(CheckItem::ok("base_url", "Base URL", url));
+            checks.push(CheckItem::ok("base_url", "Base URL", url).with_value(url));
         } else {
-            checks.push(CheckItem::warning(
-                "base_url",
-                "Base URL",
-                &format!("Points to {url}, not MuxLayer"),
-            ));
+            checks.push(
+                CheckItem::warning(
+                    "base_url",
+                    "Base URL",
+                    &format!("Points to {url}, not MuxLayer"),
+                )
+                .with_value(url),
+            );
         }
     }
 
@@ -488,7 +511,7 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
         checks.push(CheckItem::ok("conflicts", "Env conflicts", "No conflicts"));
     } else {
         for c in &status.conflicts {
-            checks.push(CheckItem::warning("conflict", "Env conflict", c));
+            checks.push(CheckItem::warning("conflict", "Env conflict", c).with_value(c));
         }
     }
 
@@ -515,16 +538,19 @@ pub fn route_profile_check(db: &crate::storage::db::DbPool) -> CheckReport {
         return CheckReport::new("Route Profile Check", checks);
     }
 
-    checks.push(CheckItem::ok(
-        "profiles",
-        "Route profiles",
-        &format!("{} profiles", profiles.len()),
-    ));
+    checks.push(
+        CheckItem::ok(
+            "profiles",
+            "Route profiles",
+            &format!("{} profiles", profiles.len()),
+        )
+        .with_value(profiles.len()),
+    );
 
     let default = profiles.iter().find(|p| p.is_default);
     match default {
         Some(d) => {
-            checks.push(CheckItem::ok("default", "Default profile", &d.name));
+            checks.push(CheckItem::ok("default", "Default profile", &d.name).with_value(&d.name));
             if d.providers_count == 0 {
                 checks.push(
                     CheckItem::failed(
@@ -532,14 +558,17 @@ pub fn route_profile_check(db: &crate::storage::db::DbPool) -> CheckReport {
                         "Default providers",
                         "No providers in default profile",
                     )
-                    .with_suggestion("Add providers in Routes page"),
+                    .with_suggestion("Add a provider on the Lines page"),
                 );
             } else {
-                checks.push(CheckItem::ok(
-                    "default_providers",
-                    "Default providers",
-                    &format!("{} providers", d.providers_count),
-                ));
+                checks.push(
+                    CheckItem::ok(
+                        "default_providers",
+                        "Default providers",
+                        &format!("{} providers", d.providers_count),
+                    )
+                    .with_value(d.providers_count),
+                );
             }
             if d.mode == "failover" && d.providers_count < 2 {
                 checks.push(CheckItem::warning(

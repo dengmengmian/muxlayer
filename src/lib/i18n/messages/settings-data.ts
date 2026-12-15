@@ -159,6 +159,161 @@ export const settingsData = {
   "diag.result": ["{ok} 项正常，共 {total} 项", "{ok} of {total} fine"],
   "diag.at": ["{time} 检查", "Checked at {time}"],
   "diag.details": ["明细", "Details"],
+  "diag.item.token_file": ["访问令牌文件", "Access token file"],
+  "diag.item.token_format": ["访问令牌的格式", "Access token format"],
+  "diag.item.token_read": ["读取访问令牌", "Reading the access token"],
+  "diag.item.token_exists": ["访问令牌能读到", "Access token is readable"],
+  "diag.item.token_leakage": [
+    "请求记录里有没有混进访问令牌",
+    "Access token in the request log",
+  ],
+  "diag.item.db_lock": ["数据库能打开", "Database opens"],
+  "diag.item.db": ["数据库能打开", "Database opens"],
+  "diag.item.table": ["数据表 {name}", "Table {name}"],
+  "diag.item.count_providers": ["供应商数量", "Providers"],
+  "diag.item.count_route_profiles": ["线路数量", "Lines"],
+  "diag.item.count_request_logs": ["请求记录数量", "Request records"],
+  "diag.item.count_config_backups": [
+    "供应商和线路的备份数量",
+    "Provider and line backups",
+  ],
+  "diag.item.count_client_apply_history": [
+    "工具配置的改动记录数量",
+    "Tool config changes",
+  ],
+  "diag.item.logs_size": ["请求记录很多", "Many request records"],
+  "diag.item.orphan_rpp": [
+    "线路里没有已删除的供应商",
+    "Lines only use existing providers",
+  ],
+  "diag.item.enabled_count": ["启用的供应商", "Enabled providers"],
+  "diag.item.active": ["全局备用供应商", "Global fallback provider"],
+  "diag.item.active_key": [
+    "全局备用供应商的 API 密钥",
+    "API key of the global fallback",
+  ],
+  "diag.item.cooldown": ["暂时停用的供应商", "Providers cooling down"],
+  "diag.item.not_configured": [
+    "没有接入，不用检查",
+    "Not connected, nothing to check",
+  ],
+  "diag.item.config_exists": ["配置文件", "Config file"],
+  "diag.item.agentgate_provider": [
+    "写入了 MuxLayer",
+    "MuxLayer is in the config",
+  ],
+  "diag.item.model_provider": ["当前选用的供应商", "Selected provider"],
+  "diag.item.auth_json": ["Codex 登录信息", "Codex sign-in"],
+  "diag.item.base_url": ["网关地址", "Gateway address"],
+  "diag.item.agentgate_token": [
+    "写入了 MuxLayer 的令牌",
+    "MuxLayer token is in the config",
+  ],
+  "diag.item.token_match": [
+    "令牌和现在的一致",
+    "Token matches the current one",
+  ],
+  "diag.item.conflicts": ["环境变量没有冲突", "No conflicting variables"],
+  "diag.item.conflict": ["环境变量冲突", "Conflicting variable"],
+  "diag.item.profiles": ["线路数量", "Lines"],
+  "diag.item.default": ["默认线路", "Default line"],
+  "diag.item.default_providers": [
+    "默认线路里的供应商",
+    "Providers on the default line",
+  ],
+  "diag.item.failover_count": [
+    "自动切换的供应商不够",
+    "Too few providers to switch between",
+  ],
+  "diag.fix.token_file": [
+    "重启 MuxLayer，会自动生成。",
+    "Restart MuxLayer to create it.",
+  ],
+  "diag.fix.token_format": [
+    "在「设置 → 网络与安全」重置令牌，再重新接入工具。",
+    "Reset the token in Settings → Security, then reconnect your tools.",
+  ],
+  "diag.fix.token_read": [
+    "检查文件权限，或重启 MuxLayer。",
+    "Check file permissions, or restart MuxLayer.",
+  ],
+  "diag.fix.token_exists": [
+    "重启 MuxLayer，会自动生成。",
+    "Restart MuxLayer to create it.",
+  ],
+  "diag.fix.token_leakage": [
+    "在「设置 → 数据与日志」清空请求记录，并重置令牌。",
+    "Clear the request log in Settings → Data, then reset the token.",
+  ],
+  "diag.fix.db_lock": [
+    "退出 MuxLayer 再打开。还不行就导出诊断包反馈。",
+    "Quit and reopen MuxLayer. If it persists, export a diagnostic bundle.",
+  ],
+  "diag.fix.db": [
+    "退出 MuxLayer 再打开。还不行就导出诊断包反馈。",
+    "Quit and reopen MuxLayer. If it persists, export a diagnostic bundle.",
+  ],
+  "diag.fix.table": [
+    "缺少这张表。重启 MuxLayer 会补建。",
+    "This table is missing. Restart MuxLayer to create it.",
+  ],
+  "diag.fix.logs_size": [
+    "可以在「设置 → 数据与日志」缩短保留时间。",
+    "Keep records for a shorter time in Settings → Data.",
+  ],
+  "diag.fix.orphan_rpp": ["这些条目不影响使用。", "These entries do no harm."],
+  "diag.fix.enabled_count": [
+    "在「供应商」页启用至少一个。",
+    "Enable at least one on the Providers page.",
+  ],
+  "diag.fix.active": [
+    "没有设置。只影响没有首选供应商的线路。",
+    "Not set. Only matters for lines without a primary provider.",
+  ],
+  "diag.fix.active_key": [
+    "在「供应商」页填上密钥。",
+    "Add the key on the Providers page.",
+  ],
+  "diag.fix.cooldown": [
+    "连续失败后会暂停一会儿，到时间自动恢复。",
+    "Paused after repeated failures. They come back by themselves.",
+  ],
+  "diag.fix.model_provider": [
+    "Codex 现在没有走网关。在「线路」页重新接入 Codex。",
+    "Codex is not using the gateway. Reconnect it on the Lines page.",
+  ],
+  "diag.fix.auth_json": [
+    "登录信息里混进了 MuxLayer 的令牌。在「线路」页重新接入 Codex 会从备份恢复。",
+    "It contains a MuxLayer token. Reconnecting Codex on the Lines page restores it from backup.",
+  ],
+  "diag.fix.base_url": [
+    "和现在的网关地址不一致。在「线路」页重新接入这个工具。",
+    "Does not match the gateway. Reconnect the tool on the Lines page.",
+  ],
+  "diag.fix.token_match": [
+    "令牌换过了。在「线路」页重新接入 Claude Code。",
+    "The token changed. Reconnect Claude Code on the Lines page.",
+  ],
+  "diag.fix.conflict": [
+    "这个变量会盖过 MuxLayer 写的配置，需要手动删除。",
+    "This variable overrides what MuxLayer wrote. Remove it yourself.",
+  ],
+  "diag.fix.profiles": [
+    "一条线路也没有。重启 MuxLayer 会补建。",
+    "There are no lines. Restart MuxLayer to create them.",
+  ],
+  "diag.fix.default": [
+    "没有默认线路。在「线路」页设置一条。",
+    "There is no default line. Set one on the Lines page.",
+  ],
+  "diag.fix.default_providers": [
+    "在「线路」页给它加一个供应商。",
+    "Add a provider to it on the Lines page.",
+  ],
+  "diag.fix.failover_count": [
+    "自动切换至少要两个供应商，在「线路」页再加一个。",
+    "Automatic switching needs two providers. Add another on the Lines page.",
+  ],
   "diag.status.ok": ["正常", "Fine"],
   "diag.status.warning": ["要留意", "Needs attention"],
   "diag.status.failed": ["有问题", "Problem"],

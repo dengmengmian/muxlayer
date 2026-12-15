@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
 import { renderPage } from "@/components/test-utils";
 import { Diagnostics } from "./Diagnostics";
+import checksSource from "../../src-tauri/src/diagnostics/checks.rs?raw";
+import { settingsData } from "@/lib/i18n/messages/settings-data";
 
 vi.mock("@/lib/api");
 
@@ -32,6 +34,42 @@ describe("Diagnostics", () => {
     expect(await screen.findByText("wrong port")).toBeVisible();
     expect(screen.getAllByText("有问题").length).toBeGreaterThan(0);
     expect(screen.getAllByText("还没检查")).toHaveLength(5);
+  });
+
+  it("明细用中文说明是什么、怎么处理，并带上具体数值", async () => {
+    vi.mocked(api.runCodexConfigCheck).mockResolvedValue({
+      ...report("Codex Config Check", "warning"),
+      checks: [
+        {
+          id: "model_provider",
+          name: "model_provider",
+          status: "warning",
+          message: "Unexpected value: other",
+          value: "other",
+        },
+      ],
+    } as never);
+    renderPage(<Diagnostics />);
+    fireEvent.click(screen.getByRole("button", { name: "检查Codex 配置" }));
+    expect(await screen.findByText(/当前选用的供应商/)).toBeVisible();
+    expect(screen.getByText(/在「线路」页重新接入 Codex/)).toBeVisible();
+    expect(screen.getByText(/other/)).toBeVisible();
+    expect(screen.queryByText(/Unexpected value/)).toBeNull();
+  });
+
+  it("后端的每个检查项都有说明", () => {
+    const ids = [
+      ...checksSource
+        .split("#[cfg(test)]")[0]
+        .matchAll(/CheckItem::(\w+)\(\s*"(\w+)"/g),
+    ];
+    expect(ids.length).toBeGreaterThan(30);
+    for (const [, status, id] of ids) {
+      expect(settingsData).toHaveProperty([`diag.item.${id}`]);
+      if (status !== "ok") {
+        expect(settingsData).toHaveProperty([`diag.fix.${id}`]);
+      }
+    }
   });
 
   it("可以只查一项，查不成时显示原因", async () => {
