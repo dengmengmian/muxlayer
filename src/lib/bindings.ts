@@ -2408,6 +2408,10 @@ export type BudgetState = "normal" | "blocking" | "forcing_cheapest"
  */
 export type BudgetStatus = { spent_today: number; 
 /**
+ * 今天有多少次用了 Token 却没有价格。它们不在 `spent_today` 里,预算也管不到。
+ */
+unpriced_today: number; 
+/**
  * 没开预算或没填金额时为 None。
  */
 limit: number | null; 
@@ -3291,7 +3295,11 @@ export type ProviderDetailStats = { provider: string; latency_points: ProviderLa
 export type ProviderFailure = { at: string; kind: FailureKind; status_code: number | null; request_id: string }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
 export type ProviderLatencyPoint = { timestamp: string; model: string | null; latency_ms: number; status_code: number | null }
-export type ProviderModelStats = { model: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
+export type ProviderModelStats = { model: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number; 
+/**
+ * 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number }
 export type ProviderRuntimeStatus = { provider_id: string; available: boolean; consecutive_failures: number; last_error: string | null; last_error_code: string | null; last_error_at: string | null; cooldown_until: string | null; quota_exhausted: boolean; 
 /**
  * 主动健康探测结果（后台定期探测，仅展示，不参与路由决策）

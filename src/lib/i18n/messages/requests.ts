@@ -320,6 +320,10 @@ export const requests = {
     "Counts calls that reported usage, including imported ones. A request that switched providers counts more than once.",
   ],
   "req.unpriced": ["{n} 次没算", "{n} not counted"],
+  "req.unpriced_today": [
+    "另有 {n} 次没有价格，没算进去",
+    "{n} more had no price and are not counted",
+  ],
   "req.unpriced_note": [
     "没有价格的模型不在花费里，可以到供应商页补上价格。",
     "Models without a price are left out of the cost. Add a price on the provider page.",

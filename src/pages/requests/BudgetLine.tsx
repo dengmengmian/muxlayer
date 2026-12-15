@@ -51,12 +51,25 @@ export function BudgetLine() {
 function BudgetText({ budget }: { budget: BudgetStatus }) {
   const { t } = useI18n();
   const spent = t("req.spent_today", { cost: formatCost(budget.spent_today) });
-  if (budget.limit === null) return <span>{spent}</span>;
+  const unpriced = budget.unpriced_today > 0 && (
+    <span className="text-warning">
+      {t("req.unpriced_today", { n: budget.unpriced_today })}
+    </span>
+  );
+  if (budget.limit === null) {
+    return (
+      <>
+        <span>{spent}</span>
+        {unpriced}
+      </>
+    );
+  }
   const left = budget.limit - budget.spent_today;
   const isOver = left < 0;
   return (
     <>
       <span>{spent}</span>
+      {unpriced}
       <span className={cn(isOver && "text-warning")}>
         {isOver
           ? t(`req.budget_over.${budget.strategy}`, {

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
-import { Button, InspectorSection, Notice } from "@/components/ui";
+import { Cost, Button, InspectorSection, Notice } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { useClock } from "@/lib/useClock";
 import { untilMessage } from "@/lib/relativeTime";
-import { cn, formatCost, formatLatency, formatTimestamp } from "@/lib/utils";
+import { cn, formatLatency, formatTimestamp } from "@/lib/utils";
 import { useLines } from "@/store/lines";
 import type {
   ProviderDetailStats,
@@ -276,7 +276,13 @@ function ModelUsage({ stats }: { stats: ProviderDetailStats }) {
             <td className="py-1 text-right">
               {formatLatency(row.avg_latency_ms)}
             </td>
-            <td className="py-1 text-right">{formatCost(row.cost)}</td>
+            <td className="py-1 text-right">
+              <Cost
+                cost={row.cost}
+                calls={row.request_count}
+                unpriced={row.unpriced_count ?? 0}
+              />
+            </td>
           </tr>
         ))}
       </tbody>

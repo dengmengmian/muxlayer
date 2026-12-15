@@ -18,6 +18,7 @@ import type {
   ClientStatus,
   LineStatus,
   ProviderView,
+  RequestStats,
 } from "@/lib/bindings";
 import { LinesPage } from "./Lines";
 import { active, line, member } from "./lines/fixtures";
@@ -88,6 +89,7 @@ describe("线路首页", () => {
     });
     vi.mocked(api.listProviders).mockResolvedValue([]);
     vi.mocked(api.getRequestStats).mockRejectedValue({ message: "x" });
+    vi.mocked(api.getBudgetStatus).mockRejectedValue({ message: "x" });
     vi.mocked(api.aggregateRouteProfileStats).mockResolvedValue([]);
     vi.mocked(api.getRouteTemplateRollback).mockResolvedValue(null);
     vi.mocked(api.detectClientRunning).mockResolvedValue([]);
@@ -342,5 +344,26 @@ describe("线路首页", () => {
     await open();
     await screen.findByRole("region", { name: "Responses 线路" });
     expect(screen.queryByRole("button", { name: "开始设置" })).toBeNull();
+  });
+
+  it("花费只算经网关花掉的钱，没有价格的次数单独说", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.getRequestStats).mockResolvedValue({
+      today_total: 5,
+      today_errors: 0,
+      today_cost: 99,
+    } as RequestStats);
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({
+      spent_today: 1.5,
+      unpriced_today: 2,
+      limit: null,
+      strategy: "notify_only",
+    });
+    const router = await open();
+    expect(await screen.findByText("花费 $1.50")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "另有 2 次没有价格，没算进去" })
+    );
+    expect(router.state.location.search).toBe("?view=usage");
   });
 });

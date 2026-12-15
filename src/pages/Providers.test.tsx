@@ -503,4 +503,36 @@ describe("供应商页", () => {
       effective_from: null,
     });
   });
+
+  it("各模型花费：没有价格的不写成 $0", async () => {
+    setup();
+    const row = {
+      request_count: 2,
+      success_count: 2,
+      error_count: 0,
+      success_rate: 1,
+      avg_latency_ms: 10,
+      cost: 0,
+    };
+    vi.mocked(api.aggregateProviderDetailStats).mockResolvedValue({
+      provider: "A",
+      latency_points: [
+        {
+          timestamp: "2026-12-15T00:00:00Z",
+          model: "free",
+          latency_ms: 10,
+          status_code: 200,
+        },
+      ],
+      model_stats: [
+        { ...row, model: "no-price", unpriced_count: 2 },
+        { ...row, model: "free", unpriced_count: 0 },
+      ],
+    });
+    await open();
+    const cells = (name: string) =>
+      screen.getByRole("cell", { name }).closest("tr")!.textContent;
+    expect(cells("no-price")).toContain("没有价格");
+    expect(cells("free")).toContain("$0.00");
+  });
 });

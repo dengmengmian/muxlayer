@@ -278,7 +278,8 @@ pub fn aggregate_provider_detail_stats(
             COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0) AS success_count,
             COALESCE(SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END), 0) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            COALESCE(SUM(cost IS NULL AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0), 0)
          FROM request_logs
          WHERE source = 'gateway'
            AND provider = ?1
@@ -306,6 +307,7 @@ pub fn aggregate_provider_detail_stats(
             },
             avg_latency_ms: r.get::<_, f64>(4)?.round() as i64,
             cost: r.get(5)?,
+            unpriced_count: r.get(6)?,
         })
     };
     let model_rows = if let Some(since) = since {
@@ -467,6 +469,20 @@ pub fn today_cost_at<Tz: chrono::TimeZone>(
     conn.query_row(
         "SELECT COALESCE(SUM(cost), 0.0) FROM request_logs
          WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2",
+        [&start, &end],
+        |r| r.get(0),
+    )
+    .map_err(AppError::from)
+}
+
+/// 今天用了 Token 却没算出费用的请求数。界面要说出来,不能让花费看起来是全部。
+pub fn today_unpriced(conn: &Connection) -> Result<i64, AppError> {
+    let today = chrono::Local::now().date_naive();
+    let (start, end) = local_day_range(today, &chrono::Local);
+    conn.query_row(
+        "SELECT COUNT(*) FROM request_logs
+         WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2 AND cost IS NULL
+           AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0",
         [&start, &end],
         |r| r.get(0),
     )

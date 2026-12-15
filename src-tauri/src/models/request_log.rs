@@ -275,6 +275,9 @@ pub struct ProviderModelStats {
     pub success_rate: f64,
     pub avg_latency_ms: i64,
     pub cost: f64,
+    /// 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
+    #[serde(default)]
+    pub unpriced_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]

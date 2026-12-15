@@ -105,8 +105,16 @@ where
             Attempt::Success(value) => {
                 // 熔断标记后台写:不能让首字节等 DB 连接池(日志写入可能占满连接)。
                 let provider_id = candidate.provider_id.clone();
+                let started_at = chrono::Utc::now()
+                    - chrono::Duration::from_std(scope.start.elapsed()).unwrap_or_default();
                 crate::runtime::db_blocking_detached(db, "mark_success", move |conn| {
-                    crate::storage::provider_runtime_status::mark_success(conn, &provider_id)
+                    crate::storage::provider_runtime_status::mark_success(conn, &provider_id)?;
+                    crate::storage::providers::record_gateway_success(
+                        conn,
+                        &provider_id,
+                        started_at,
+                    )?;
+                    Ok(())
                 });
                 return Ok(value);
             }

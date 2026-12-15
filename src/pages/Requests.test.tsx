@@ -83,6 +83,7 @@ function setup(page: RequestPage = pageOf([request("r1"), request("r2")])) {
   ] as never);
   vi.mocked(api.getBudgetStatus).mockResolvedValue({
     spent_today: 1.25,
+    unpriced_today: 0,
     limit: 5,
     strategy: "block",
   });
@@ -482,6 +483,7 @@ describe("请求页", () => {
     expect(screen.getByText("预算还剩 $3.75（共 $5.00）")).toBeInTheDocument();
     vi.mocked(api.getBudgetStatus).mockResolvedValue({
       spent_today: 6,
+      unpriced_today: 0,
       limit: 5,
       strategy: "block",
     });
@@ -489,6 +491,18 @@ describe("请求页", () => {
     expect(screen.getByText(/新请求会被拦下/)).toBeInTheDocument();
     await click("预算设置", "link");
     expect(router.state.location.pathname).toBe("/settings/gateway");
+  });
+
+  it("没有价格的请求单独说出来，不让花费看起来是全部", async () => {
+    setup();
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({
+      spent_today: 0,
+      unpriced_today: 3,
+      limit: null,
+      strategy: "notify_only",
+    });
+    await open();
+    expect(screen.getByText("另有 3 次没有价格，没算进去")).toBeInTheDocument();
   });
 
   it("花费没读到就说没读到，不显示 $0", async () => {

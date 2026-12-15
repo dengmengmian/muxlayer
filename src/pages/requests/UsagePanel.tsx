@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import * as api from "@/lib/api";
-import { LoadFailed, Loading, Notice, Segmented } from "@/components/ui";
+import { Cost, LoadFailed, Loading, Notice, Segmented } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cacheHitRatePercent } from "@/lib/requestLogDebug";
 import { cn, formatCost, formatLatency } from "@/lib/utils";
@@ -217,7 +217,11 @@ function CostTable({
                 {tokenText(row.cache_write_tokens)}
               </td>
               <td className="py-1.5 text-right">
-                <CostCell row={row} />
+                <Cost
+                  cost={row.cost}
+                  calls={row.request_count}
+                  unpriced={unpricedOf(row)}
+                />
               </td>
             </tr>
           ))}
@@ -232,25 +236,6 @@ function CostTable({
 }
 
 const unpricedOf = (row: CostBreakdown) => row.unpriced_count ?? 0;
-
-/// 没价格就说没价格，绝不显示成 $0。
-function CostCell({ row }: { row: CostBreakdown }) {
-  const { t } = useI18n();
-  const unpriced = unpricedOf(row);
-  if (unpriced >= row.request_count) {
-    return <span className="text-warning">{t("prov.price_none")}</span>;
-  }
-  return (
-    <>
-      {formatCost(row.cost)}
-      {unpriced > 0 && (
-        <span className="block text-xs text-warning">
-          {t("req.unpriced", { n: unpriced })}
-        </span>
-      )}
-    </>
-  );
-}
 
 function LineTable({
   rows,

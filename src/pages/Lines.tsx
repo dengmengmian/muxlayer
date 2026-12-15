@@ -21,7 +21,12 @@ import {
   useClients,
   type Client,
 } from "@/store/clients";
-import type { LineStatus, ProviderView, RequestStats } from "@/lib/bindings";
+import type {
+  BudgetStatus,
+  LineStatus,
+  ProviderView,
+  RequestStats,
+} from "@/lib/bindings";
 import { groupLines, isDown, type LineGroup } from "./lines/model";
 import { CheckDialog } from "./lines/CheckDialog";
 import { ClientInspector } from "./lines/ClientInspector";
@@ -48,6 +53,7 @@ export function LinesPage() {
   /// null = 还没读到，不能当成没有供应商。
   const [providers, setProviders] = useState<ProviderView[] | null>(null);
   const [stats, setStats] = useState<RequestStats | null>(null);
+  const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [isChecking, setChecking] = useState(false);
   const now = useClock();
 
@@ -81,13 +87,16 @@ export function LinesPage() {
   // 有新的应答、失败或线路改动时，今天的数字和供应商列表跟着更新。
   useEffect(() => {
     let isCurrent = true;
-    void Promise.allSettled([api.listProviders(), api.getRequestStats()]).then(
-      ([list, today]) => {
-        if (!isCurrent) return;
-        if (list.status === "fulfilled") setProviders(list.value);
-        setStats(today.status === "fulfilled" ? today.value : null);
-      }
-    );
+    void Promise.allSettled([
+      api.listProviders(),
+      api.getRequestStats(),
+      api.getBudgetStatus(),
+    ]).then(([list, today, spend]) => {
+      if (!isCurrent) return;
+      if (list.status === "fulfilled") setProviders(list.value);
+      setStats(today.status === "fulfilled" ? today.value : null);
+      setBudget(spend.status === "fulfilled" ? spend.value : null);
+    });
     return () => {
       isCurrent = false;
     };
@@ -144,7 +153,7 @@ export function LinesPage() {
       <div className="min-w-0 flex-1 overflow-y-auto">
         <PageHead
           title={title}
-          subtitle={stats && <Today stats={stats} />}
+          subtitle={stats && <Today stats={stats} budget={budget} />}
           actions={
             <>
               <Button disabled={isOff} onClick={() => setChecking(true)}>
@@ -236,7 +245,14 @@ function useClock(): number {
   return now;
 }
 
-function Today({ stats }: { stats: RequestStats }) {
+/// 花费和请求页、预算用同一个数：只算经网关花掉的钱。
+function Today({
+  stats,
+  budget,
+}: {
+  stats: RequestStats;
+  budget: BudgetStatus | null;
+}) {
   const { t } = useI18n();
   const navigate = useNavigate();
   return (
@@ -257,9 +273,20 @@ function Today({ stats }: { stats: RequestStats }) {
           {t("lines.today_failed", { n: stats.today_errors })}
         </button>
       )}
-      <span>
-        {t("lines.today_cost", { cost: formatCost(stats.today_cost) })}
-      </span>
+      {budget && (
+        <span>
+          {t("lines.today_cost", { cost: formatCost(budget.spent_today) })}
+        </span>
+      )}
+      {budget !== null && budget.unpriced_today > 0 && (
+        <button
+          type="button"
+          className="link text-warning"
+          onClick={() => navigate("/requests?view=usage")}
+        >
+          {t("req.unpriced_today", { n: budget.unpriced_today })}
+        </button>
+      )}
     </span>
   );
 }

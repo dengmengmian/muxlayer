@@ -403,6 +403,23 @@ pub fn view(conn: &Connection, provider: &Provider) -> Result<ProviderView, AppE
     Ok(provider.to_view(verification_of(conn, &provider.id)?))
 }
 
+/// 网关里真实的请求走通了,就不再说「没验证」。请求开始之后改过配置的不算:
+/// 走通的是旧配置。已经验证过的不重复写。
+pub fn record_gateway_success(
+    conn: &Connection,
+    id: &str,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, AppError> {
+    let changed = conn.execute(
+        "UPDATE providers SET status = 'connected', last_verified_at = ?1,
+                last_verify_error_code = NULL
+         WHERE id = ?2 AND status NOT IN ('connected', 'ok')
+           AND julianday(updated_at) <= julianday(?3)",
+        params![chrono::Utc::now().to_rfc3339(), id, started_at.to_rfc3339()],
+    )?;
+    Ok(changed > 0)
+}
+
 /// 记录一次测试连接的结果。`tested` 是测试时用的配置快照:测试期间用户改了密钥或地址,
 /// 这次结果说明不了新配置,不写入并返回 false。
 pub fn record_verification(
@@ -1139,6 +1156,26 @@ mod tests {
         assert_eq!(v.availability, ProviderAvailability::Unverified);
         assert_eq!(v.last_verified_at, None);
         assert_eq!(v.last_verify_error_code, None);
+    }
+
+    #[test]
+    fn a_real_request_verifies_the_provider_unless_it_was_edited_meanwhile() {
+        let conn = setup_db();
+        let p = create_test_provider(&conn, "V");
+        let before_edit = chrono::Utc::now() - chrono::Duration::minutes(1);
+        assert!(!record_gateway_success(&conn, &p.id, before_edit).unwrap());
+        let unchanged = view(&conn, &get_by_id(&conn, &p.id).unwrap()).unwrap();
+        assert_eq!(unchanged.availability, ProviderAvailability::Unverified);
+
+        assert!(record_verification(&conn, &p, Some("invalid_api_key")).unwrap());
+        let later = chrono::Utc::now() + chrono::Duration::seconds(1);
+        assert!(record_gateway_success(&conn, &p.id, later).unwrap());
+        let v = view(&conn, &get_by_id(&conn, &p.id).unwrap()).unwrap();
+        assert_eq!(v.availability, ProviderAvailability::Verified);
+        assert_eq!(v.last_verify_error_code, None);
+        assert!(v.last_verified_at.is_some());
+        // 已经验证过就不再写库。
+        assert!(!record_gateway_success(&conn, &p.id, later).unwrap());
     }
 
     #[test]

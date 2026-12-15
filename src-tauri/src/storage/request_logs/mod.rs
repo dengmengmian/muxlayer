@@ -16,7 +16,7 @@ pub use stats::{
     aggregate_cost_by_provider, aggregate_provider_detail_stats, aggregate_route_profile_stats,
     avg_latency_by_provider, get_provider_health, get_stats, get_stats_for_range,
     get_stats_for_range_at, invalidate_cost_caches, today_cost, today_cost_at, today_cost_cached,
-    DailyStat, ProviderHealth, ProviderStat, RecentError, RequestStats,
+    today_unpriced, DailyStat, ProviderHealth, ProviderStat, RecentError, RequestStats,
 };
 pub use write::{
     cleanup_older_than, clear, delete_by_session, external_ids_for_source, extract_cache_tokens,
