@@ -90,15 +90,22 @@ fn native_responses_allowed(
         {
             return false;
         }
-        // DeepSeek forbids combining deepseek_web_search with deferred loading.
-        if model_base == "deepseek-flash"
-            && crate::transform::tool_calls::contains_tool_type(tools_slice, "tool_search")
-            && (crate::transform::tool_calls::contains_tool_type(tools_slice, "web_search")
+        // DeepSeek rejects deepseek_web_search combined with any other tool
+        // (including deferred tool_search). Convert instead, where web_search
+        // is omitted with an explicit diagnostic event.
+        let has_web_search =
+            crate::transform::tool_calls::contains_tool_type(tools_slice, "web_search")
                 || crate::transform::tool_calls::contains_tool_type(
                     tools_slice,
                     "web_search_preview",
-                ))
-        {
+                );
+        let has_other_tools = tools_slice.iter().any(|tool| {
+            !matches!(
+                tool.get("type").and_then(Value::as_str),
+                Some("web_search" | "web_search_preview")
+            )
+        });
+        if model_base == "deepseek-flash" && has_web_search && has_other_tools {
             return false;
         }
     }
@@ -658,6 +665,29 @@ mod tests {
             "deepseek-flash",
             false,
             Some(&tools)
+        ));
+    }
+
+    #[test]
+    fn native_responses_blocks_flash_web_search_with_other_tools() {
+        // DeepSeek rejects deepseek_web_search combined with any other tool;
+        // route to conversion where web_search is omitted with a diagnostic.
+        let tools = vec![
+            json!({"type": "web_search"}),
+            json!({"type": "function", "name": "shell"}),
+        ];
+        assert!(!native_responses_allowed(
+            "deepseek",
+            "deepseek-flash",
+            false,
+            Some(&tools)
+        ));
+        let sole = vec![json!({"type": "web_search"})];
+        assert!(native_responses_allowed(
+            "deepseek",
+            "deepseek-flash",
+            false,
+            Some(&sole)
         ));
     }
 

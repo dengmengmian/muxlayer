@@ -75,12 +75,51 @@ pub fn rewrite_deepseek_native_tools(body: &mut Value, model: &str) -> bool {
     if crate::providers::model_id::strip_qualifier(model) != "deepseek-flash" {
         return false;
     }
+    let has_other_tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                !matches!(
+                    tool.get("type").and_then(Value::as_str),
+                    Some("web_search" | "web_search_preview")
+                )
+            })
+        });
+    if has_other_tools {
+        // DeepSeek rejects deepseek_web_search when combined with other tools.
+        // Omit web_search (and a matching explicit tool_choice) instead of
+        // forcing an upstream 400.
+        let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) else {
+            return false;
+        };
+        let before = tools.len();
+        tools.retain(|tool| {
+            !matches!(
+                tool.get("type").and_then(Value::as_str),
+                Some("web_search" | "web_search_preview")
+            )
+        });
+        let changed = tools.len() != before;
+        if changed
+            && body
+                .get("tool_choice")
+                .and_then(|tc| tc.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|ty| matches!(ty, "web_search" | "web_search_preview"))
+        {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("tool_choice");
+            }
+        }
+        return changed;
+    }
     let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) else {
         return false;
     };
     let mut changed = false;
     for tool in tools.iter_mut() {
-        let ty = tool.get("type").and_then(Value::as_str).unwrap_or("");
+        let ty = tool.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if matches!(ty, "web_search" | "web_search_preview") {
             *tool = json!({ "type": "deepseek_web_search" });
             changed = true;
@@ -93,7 +132,6 @@ pub fn rewrite_deepseek_native_tools(body: &mut Value, model: &str) -> bool {
     }
     changed
 }
-
 /// DeepSeek 原生 Responses 直通前归一化 `reasoning.effort`（low/high/max）。
 /// 返回是否改动了 body。
 pub fn normalize_deepseek_native_reasoning(body: &mut Value) -> bool {
@@ -299,16 +337,28 @@ mod tests {
 
     #[test]
     fn rewrite_deepseek_native_tools_maps_web_search_for_flash() {
-        let mut body = json!({
+        let mut sole = json!({
+            "model": "deepseek-flash",
+            "tools": [{"type": "web_search", "search_context_size": "medium"}]
+        });
+        assert!(rewrite_deepseek_native_tools(&mut sole, "deepseek-flash"));
+        assert_eq!(sole["tools"][0], json!({"type": "deepseek_web_search"}));
+
+        // DeepSeek rejects deepseek_web_search combined with other tools.
+        let mut mixed = json!({
             "model": "deepseek-flash",
             "tools": [
                 {"type": "web_search", "search_context_size": "medium"},
                 {"type": "function", "name": "shell"}
-            ]
+            ],
+            "tool_choice": {"type": "web_search_preview"}
         });
-        rewrite_deepseek_native_tools(&mut body, "deepseek-flash");
-        assert_eq!(body["tools"][0], json!({"type": "deepseek_web_search"}));
-        assert_eq!(body["tools"][1]["name"], "shell");
+        assert!(rewrite_deepseek_native_tools(&mut mixed, "deepseek-flash"));
+        assert_eq!(
+            mixed["tools"],
+            json!([{"type": "function", "name": "shell"}])
+        );
+        assert!(mixed.get("tool_choice").is_none());
     }
 
     #[test]

@@ -251,8 +251,20 @@ fn convert_tools_inner(
     let deepseek_matrix_caps = matrix.get(model_base);
     let deepseek_web_search_opted_out =
         deepseek_matrix_caps.is_some_and(|caps| !caps.iter().any(|c| c == "web_search"));
+    // DeepSeek rejects deepseek_web_search when other tools are present
+    // ("other tools cannot be used together with deepseek_web_search ...").
+    // Keep the client's function/custom tools and omit web_search with an
+    // explicit diagnostic instead of sending a guaranteed 400.
+    let deepseek_has_other_tools = tools.iter().any(|tool| {
+        matches!(
+            tool.get("type").and_then(|t| t.as_str()),
+            Some("function" | "namespace" | "custom" | "local_shell" | "tool_search")
+        )
+    });
+    let deepseek_web_search_model_supports =
+        model_base == "deepseek-flash" && !deepseek_web_search_opted_out;
     let deepseek_emit_web_search =
-        is_deepseek && model_base == "deepseek-flash" && !deepseek_web_search_opted_out;
+        is_deepseek && deepseek_web_search_model_supports && !deepseek_has_other_tools;
     let mut diagnostic_events: Vec<CapabilityDegradationEvent> = Vec::new();
     // Whether to emit web_search for MiMo: only suppress when matrix has an
     // explicit entry that excludes web_search. Empty matrix → emit (back-compat).
@@ -378,11 +390,18 @@ fn convert_tools_inner(
                                 "DeepSeek model {model_base} has web_search disabled in the capability matrix; the web_search tool was omitted"
                             ),
                         )
-                    } else {
+                    } else if !deepseek_web_search_model_supports {
                         (
                             "model_does_not_support_web_search",
                             format!(
                                 "DeepSeek model {model_base} does not support native web_search in Chat Completions; the web_search tool was omitted"
+                            ),
+                        )
+                    } else {
+                        (
+                            "deepseek_web_search_requires_exclusive_tools",
+                            format!(
+                                "DeepSeek model {model_base} cannot combine native web_search with other tools; the web_search tool was omitted"
                             ),
                         )
                     };
@@ -1423,20 +1442,29 @@ mod tests {
 
     #[test]
     fn convert_tools_deepseek_flash_web_search_uses_native_server_tool() {
-        let tools = vec![
-            json!({"type": "web_search"}),
-            json!({"type": "function", "name": "shell", "parameters": {"type": "object"}}),
-        ];
-        let result = convert_tools_with_matrix(
-            &tools,
+        // DeepSeek only accepts deepseek_web_search as the sole tool.
+        let sole = convert_tools_with_matrix(
+            &[json!({"type": "web_search"})],
             true,
             "deepseek",
             "deepseek-flash",
             &Default::default(),
         );
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0], json!({"type": "deepseek_web_search"}));
-        assert_eq!(result[1]["function"]["name"], "shell");
+        assert_eq!(sole, vec![json!({"type": "deepseek_web_search"})]);
+
+        // With function tools present, omit web_search instead of sending a 400.
+        let mixed = convert_tools_with_matrix(
+            &[
+                json!({"type": "web_search"}),
+                json!({"type": "function", "name": "shell", "parameters": {"type": "object"}}),
+            ],
+            true,
+            "deepseek",
+            "deepseek-flash",
+            &Default::default(),
+        );
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0]["function"]["name"], "shell");
 
         let preview = convert_tools_with_matrix(
             &[json!({"type": "web_search_preview"})],

@@ -1355,3 +1355,42 @@ fn test_deepseek_flash_matrix_opt_out_emits_web_search_diagnostic() {
         Some("capability_matrix_disabled_web_search")
     );
 }
+
+#[test]
+fn deepseek_web_search_is_dropped_with_diagnostic_when_other_tools_exist() {
+    let req = ResponsesRequest {
+        model: Some("deepseek-flash".to_string()),
+        input: json!("hello"),
+        tools: Some(vec![
+            json!({"type": "web_search"}),
+            json!({
+                "type": "function",
+                "name": "shell",
+                "parameters": {"type": "object", "properties": {}}
+            }),
+        ]),
+        ..Default::default()
+    };
+    let result = convert_with_provider(&req, "deepseek-flash", &DeepSeekProvider).unwrap();
+    let tools = result.tools.unwrap_or_default();
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool.get("type").and_then(Value::as_str) != Some("deepseek_web_search")),
+        "DeepSeek rejects deepseek_web_search combined with other tools: {tools:?}"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some("shell")),
+        "function tools must be preserved: {tools:?}"
+    );
+    assert!(
+        result.diagnostic_events.iter().any(|event| {
+            event.capability == "web_search"
+                && event.reason.as_deref() == Some("deepseek_web_search_requires_exclusive_tools")
+        }),
+        "dropping web_search must emit an explicit diagnostic: {:?}",
+        result.diagnostic_events
+    );
+}
