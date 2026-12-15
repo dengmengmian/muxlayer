@@ -119,6 +119,46 @@ impl MockUpstream {
             .await;
     }
 
+    /// 按请求里的 `stream` 决定回流式还是整段,真实客户端两种都会发。
+    pub async fn stub_chat_any(&self, model: &str, content: &str) {
+        let usage = json!({"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128});
+        let whole = json!({
+            "id": "c1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content}}],
+            "usage": usage
+        });
+        let chunk = |delta: Value, finish: Value, usage: Value| {
+            let body = json!({
+                "id": "c1", "object": "chat.completion.chunk", "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                "usage": usage
+            });
+            format!("data: {body}\n\n")
+        };
+        let stream = [
+            chunk(
+                json!({"role": "assistant", "content": content}),
+                Value::Null,
+                Value::Null,
+            ),
+            chunk(json!({}), json!("stop"), usage),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                if body["stream"] == json!(true) {
+                    ResponseTemplate::new(200).set_body_raw(stream.clone(), "text/event-stream")
+                } else {
+                    ResponseTemplate::new(200).set_body_json(whole.clone())
+                }
+            })
+            .mount(&self.server)
+            .await;
+    }
+
     /// Stub 任意 `POST {path}`:给定状态码 + content-type + 原始 body。
     /// 用于 SSE 错误帧、非 JSON 错误页等 `stub_*_ok/err` 覆盖不到的形态。
     pub async fn stub_raw(&self, route: &str, status: u16, content_type: &str, body: &str) {

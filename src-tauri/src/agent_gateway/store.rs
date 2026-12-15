@@ -117,8 +117,8 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
         conn.execute(
             "INSERT INTO agent_tasks (task_id, session_id, provider_turn_id, status, prompt,
                  final_answer, error_json, events_json, cancel_requested, created_at, updated_at,
-                 completed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                 completed_at, started_at, timeout_secs)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 task.task_id,
                 task.session_id,
@@ -132,13 +132,16 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 task.created_at,
                 updated,
                 task.finished_at,
+                task.started_at,
+                task.timeout_secs.map(|secs| secs as i64),
             ],
         )
         .map_err(|e| store_error("insert task", e))?;
     } else {
         conn.execute(
             "UPDATE agent_tasks SET provider_turn_id=?2, status=?3, prompt=?4, final_answer=?5,
-                 error_json=?6, events_json=?7, cancel_requested=?8, updated_at=?9, completed_at=?10
+                 error_json=?6, events_json=?7, cancel_requested=?8, updated_at=?9, completed_at=?10,
+                 started_at=?11
              WHERE task_id=?1",
             params![
                 task.task_id,
@@ -151,6 +154,7 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 task.cancel_requested as i64,
                 updated,
                 task.finished_at,
+                task.started_at,
             ],
         )
         .map_err(|e| store_error("update task", e))?;
@@ -228,6 +232,96 @@ fn to_sql_error(e: AgentError) -> rusqlite::Error {
     )
 }
 
+/// 后来才加的列。旧版本服务建的库里没有，按没记录处理；其它读取错误照样上报。
+fn added_column<T: rusqlite::types::FromSql>(
+    row: &rusqlite::Row<'_>,
+    name: &str,
+) -> rusqlite::Result<Option<T>> {
+    match row.get(name) {
+        Err(rusqlite::Error::InvalidColumnName(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// 服务没在跑，或版本太旧不支持列表时，只读打开它的数据库取任务列表。
+/// `service_running` 为假时，库里还没结束的任务已经没有执行者，按已中断报告。
+pub fn read_task_page(
+    db_path: &std::path::Path,
+    query: &TaskQuery,
+    service_running: bool,
+) -> Result<TaskPage, AgentError> {
+    let summaries = read_records(db_path, None)?
+        .into_iter()
+        .map(|(task, agent)| TaskSummary::new(&without_executor(task, service_running), &agent));
+    Ok(page_tasks(summaries, query))
+}
+
+/// 同上，取一条完整记录。
+pub fn read_task_record(
+    db_path: &std::path::Path,
+    task_id: &str,
+    service_running: bool,
+) -> Result<Option<TaskRecord>, AgentError> {
+    Ok(read_records(db_path, Some(task_id))?
+        .pop()
+        .map(|(task, _)| without_executor(task, service_running)))
+}
+
+fn without_executor(mut task: TaskRecord, service_running: bool) -> TaskRecord {
+    if !service_running && !task.state.is_terminal() {
+        task.state = TaskState::Interrupted;
+        task.error = Some(AgentError::new(
+            ErrorCode::ProcessExited,
+            "agent service stopped before the task finished",
+        ));
+    }
+    task
+}
+
+fn read_records(
+    db_path: &std::path::Path,
+    task_id: Option<&str>,
+) -> Result<Vec<(TaskRecord, String)>, AgentError> {
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| store_error("open task database", e))?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| store_error("open task database", e))?;
+    let has_tasks = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_tasks'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|e| store_error("inspect task database", e))?
+        .is_some();
+    if !has_tasks {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.*, s.provider_session_id AS thread_id, s.agent AS agent FROM agent_tasks t
+               JOIN agent_sessions s ON s.session_id = t.session_id
+              WHERE ?1 IS NULL OR t.task_id = ?1
+              ORDER BY t.rowid",
+        )
+        .map_err(|e| store_error("prepare task list", e))?;
+    let rows = stmt
+        .query_map(params![task_id], |row| {
+            let thread: Option<String> = row.get("thread_id")?;
+            Ok((read_task(row, thread)?, row.get("agent")?))
+        })
+        .map_err(|e| store_error("query task list", e))?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(|e| store_error("read task list", e))
+}
+
 fn read_task(row: &rusqlite::Row<'_>, thread_id: Option<String>) -> rusqlite::Result<TaskRecord> {
     let status: String = row.get("status")?;
     let error_json: Option<String> = row.get("error_json")?;
@@ -245,6 +339,8 @@ fn read_task(row: &rusqlite::Row<'_>, thread_id: Option<String>) -> rusqlite::Re
         cancel_requested: row.get::<_, i64>("cancel_requested")? != 0,
         created_at: row.get("created_at")?,
         finished_at: row.get("completed_at")?,
+        started_at: added_column(row, "started_at")?,
+        timeout_secs: added_column::<i64>(row, "timeout_secs")?.map(|secs| secs.max(0) as u64),
     })
 }
 
@@ -503,6 +599,8 @@ mod tests {
             events: vec![],
             cancel_requested: false,
             created_at: "2026-01-01T00:00:00Z".into(),
+            started_at: None,
+            timeout_secs: None,
             finished_at: None,
         }
     }
@@ -654,5 +752,57 @@ mod tests {
             tasks.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
             vec!["t1", "t2"]
         );
+    }
+
+    #[test]
+    fn the_task_list_can_be_read_while_the_service_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentgate.db");
+        let query = TaskQuery::default();
+        assert!(read_task_page(&path, &query, false)
+            .unwrap()
+            .tasks
+            .is_empty());
+        let store =
+            SqliteStore::new(crate::storage::db::init_database(&dir.path().into()).unwrap());
+        store.upsert_session(&session("s1")).unwrap();
+        let mut running = task("t1", "s1");
+        running.state = TaskState::Running;
+        running.started_at = Some("2026-01-01T00:00:01Z".into());
+        running.timeout_secs = Some(60);
+        store.insert_task(&running).unwrap();
+
+        let live = read_task_page(&path, &query, true).unwrap();
+        assert_eq!(live.tasks[0].state, TaskState::Running);
+        assert_eq!(live.tasks[0].started_at, running.started_at);
+        assert_eq!(live.tasks[0].timeout_secs, Some(60));
+        // 没有服务就没有执行者，不能继续显示「运行中」；但也不改库。
+        let stopped = read_task_page(&path, &query, false).unwrap();
+        assert_eq!(stopped.tasks[0].state, TaskState::Interrupted);
+        assert_eq!(stopped.running, 0);
+        assert_eq!(store.task("t1").unwrap().unwrap().state, TaskState::Running);
+        assert!(read_task_record(&path, "missing", false).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_task_database_from_an_older_version_is_still_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentgate.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, agent TEXT,
+                provider_session_id TEXT, cwd TEXT, mode TEXT, active_task_id TEXT,
+                created_at TEXT, updated_at TEXT);
+             CREATE TABLE agent_tasks (task_id TEXT PRIMARY KEY, session_id TEXT,
+                provider_turn_id TEXT, status TEXT, prompt TEXT, final_answer TEXT,
+                error_json TEXT, events_json TEXT, cancel_requested INTEGER, created_at TEXT,
+                updated_at TEXT, completed_at TEXT);
+             INSERT INTO agent_sessions VALUES ('s','codex-native',NULL,'/','read_only',NULL,'1','1');
+             INSERT INTO agent_tasks VALUES ('t','s',NULL,'completed','p','a',NULL,'[]',0,'1','1','2');",
+        )
+        .unwrap();
+        let page = read_task_page(&path, &TaskQuery::default(), false).unwrap();
+        assert_eq!(page.tasks[0].state, TaskState::Completed);
+        assert_eq!(page.tasks[0].started_at, None);
     }
 }

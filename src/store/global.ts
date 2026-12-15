@@ -165,7 +165,7 @@ const routeProfiles = createResourceStore<"items", RouteProfileView[]>(
 export const useRouteProfiles = routeProfiles.useStore;
 
 // ── gateway status ─────────────────────────────────────────────────
-// Topbar（常驻）是唯一轮询源，Dashboard 等页面只订阅；start/stop/restart
+// 侧栏（常驻）是唯一轮询源，其他页面只订阅；start/stop/restart
 // 返回的新状态通过 setValue 直接写入，所有订阅者即时更新。
 
 const gatewayStatus = createResourceStore<

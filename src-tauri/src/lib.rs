@@ -27,6 +27,11 @@ pub mod storage;
 // 客户端接入(写 ~/.codex 等配置)只由桌面命令调用,headless cli 不编译。
 #[cfg(feature = "desktop")]
 mod tools;
+/// 接入客户端的对外入口,供真实客户端验收(tests/real_clients.rs)使用。
+#[cfg(feature = "desktop")]
+pub mod client_access {
+    pub use crate::tools::{client_change, client_registry, client_status};
+}
 pub mod transform;
 pub mod wake;
 
@@ -126,6 +131,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
 
     Builder::<tauri::Wry>::new()
         .events(collect_events![
+            GatewayActivityChanged,
             PetBubble,
             PetGatewayStateChanged,
             PetSettingsChanged,
@@ -136,7 +142,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             PetOpenSettings,
             PetOpenGateway,
             PetOpenLogs,
+            app::events::QuitRequested,
         ])
+        .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
             // Providers
             commands::list_providers,
@@ -147,6 +155,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::delete_provider,
             commands::set_active_provider,
             commands::fetch_provider_models,
+            commands::preview_provider_models,
             commands::test_provider,
             commands::provider_speedtest,
             commands::provider_speedtest_all,
@@ -164,6 +173,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_gateway_manager_status,
             commands::set_agent_gateway_auto_start,
             // Logs
+            commands::get_line_overview,
+            commands::list_requests,
+            commands::get_request_trace,
             commands::list_request_logs,
             commands::list_log_models,
             commands::get_session_conversation,
@@ -174,6 +186,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::aggregate_request_logs_by_session,
             commands::aggregate_cost_by_model,
             commands::aggregate_cost_by_client,
+            commands::aggregate_cost_by_provider,
             commands::aggregate_provider_detail_stats,
             commands::aggregate_route_profile_stats,
             commands::sync_claude_sessions,
@@ -181,6 +194,13 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::sync_gemini_sessions,
             // Tools
             commands::list_tools,
+            commands::list_clients,
+            commands::get_client_statuses,
+            commands::get_client_status,
+            commands::preview_client_change,
+            commands::execute_client_change,
+            commands::plan_client_connection_test,
+            commands::run_client_connection_test,
             commands::generate_codex_config,
             // Gateway Auth
             commands::get_gateway_auth_settings,
@@ -220,6 +240,10 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             // Pricing
             commands::list_model_pricing,
             commands::upsert_model_pricing,
+            commands::set_model_price,
+            commands::list_price_history,
+            commands::get_effective_prices,
+            commands::get_budget_status,
             commands::delete_model_pricing,
             // AtomCode
             commands::detect_atomcode_config,
@@ -253,6 +277,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::list_client_apply_history,
             commands::clients_with_apply_history,
             commands::list_mcp_servers,
+            commands::get_mcp_matrix,
+            commands::preview_mcp_change,
+            commands::execute_mcp_change,
             commands::upsert_mcp_server,
             commands::rename_mcp_server,
             commands::delete_mcp_server,
@@ -268,6 +295,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::start_agent_gateway_service,
             commands::stop_agent_gateway_service,
             commands::restart_agent_gateway_service,
+            commands::list_agent_gateway_tasks,
+            commands::get_agent_gateway_task,
+            commands::cancel_agent_gateway_task,
             commands::configure_agent_gateway_mcp,
             commands::remove_agent_gateway_mcp,
             commands::get_agent_gateway_mcp_copy,
@@ -291,6 +321,10 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::apply_route_template,
             commands::rollback_route_template,
             commands::has_route_template_rollback,
+            commands::get_route_template_rollback,
+            commands::preview_route_primary_change,
+            commands::apply_route_primary_change,
+            commands::preview_provider_delete,
             // Runtime Status
             commands::list_provider_runtime_status,
             commands::reset_provider_runtime_status,
@@ -325,6 +359,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_pet_chat_history,
             commands::save_pet_chat_history,
             commands::pet_chat,
+            commands::pet_proactive_chat,
+            commands::get_pet_proactive_status,
             commands::pet_open_settings,
             commands::get_pet_click_through,
             commands::set_pet_click_through,
@@ -341,20 +377,32 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::import_instructions,
             // Local skills (~/.claude/skills)
             commands::list_skills,
+            commands::get_skills_overview,
             commands::set_skill_enabled,
             commands::delete_skill,
             commands::import_skill_from_zip,
             commands::export_skills,
             commands::import_skills,
+            // Window
+            commands::set_unsaved_changes,
+            commands::confirm_quit,
+            commands::cancel_quit,
+            commands::save_export_file,
             // Session Host
             commands::session_list,
             commands::session_read,
+            commands::session_find,
             commands::session_refresh,
             commands::session_scan_status,
             commands::session_projects,
             commands::session_leveler_probe,
             commands::session_leveler_view,
             commands::session_leveler_attach,
+            commands::session_leveler_reconnect,
+            commands::session_leveler_cancel_reconnect,
+            commands::session_leveler_operations,
+            commands::session_leveler_acknowledge_operation,
+            commands::session_resume_command,
             commands::session_leveler_create,
             commands::session_leveler_open,
             commands::session_leveler_resume,
@@ -449,6 +497,23 @@ mod specta_export_tests {
     }
 }
 
+/// 把网关活动变化推给界面。高并发时变化很密,合并成最多每 200ms 推一次;
+/// 界面收到后重新读后端状态,事件本身不带数据,漏掉中间几次不影响正确性。
+#[cfg(feature = "desktop")]
+fn forward_gateway_activity(handle: tauri::AppHandle) {
+    use tauri_specta::Event;
+    tauri::async_runtime::spawn(async move {
+        let mut changes = gateway::activity::subscribe();
+        while changes.changed().await.is_ok() {
+            let revision = *changes.borrow_and_update();
+            if let Err(e) = app::events::GatewayActivityChanged(revision as u32).emit(&handle) {
+                tracing::warn!(error = %e, "push gateway activity to UI failed");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg(feature = "desktop")]
 pub fn run() {
@@ -459,7 +524,10 @@ pub fn run() {
     export_ts_bindings(&specta_builder);
     let invoke_handler = specta_builder.invoke_handler();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|app| app::quit::app_menu(app, is_chinese_locale()));
+    builder
         // 宠物原生右键菜单(show_pet_context_menu)的事件走全局 handler。
         // tray menu 的事件被 TrayIconBuilder::on_menu_event 优先接走,
         // 所以这里只处理 pet_ 前缀。
@@ -474,9 +542,7 @@ pub fn run() {
                     let state: tauri::State<'_, AppState> = app_handle.state();
                     let input = crate::models::pet::UpdatePetSettingsInput {
                         pet_type: Some(pet_type),
-                        visible: None,
-                        pos_x: None,
-                        pos_y: None,
+                        ..Default::default()
                     };
                     let _ = commands::update_pet_settings(input, app_handle.clone(), state);
                 });
@@ -484,6 +550,7 @@ pub fn run() {
             }
 
             match id.as_str() {
+                app::quit::MENU_ID => app::quit::request(app),
                 "pet_start_gateway" => {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -564,18 +631,13 @@ pub fn run() {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state: tauri::State<'_, AppState> = app_handle.state();
-                        let lock = state.db.get();
-                        if let Ok(conn) = lock {
-                            let _ = storage::pet_settings::update(
-                                &conn,
-                                crate::models::pet::UpdatePetSettingsInput {
-                                    pet_type: None,
-                                    visible: Some(false),
-                                    pos_x: None,
-                                    pos_y: None,
-                                },
-                            );
-                        }
+                        let _ = commands::save_pet_settings(
+                            &state.db,
+                            crate::models::pet::UpdatePetSettingsInput {
+                                visible: Some(false),
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
                 _ => {}
@@ -594,6 +656,7 @@ pub fn run() {
             // 注册 tauri-specta 事件 registry。Event::emit 全依赖这一步,
             // 漏掉会运行时 panic "EventRegistry not found in Tauri state"。
             specta_builder.mount_events(app);
+            forward_gateway_activity(app.handle().clone());
 
             // CC Notification hook 的本地接收端,收到后同步桌宠并按状态发系统通知。
             crate::app::cc_notify::spawn(app.handle().clone());
@@ -632,9 +695,13 @@ pub fn run() {
             let cleanup_db = state.db.clone();
             let session_sync_db = state.db.clone();
             let session_host_db = state.db.clone();
+            if let Err(e) = session_host::leveler_shared().use_ledger(state.db.clone()) {
+                eprintln!("[session-host] operation ledger is unavailable: {e}");
+            }
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
             app.manage(state);
+            app.manage(app::quit::QuitGuard::default());
 
             {
                 let wake = wake.clone();
@@ -758,7 +825,7 @@ pub fn run() {
                     .ok()
                     .and_then(|conn| storage::pet_settings::get(&conn).ok());
 
-                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(true);
+                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(false);
                 let saved_x = pet_settings.as_ref().map(|s| s.pos_x).unwrap_or(PET_DEFAULT_X);
                 let saved_y = pet_settings.as_ref().map(|s| s.pos_y).unwrap_or(PET_DEFAULT_Y);
                 let monitors = app.available_monitors().unwrap_or_default();
@@ -1057,18 +1124,13 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state: tauri::State<'_, AppState> = app_handle.state();
-                            let db = state.db.clone();
-                            if let Ok(conn) = db.get() {
-                                let _ = storage::pet_settings::update(
-                                    &conn,
-                                    crate::models::pet::UpdatePetSettingsInput {
-                                        pet_type: None,
-                                        visible: Some(new_visible),
-                                        pos_x: None,
-                                        pos_y: None,
-                                    },
-                                );
-                            }
+                            let _ = commands::save_pet_settings(
+                                &state.db,
+                                crate::models::pet::UpdatePetSettingsInput {
+                                    visible: Some(new_visible),
+                                    ..Default::default()
+                                },
+                            );
                         });
                     }
                 }
@@ -1092,16 +1154,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let _ = PetClickThroughChanged(new_value).emit(app);
                 }
-                "quit" => {
-                    // Stop gateway before quitting
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state: tauri::State<'_, AppState> = app_handle.state();
-                        state.wake.shutdown();
-                        let _ = commands::stop_gateway(app_handle.clone(), state).await;
-                        app_handle.exit(0);
-                    });
-                }
+                "quit" => app::quit::request(app),
                 _ => {}
             }
         })

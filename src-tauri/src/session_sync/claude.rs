@@ -337,6 +337,7 @@ pub fn sync(db: &crate::storage::db::DbPool) -> Result<SyncResult, AppError> {
     }
 
     let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+    let all_rows = super::drop_expired(&conn, all_rows, |r| &r.timestamp)?;
     import_parsed_rows(&conn, all_rows, &mut result)?;
     Ok(result)
 }
@@ -390,6 +391,7 @@ fn import_parsed_rows(
     }
     let outcome = storage::request_logs::insert_session_logs(conn, &new_rows)?;
     result.imported += outcome.imported;
+    result.skipped += outcome.matched;
     for (id, e) in outcome.errors {
         result
             .errors

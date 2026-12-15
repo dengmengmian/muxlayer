@@ -208,8 +208,9 @@ pub fn sync(db: &crate::storage::db::DbPool) -> Result<SyncResult, AppError> {
         return Ok(result);
     }
 
-    let candidate_ids: Vec<String> = all_rows.iter().map(|r| r.external_id.clone()).collect();
     let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+    let all_rows = super::drop_expired(&conn, all_rows, |r| &r.timestamp)?;
+    let candidate_ids: Vec<String> = all_rows.iter().map(|r| r.external_id.clone()).collect();
     let already = storage::request_logs::external_ids_for_source(&conn, SOURCE, &candidate_ids)?;
     // 价格表只加载一次,逐行内存匹配。
     let prices = storage::pricing::load_price_table(&conn)?;
@@ -247,6 +248,7 @@ pub fn sync(db: &crate::storage::db::DbPool) -> Result<SyncResult, AppError> {
     }
     let outcome = storage::request_logs::insert_session_logs(&conn, &new_rows)?;
     result.imported += outcome.imported;
+    result.skipped += outcome.matched;
     for (id, e) in outcome.errors {
         result.errors.push(format!("insert {id}: {}", e.message));
     }

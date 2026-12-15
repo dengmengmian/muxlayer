@@ -51,7 +51,10 @@ try {
   await context.addInitScript({ content: tauriMockScript() });
   // 用打包时同一份 CSP 跑页面:策略把界面拦坏时,违规会作为 console error 让冒烟失败。
   const csp = JSON.parse(
-    fs.readFileSync(new URL("src-tauri/tauri.conf.json", `file://${root}`), "utf8")
+    fs.readFileSync(
+      new URL("src-tauri/tauri.conf.json", `file://${root}`),
+      "utf8"
+    )
   ).app?.security?.csp;
   if (csp) {
     await context.route("**/*", async (route) => {
@@ -89,6 +92,22 @@ try {
     "/pet-chat",
     "/quick-setup",
     "/settings",
+    "/requests",
+    "/sessions",
+    "/agents",
+    "/extensions/mcp",
+    "/extensions/skills",
+    "/extensions/instructions",
+    "/settings/general",
+    "/settings/security",
+    "/settings/data",
+    "/settings/pet",
+    "/settings/about",
+    "/settings/gateway",
+    "/settings/diagnostics",
+    "/settings/pet/chat",
+    "/extensions/skills",
+    "/setup",
   ];
   for (const path of paths) {
     await page.goto(`${baseUrl}${path}`, { waitUntil: "networkidle" });
@@ -105,8 +124,8 @@ try {
   await assertLocatorWithinViewport(page, "main textarea", "/instructions");
 
   await expectLocator(page, 'a[href="/providers"]');
-  await expectLocator(page, 'a[href="/gateway"]');
-  await expectLocator(page, 'a[href="/logs"]');
+  await expectLocator(page, 'a[href="/settings"]');
+  await expectLocator(page, 'a[href="/requests"]');
 
   if (pageErrors.length > 0) {
     throw new Error(`Browser errors:\n${pageErrors.join("\n")}`);
@@ -266,7 +285,21 @@ function tauriMockScript() {
       error_mapper_global: false,
       health_probe_enabled: false,
       codex_compact_enabled: false,
-      codex_compact_summary_max_tokens: null,
+      codex_compact_summary_max_tokens: 1500,
+      request_body_limit_mb: 32,
+      cost_alert_enabled: false,
+      cost_alert_threshold: null,
+      cost_budget_enabled: false,
+      cost_budget_threshold: null,
+      cost_budget_strategy: "notify_only",
+      auto_compact_enabled: true,
+      auto_compact_usage_percent: 85,
+      wake_enabled: true,
+      wake_request_control: true,
+      wake_cooldown_seconds: 900,
+      wake_keep_display_awake: false,
+      outbound_proxy_enabled: false,
+      outbound_proxy_url: null,
     };
     const providers = [{
       id: "p1",
@@ -351,6 +384,12 @@ function tauriMockScript() {
       ],
       providers: [{ name: "Mock Provider", count: 1 }],
     };
+    const scan = { status: "idle", previous_status: null, started_at: null, finished_at: null, sessions_seen: 0, source_errors: [], agents: [] };
+    const agentService = {
+      installed: false, cli_path: null, cli_version: null, data_dir: "/tmp/agents",
+      running: false, service_version: null, running_tasks: [], agents: [],
+      last_error: null, error: null, install_hint: "", download_url: "",
+    };
     const commandData = {
       list_providers: providers,
       get_provider: providers[0],
@@ -414,11 +453,22 @@ function tauriMockScript() {
       clients_with_apply_history: [],
       test_tool_connection: { config_ok: true, gateway_ok: true, provider_ok: true },
       list_mcp_servers: [],
+      get_mcp_matrix: { clients: [], servers: [] },
+      get_skills_overview: { sources: [], skills: [] },
+      set_unsaved_changes: null,
+      get_wake_status: {
+        supported: true, platform: "macos", enabled: true, request_control: true,
+        active: false, active_requests: 0, mode: "idle", cooldown_remaining: 0,
+        elapsed_seconds: 0, keep_display_awake: false, last_error: null,
+      },
+      get_pet_proactive_status: { state: "ready", consecutive_failures: 0, retry_after_secs: null },
       list_model_pricing: [],
-      get_gateway_auth_settings: { token_path: "/tmp/agentgate-token" },
+      get_gateway_auth_settings: { token_path: "/tmp/agentgate-token", masked_token: "ag_local_****" },
       get_local_access_token: "ag_local_mock_token",
-      get_pet_settings: { pet_type: "robot", visible: true, pos_x: null, pos_y: null },
+      get_pet_settings: { pet_type: "robot", visible: true, pos_x: null, pos_y: null, proactive_enabled: true },
       get_pet_click_through: false,
+      get_pet_chat_history: "[]",
+      get_pet_memory: "{}",
       list_instructions_templates: [],
       read_global_instructions: {
         scope: "claude_global",
@@ -426,8 +476,37 @@ function tauriMockScript() {
         exists: false,
         content: "",
         size_bytes: 0,
+        fingerprint: "absent",
       },
       list_skills: [],
+      get_line_overview: { lines: [], budget: "normal", unassigned_active: [] },
+      list_requests: { items: [], total: 0 },
+      session_list: {
+        device_id: "d", items: [], next_cursor: null, sort: "updated_at_desc",
+        attention: [], attention_total: 0, scan, source_errors: [],
+      },
+      session_scan_status: scan,
+      session_refresh: scan,
+      session_projects: [],
+      session_leveler_probe: [],
+      get_agent_gateway_overview: {
+        cli: { installed: false, path: null, version: null, detection: "missing", error: null, install_hint: "", download_url: "" },
+        data_dir: "/tmp/agents",
+        agents: [],
+        clients: [],
+        service: agentService,
+      },
+      get_agent_gateway_service_status: agentService,
+      list_agent_gateway_tasks: {
+        page: { tasks: [], total: 0, next_offset: null, running: 0 },
+        service_running: false,
+      },
+      get_gateway_manager_status: {
+        model: gatewayStatus, model_error: null, model_start_error: null,
+        model_starting: false, model_auto_start: true,
+        agent: agentService, agent_start_error: null, agent_starting: false,
+        agent_auto_start: false, bundled_cli: null,
+      },
       run_full_self_test: [],
       run_health_check: [],
       run_database_check: [],
@@ -462,6 +541,7 @@ function tauriMockScript() {
       unregisterListener() {},
       invoke(cmd, args) {
         if (cmd.startsWith("plugin:event|")) return Promise.resolve(1);
+        if (cmd === "plugin:app|version") return Promise.resolve("0.0.0");
         if (cmd.startsWith("plugin:updater|")) return Promise.resolve(null);
         if (cmd.startsWith("plugin:process|")) return Promise.resolve(null);
         if (cmd.startsWith("plugin:autostart|is_enabled")) return Promise.resolve(false);

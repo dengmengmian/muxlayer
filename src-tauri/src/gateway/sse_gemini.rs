@@ -162,22 +162,16 @@ pub async fn process_gemini_stream(
                 Some(c) => c,
                 None => {
                     // May be a usage-only event at the end
-                    if let Some(usage) = data.get("usageMetadata") {
-                        acc.usage = Some(json!({
-                            "input_tokens": usage.get("promptTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
-                            "output_tokens": usage.get("candidatesTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
-                        }));
+                    if let Some(metadata) = data.get("usageMetadata") {
+                        acc.usage = Some(responses_usage(metadata));
                     }
                     continue;
                 }
             };
 
             // Extract usage from this event
-            if let Some(usage) = data.get("usageMetadata") {
-                acc.usage = Some(json!({
-                    "input_tokens": usage.get("promptTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
-                    "output_tokens": usage.get("candidatesTokenCount").and_then(|v| v.as_i64()).unwrap_or(0),
-                }));
+            if let Some(metadata) = data.get("usageMetadata") {
+                acc.usage = Some(responses_usage(metadata));
             }
 
             // Process parts
@@ -334,6 +328,24 @@ async fn send(tx: &EventTx, event: &str) {
     let _ = tx.send(event).await;
 }
 
+/// `usageMetadata` → Responses 形态的 usage,发给客户端也供日志计费。
+fn responses_usage(metadata: &Value) -> Value {
+    let usage = crate::gateway::usage::from_gemini(Some(metadata));
+    let input = usage.input.unwrap_or(0);
+    let output = usage.output.unwrap_or(0);
+    let thoughts = metadata
+        .get("thoughtsTokenCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    json!({
+        "input_tokens": input,
+        "input_tokens_details": {"cached_tokens": usage.cache_read.unwrap_or(0)},
+        "output_tokens": output,
+        "output_tokens_details": {"reasoning_tokens": thoughts},
+        "total_tokens": input + output,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +372,30 @@ mod tests {
             prefix: body.as_bytes().to_vec(),
             stream: futures::stream::empty().boxed(),
         }
+    }
+
+    #[tokio::test]
+    async fn stream_usage_keeps_cached_and_thinking_tokens() {
+        let body = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
+            "data: {\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":80,",
+            "\"candidatesTokenCount\":5,\"thoughtsTokenCount\":30}}\n\n"
+        );
+        let mut acc = GeminiSseAccumulator::new("resp_1".into(), "m".into());
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        process_gemini_stream(bootstrap_from_sse(body), tx, &mut acc)
+            .await
+            .unwrap();
+        assert_eq!(
+            acc.usage,
+            Some(json!({
+                "input_tokens": 100,
+                "input_tokens_details": {"cached_tokens": 80},
+                "output_tokens": 35,
+                "output_tokens_details": {"reasoning_tokens": 30},
+                "total_tokens": 135,
+            }))
+        );
     }
 
     fn namespaced_exec_resolution() -> crate::transform::tool_calls::ToolCallResolutionMap {

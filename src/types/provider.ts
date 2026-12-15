@@ -51,6 +51,8 @@ export const ALL_CAPABILITIES = [
 // `TestDiagnostic` 在 bindings 里已经有,但历史 import 路径在这里,re-export 一下。
 export type { TestDiagnostic } from "@/lib/bindings";
 
+export const CUSTOM_PROVIDER = "custom_openai_compatible";
+
 export const PROVIDER_TYPES = [
   // Tier 1: Major providers
   { value: "anthropic", label: "Anthropic (Claude)" },

@@ -26,7 +26,12 @@ pub struct SessionCapabilities {
     pub discover: bool,
     pub read_history: bool,
     pub native_resume_supported: bool,
+    /// 接着执行一条停下的任务。
     pub muxlayer_resume: bool,
+    /// 只恢复和 Runtime 的连接，不启动进程，不执行任务。
+    pub muxlayer_reconnect: bool,
+    /// 在 Runtime 里重新打开会话，必要时启动 Runtime，不执行任务。
+    pub muxlayer_open: bool,
     pub muxlayer_attach: bool,
     pub muxlayer_submit: bool,
     pub muxlayer_steer: bool,
@@ -45,6 +50,8 @@ impl SessionCapabilities {
             read_history: native_resume,
             native_resume_supported: native_resume,
             muxlayer_resume: false,
+            muxlayer_reconnect: false,
+            muxlayer_open: false,
             muxlayer_attach: false,
             muxlayer_submit: false,
             muxlayer_steer: false,
@@ -52,6 +59,49 @@ impl SessionCapabilities {
             muxlayer_approval: false,
             muxlayer_clarification: false,
         }
+    }
+}
+
+/// 会话为什么需要用户处理。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionReason {
+    Approval,
+    Clarification,
+    OutcomeUnknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct SessionAttention {
+    pub agent: String,
+    pub native_session_id: String,
+    pub namespace: String,
+    pub reasons: Vec<AttentionReason>,
+}
+
+/// 列表按什么排的。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSort {
+    /// 会话最近更新时间倒序，没有时间的排在最后。
+    UpdatedAtDesc,
+}
+
+/// 在终端里恢复会话的命令。没有可靠恢复方式的客户端返回空。
+/// 编号里有 shell 会解释的字符时也返回空，不拼出不安全的命令。
+pub fn resume_command(client: &str, session_id: &str) -> Option<String> {
+    let safe = !session_id.is_empty()
+        && !session_id.starts_with('-')
+        && session_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !safe {
+        return None;
+    }
+    match client {
+        "claude-code" | "claude_session" => Some(format!("claude --resume {session_id}")),
+        "codex" | "codex_session" => Some(format!("codex resume {session_id}")),
+        _ => None,
     }
 }
 
@@ -89,6 +139,8 @@ pub struct SessionListItem {
     pub message_count: i64,
     pub bad_line_count: i64,
     pub capabilities: SessionCapabilities,
+    pub attention: Vec<AttentionReason>,
+    pub resume_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -123,6 +175,10 @@ pub struct SessionListPage {
     pub device_id: String,
     pub items: Vec<SessionListItem>,
     pub next_cursor: Option<String>,
+    pub sort: SessionSort,
+    /// 本机所有需要用户处理的会话，不受筛选和分页影响。
+    pub attention: Vec<SessionAttention>,
+    pub attention_total: u32,
     pub scan: ScanReport,
     pub source_errors: Vec<SourceError>,
 }

@@ -137,6 +137,7 @@ export type {
   ImportSummary as ConfigImportSummary,
   SyncResult,
   SessionListItem,
+  ApprovalDecision,
   SessionListPage,
   SessionListQuery,
   SessionReadPage,
@@ -220,8 +221,15 @@ export const updateProvider = (
       toBindingsInput<Bindings.UpdateProviderInput>(input)
     )
   );
-export const deleteProvider = (id: string) =>
-  unwrap(bindings.deleteProvider(id));
+export const deleteProvider = (
+  id: string,
+  replacements?: Bindings.RoutePrimaryReplacement[]
+) => unwrap(bindings.deleteProvider(id, replacements ?? null));
+export const previewProviderDelete = (id: string) =>
+  unwrap(bindings.previewProviderDelete(id));
+export const previewProviderModels = (
+  input: Bindings.PreviewProviderModelsInput
+) => unwrap(bindings.previewProviderModels(input));
 export const setActiveProvider = (id: string) =>
   unwrap(bindings.setActiveProvider(id));
 export const fetchProviderModels = (id: string) =>
@@ -272,6 +280,11 @@ export const setAgentGatewayAutoStart = (enabled: boolean) =>
 
 // ── Logs ───────────────────────────────────────────────────────
 
+export const getLineOverview = () => unwrap(bindings.getLineOverview());
+export const listRequests = (query: BindingsInput<Bindings.RequestQuery>) =>
+  unwrap(bindings.listRequests(toBindingsInput<Bindings.RequestQuery>(query)));
+export const getRequestTrace = (requestId: string) =>
+  unwrap(bindings.getRequestTrace(requestId));
 export const listRequestLogs = (
   filter: import("@/types/request-log").RequestLogFilter
 ) =>
@@ -308,6 +321,8 @@ export const aggregateCostByModel = (days?: number, limit?: number) =>
   unwrap(bindings.aggregateCostByModel(days ?? null, limit ?? null));
 export const aggregateCostByClient = (days?: number, limit?: number) =>
   unwrap(bindings.aggregateCostByClient(days ?? null, limit ?? null));
+export const aggregateCostByProvider = (days?: number, limit?: number) =>
+  unwrap(bindings.aggregateCostByProvider(days ?? null, limit ?? null));
 export const aggregateProviderDetailStats = (
   provider: string,
   days?: number,
@@ -435,6 +450,23 @@ export const generateCodelevelerConfig = () =>
 export const openCodelevelerConfig = () =>
   unwrap(bindings.openCodelevelerConfig());
 
+// ── 客户端接入 ──────────────────────────────────────────────────
+
+export const listClients = () => unwrap(bindings.listClients());
+export const getClientStatuses = () => unwrap(bindings.getClientStatuses());
+/// 改配置前的影响预览。执行时把 fingerprint 原样带回。
+export const previewClientChange = (request: Bindings.ClientChangeRequest) =>
+  unwrap(bindings.previewClientChange(request));
+export const executeClientChange = (
+  request: Bindings.ClientChangeRequest,
+  expectedFingerprint: string
+) => unwrap(bindings.executeClientChange(request, expectedFingerprint));
+/// consent = "confirmed" 时最后一步会向供应商发真实请求（可能收费）。
+export const runClientConnectionTest = (
+  client: Bindings.ClientId,
+  consent: Bindings.BillableConsent
+) => unwrap(bindings.runClientConnectionTest(client, consent));
+
 // ── Post-apply process detection ───────────────────────────────
 
 /// Match `client_id` ∈ {codex, claude_code, opencode, gemini, atomcode}.
@@ -460,21 +492,16 @@ export const listClientApplyHistory = (clientId: string) =>
 export const clientsWithApplyHistory = () =>
   unwrap(bindings.clientsWithApplyHistory());
 
-export const listMcpServers = () => unwrap(bindings.listMcpServers());
-export const upsertMcpServer = (
-  input: import("./bindings").UpsertMcpServerInput
-) => unwrap(bindings.upsertMcpServer(input));
-export const renameMcpServer = (
-  input: import("./bindings").RenameMcpServerInput
-) => unwrap(bindings.renameMcpServer(input));
-export const deleteMcpServer = (client: string, name: string) =>
-  unwrap(bindings.deleteMcpServer(client, name));
-export const syncMcpServer = (input: import("./bindings").SyncMcpServerInput) =>
-  unwrap(bindings.syncMcpServer(input));
+export const getMcpMatrix = () => unwrap(bindings.getMcpMatrix());
+export const previewMcpChange = (
+  request: import("./bindings").McpChangeRequest
+) => unwrap(bindings.previewMcpChange(request));
+export const executeMcpChange = (
+  request: import("./bindings").McpChangeRequest,
+  expected: import("./bindings").McpExpectedTarget[]
+) => unwrap(bindings.executeMcpChange(request, expected));
 export const exportMcpServers = (includeSecrets: boolean) =>
   unwrap(bindings.exportMcpServers(includeSecrets));
-export const importMcpServers = (payload: string, targetClients: string[]) =>
-  unwrap(bindings.importMcpServers(payload, targetClients));
 
 export const rollbackClientApply = (historyId: string) =>
   unwrap(bindings.rollbackClientApply(historyId));
@@ -496,20 +523,26 @@ export const readGlobalInstructions = (scope: InstructionsScope) =>
   unwrap(bindings.readGlobalInstructions(scope));
 export const writeGlobalInstructions = (
   scope: InstructionsScope,
-  content: string
-) => unwrap(bindings.writeGlobalInstructions(scope, content));
-export const applyInstructionsTemplate = (
-  scope: InstructionsScope,
-  templateId: string,
-  mode: InstructionsApplyMode
-) => unwrap(bindings.applyInstructionsTemplate(scope, templateId, mode));
+  content: string,
+  expectedFingerprint: string | null = null
+) =>
+  unwrap(bindings.writeGlobalInstructions(scope, content, expectedFingerprint));
 export const exportInstructions = () => unwrap(bindings.exportInstructions());
 export const importInstructions = (payload: string) =>
   unwrap(bindings.importInstructions(payload));
 
+// ── 窗口：退出前确认、存导出文件 ──────────────────────────────
+
+export const setUnsavedChanges = (hasUnsavedChanges: boolean) =>
+  bindings.setUnsavedChanges(hasUnsavedChanges);
+export const confirmQuit = () => bindings.confirmQuit();
+export const cancelQuit = () => bindings.cancelQuit();
+export const saveExportFile = (fileName: string, content: string) =>
+  unwrap(bindings.saveExportFile(fileName, content));
+
 // ── Local Skills (~/.claude/skills) ────────────────────────────
 
-export const listSkills = () => unwrap(bindings.listSkills());
+export const getSkillsOverview = () => unwrap(bindings.getSkillsOverview());
 export const setSkillEnabled = (source: string, id: string, enabled: boolean) =>
   unwrap(bindings.setSkillEnabled(source, id, enabled));
 export const deleteSkill = (source: string, id: string) =>
@@ -535,54 +568,87 @@ export const createRouteProfile = (
   );
 export const updateRouteProfile = (
   id: string,
-  input: import("@/types/route-profile").UpdateRouteProfileInput
+  input: import("@/types/route-profile").UpdateRouteProfileInput,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.updateRouteProfile(
       id,
-      toBindingsInput<Bindings.UpdateRouteProfileInput>(input)
+      toBindingsInput<Bindings.UpdateRouteProfileInput>(input),
+      expectedVersion ?? null
     )
   );
-export const deleteRouteProfile = (id: string) =>
-  unwrap(bindings.deleteRouteProfile(id));
-export const setDefaultRouteProfile = (id: string) =>
-  unwrap(bindings.setDefaultRouteProfile(id));
-export const setRouteProfileMode = (id: string, mode: string) =>
-  unwrap(bindings.setRouteProfileMode(id, mode));
+export const deleteRouteProfile = (id: string, expectedVersion?: string) =>
+  unwrap(bindings.deleteRouteProfile(id, expectedVersion ?? null));
+export const setDefaultRouteProfile = (id: string, expectedVersion?: string) =>
+  unwrap(bindings.setDefaultRouteProfile(id, expectedVersion ?? null));
+export const setRouteProfileMode = (
+  id: string,
+  mode: string,
+  expectedVersion?: string
+) => unwrap(bindings.setRouteProfileMode(id, mode, expectedVersion ?? null));
 export const setRouteActiveProvider = (
   routeProfileId: string,
-  providerId: string
-) => unwrap(bindings.setRouteActiveProvider(routeProfileId, providerId));
+  providerId: string,
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.setRouteActiveProvider(
+      routeProfileId,
+      providerId,
+      expectedVersion ?? null
+    )
+  );
 export const addProviderToRoute = (
   routeProfileId: string,
   providerId: string,
-  input: import("@/types/route-profile").AddProviderToRouteInput
+  input: import("@/types/route-profile").AddProviderToRouteInput,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.addProviderToRoute(
       routeProfileId,
       providerId,
-      toBindingsInput<Bindings.AddProviderToRouteInput>(input)
+      toBindingsInput<Bindings.AddProviderToRouteInput>(input),
+      expectedVersion ?? null
     )
   );
 export const removeProviderFromRoute = (
   routeProfileId: string,
-  providerId: string
-) => unwrap(bindings.removeProviderFromRoute(routeProfileId, providerId));
+  providerId: string,
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.removeProviderFromRoute(
+      routeProfileId,
+      providerId,
+      expectedVersion ?? null
+    )
+  );
 export const reorderRouteProviders = (
   routeProfileId: string,
-  providerIds: string[]
-) => unwrap(bindings.reorderRouteProviders(routeProfileId, providerIds));
+  providerIds: string[],
+  expectedVersion?: string
+) =>
+  unwrap(
+    bindings.reorderRouteProviders(
+      routeProfileId,
+      providerIds,
+      expectedVersion ?? null
+    )
+  );
 export const updateRouteProviderConditions = (
   routeProfileId: string,
   providerId: string,
-  routingConditions: string | null
+  routingConditions: string | null,
+  expectedVersion?: string
 ) =>
   unwrap(
     bindings.updateRouteProviderConditions(
       routeProfileId,
       providerId,
-      routingConditions
+      routingConditions,
+      expectedVersion ?? null
     )
   );
 export const listProviderRuntimeStatus = () =>
@@ -597,8 +663,20 @@ export const previewRouteTemplate = (
 export const applyRouteTemplate = (
   input: import("@/lib/bindings").RouteTemplateInput
 ) => unwrap(bindings.applyRouteTemplate(input));
-export const rollbackRouteTemplate = (profileId: string) =>
-  unwrap(bindings.rollbackRouteTemplate(profileId));
+export const rollbackRouteTemplate = (
+  profileId: string,
+  discardChanges?: boolean
+) => unwrap(bindings.rollbackRouteTemplate(profileId, discardChanges ?? null));
+export const getRouteTemplateRollback = (profileId: string) =>
+  unwrap(bindings.getRouteTemplateRollback(profileId));
+export const previewRoutePrimaryChange = (
+  providerId: string,
+  profileIds?: string[]
+) => unwrap(bindings.previewRoutePrimaryChange(providerId, profileIds ?? null));
+export const applyRoutePrimaryChange = (
+  providerId: string,
+  targets: Bindings.RouteProfileVersion[]
+) => unwrap(bindings.applyRoutePrimaryChange(providerId, targets));
 export const hasRouteTemplateRollback = (profileId: string) =>
   unwrap(bindings.hasRouteTemplateRollback(profileId));
 
@@ -616,6 +694,13 @@ export const getProviderHealth = (provider: string) =>
 // ── Pricing ───────────────────────────────────────────────────
 
 export const listModelPricing = () => unwrap(bindings.listModelPricing());
+export const setModelPrice = (input: Bindings.SetModelPriceInput) =>
+  unwrap(bindings.setModelPrice(input));
+export const listPriceHistory = (providerId?: string, modelPattern?: string) =>
+  unwrap(bindings.listPriceHistory(providerId ?? null, modelPattern ?? null));
+export const getBudgetStatus = () => unwrap(bindings.getBudgetStatus());
+export const getEffectivePrices = (providerId: string, models: string[]) =>
+  unwrap(bindings.getEffectivePrices(providerId, models));
 export const upsertModelPricing = (
   provider: string,
   model_pattern: string,
@@ -640,6 +725,12 @@ export const sessionList = (
 ) => unwrap(bindings.sessionList(toBindingsInput(query)));
 export const sessionRead = (query: BindingsInput<Bindings.SessionReadQuery>) =>
   unwrap(bindings.sessionRead(toBindingsInput(query)));
+/// 按身份取一条会话；不在已加载的列表页里也能取到，还没进索引时为空。
+export const sessionFind = (
+  agent: string,
+  nativeSessionId: string,
+  namespace: string
+) => unwrap(bindings.sessionFind(agent, nativeSessionId, namespace));
 export const sessionRefresh = () => unwrap(bindings.sessionRefresh());
 export const sessionScanStatus = () => unwrap(bindings.sessionScanStatus());
 export const sessionProjects = () => unwrap(bindings.sessionProjects());
@@ -664,10 +755,25 @@ export const sessionLevelerCreate = (
   );
 export const sessionLevelerOpen = (session: Bindings.SessionRef) =>
   unwrap(bindings.sessionLevelerOpen(session));
+export const sessionLevelerReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerReconnect(session));
+export const sessionLevelerCancelReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerCancelReconnect(session));
+export const sessionLevelerOperations = (
+  session: Bindings.SessionRef,
+  limit: number | null = null
+) => unwrap(bindings.sessionLevelerOperations(session, limit));
+export const sessionLevelerAcknowledgeOperation = (
+  session: Bindings.SessionRef,
+  operationId: string
+) => unwrap(bindings.sessionLevelerAcknowledgeOperation(session, operationId));
+export const sessionResumeCommand = (sessionId: string, source: string) =>
+  unwrap(bindings.sessionResumeCommand(sessionId, source));
 export const sessionLevelerResume = (
   session: Bindings.SessionRef,
-  content: string
-) => unwrap(bindings.sessionLevelerResume(session, content));
+  content: string,
+  operationId: string | null = null
+) => unwrap(bindings.sessionLevelerResume(session, content, operationId));
 export const sessionLevelerSend = (
   session: Bindings.SessionRef,
   content: string,
@@ -678,8 +784,17 @@ export const sessionLevelerInterrupt = (session: Bindings.SessionRef) =>
 export const sessionLevelerApproval = (
   session: Bindings.SessionRef,
   requestId: string,
-  decision: string
-) => unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
+  decision: Bindings.ApprovalDecision,
+  confirmPersistent = false
+) =>
+  unwrap(
+    bindings.sessionLevelerApproval(
+      session,
+      requestId,
+      decision,
+      confirmPersistent
+    )
+  );
 export const sessionLevelerClarification = (
   session: Bindings.SessionRef,
   requestId: string,
@@ -722,27 +837,8 @@ export const openAppDataDir = () => unwrap(bindings.openAppDataDir());
 
 // ── Tool Connection Test ──────────────────────────────────────
 
-// Backend 返回 serde_json::Value（JsonValue），保留宽 interface 给调用方。
-export interface ConnectionTestResult {
-  config_ok: boolean;
-  gateway_ok: boolean;
-  provider_ok: boolean;
-  /** 第四步：已接入客户端是否有进程在跑（null = 未检测 / 无已接入客户端）。 */
-  client_process_ok?: boolean | null;
-  /** 各已接入客户端的进程摘要，供 UI 展示。 */
-  client_processes?: Array<{
-    client_id: string;
-    running: boolean;
-    count: number;
-  }>;
-  test_model?: string;
-  error?: string;
-}
-
-export const testToolConnection = (): Promise<ConnectionTestResult> =>
-  unwrap(
-    bindings.testToolConnection()
-  ) as unknown as Promise<ConnectionTestResult>;
+/// 会向每种接口各发一个真实请求（可能收费）。
+export const testToolConnection = () => unwrap(bindings.testToolConnection());
 
 // ── Pet ───────────────────────────────────────────────────────
 
@@ -789,6 +885,12 @@ export const savePetChatHistory = (history: string) =>
   unwrap(bindings.savePetChatHistory(history));
 export const petChat = (messages: Array<{ role: string; content: string }>) =>
   unwrap(bindings.petChat(messages));
+/// 宠物自己发起的调用。关闭、隐藏、限速、退避、熔断都由后端拒绝。
+export const petProactiveChat = (
+  messages: Array<{ role: string; content: string }>
+) => unwrap(bindings.petProactiveChat(messages));
+export const getPetProactiveStatus = () =>
+  unwrap(bindings.getPetProactiveStatus());
 export const petOpenSettings = () => unwrap(bindings.petOpenSettings());
 export const getPetClickThrough = () => unwrap(bindings.getPetClickThrough());
 export const setPetClickThrough = (value: boolean) =>
@@ -838,6 +940,12 @@ export const stopAgentGatewayService = (force: boolean) =>
   unwrap(bindings.stopAgentGatewayService(force));
 export const restartAgentGatewayService = (force: boolean) =>
   unwrap(bindings.restartAgentGatewayService(force));
+export const listAgentGatewayTasks = (query: Bindings.TaskQuery) =>
+  unwrap(bindings.listAgentGatewayTasks(query));
+export const getAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.getAgentGatewayTask(taskId));
+export const cancelAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.cancelAgentGatewayTask(taskId));
 export const configureAgentGatewayMcp = (client: string, confirmed: boolean) =>
   unwrap(bindings.configureAgentGatewayMcp(client, confirmed));
 export const removeAgentGatewayMcp = (client: string, confirmed: boolean) =>

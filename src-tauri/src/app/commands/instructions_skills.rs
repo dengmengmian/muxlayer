@@ -1,6 +1,6 @@
 use tauri::State;
 
-use super::record_pre_apply;
+use super::with_config_backup;
 use crate::app::state::AppState;
 use crate::errors::AppError;
 
@@ -28,10 +28,11 @@ pub fn read_global_instructions(
             format!("unknown scope: {scope}"),
         )
     })?;
-    Ok(crate::tools::instructions::read(s))
+    crate::tools::instructions::read(s)
 }
 
-/// 手动编辑后保存。和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
+/// 手动编辑后保存。`expected_fingerprint` 传打开时拿到的指纹,文件被别的程序改过则拒绝。
+/// 和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
 /// 原文，便于事后回滚。
 #[tauri::command]
 #[specta::specta]
@@ -39,6 +40,7 @@ pub fn write_global_instructions(
     state: State<'_, AppState>,
     scope: String,
     content: String,
+    expected_fingerprint: Option<String>,
 ) -> Result<crate::tools::instructions::InstructionsStatus, AppError> {
     let s = crate::tools::instructions::InstructionsScope::from_str(&scope).ok_or_else(|| {
         AppError::new(
@@ -46,14 +48,16 @@ pub fn write_global_instructions(
             format!("unknown scope: {scope}"),
         )
     })?;
-    record_pre_apply(
+    let _config_lock = crate::fsutil::lock_client_configs();
+    crate::tools::instructions::check_unchanged(s, expected_fingerprint.as_deref())?;
+    with_config_backup(
         &state.db,
         s.history_client_id(),
         "write",
         crate::tools::instructions::snapshot_paths(s),
         "manual edit",
-    );
-    crate::tools::instructions::write(s, &content)
+        || crate::tools::instructions::write(s, &content),
+    )
 }
 
 /// 把模板按 overwrite / append 写入目标 scope。同样在写盘前打 snapshot。
@@ -64,6 +68,7 @@ pub fn apply_instructions_template(
     scope: String,
     template_id: String,
     mode: String,
+    expected_fingerprint: Option<String>,
 ) -> Result<crate::tools::instructions::InstructionsStatus, AppError> {
     let s = crate::tools::instructions::InstructionsScope::from_str(&scope).ok_or_else(|| {
         AppError::new(
@@ -78,21 +83,23 @@ pub fn apply_instructions_template(
         )
     })?;
     let summary = format!("template {template_id} ({mode})");
-    record_pre_apply(
+    let _config_lock = crate::fsutil::lock_client_configs();
+    crate::tools::instructions::check_unchanged(s, expected_fingerprint.as_deref())?;
+    with_config_backup(
         &state.db,
         s.history_client_id(),
         "apply_template",
         crate::tools::instructions::snapshot_paths(s),
         &summary,
-    );
-    crate::tools::instructions::apply_template(s, &template_id, m)
+        || crate::tools::instructions::apply_template(s, &template_id, m),
+    )
 }
 
 /// 导出两个 scope 的全局指令为一份 JSON 备份（6.5）。
 #[tauri::command]
 #[specta::specta]
 pub fn export_instructions() -> Result<crate::tools::instructions::InstructionsBackup, AppError> {
-    Ok(crate::tools::instructions::export_backup())
+    crate::tools::instructions::export_backup()
 }
 
 /// 从备份 JSON 恢复全局指令。每个非空 scope overwrite 写入，写盘前各打一次
@@ -119,25 +126,32 @@ pub fn import_instructions(
         if content.trim().is_empty() {
             continue;
         }
-        record_pre_apply(
+        out.push(with_config_backup(
             &state.db,
             scope.history_client_id(),
             "import_backup",
             crate::tools::instructions::snapshot_paths(scope),
             "restore from backup",
-        );
-        out.push(crate::tools::instructions::write(scope, &content)?);
+            || crate::tools::instructions::write(scope, &content),
+        )?);
     }
     Ok(out)
 }
 
 // ── Local Skills (~/.claude/skills) ────────────────────────────
 
+/// 全部 skill 及各来源目录的读取状态;某个目录读不出来时其它来源照常返回。
+#[tauri::command]
+#[specta::specta]
+pub fn get_skills_overview() -> Result<crate::tools::skills::SkillsOverview, AppError> {
+    crate::tools::skills::overview()
+}
+
 /// 列出本地 skill（读 frontmatter + 启用状态）。
 #[tauri::command]
 #[specta::specta]
 pub fn list_skills() -> Result<Vec<crate::tools::skills::Skill>, AppError> {
-    Ok(crate::tools::skills::list_skills())
+    crate::tools::skills::list_skills()
 }
 
 /// 启用/禁用一个 skill（重命名 manifest）。source 为 claude / codex。
@@ -172,12 +186,36 @@ pub fn import_skill_from_zip(
 #[tauri::command]
 #[specta::specta]
 pub fn export_skills() -> Result<crate::tools::skills::SkillsExport, AppError> {
-    Ok(crate::tools::skills::export_skills())
+    crate::tools::skills::export_skills()
 }
 
-/// 从备份 JSON 恢复 skill（已存在的目录跳过，不覆盖）。
+/// 从备份 JSON 恢复 skill。已存在的不覆盖，没导入的逐条带原因返回。
 #[tauri::command]
 #[specta::specta]
-pub fn import_skills(payload: String) -> Result<Vec<crate::tools::skills::Skill>, AppError> {
+pub fn import_skills(
+    payload: String,
+) -> Result<crate::tools::skills::SkillsImportResult, AppError> {
     crate::tools::skills::import_skills(&payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::{cleanup, setup_temp_home, FS_LOCK};
+
+    /// 旧实现把读取失败显示成「文件不存在」,用户一保存就覆盖掉原文件。
+    #[test]
+    fn reading_an_unreadable_instructions_file_is_an_error() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        let path = temp.join(".claude").join("CLAUDE.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"# rules \xff").unwrap();
+        assert!(read_global_instructions("claude_global".into()).is_err());
+        assert!(
+            export_instructions().is_err(),
+            "导出不能把读不出来当成空内容"
+        );
+        cleanup(&temp);
+    }
 }

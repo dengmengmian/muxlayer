@@ -1585,6 +1585,7 @@ mod tests {
         let provider = crate::storage::providers::create(
             &conn,
             crate::models::provider::CreateProviderInput {
+                requires_api_key: None,
                 name: "DisabledProvider".to_string(),
                 provider_type: "openai".to_string(),
                 base_url: "https://api.openai.com".to_string(),

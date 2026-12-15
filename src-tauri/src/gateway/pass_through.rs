@@ -602,13 +602,17 @@ async fn handle_stream(
             input_semantics: crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
         };
         let sse_events = truncate(&sanitized_sse, MAX_SSE_LOG);
+        let mut meta = trace_log_meta(&req_id, &trace);
         crate::runtime::db_blocking_detached(&db_clone, "pass_through_stream_log", move |conn| {
-            let cost = if inp.is_some() || out.is_some() {
-                crate::gateway::usage::cost_for_request(conn, &provider_name, &model_clone, &usage)
-            } else {
-                None
-            };
-            crate::storage::request_logs::insert(
+            let cost = crate::gateway::usage::charge_request(
+                conn,
+                &provider_name,
+                &model_clone,
+                &usage,
+                status,
+                &mut meta,
+            );
+            crate::storage::request_logs::insert_with_meta(
                 conn,
                 &req_id,
                 &client_type_owned,
@@ -640,6 +644,7 @@ async fn handle_stream(
                 Some("gateway"),
                 None,
                 Some(&req_id),
+                &meta,
             )
         });
     });
@@ -830,24 +835,15 @@ fn usage_from_json_body(
     let Some(u) = v.get("usage") else {
         return Default::default();
     };
-    usage_from_value(u, semantics)
+    crate::gateway::usage::TokenUsage::from_json(u, semantics)
 }
 
-/// usage 对象 → TokenUsage。Chat(prompt/completion_tokens)与 Responses / Anthropic
-/// (input/output_tokens)两套字段名都认;缓存字段交给 extract_cache_tokens。
-fn usage_from_value(
-    u: &serde_json::Value,
-    semantics: crate::gateway::usage::InputCacheSemantics,
-) -> crate::gateway::usage::TokenUsage {
-    let read = |keys: &[&str]| keys.iter().find_map(|k| u.get(*k).and_then(|v| v.as_i64()));
-    let (cache_write, cache_read) = crate::storage::request_logs::extract_cache_tokens(u);
-    crate::gateway::usage::TokenUsage {
-        input: read(&["prompt_tokens", "input_tokens"]),
-        output: read(&["completion_tokens", "output_tokens"]),
-        cache_write,
-        cache_read,
-        input_semantics: semantics,
-    }
+/// 直通路径把错误码放在 trace 里;落库时同时写进可查询的列。
+fn trace_log_meta(request_id: &str, trace: &str) -> crate::storage::request_logs::LogMeta {
+    let error_code = serde_json::from_str::<serde_json::Value>(trace)
+        .ok()
+        .and_then(|t| t.get("error_code")?.as_str().map(str::to_string));
+    crate::gateway::routes::shared::log_meta(request_id, error_code.as_deref())
 }
 
 fn log_to_db(
@@ -877,15 +873,19 @@ fn log_to_db(
     let error_message = error_message.map(|s| s.to_string());
     let trace_json = trace_json.to_string();
 
+    let mut meta = trace_log_meta(&request_id, &trace_json);
     crate::runtime::db_blocking_detached(db, "pass_through_log", move |conn| {
         let enriched =
             with_route_decision(conn, &route, &provider, &model, &raw_request, &trace_json);
-        let cost = if usage.input.is_some() || usage.output.is_some() {
-            crate::gateway::usage::cost_for_request(conn, &provider, &model, &usage)
-        } else {
-            None
-        };
-        crate::storage::request_logs::insert(
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
+        crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,
             &client_type,
@@ -914,6 +914,7 @@ fn log_to_db(
             Some("gateway"),
             None,
             Some(&request_id),
+            &meta,
         )
     });
 }
@@ -1182,27 +1183,26 @@ pub async fn handle_anthropic(
             // 开头部分在 sse_log 里。先读开头再读尾部,message_delta 的 output_tokens 覆盖。
             let usage = parse_anthropic_usage_value(&format!("{sse_log}\n{usage_tail}"))
                 .map(|u| {
-                    usage_from_value(
+                    crate::gateway::usage::TokenUsage::from_json(
                         &u,
                         crate::gateway::usage::InputCacheSemantics::ExcludesCache,
                     )
                 })
                 .unwrap_or_default();
+            let mut meta = trace_log_meta(&req_id, &trace);
             crate::runtime::db_blocking_detached(
                 &db_clone,
                 "anthropic_pass_through_stream_log",
                 move |conn| {
-                    let cost = if usage.input.is_some() || usage.output.is_some() {
-                        crate::gateway::usage::cost_for_request(
-                            conn,
-                            &provider_name,
-                            &model,
-                            &usage,
-                        )
-                    } else {
-                        None
-                    };
-                    crate::storage::request_logs::insert(
+                    let cost = crate::gateway::usage::charge_request(
+                        conn,
+                        &provider_name,
+                        &model,
+                        &usage,
+                        status,
+                        &mut meta,
+                    );
+                    crate::storage::request_logs::insert_with_meta(
                         conn,
                         &req_id,
                         client_type_owned.as_str(),
@@ -1234,6 +1234,7 @@ pub async fn handle_anthropic(
                         Some("gateway"),
                         None,
                         Some(&req_id),
+                        &meta,
                     )
                 },
             );

@@ -1,11 +1,11 @@
 // 宠物的"轻量 LLM 生成"能力:问候、状态播报、错误诊断、主动搭话、记忆提取
-// 都复用 pet_chat(不加后端)。核心约定:**失败一律返回 null / {}**,由调用方
-// 回落本地文案——网关没开 / 报错时宠物绝不哑掉。
+// 都走 pet_proactive_chat,能不能发由后端判定(关闭/隐藏/限速/退避/熔断)。
+// 核心约定:**失败或被拒一律返回 null / {}**,由调用方回落本地文案。
 
 import type { PetType } from "@/types/pet";
 import { buildSystemPrompt } from "./personas";
 import { buildMemoryString } from "./petMemory";
-import { petChat } from "@/lib/api";
+import { petProactiveChat } from "@/lib/api";
 
 type Locale = "en" | "zh";
 
@@ -21,7 +21,7 @@ export async function petGenerate(
   memory: Record<string, string>
 ): Promise<string | null> {
   try {
-    const reply = await petChat([
+    const reply = await petProactiveChat([
       {
         role: "system",
         content: buildSystemPrompt(petType, locale, buildMemoryString(memory)),

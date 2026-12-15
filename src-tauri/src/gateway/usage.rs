@@ -34,6 +34,27 @@ pub enum InputCacheSemantics {
 }
 
 impl TokenUsage {
+    pub fn from_optional(usage: Option<&Value>, input_semantics: InputCacheSemantics) -> Self {
+        usage
+            .map(|u| Self::from_json(u, input_semantics))
+            .unwrap_or(Self {
+                input_semantics,
+                ..Default::default()
+            })
+    }
+
+    /// 从上游 usage 对象读取。字段缺失保持 None(未知),不当成 0。
+    pub fn from_json(usage: &Value, input_semantics: InputCacheSemantics) -> Self {
+        let (cache_write, cache_read) = crate::storage::request_logs::extract_cache_tokens(usage);
+        Self {
+            input: read_first(Some(usage), &["prompt_tokens", "input_tokens"]),
+            output: read_first(Some(usage), &["completion_tokens", "output_tokens"]),
+            cache_write,
+            cache_read,
+            input_semantics,
+        }
+    }
+
     /// 按上游口径计算成本(USD)。`input` 原值不变,只影响 cost。
     ///
     /// - `ExcludesCache`(Anthropic):input + output + cache_read + cache_write 分别计费,
@@ -69,17 +90,47 @@ impl TokenUsage {
     }
 }
 
-/// 查价并计算成本;模型无价时返回 None。
-pub fn cost_for_request(
+/// 算出这次请求的成本,并把计价依据写进日志附加信息。
+///
+/// 知道供应商实例就按实例计价(同名供应商不会串价),否则按名称。没有可用价格,或按 token
+/// 计价却没有用量时返回 None,界面显示「未定价」,不当成 0。按次计价的只要成功就收费。
+pub fn charge_request(
     conn: &rusqlite::Connection,
-    provider: &str,
+    provider_name: &str,
     model: &str,
     usage: &TokenUsage,
+    status_code: i64,
+    meta: &mut crate::storage::request_logs::LogMeta,
 ) -> Option<f64> {
-    let price = crate::storage::pricing::load_price_table(conn)
-        .ok()?
-        .lookup(provider, model)?;
-    Some(usage.cost(&price))
+    use crate::storage::pricing::{basis_json, load_price_table, PriceOwner};
+
+    let has_usage = usage.input.is_some() || usage.output.is_some();
+    if !has_usage && !(200..300).contains(&status_code) {
+        return None;
+    }
+    meta.input_excludes_cache =
+        has_usage.then_some(usage.input_semantics == InputCacheSemantics::ExcludesCache);
+    let owner = match meta.provider_id.as_deref() {
+        Some(id) => PriceOwner::Instance(id),
+        None => PriceOwner::Label(provider_name),
+    };
+    let priced = load_price_table(conn).and_then(|table| {
+        table
+            .cost_with_basis(owner, model, usage)
+            .map(|(cost, basis)| Ok((cost, basis_json(&basis)?)))
+            .transpose()
+    });
+    match priced {
+        Ok(Some((cost, basis))) => {
+            meta.cost_basis = Some(basis);
+            Some(cost)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(provider_name, model, error = %e, "price lookup failed; cost left empty");
+            None
+        }
+    }
 }
 
 /// 按一组候选 key 从 usage 对象里读第一个命中的 i64。
@@ -106,16 +157,25 @@ pub fn extract_anthropic(upstream: &Value) -> (Option<i64>, Option<i64>) {
     (input, output)
 }
 
-/// Gemini 形态:`usageMetadata.promptTokenCount` / `usageMetadata.candidatesTokenCount`。
-pub fn extract_gemini(upstream: &Value) -> (Option<i64>, Option<i64>) {
-    let usage = upstream.get("usageMetadata");
-    let input = read_first(usage, &["promptTokenCount"]);
-    let output = read_first(usage, &["candidatesTokenCount"]);
-    (input, output)
+/// Gemini 形态的 `usageMetadata`。思考部分(`thoughtsTokenCount`)不在
+/// `candidatesTokenCount` 里但同样按输出计费,要加上。
+pub fn from_gemini(metadata: Option<&Value>) -> TokenUsage {
+    let candidates = read_first(metadata, &["candidatesTokenCount"]);
+    let thoughts = read_first(metadata, &["thoughtsTokenCount"]);
+    TokenUsage {
+        input: read_first(metadata, &["promptTokenCount"]),
+        output: match (candidates, thoughts) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        },
+        cache_write: None,
+        cache_read: metadata.and_then(|m| crate::storage::request_logs::extract_cache_tokens(m).1),
+        input_semantics: InputCacheSemantics::IncludesCacheRead,
+    }
 }
 
 /// Gemini 流式 SSE 里最后一个带 `usageMetadata` 的 JSON chunk（通常在末尾）。
-pub fn extract_gemini_stream_usage(sse_text: &str) -> (Option<i64>, Option<i64>) {
+pub fn extract_gemini_stream_usage(sse_text: &str) -> TokenUsage {
     let mut last: Option<Value> = None;
     for line in sse_text.lines() {
         let trimmed = line.trim();
@@ -132,7 +192,7 @@ pub fn extract_gemini_stream_usage(sse_text: &str) -> (Option<i64>, Option<i64>)
             }
         }
     }
-    last.map(|v| extract_gemini(&v)).unwrap_or((None, None))
+    from_gemini(last.as_ref().and_then(|v| v.get("usageMetadata")))
 }
 
 #[cfg(test)]
@@ -164,14 +224,19 @@ mod tests {
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
             "data: {\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5}}\n\n"
         );
-        assert_eq!(extract_gemini_stream_usage(sse), (Some(12), Some(5)));
-        assert_eq!(extract_gemini_stream_usage("data: {}\n\n"), (None, None));
+        let usage = extract_gemini_stream_usage(sse);
+        assert_eq!((usage.input, usage.output), (Some(12), Some(5)));
+        let none = extract_gemini_stream_usage("data: {}\n\n");
+        assert_eq!((none.input, none.output), (None, None));
     }
 
     #[test]
     fn gemini_reads_usage_metadata() {
-        let v = json!({"usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 11}});
-        assert_eq!(extract_gemini(&v), (Some(9), Some(11)));
+        let v = json!({"promptTokenCount": 9, "candidatesTokenCount": 11,
+            "thoughtsTokenCount": 4, "cachedContentTokenCount": 6});
+        let usage = from_gemini(Some(&v));
+        assert_eq!((usage.input, usage.output), (Some(9), Some(15)));
+        assert_eq!(usage.cache_read, Some(6));
     }
 
     fn price(cache_read: Option<f64>, cache_write: Option<f64>) -> ModelPrice {
@@ -250,6 +315,7 @@ mod tests {
         let v = json!({});
         assert_eq!(extract_chat(&v), (None, None));
         assert_eq!(extract_anthropic(&v), (None, None));
-        assert_eq!(extract_gemini(&v), (None, None));
+        let gemini = from_gemini(v.get("usageMetadata"));
+        assert_eq!((gemini.input, gemini.output), (None, None));
     }
 }

@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
 
+/// 进行中的请求或请求日志有变化。载荷是递增的版本号,前端收到后重新读后端状态。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct GatewayActivityChanged(pub u32);
+
 /// 宠物窗口顶部气泡——Gateway 启停、错误、统计提示等都走这条。
 /// `r#type` 字面值:`"info" | "success" | "error" | "chat"`,前端窄类型在 src/types。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -61,3 +65,7 @@ pub struct PetOpenGateway;
 /// Pet 右键菜单的「打开日志」,主窗口路由到 /logs?source=gateway。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct PetOpenLogs;
+
+/// 用户要退出应用,但界面上还有没保存的修改。主窗口收到后询问是否放弃。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct QuitRequested;

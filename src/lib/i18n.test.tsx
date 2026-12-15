@@ -9,7 +9,7 @@ function TestComponent() {
   return (
     <div>
       <span data-testid="locale">{locale}</span>
-      <span data-testid="dashboard">{t("dashboard.gateway", "fallback")}</span>
+      <span data-testid="dashboard">{t("shell.providers", "fallback")}</span>
       <span data-testid="missing">{t("missing.key", "fallback")}</span>
       <button onClick={() => setLocale("zh")}>switch</button>
     </div>
@@ -43,7 +43,7 @@ describe("I18nProvider", () => {
       </I18nProvider>
     );
     expect(screen.getByTestId("locale").textContent).toBe("zh");
-    expect(screen.getByTestId("dashboard").textContent).toBe("网关");
+    expect(screen.getByTestId("dashboard").textContent).toBe("供应商");
   });
 
   it("translates known keys and falls back for unknown keys", () => {
@@ -52,7 +52,7 @@ describe("I18nProvider", () => {
         <TestComponent />
       </I18nProvider>
     );
-    expect(screen.getByTestId("dashboard").textContent).toBe("Gateway");
+    expect(screen.getByTestId("dashboard").textContent).toBe("Providers");
     expect(screen.getByTestId("missing").textContent).toBe("fallback");
   });
 
@@ -66,7 +66,7 @@ describe("I18nProvider", () => {
     await waitFor(() => {
       expect(screen.getByTestId("locale").textContent).toBe("zh");
     });
-    expect(screen.getByTestId("dashboard").textContent).toBe("网关");
+    expect(screen.getByTestId("dashboard").textContent).toBe("供应商");
     expect(localStorage.getItem("agentgate_locale")).toBe("zh");
   });
 
@@ -90,14 +90,53 @@ describe("translation tables", () => {
   });
 
   it("has no empty strings in either locale", () => {
-    // 英文分页 "Page 2 / 5" 没有后缀，中文是「第 2 / 5 页」——唯一有意为空的值。
-    const intentionallyEmpty = new Set(["en:logs.page_suffix"]);
     const empty = [
       ...Object.entries(en).map(([k, v]) => [`en:${k}`, v] as const),
       ...Object.entries(zh).map(([k, v]) => [`zh:${k}`, v] as const),
     ]
-      .filter(([k, v]) => v.trim() === "" && !intentionallyEmpty.has(k))
+      .filter(([, v]) => v.trim() === "")
       .map(([k]) => k);
     expect(empty).toEqual([]);
+  });
+});
+
+describe("文案与代码对得上", () => {
+  const sources = Object.entries(
+    import.meta.glob<string>("/src/**/*.{ts,tsx}", {
+      eager: true,
+      query: "?raw",
+      import: "default",
+    })
+  )
+    .filter(([path]) => !path.includes(".test.") && !path.includes("/i18n/"))
+    .map(([, text]) => text)
+    .join("\n");
+  const tables = import.meta.glob<Record<string, object>>(
+    "/src/lib/i18n/messages/*.ts",
+    { eager: true }
+  );
+  const defined = new Set([
+    ...Object.keys(zh),
+    ...Object.values(tables).flatMap((module) =>
+      Object.values(module).flatMap((table) => Object.keys(table))
+    ),
+  ]);
+
+  it("代码里写明的键都有译文", () => {
+    const used = [...sources.matchAll(/\bt\(\s*"([^"]+)"/g)].map((m) => m[1]);
+    expect(used.length).toBeGreaterThan(500);
+    expect([...new Set(used)].filter((key) => !defined.has(key))).toEqual([]);
+  });
+
+  it("没有留下没人用的译文", () => {
+    const prefixes = [
+      ...sources.matchAll(/`([a-zA-Z_][\w.-]*\.[\w.-]*)\$\{/g),
+    ].map((m) => m[1]);
+    const unused = [...defined].filter(
+      (key) =>
+        !sources.includes(`"${key}"`) &&
+        !prefixes.some((prefix) => key.startsWith(prefix))
+    );
+    expect(unused).toEqual([]);
   });
 });

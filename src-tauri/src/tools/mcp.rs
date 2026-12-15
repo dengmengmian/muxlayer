@@ -1,21 +1,22 @@
-//! MCP 服务器配置读取(第一步:只读展示)。
+//! 现有界面使用的 MCP 命令:逐客户端列表、表单编辑、导入导出。
 //!
-//! 以**客户端文件为真相源**,不建数据库表:
-//! - Codex: `~/.codex/config.toml` 的 `[mcp_servers.<name>]`(TOML)
-//! - Claude Code: `~/.claude.json` 的 `mcpServers.<name>`(JSON,驼峰)
-//!
-//! env 只返回 key 名,不外泄 value——MCP 的 env 常含 token 等敏感值。
+//! 只覆盖用户级作用域。读写都走 `mcp_store` / `mcp_change`,这里只做旧数据形态的转换;
+//! env 只返回 key 名,不外泄 value。
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::errors::AppError;
-use crate::tools::toml_merge;
-
-const SENSITIVE_ENV_MARKERS: &[&str] =
-    &["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL"];
+use crate::storage::db::DbPool;
+use crate::tools::client_registry::ClientId;
+use crate::tools::mcp_change::{
+    execute_without_preview, validate_url, McpChangeRequest, McpLocation, McpServerDraft,
+};
+use crate::tools::mcp_store::{
+    parse_client, McpConfigFile, McpScope, McpTransport, ServerConfig, MCP_CLIENTS,
+};
+use crate::tools::secret_mask;
 
 /// 一条 MCP server 配置(跨客户端归一后的形态)。
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -24,7 +25,11 @@ pub struct McpServer {
     pub name: String,
     pub transport: String,
     pub command: String,
+    /// 密钥参数已脱敏;编辑时原样传回即保留原值。
     pub args: Vec<String>,
+    /// 远程 server 的地址(已脱敏)。
+    pub url: Option<String>,
+    pub headers: Vec<McpEnvVar>,
     /// 只暴露 env 元数据,value 不返回(常含敏感 token)。
     pub env: Vec<McpEnvVar>,
     pub enabled_clients: Vec<String>,
@@ -106,9 +111,22 @@ pub struct McpExport {
     pub servers: Vec<McpExportServer>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct McpExportServer {
     pub name: String,
+    /// 旧导出文件没有这几个字段:缺省按 stdio 处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<McpTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<McpExportEnv>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// 只有支持启用开关的客户端才导出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_enabled: Option<bool>,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -131,631 +149,165 @@ fn home() -> Result<PathBuf, AppError> {
     crate::fsutil::home_dir()
 }
 
-/// 只读列表用:文件不存在 → None(没有配置);其它读取错误 → 作为 `__config__`
-/// 校验条目上报,不静默当成"没有 MCP"。
-fn read_for_listing(path: &Path, client: &str) -> Result<Option<String>, Box<McpServer>> {
-    match fs::read_to_string(path) {
-        Ok(c) => Ok(Some(c)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Box::new(config_error_server(
-            client,
-            path.to_string_lossy().as_ref(),
-            format!("Cannot read MCP config: {e}"),
-        ))),
-    }
-}
-
-/// 写入前读取:只有文件不存在才视为空;权限 / 编码错误直接报错,绝不拿空内容覆盖。
-fn read_for_write(path: &Path) -> Result<String, AppError> {
-    crate::fsutil::read_config_or_empty(path).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot read {}: {e}", path.display()),
-        )
-    })
-}
-
-/// JSON 配置写入前读取;空文件 / 不存在按 `{}` 处理。
-fn read_json_for_write(path: &Path) -> Result<String, AppError> {
-    let content = read_for_write(path)?;
-    Ok(if content.trim().is_empty() {
-        "{}".to_string()
-    } else {
-        content
-    })
-}
-
-fn read_codex_mcp_from_home(home: &Path) -> Vec<McpServer> {
-    let path = home.join(".codex").join("config.toml");
-    let content = match read_for_listing(&path, "codex") {
-        Ok(Some(c)) => c,
-        Ok(None) => return vec![],
-        Err(entry) => return vec![*entry],
-    };
-    let doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(d) => d,
-        Err(e) => {
-            return vec![config_error_server(
-                "codex",
-                path.to_string_lossy().as_ref(),
-                format!("Cannot parse Codex MCP config: {e}"),
-            )]
-        }
-    };
-    let servers = match doc.get("mcp_servers").and_then(|v| v.as_table()) {
-        Some(t) => t,
-        None => return vec![],
-    };
-    let mut out = Vec::new();
-    for (name, val) in servers.iter() {
-        let Some(tbl) = val.as_table() else { continue };
-        let command = tbl
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let args = tbl
-            .get("args")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let env = tbl
-            .get("env")
-            .and_then(|v| v.as_table())
-            .map(|e| e.iter().map(|(k, v)| env_var(k, v.as_str())).collect())
-            .unwrap_or_default();
-        out.push(server(
-            "codex",
-            path.to_string_lossy().as_ref(),
-            name,
-            command,
-            args,
-            env,
-        ));
-    }
-    out
-}
-
-fn read_claude_mcp_from_home(home: &Path) -> Vec<McpServer> {
-    read_json_mcp_servers(
-        &home.join(".claude.json"),
-        "claude_code",
-        "mcpServers",
-        "Cannot parse Claude Code MCP config",
-    )
-}
-
-fn read_gemini_mcp_from_home(home: &Path) -> Vec<McpServer> {
-    read_json_mcp_servers(
-        &home.join(".gemini").join("settings.json"),
-        "gemini",
-        "mcpServers",
-        "Cannot parse Gemini CLI MCP config",
-    )
-}
-
-fn read_json_mcp_servers(path: &Path, client: &str, key: &str, parse_err: &str) -> Vec<McpServer> {
-    let content = match read_for_listing(path, client) {
-        Ok(Some(c)) => c,
-        Ok(None) => return vec![],
-        Err(entry) => return vec![*entry],
-    };
-    let json: serde_json::Value = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(e) => {
-            return vec![config_error_server(
-                client,
-                path.to_string_lossy().as_ref(),
-                format!("{parse_err}: {e}"),
-            )]
-        }
-    };
-    let servers = match json.get(key).and_then(|v| v.as_object()) {
-        Some(o) => o,
-        None => return vec![],
-    };
-    let mut out = Vec::new();
-    for (name, val) in servers.iter() {
-        let (command, args) = command_and_args(val);
-        let env = json_env_vars(val);
-        out.push(server(
-            client,
-            path.to_string_lossy().as_ref(),
-            name,
-            command,
-            args,
-            env,
-        ));
-    }
-    out
-}
-
-fn read_opencode_mcp_from_home(home: &Path) -> Vec<McpServer> {
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    let content = match read_for_listing(&path, "opencode") {
-        Ok(Some(c)) => c,
-        Ok(None) => return vec![],
-        Err(entry) => return vec![*entry],
-    };
-    let json: serde_json::Value = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(e) => {
-            return vec![config_error_server(
-                "opencode",
-                path.to_string_lossy().as_ref(),
-                format!("Cannot parse OpenCode MCP config: {e}"),
-            )]
-        }
-    };
-    let servers = opencode_mcp_object(&json);
-    let Some(servers) = servers else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for (name, val) in servers {
-        if name == "servers" {
-            continue;
-        }
-        let (command, args) = command_and_args(&val);
-        let env = json_env_vars(&val);
-        out.push(server(
-            "opencode",
-            path.to_string_lossy().as_ref(),
-            &name,
-            command,
-            args,
-            env,
-        ));
-    }
-    out
-}
-
-fn opencode_mcp_object(
-    json: &serde_json::Value,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mcp = json.get("mcp")?;
-    if let Some(servers) = mcp.get("servers").and_then(|v| v.as_object()) {
-        return Some(servers.clone());
-    }
-    mcp.as_object().cloned()
-}
-
-fn command_and_args(val: &serde_json::Value) -> (String, Vec<String>) {
-    if let Some(arr) = val.get("command").and_then(|v| v.as_array()) {
-        let parts: Vec<String> = arr
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
-        if parts.is_empty() {
-            return (String::new(), vec![]);
-        }
-        return (parts[0].clone(), parts[1..].to_vec());
-    }
-    let command = val
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let args = val
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    (command, args)
-}
-
-fn json_env_vars(val: &serde_json::Value) -> Vec<McpEnvVar> {
-    let env = val
-        .get("env")
-        .or_else(|| val.get("environment"))
-        .and_then(|v| v.as_object());
-    env.map(|e| e.iter().map(|(k, v)| env_var(k, v.as_str())).collect())
-        .unwrap_or_default()
-}
-
 /// 汇总所有客户端的 MCP server。
 pub fn list_all() -> Result<Vec<McpServer>, AppError> {
     Ok(list_all_from_home(&home()?))
 }
 
-pub fn upsert(input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    upsert_in_home(&home()?, input)
+/// 读不出来的客户端以 `__config__` 条目上报,不静默当成「没有 MCP」。
+fn list_all_from_home(home: &Path) -> Vec<McpServer> {
+    MCP_CLIENTS
+        .into_iter()
+        .flat_map(|client| list_client(home, client))
+        .collect()
 }
 
-pub fn delete(client: &str, name: &str) -> Result<bool, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    delete_in_home(&home()?, client, name)
+fn list_client(home: &Path, client: ClientId) -> Vec<McpServer> {
+    let path = crate::tools::mcp_store::config_path(home, client);
+    let path = path.to_string_lossy();
+    match McpConfigFile::open(home, client).and_then(|file| file.servers()) {
+        Err(error) => vec![config_error_server(client, &path, error.message)],
+        Ok(servers) => servers
+            .into_iter()
+            .filter(|(scope, ..)| *scope == McpScope::User)
+            .map(|(_, name, config)| server(client, &path, &name, &config))
+            .collect(),
+    }
 }
 
-/// Atomically rename a server inside one client config. Validates old/new
-/// state before writing and performs one atomic file replacement.
-pub fn rename(input: RenameMcpServerInput) -> Result<McpServer, AppError> {
-    let _config_lock = crate::fsutil::lock_client_configs();
-    rename_in_home(&home()?, input)
+fn read_back(home: &Path, client: ClientId, name: &str) -> Result<McpServer, AppError> {
+    let config = McpConfigFile::open(home, client)?.require(&McpScope::User, name)?;
+    let path = crate::tools::mcp_store::config_path(home, client);
+    Ok(server(client, &path.to_string_lossy(), name, &config))
 }
 
-pub fn sync(input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    sync_in_home(&home()?, input)
+fn user_location(client: ClientId) -> McpLocation {
+    McpLocation {
+        client,
+        scope: McpScope::User,
+    }
+}
+
+/// 旧表单只有 command / args / env。命令留空说明编辑的是远程 server,地址等保持不变。
+fn form_draft(command: String, args: Vec<String>, env: Vec<McpEnvInput>) -> McpServerDraft {
+    let has_command = !command.trim().is_empty();
+    McpServerDraft {
+        transport: has_command.then_some(McpTransport::Stdio),
+        command: has_command.then_some(command),
+        args: has_command.then_some(args),
+        env: Some(env),
+        ..Default::default()
+    }
+}
+
+pub fn upsert(db: &DbPool, input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
+    upsert_at(&home()?, db, input)
+}
+
+fn upsert_at(home: &Path, db: &DbPool, input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
+    let client = parse_client(&input.client)?;
+    let request = McpChangeRequest::Upsert {
+        location: user_location(client),
+        name: input.name.clone(),
+        draft: form_draft(input.command, input.args, input.env),
+    };
+    execute_without_preview(home, db, &request)?;
+    read_back(home, client, &input.name)
+}
+
+pub fn delete(db: &DbPool, client: &str, name: &str) -> Result<bool, AppError> {
+    delete_at(&home()?, db, client, name)
+}
+
+fn delete_at(home: &Path, db: &DbPool, client: &str, name: &str) -> Result<bool, AppError> {
+    if name.trim().is_empty() {
+        return Err(AppError::validation("MCP server name is required"));
+    }
+    let client = parse_client(client)?;
+    let is_present = McpConfigFile::open(home, client)?
+        .get(&McpScope::User, name)?
+        .is_some();
+    if is_present {
+        let request = McpChangeRequest::Delete {
+            location: user_location(client),
+            name: name.to_string(),
+        };
+        execute_without_preview(home, db, &request)?;
+    }
+    Ok(is_present)
+}
+
+/// 改名并保存表单;条目里表单没有的字段原样保留。
+pub fn rename(db: &DbPool, input: RenameMcpServerInput) -> Result<McpServer, AppError> {
+    rename_at(&home()?, db, input)
+}
+
+fn rename_at(home: &Path, db: &DbPool, input: RenameMcpServerInput) -> Result<McpServer, AppError> {
+    let old_name = input.old_name.trim();
+    if old_name.is_empty() {
+        return Err(AppError::validation("Original MCP server name is required"));
+    }
+    let client = parse_client(&input.client)?;
+    let name = input.name.trim().to_string();
+    let request = McpChangeRequest::Rename {
+        location: user_location(client),
+        name: old_name.to_string(),
+        new_name: name.clone(),
+        draft: form_draft(input.command, input.args, input.env),
+    };
+    execute_without_preview(home, db, &request)?;
+    read_back(home, client, &name)
+}
+
+pub fn sync(db: &DbPool, input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
+    sync_at(&home()?, db, input)
+}
+
+fn sync_at(
+    home: &Path,
+    db: &DbPool,
+    input: SyncMcpServerInput,
+) -> Result<Vec<McpServer>, AppError> {
+    let source = parse_client(&input.from_client)?;
+    let targets = parse_clients(&input.to_clients)?;
+    let request = McpChangeRequest::Sync {
+        source: user_location(source),
+        name: input.name.clone(),
+        targets: targets.iter().copied().map(user_location).collect(),
+    };
+    execute_without_preview(home, db, &request)?;
+    targets
+        .into_iter()
+        .filter(|client| *client != source)
+        .map(|client| read_back(home, client, &input.name))
+        .collect()
+}
+
+/// 去重后的客户端列表;含不支持的 id 则报错。
+fn parse_clients(ids: &[String]) -> Result<Vec<ClientId>, AppError> {
+    let mut clients = Vec::new();
+    for id in ids {
+        let client = parse_client(id)?;
+        if !clients.contains(&client) {
+            clients.push(client);
+        }
+    }
+    Ok(clients)
 }
 
 pub fn export_config(include_secrets: bool) -> Result<String, AppError> {
     export_from_home(&home()?, include_secrets)
 }
 
-pub fn import_config(
-    payload: &str,
-    target_clients: Vec<String>,
-) -> Result<Vec<McpServer>, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    import_in_home(&home()?, payload, target_clients)
-}
-
-fn list_all_from_home(home: &Path) -> Vec<McpServer> {
-    let mut out = read_codex_mcp_from_home(home);
-    out.extend(read_claude_mcp_from_home(home));
-    out.extend(read_gemini_mcp_from_home(home));
-    out.extend(read_opencode_mcp_from_home(home));
-    out
-}
-
-fn upsert_in_home(home: &Path, mut input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
-    normalize_client(&mut input);
-    validate_input(&input)?;
-    write_validated(home, input)
-}
-
-fn normalize_client(input: &mut UpsertMcpServerInput) {
-    if input.client == "gemini_cli" {
-        input.client = "gemini".into();
-    }
-}
-
-/// 批量写入(sync / import):先把全部条目校验完,任何一条不合法就一个都不写。
-fn upsert_all_in_home(
-    home: &Path,
-    mut inputs: Vec<UpsertMcpServerInput>,
-) -> Result<Vec<McpServer>, AppError> {
-    for input in &mut inputs {
-        normalize_client(input);
-        validate_input(input)?;
-    }
-    inputs
-        .into_iter()
-        .map(|input| write_validated(home, input))
-        .collect()
-}
-
-fn write_validated(home: &Path, input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
-    match input.client.as_str() {
-        "codex" => upsert_codex(home, &input)?,
-        "claude_code" => upsert_claude(home, &input)?,
-        "gemini" | "gemini_cli" => upsert_gemini(home, &input)?,
-        "opencode" => upsert_opencode(home, &input)?,
-        _ => {
-            return Err(AppError::validation(
-                "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
-            ))
-        }
-    }
-    let id = format!("{}:{}", input.client, input.name);
-    list_all_from_home(home)
-        .into_iter()
-        .find(|server| server.id == id)
-        .ok_or_else(|| AppError::internal("MCP server was written but could not be read back"))
-}
-
-fn delete_in_home(home: &Path, client: &str, name: &str) -> Result<bool, AppError> {
-    if name.trim().is_empty() {
-        return Err(AppError::validation("MCP server name is required"));
-    }
-    match client {
-        "codex" => delete_codex(home, name),
-        "claude_code" => delete_claude(home, name),
-        "gemini" | "gemini_cli" => delete_gemini(home, name),
-        "opencode" => delete_opencode(home, name),
-        _ => Err(AppError::validation(
-            "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
-        )),
-    }
-}
-
-fn rename_in_home(home: &Path, input: RenameMcpServerInput) -> Result<McpServer, AppError> {
-    let mut upsert = UpsertMcpServerInput {
-        client: input.client,
-        name: input.name,
-        command: input.command,
-        args: input.args,
-        env: input.env,
-    };
-    normalize_client(&mut upsert);
-    let old_name = input.old_name.trim().to_string();
-    if old_name.is_empty() {
-        return Err(AppError::validation("Original MCP server name is required"));
-    }
-    validate_input(&upsert)?;
-    if old_name == upsert.name {
-        return write_validated(home, upsert);
-    }
-    let old = read_raw_server(home, &upsert.client, &old_name)?;
-    match read_raw_server(home, &upsert.client, &upsert.name) {
-        Ok(_) => {
-            return Err(AppError::validation(format!(
-                "MCP server '{}' already exists for client {}",
-                upsert.name, upsert.client
-            )))
-        }
-        Err(err) if err.code == "NOT_FOUND" => {}
-        Err(err) => return Err(err),
-    }
-    let env = merge_rename_env(&upsert.env, &old.env);
-    match upsert.client.as_str() {
-        "codex" => rename_codex(home, &old_name, &upsert, &env)?,
-        "claude_code" => rename_json_mcp_server(
-            &home.join(".claude.json"),
-            "mcpServers",
-            &old_name,
-            &upsert,
-            &env,
-            "Claude Code",
-        )?,
-        "gemini" | "gemini_cli" => rename_json_mcp_server(
-            &home.join(".gemini").join("settings.json"),
-            "mcpServers",
-            &old_name,
-            &upsert,
-            &env,
-            "Gemini CLI",
-        )?,
-        "opencode" => rename_opencode(home, &old_name, &upsert, &env)?,
-        _ => {
-            return Err(AppError::validation(
-                "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
-            ))
-        }
-    }
-    let id = format!("{}:{}", upsert.client, upsert.name);
-    list_all_from_home(home)
-        .into_iter()
-        .find(|server| server.id == id)
-        .ok_or_else(|| AppError::internal("MCP server was renamed but could not be read back"))
-}
-
-fn merge_rename_env(input: &[McpEnvInput], old: &[McpEnvInput]) -> Vec<McpEnvInput> {
-    input
-        .iter()
-        .map(|item| McpEnvInput {
-            key: item.key.clone(),
-            value: if item.value.is_empty() {
-                old.iter()
-                    .find(|existing| existing.key == item.key)
-                    .map(|existing| existing.value.clone())
-                    .unwrap_or_default()
-            } else {
-                item.value.clone()
-            },
-        })
-        .collect()
-}
-
-fn rename_codex(
-    home: &Path,
-    old_name: &str,
-    input: &UpsertMcpServerInput,
-    env: &[McpEnvInput],
-) -> Result<(), AppError> {
-    let path = home.join(".codex").join("config.toml");
-    ensure_parent(&path)?;
-    let content = read_for_write(&path)?;
-    let doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse Codex MCP config: {e}"),
-        )
-    })?;
-    let servers = doc
-        .get("mcp_servers")
-        .and_then(|value| value.as_table())
-        .ok_or_else(|| AppError::not_found("Codex MCP server", old_name))?;
-    if !servers.contains_key(old_name) {
-        return Err(AppError::not_found("Codex MCP server", old_name));
-    }
-    if servers.contains_key(&input.name) {
-        return Err(AppError::validation(format!(
-            "MCP server '{}' already exists for client codex",
-            input.name
-        )));
-    }
-    let without_old_env =
-        toml_merge::remove_section(&content, &format!("mcp_servers.{old_name}.env"));
-    let mut next = toml_merge::remove_section(&without_old_env, &format!("mcp_servers.{old_name}"));
-    next = if env.is_empty() {
-        toml_merge::remove_section(&next, &format!("mcp_servers.{}.env", input.name))
-    } else {
-        toml_merge::upsert_section(
-            &next,
-            &format!("mcp_servers.{}.env", input.name),
-            &codex_env_body(env),
-        )
-    };
-    next = toml_merge::upsert_section(
-        &next,
-        &format!("mcp_servers.{}", input.name),
-        &codex_server_body(input),
-    );
-    write_config(&path, next.as_bytes(), "Codex")
-}
-
-fn rename_json_mcp_server(
-    path: &Path,
-    key: &str,
-    old_name: &str,
-    input: &UpsertMcpServerInput,
-    env: &[McpEnvInput],
-    label: &str,
-) -> Result<(), AppError> {
-    ensure_parent(path)?;
-    let content = read_json_for_write(path)?;
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse {label} MCP config: {e}"),
-        )
-    })?;
-    if !json.is_object() {
-        return Err(AppError::validation("MCP config root must be an object"));
-    }
-    let servers = json
-        .get_mut(key)
-        .and_then(|value| value.as_object_mut())
-        .ok_or_else(|| AppError::not_found(&format!("{label} MCP server"), old_name))?;
-    if !servers.contains_key(old_name) {
-        return Err(AppError::not_found(
-            &format!("{label} MCP server"),
-            old_name,
-        ));
-    }
-    if servers.contains_key(&input.name) {
-        return Err(AppError::validation(format!(
-            "MCP server '{}' already exists for client {}",
-            input.name, input.client
-        )));
-    }
-    let value = claude_server_value(input, env);
-    servers.remove(old_name);
-    servers.insert(input.name.clone(), value);
-    write_pretty_json(path, &json)
-}
-
-fn rename_opencode(
-    home: &Path,
-    old_name: &str,
-    input: &UpsertMcpServerInput,
-    env: &[McpEnvInput],
-) -> Result<(), AppError> {
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    ensure_parent(&path)?;
-    let content = read_json_for_write(&path)?;
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse OpenCode MCP config: {e}"),
-        )
-    })?;
-    if !json.is_object() {
-        return Err(AppError::validation(
-            "OpenCode config root must be an object",
-        ));
-    }
-    let use_servers = json
-        .get("mcp")
-        .and_then(|value| value.get("servers"))
-        .and_then(|value| value.as_object())
-        .is_some();
-    let servers = if use_servers {
-        json.get_mut("mcp")
-            .and_then(|value| value.get_mut("servers"))
-            .and_then(|value| value.as_object_mut())
-    } else {
-        json.get_mut("mcp").and_then(|value| value.as_object_mut())
-    }
-    .ok_or_else(|| AppError::not_found("OpenCode MCP server", old_name))?;
-    if !servers.contains_key(old_name) {
-        return Err(AppError::not_found("OpenCode MCP server", old_name));
-    }
-    if servers.contains_key(&input.name) {
-        return Err(AppError::validation(format!(
-            "MCP server '{}' already exists for client opencode",
-            input.name
-        )));
-    }
-    let value = opencode_server_value(input, env);
-    servers.remove(old_name);
-    servers.insert(input.name.clone(), value);
-    write_pretty_json(&path, &json)
-}
-
-fn opencode_server_value(input: &UpsertMcpServerInput, env: &[McpEnvInput]) -> serde_json::Value {
-    let mut cmd = vec![input.command.clone()];
-    cmd.extend(input.args.iter().cloned());
-    let mut value = serde_json::json!({
-        "type": "local",
-        "command": cmd,
-    });
-    if !env.is_empty() {
-        let environment = env
-            .iter()
-            .map(|item| (item.key.clone(), serde_json::json!(item.value)))
-            .collect::<serde_json::Map<String, serde_json::Value>>();
-        value["environment"] = serde_json::Value::Object(environment);
-    }
-    value
-}
-
-fn sync_in_home(home: &Path, input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
-    if input.name.trim().is_empty() {
-        return Err(AppError::validation("MCP server name is required"));
-    }
-    if input.to_clients.is_empty() {
-        return Err(AppError::validation(
-            "Select at least one target MCP client",
-        ));
-    }
-    let source = read_raw_server(home, &input.from_client, &input.name)?;
-    let inputs = input
-        .to_clients
-        .into_iter()
-        .filter(|client| *client != input.from_client)
-        .map(|client| UpsertMcpServerInput {
-            client,
-            name: source.name.clone(),
-            command: source.command.clone(),
-            args: source.args.clone(),
-            env: source.env.clone(),
-        })
-        .collect();
-    upsert_all_in_home(home, inputs)
-}
-
+/// 任何一个客户端读不出来就报错:缺了一部分的导出文件看起来和完整的一样。
 fn export_from_home(home: &Path, include_secrets: bool) -> Result<String, AppError> {
     let mut servers = Vec::new();
-    for listed in list_all_from_home(home) {
-        if listed.name == "__config__" {
-            continue;
+    for client in MCP_CLIENTS {
+        for (scope, name, config) in McpConfigFile::open(home, client)?.servers()? {
+            if scope == McpScope::User {
+                servers.push(export_server(client, name, config, include_secrets));
+            }
         }
-        let Some(source) = listed.sources.first() else {
-            continue;
-        };
-        let raw = read_raw_server(home, &source.client, &listed.name)?;
-        servers.push(McpExportServer {
-            name: raw.name,
-            command: raw.command,
-            args: raw.args,
-            env: raw
-                .env
-                .into_iter()
-                .map(|item| McpExportEnv {
-                    is_sensitive: is_sensitive_env_key(&item.key),
-                    has_value: !item.value.is_empty(),
-                    value: include_secrets.then_some(item.value),
-                    key: item.key,
-                })
-                .collect(),
-            clients: listed.enabled_clients,
-        });
     }
     serde_json::to_string_pretty(&McpExport {
         version: 1,
@@ -764,738 +316,130 @@ fn export_from_home(home: &Path, include_secrets: bool) -> Result<String, AppErr
     .map_err(|e| AppError::internal(format!("serialize MCP export: {e}")))
 }
 
-fn import_in_home(
-    home: &Path,
+fn export_server(
+    client: ClientId,
+    name: String,
+    config: ServerConfig,
+    include_secrets: bool,
+) -> McpExportServer {
+    let values = |items: std::collections::BTreeMap<String, String>| {
+        items
+            .into_iter()
+            .map(|(key, value)| McpExportEnv {
+                is_sensitive: secret_mask::is_sensitive_key(&key),
+                has_value: !value.is_empty(),
+                value: include_secrets.then_some(value),
+                key,
+            })
+            .collect()
+    };
+    let is_stdio = config.transport == McpTransport::Stdio;
+    McpExportServer {
+        name,
+        transport: (!is_stdio).then_some(config.transport),
+        url: config.url.map(|url| {
+            if include_secrets {
+                url
+            } else {
+                secret_mask::mask_url(&url)
+            }
+        }),
+        headers: values(config.headers),
+        cwd: config.cwd,
+        is_enabled: crate::tools::mcp_store::supports_enabled(client).then_some(config.is_enabled),
+        command: config.command,
+        args: if include_secrets {
+            config.args
+        } else {
+            secret_mask::mask_args(&config.args)
+        },
+        env: values(config.env),
+        clients: vec![client.as_str().to_string()],
+    }
+}
+
+pub fn import_config(
+    db: &DbPool,
     payload: &str,
     target_clients: Vec<String>,
 ) -> Result<Vec<McpServer>, AppError> {
+    import_at(&home()?, db, payload, target_clients)
+}
+
+fn import_at(
+    home: &Path,
+    db: &DbPool,
+    payload: &str,
+    target_clients: Vec<String>,
+) -> Result<Vec<McpServer>, AppError> {
+    let targets = parse_clients(&target_clients)?;
+    let request = McpChangeRequest::Import {
+        payload: payload.to_string(),
+        targets: targets.clone(),
+    };
+    execute_without_preview(home, db, &request)?;
     let export: McpExport = serde_json::from_str(payload)
         .map_err(|e| AppError::validation(format!("Invalid MCP export JSON: {e}")))?;
-    if export.version != 1 {
-        return Err(AppError::validation("Unsupported MCP export version"));
-    }
-
-    let mut inputs = Vec::new();
+    let mut imported = Vec::new();
     for server in export.servers {
-        let clients = import_clients(&target_clients, &server.clients)?;
-        let env = server
-            .env
-            .into_iter()
-            .filter_map(|item| {
-                item.value.map(|value| McpEnvInput {
-                    key: item.key,
-                    value,
-                })
-            })
-            .collect::<Vec<_>>();
+        let clients = if targets.is_empty() {
+            parse_clients(&server.clients)?
+        } else {
+            targets.clone()
+        };
         for client in clients {
-            inputs.push(UpsertMcpServerInput {
-                client,
-                name: server.name.clone(),
-                command: server.command.clone(),
-                args: server.args.clone(),
-                env: env.clone(),
-            });
+            imported.push(read_back(home, client, &server.name)?);
         }
     }
-    upsert_all_in_home(home, inputs)
+    Ok(imported)
 }
 
-fn is_supported_mcp_client(client: &str) -> bool {
-    matches!(
-        client,
-        "codex" | "claude_code" | "gemini" | "gemini_cli" | "opencode"
-    )
-}
-
-fn import_clients(
-    target_clients: &[String],
-    fallback_clients: &[String],
-) -> Result<Vec<String>, AppError> {
-    let source = if target_clients.is_empty() {
-        fallback_clients
-    } else {
-        target_clients
+fn server(client: ClientId, config_path: &str, name: &str, config: &ServerConfig) -> McpServer {
+    let values = |items: &std::collections::BTreeMap<String, String>| {
+        items.iter().map(|(k, v)| env_var(k, v)).collect::<Vec<_>>()
     };
-    let mut clients = Vec::new();
-    for client in source {
-        if !is_supported_mcp_client(client) {
-            return Err(AppError::validation(
-                "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
-            ));
-        }
-        if !clients.contains(client) {
-            clients.push(client.clone());
-        }
-    }
-    if clients.is_empty() {
-        return Err(AppError::validation(
-            "Select at least one target MCP client",
-        ));
-    }
-    Ok(clients)
-}
-
-#[derive(Debug, Clone)]
-struct RawMcpServer {
-    name: String,
-    command: String,
-    args: Vec<String>,
-    env: Vec<McpEnvInput>,
-}
-
-fn read_raw_server(home: &Path, client: &str, name: &str) -> Result<RawMcpServer, AppError> {
-    match client {
-        "codex" => read_raw_codex_server(home, name),
-        "claude_code" => read_raw_claude_server(home, name),
-        "gemini" | "gemini_cli" => read_raw_json_server(
-            home,
-            name,
-            &home.join(".gemini").join("settings.json"),
-            "gemini",
-            "mcpServers",
-        ),
-        "opencode" => read_raw_opencode_server(home, name),
-        _ => Err(AppError::validation(
-            "Unsupported MCP client. Expected codex, claude_code, gemini, or opencode",
-        )),
-    }
-}
-
-fn read_raw_codex_server(home: &Path, name: &str) -> Result<RawMcpServer, AppError> {
-    let path = home.join(".codex").join("config.toml");
-    let content =
-        fs::read_to_string(&path).map_err(|_| AppError::not_found("Codex MCP server", name))?;
-    let doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse Codex MCP config: {e}"),
-        )
-    })?;
-    let server = doc
-        .get("mcp_servers")
-        .and_then(|v| v.as_table())
-        .and_then(|servers| servers.get(name))
-        .and_then(|v| v.as_table())
-        .ok_or_else(|| AppError::not_found("Codex MCP server", name))?;
-    let command = server
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let args = server
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let env = server
-        .get("env")
-        .and_then(|v| v.as_table())
-        .map(raw_env_from_toml)
-        .unwrap_or_default();
-    Ok(RawMcpServer {
-        name: name.to_string(),
-        command,
-        args,
-        env,
-    })
-}
-
-fn read_raw_claude_server(home: &Path, name: &str) -> Result<RawMcpServer, AppError> {
-    let path = home.join(".claude.json");
-    let content = fs::read_to_string(&path)
-        .map_err(|_| AppError::not_found("Claude Code MCP server", name))?;
-    let json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse Claude Code MCP config: {e}"),
-        )
-    })?;
-    let server = json
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .and_then(|servers| servers.get(name))
-        .ok_or_else(|| AppError::not_found("Claude Code MCP server", name))?;
-    let command = server
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let args = server
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let env = server
-        .get("env")
-        .and_then(|v| v.as_object())
-        .map(raw_env_from_json)
-        .unwrap_or_default();
-    Ok(RawMcpServer {
-        name: name.to_string(),
-        command,
-        args,
-        env,
-    })
-}
-
-fn validate_input(input: &UpsertMcpServerInput) -> Result<(), AppError> {
-    if input.name.trim().is_empty() {
-        return Err(AppError::validation("MCP server name is required"));
-    }
-    // Codex:名字会直接拼进 `[mcp_servers.<name>]` header(裸 key),只允许
-    // TOML 裸 key 字符集;空格 / `#` / 引号 / `.` 会写出非法或错位的段。
-    // JSON 客户端(claude / gemini / opencode)的 key 可以是任意字符串,只拒绝
-    // 控制字符(换行等),让已有的 `my.server` / `@scope/pkg` 仍能编辑、同步。
-    // 只校验新写入,已有配置里不合规的名字仍可读取 / 删除。
-    if input.client == "codex" {
-        if !is_valid_codex_server_name(&input.name) {
-            return Err(AppError::validation(
-                "Codex MCP server name must be 1-64 characters of letters, digits, '_' or '-'",
-            ));
-        }
-    } else if input.name.chars().any(char::is_control) {
-        return Err(AppError::validation(
-            "MCP server name must not contain control characters",
-        ));
-    }
-    if input.command.trim().is_empty() {
-        return Err(AppError::validation("MCP server command is required"));
-    }
-    for item in &input.env {
-        if item.key.trim().is_empty() || item.key.contains('=') {
-            return Err(AppError::validation(
-                "MCP env key must be non-empty and must not contain '='",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// `^[A-Za-z0-9_-]{1,64}$`
-fn is_valid_codex_server_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn upsert_codex(home: &Path, input: &UpsertMcpServerInput) -> Result<(), AppError> {
-    let path = home.join(".codex").join("config.toml");
-    ensure_parent(&path)?;
-    let content = read_for_write(&path)?;
-    let env = merge_codex_env(&content, &input.name, &input.env);
-    let mut next = toml_merge::upsert_section(
-        &content,
-        &format!("mcp_servers.{}", input.name),
-        &codex_server_body(input),
-    );
-    next = if env.is_empty() {
-        toml_merge::remove_section(&next, &format!("mcp_servers.{}.env", input.name))
-    } else {
-        toml_merge::upsert_section(
-            &next,
-            &format!("mcp_servers.{}.env", input.name),
-            &codex_env_body(&env),
-        )
-    };
-    write_config(&path, next.as_bytes(), "Codex")
-}
-
-fn delete_codex(home: &Path, name: &str) -> Result<bool, AppError> {
-    let path = home.join(".codex").join("config.toml");
-    let content = read_for_write(&path)?;
-    if content.is_empty() {
-        return Ok(false);
-    }
-    let without_env = toml_merge::remove_section(&content, &format!("mcp_servers.{name}.env"));
-    let next = toml_merge::remove_section(&without_env, &format!("mcp_servers.{name}"));
-    if next == content {
-        return Ok(false);
-    }
-    write_config(&path, next.as_bytes(), "Codex")?;
-    Ok(true)
-}
-
-fn upsert_claude(home: &Path, input: &UpsertMcpServerInput) -> Result<(), AppError> {
-    let path = home.join(".claude.json");
-    ensure_parent(&path)?;
-    let content = read_json_for_write(&path)?;
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse Claude Code MCP config: {e}"),
-        )
-    })?;
-    if !json.is_object() {
-        return Err(AppError::validation(
-            "Claude Code config root must be an object",
-        ));
-    }
-    if json.get("mcpServers").and_then(|v| v.as_object()).is_none() {
-        json["mcpServers"] = serde_json::json!({});
-    }
-    let env = merge_claude_env(&json, &input.name, &input.env);
-    let servers = json["mcpServers"]
-        .as_object_mut()
-        .ok_or_else(|| AppError::validation("Claude Code mcpServers field must be an object"))?;
-    servers.insert(input.name.clone(), claude_server_value(input, &env));
-    write_pretty_json(&path, &json)
-}
-
-fn delete_claude(home: &Path, name: &str) -> Result<bool, AppError> {
-    let path = home.join(".claude.json");
-    let content = read_for_write(&path)?;
-    if content.trim().is_empty() {
-        return Ok(false);
-    }
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse Claude Code MCP config: {e}"),
-        )
-    })?;
-    let Some(servers) = json.get_mut("mcpServers").and_then(|v| v.as_object_mut()) else {
-        return Ok(false);
-    };
-    let removed = servers.remove(name).is_some();
-    if removed {
-        write_pretty_json(&path, &json)?;
-    }
-    Ok(removed)
-}
-
-fn upsert_gemini(home: &Path, input: &UpsertMcpServerInput) -> Result<(), AppError> {
-    upsert_json_mcp_servers(
-        &home.join(".gemini").join("settings.json"),
-        input,
-        "Cannot parse Gemini CLI MCP config",
-    )
-}
-
-fn delete_gemini(home: &Path, name: &str) -> Result<bool, AppError> {
-    delete_json_mcp_servers(
-        &home.join(".gemini").join("settings.json"),
-        name,
-        "Cannot parse Gemini CLI MCP config",
-    )
-}
-
-fn upsert_json_mcp_servers(
-    path: &Path,
-    input: &UpsertMcpServerInput,
-    parse_err: &str,
-) -> Result<(), AppError> {
-    ensure_parent(path)?;
-    let content = read_json_for_write(path)?;
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("{parse_err}: {e}"),
-        )
-    })?;
-    if !json.is_object() {
-        return Err(AppError::validation("MCP config root must be an object"));
-    }
-    if json.get("mcpServers").and_then(|v| v.as_object()).is_none() {
-        json["mcpServers"] = serde_json::json!({});
-    }
-    let env = merge_claude_env(&json, &input.name, &input.env);
-    let servers = json["mcpServers"]
-        .as_object_mut()
-        .ok_or_else(|| AppError::validation("mcpServers field must be an object"))?;
-    servers.insert(input.name.clone(), claude_server_value(input, &env));
-    write_pretty_json(path, &json)
-}
-
-fn delete_json_mcp_servers(path: &Path, name: &str, parse_err: &str) -> Result<bool, AppError> {
-    let content = read_for_write(path)?;
-    if content.trim().is_empty() {
-        return Ok(false);
-    }
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("{parse_err}: {e}"),
-        )
-    })?;
-    let Some(servers) = json.get_mut("mcpServers").and_then(|v| v.as_object_mut()) else {
-        return Ok(false);
-    };
-    let removed = servers.remove(name).is_some();
-    if removed {
-        write_pretty_json(path, &json)?;
-    }
-    Ok(removed)
-}
-
-fn upsert_opencode(home: &Path, input: &UpsertMcpServerInput) -> Result<(), AppError> {
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    ensure_parent(&path)?;
-    let content = read_json_for_write(&path)?;
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse OpenCode MCP config: {e}"),
-        )
-    })?;
-    if !json.is_object() {
-        return Err(AppError::validation(
-            "OpenCode config root must be an object",
-        ));
-    }
-    if json.get("mcp").and_then(|v| v.as_object()).is_none() {
-        json["mcp"] = serde_json::json!({});
-    }
-    let env = merge_opencode_env(&json, &input.name, &input.env);
-    let mut cmd = vec![input.command.clone()];
-    cmd.extend(input.args.iter().cloned());
-    let mut value = serde_json::json!({
-        "type": "local",
-        "command": cmd,
-    });
-    if !env.is_empty() {
-        let environment = env
-            .iter()
-            .map(|item| (item.key.clone(), serde_json::json!(item.value)))
-            .collect::<serde_json::Map<String, serde_json::Value>>();
-        value["environment"] = serde_json::Value::Object(environment);
-    }
-    let use_servers = json
-        .get("mcp")
-        .and_then(|v| v.get("servers"))
-        .and_then(|v| v.as_object())
-        .is_some();
-    if use_servers {
-        json["mcp"]["servers"][&input.name] = value;
-    } else {
-        json["mcp"][&input.name] = value;
-    }
-    write_pretty_json(&path, &json)
-}
-
-fn delete_opencode(home: &Path, name: &str) -> Result<bool, AppError> {
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    let content = read_for_write(&path)?;
-    if content.trim().is_empty() {
-        return Ok(false);
-    }
-    let mut json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse OpenCode MCP config: {e}"),
-        )
-    })?;
-    let removed = if let Some(servers) = json
-        .get_mut("mcp")
-        .and_then(|v| v.get_mut("servers"))
-        .and_then(|v| v.as_object_mut())
-    {
-        servers.remove(name).is_some()
-    } else if let Some(mcp) = json.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-        mcp.remove(name).is_some()
-    } else {
-        false
-    };
-    if removed {
-        write_pretty_json(&path, &json)?;
-    }
-    Ok(removed)
-}
-
-fn merge_opencode_env(
-    json: &serde_json::Value,
-    name: &str,
-    input: &[McpEnvInput],
-) -> Vec<McpEnvInput> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let entry = opencode_mcp_object(json).and_then(|m| m.get(name).cloned());
-    let existing = entry
-        .as_ref()
-        .and_then(|v| v.get("environment").or_else(|| v.get("env")))
-        .and_then(|v| v.as_object())
-        .map(|env| {
-            env.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect::<std::collections::HashMap<_, _>>()
-        })
-        .unwrap_or_default();
-    merge_env(input, &existing)
-}
-
-fn read_raw_json_server(
-    _home: &Path,
-    name: &str,
-    path: &Path,
-    client: &str,
-    key: &str,
-) -> Result<RawMcpServer, AppError> {
-    let content = fs::read_to_string(path)
-        .map_err(|_| AppError::not_found(&format!("{client} MCP server"), name))?;
-    let json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse {client} MCP config: {e}"),
-        )
-    })?;
-    let server = json
-        .get(key)
-        .and_then(|v| v.as_object())
-        .and_then(|servers| servers.get(name))
-        .ok_or_else(|| AppError::not_found(&format!("{client} MCP server"), name))?;
-    let (command, args) = command_and_args(server);
-    let env = server
-        .get("env")
-        .or_else(|| server.get("environment"))
-        .and_then(|v| v.as_object())
-        .map(raw_env_from_json)
-        .unwrap_or_default();
-    Ok(RawMcpServer {
-        name: name.to_string(),
-        command,
-        args,
-        env,
-    })
-}
-
-fn read_raw_opencode_server(home: &Path, name: &str) -> Result<RawMcpServer, AppError> {
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    let content =
-        fs::read_to_string(&path).map_err(|_| AppError::not_found("OpenCode MCP server", name))?;
-    let json: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_PARSE_ERROR,
-            format!("Cannot parse OpenCode MCP config: {e}"),
-        )
-    })?;
-    let servers = opencode_mcp_object(&json)
-        .ok_or_else(|| AppError::not_found("OpenCode MCP server", name))?;
-    let server = servers
-        .get(name)
-        .ok_or_else(|| AppError::not_found("OpenCode MCP server", name))?;
-    let (command, args) = command_and_args(server);
-    let env = server
-        .get("environment")
-        .or_else(|| server.get("env"))
-        .and_then(|v| v.as_object())
-        .map(raw_env_from_json)
-        .unwrap_or_default();
-    Ok(RawMcpServer {
-        name: name.to_string(),
-        command,
-        args,
-        env,
-    })
-}
-
-fn ensure_parent(path: &Path) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            AppError::new(
-                crate::errors::codes::MCP_CONFIG_WRITE_FAILED,
-                format!("Cannot create MCP config directory: {e}"),
-            )
-        })?;
-    }
-    Ok(())
-}
-
-fn codex_server_body(input: &UpsertMcpServerInput) -> String {
-    format!(
-        "command = {}\nargs = {}\n",
-        toml_string(&input.command),
-        toml_string_array(&input.args)
-    )
-}
-
-fn codex_env_body(env: &[McpEnvInput]) -> String {
-    env.iter()
-        .map(|item| format!("{} = {}", item.key, toml_string(&item.value)))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
-}
-
-fn claude_server_value(
-    input: &UpsertMcpServerInput,
-    env_input: &[McpEnvInput],
-) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "command": input.command,
-        "args": input.args,
-    });
-    if !env_input.is_empty() {
-        let env = env_input
-            .iter()
-            .map(|item| (item.key.clone(), serde_json::json!(item.value)))
-            .collect::<serde_json::Map<String, serde_json::Value>>();
-        value["env"] = serde_json::Value::Object(env);
-    }
-    value
-}
-
-fn merge_codex_env(content: &str, name: &str, input: &[McpEnvInput]) -> Vec<McpEnvInput> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let existing = content
-        .parse::<toml_edit::DocumentMut>()
-        .ok()
-        .and_then(|doc| {
-            let server = doc
-                .get("mcp_servers")
-                .and_then(|v| v.as_table())
-                .and_then(|servers| servers.get(name))
-                .and_then(|v| v.as_table())?;
-            let env = server.get("env").and_then(|v| v.as_table())?;
-            Some(
-                env.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.to_string(), s.to_string())))
-                    .collect::<std::collections::HashMap<_, _>>(),
-            )
-        })
-        .unwrap_or_default();
-    merge_env(input, &existing)
-}
-
-fn merge_claude_env(
-    json: &serde_json::Value,
-    name: &str,
-    input: &[McpEnvInput],
-) -> Vec<McpEnvInput> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let existing = json
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .and_then(|servers| servers.get(name))
-        .and_then(|server| server.get("env"))
-        .and_then(|v| v.as_object())
-        .map(|env| {
-            env.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect::<std::collections::HashMap<_, _>>()
-        })
-        .unwrap_or_default();
-    merge_env(input, &existing)
-}
-
-fn merge_env(
-    input: &[McpEnvInput],
-    existing: &std::collections::HashMap<String, String>,
-) -> Vec<McpEnvInput> {
-    input
-        .iter()
-        .map(|item| McpEnvInput {
-            key: item.key.clone(),
-            value: if item.value.is_empty() {
-                existing.get(&item.key).cloned().unwrap_or_default()
-            } else {
-                item.value.clone()
-            },
-        })
-        .collect()
-}
-
-fn raw_env_from_toml(env: &toml_edit::Table) -> Vec<McpEnvInput> {
-    env.iter()
-        .filter_map(|(key, value)| {
-            value.as_str().map(|v| McpEnvInput {
-                key: key.to_string(),
-                value: v.to_string(),
-            })
-        })
-        .collect()
-}
-
-fn raw_env_from_json(env: &serde_json::Map<String, serde_json::Value>) -> Vec<McpEnvInput> {
-    env.iter()
-        .filter_map(|(key, value)| {
-            value.as_str().map(|v| McpEnvInput {
-                key: key.clone(),
-                value: v.to_string(),
-            })
-        })
-        .collect()
-}
-
-fn write_pretty_json(path: &Path, value: &serde_json::Value) -> Result<(), AppError> {
-    let content = serde_json::to_string_pretty(value)
-        .map_err(|e| AppError::internal(format!("serialize MCP JSON: {e}")))?;
-    write_config(path, format!("{content}\n").as_bytes(), "MCP")
-}
-
-/// 原子写 MCP 配置(保留原文件权限)。
-fn write_config(path: &Path, bytes: &[u8], label: &str) -> Result<(), AppError> {
-    crate::fsutil::atomic_write(path, bytes, None).map_err(|e| {
-        AppError::new(
-            crate::errors::codes::MCP_CONFIG_WRITE_FAILED,
-            format!("Cannot write {label} MCP config {}: {e}", path.display()),
-        )
-    })
-}
-
-fn toml_string(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-fn toml_string_array(values: &[String]) -> String {
-    let items = values.iter().map(|v| toml_string(v)).collect::<Vec<_>>();
-    format!("[{}]", items.join(", "))
-}
-
-fn server(
-    client: &str,
-    config_path: &str,
-    name: &str,
-    command: String,
-    args: Vec<String>,
-    env: Vec<McpEnvVar>,
-) -> McpServer {
+    let env = values(&config.env);
     McpServer {
-        id: format!("{client}:{name}"),
+        id: format!("{}:{name}", client.as_str()),
         name: name.to_string(),
-        transport: "stdio".to_string(),
-        validation: validate_server(name, &command, &args, &env),
-        command,
-        args,
+        transport: match config.transport {
+            McpTransport::Http => "http",
+            McpTransport::Sse => "sse",
+            McpTransport::Stdio | McpTransport::Unknown => "stdio",
+        }
+        .to_string(),
+        validation: validate_server(name, config, &env),
+        command: secret_mask::display("", &config.command),
+        args: secret_mask::mask_args(&config.args),
+        url: config.url.as_deref().map(secret_mask::mask_url),
+        headers: values(&config.headers),
         env,
-        enabled_clients: vec![client.to_string()],
-        sources: vec![McpServerSource {
-            client: client.to_string(),
-            source: "client_config".to_string(),
-            config_path: config_path.to_string(),
-            raw_name: name.to_string(),
-        }],
+        enabled_clients: vec![client.as_str().to_string()],
+        sources: vec![source(client, config_path, name)],
     }
 }
 
-fn config_error_server(client: &str, config_path: &str, message: String) -> McpServer {
+fn source(client: ClientId, config_path: &str, name: &str) -> McpServerSource {
+    McpServerSource {
+        client: client.as_str().to_string(),
+        source: "client_config".to_string(),
+        config_path: config_path.to_string(),
+        raw_name: name.to_string(),
+    }
+}
+
+fn config_error_server(client: ClientId, config_path: &str, message: String) -> McpServer {
     McpServer {
-        id: format!("{client}:__config__"),
+        id: format!("{}:__config__", client.as_str()),
         name: "__config__".to_string(),
         transport: "stdio".to_string(),
         command: String::new(),
         args: Vec::new(),
+        url: None,
+        headers: Vec::new(),
         env: Vec::new(),
-        enabled_clients: vec![client.to_string()],
-        sources: vec![McpServerSource {
-            client: client.to_string(),
-            source: "client_config".to_string(),
-            config_path: config_path.to_string(),
-            raw_name: "__config__".to_string(),
-        }],
+        enabled_clients: vec![client.as_str().to_string()],
+        sources: vec![source(client, config_path, "__config__")],
         validation: McpValidationState {
             status: "invalid".to_string(),
             issues: vec![issue("client_config_invalid", &message, None)],
@@ -1503,28 +447,33 @@ fn config_error_server(client: &str, config_path: &str, message: String) -> McpS
     }
 }
 
-fn env_var(key: &str, value: Option<&str>) -> McpEnvVar {
+fn env_var(key: &str, value: &str) -> McpEnvVar {
     McpEnvVar {
         key: key.to_string(),
         value: None,
-        is_sensitive: is_sensitive_env_key(key),
-        has_value: value.map(|v| !v.is_empty()).unwrap_or(false),
+        is_sensitive: secret_mask::is_sensitive_key(key),
+        has_value: !value.is_empty(),
     }
 }
 
-fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    SENSITIVE_ENV_MARKERS
-        .iter()
-        .any(|marker| upper.contains(marker))
+/// 一份配置里能确定的问题,返回编号。命令只写了名字的不查:从桌面启动的应用看不到终端里的
+/// PATH,查了会把能用的也说成找不到。
+pub(crate) fn certain_issue_codes(name: &str, config: &ServerConfig) -> Vec<String> {
+    let env: Vec<McpEnvVar> = config.env.iter().map(|(k, v)| env_var(k, v)).collect();
+    let is_bare_command = !config.command.contains('/') && !config.command.trim().is_empty();
+    let mut codes: Vec<String> = validate_server(name, config, &env)
+        .issues
+        .into_iter()
+        .map(|issue| issue.code)
+        .filter(|code| !(is_bare_command && code == "command_not_found"))
+        .collect();
+    codes.dedup();
+    codes
 }
 
-fn validate_server(
-    name: &str,
-    command: &str,
-    _args: &[String],
-    env: &[McpEnvVar],
-) -> McpValidationState {
+fn validate_server(name: &str, config: &ServerConfig, env: &[McpEnvVar]) -> McpValidationState {
+    let command = config.command.as_str();
+    let is_remote = matches!(config.transport, McpTransport::Http | McpTransport::Sse);
     let mut issues = Vec::new();
     let mut has_invalid_issue = false;
     if name.trim().is_empty() {
@@ -1535,7 +484,12 @@ fn validate_server(
         ));
         has_invalid_issue = true;
     }
-    if command.trim().is_empty() {
+    if is_remote {
+        if let Err(error) = validate_url(config.url.as_deref()) {
+            issues.push(issue("url_invalid", &error.message, Some("url")));
+            has_invalid_issue = true;
+        }
+    } else if command.trim().is_empty() {
         issues.push(issue(
             "command_required",
             "MCP server command is required",
@@ -1637,7 +591,35 @@ fn command_in_dirs(command: &str, dirs: &[PathBuf], extensions: &[String]) -> bo
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::tools::mcp_change::tests::database;
+
+    // 生产入口都带数据库(写前备份);用例只关心文件内容。
+    fn upsert_in_home(home: &Path, input: UpsertMcpServerInput) -> Result<McpServer, AppError> {
+        upsert_at(home, &database(), input)
+    }
+
+    fn delete_in_home(home: &Path, client: &str, name: &str) -> Result<bool, AppError> {
+        delete_at(home, &database(), client, name)
+    }
+
+    fn rename_in_home(home: &Path, input: RenameMcpServerInput) -> Result<McpServer, AppError> {
+        rename_at(home, &database(), input)
+    }
+
+    fn sync_in_home(home: &Path, input: SyncMcpServerInput) -> Result<Vec<McpServer>, AppError> {
+        sync_at(home, &database(), input)
+    }
+
+    fn import_in_home(
+        home: &Path,
+        payload: &str,
+        targets: Vec<String>,
+    ) -> Result<Vec<McpServer>, AppError> {
+        import_at(home, &database(), payload, targets)
+    }
 
     #[test]
     fn command_lookup_honours_path_extensions() {
@@ -1830,6 +812,7 @@ mod tests {
             args: vec![],
             env: vec![],
             clients: vec!["claude_code".to_string(), "codex".to_string()],
+            ..Default::default()
         };
         let payload = serde_json::to_string(&McpExport {
             version: 1,
@@ -2304,6 +1287,7 @@ TOKEN = "secret-token"
                     is_sensitive: true,
                 }],
                 clients: vec!["codex".to_string()],
+                ..Default::default()
             }],
         })
         .unwrap();
@@ -2369,5 +1353,137 @@ TOKEN = "secret-token"
         )
         .unwrap();
         assert_eq!(gemini["mcpServers"]["github"]["command"], "npx");
+    }
+
+    // ── R8:同名不同配置、编辑丢字段、导入清空密钥 ──
+
+    fn write_file(path: &Path, content: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn read_json_file(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// 旧实现把 url 型 server 当成「缺 command」的 stdio。
+    #[test]
+    fn remote_servers_are_listed_with_their_real_transport() {
+        let temp = tempfile::tempdir().unwrap();
+        write_file(
+            &temp.path().join(".claude.json"),
+            r#"{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.com/mcp"}}}"#,
+        );
+        write_file(
+            &temp.path().join(".codex/config.toml"),
+            "[mcp_servers.docs]\nurl = \"https://mcp.example.com/mcp\"\n",
+        );
+        for server in list_all_from_home(temp.path()) {
+            let view = serde_json::to_value(&server).unwrap();
+            assert_eq!(view["transport"], "http", "{}", server.id);
+            assert_eq!(server.validation.status, "valid", "{}", server.id);
+        }
+    }
+
+    /// 旧实现用只含 command/args/env 的新条目整体替换,其余字段全部丢失。
+    #[test]
+    fn editing_keeps_fields_the_form_does_not_know_about() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join(".claude.json");
+        write_file(
+            &claude,
+            r#"{"mcpServers":{"fs":{"command":"/bin/echo","args":["a"],"timeout":5000,"disabled":true}}}"#,
+        );
+        let mut edit = input_named("claude_code", "fs");
+        edit.args = vec!["b".into()];
+        upsert_in_home(temp.path(), edit).unwrap();
+        let entry = read_json_file(&claude)["mcpServers"]["fs"].clone();
+        assert_eq!(entry["args"], serde_json::json!(["b"]));
+        assert_eq!(entry["timeout"], 5000);
+        assert_eq!(entry["disabled"], true);
+
+        let codex = temp.path().join(".codex/config.toml");
+        write_file(
+            &codex,
+            "# mine\n[mcp_servers.fs]\ncommand = \"/bin/echo\"\nenv = { TOKEN = \"secret\" }\nstartup_timeout_sec = 30\nenabled = false\n",
+        );
+        let mut edit = input_named("codex", "fs");
+        edit.env = vec![McpEnvInput {
+            key: "TOKEN".into(),
+            value: String::new(),
+        }];
+        upsert_in_home(temp.path(), edit).unwrap();
+        let text = fs::read_to_string(&codex).unwrap();
+        let doc = text.parse::<toml_edit::DocumentMut>().expect(&text);
+        let entry = &doc["mcp_servers"]["fs"];
+        assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(30));
+        assert_eq!(entry["enabled"].as_bool(), Some(false));
+        assert_eq!(entry["env"]["TOKEN"].as_str(), Some("secret"), "{text}");
+        assert!(text.starts_with("# mine"));
+    }
+
+    /// 默认导出不含密钥;导回同名 server 时旧实现清空原有 env。
+    #[test]
+    fn importing_a_secretless_export_keeps_existing_env_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join(".claude.json");
+        write_file(
+            &claude,
+            r#"{"mcpServers":{"fs":{"command":"/bin/echo","args":[],"env":{"TOKEN":"secret"}}}}"#,
+        );
+        let payload = export_from_home(temp.path(), false).unwrap();
+        import_in_home(temp.path(), &payload, vec!["claude_code".into()]).unwrap();
+        assert_eq!(
+            read_json_file(&claude)["mcpServers"]["fs"]["env"]["TOKEN"],
+            "secret"
+        );
+    }
+
+    /// 旧实现只删 `[mcp_servers.x]` 与 `.env`,别的子表留下来又拼出一个残缺的 x。
+    #[test]
+    fn deleting_a_codex_server_removes_all_of_its_subtables() {
+        let temp = tempfile::tempdir().unwrap();
+        let codex = temp.path().join(".codex/config.toml");
+        write_file(
+            &codex,
+            "[mcp_servers.x]\nurl = \"https://mcp.example.com\"\n\n[mcp_servers.x.http_headers]\nX-Team = \"a\"\n\n[mcp_servers.keep]\ncommand = \"/bin/echo\"\n",
+        );
+        assert!(delete_in_home(temp.path(), "codex", "x").unwrap());
+        let text = fs::read_to_string(&codex).unwrap();
+        let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(doc["mcp_servers"].get("x").is_none(), "{text}");
+        assert!(doc["mcp_servers"].get("keep").is_some());
+    }
+
+    /// 列表里被脱敏的值原样提交回来时,文件里必须还是原密钥,不能写进星号。
+    #[test]
+    fn masked_placeholders_never_overwrite_the_stored_secret() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude = temp.path().join(".claude.json");
+        write_file(
+            &claude,
+            r#"{"mcpServers":{"fs":{"command":"/bin/echo","args":[],"env":{"TOKEN":"secret-value-123"}}}}"#,
+        );
+        for placeholder in ["••••••••-123", "********", "secr****-123"] {
+            let mut edit = input_named("claude_code", "fs");
+            edit.env = vec![McpEnvInput {
+                key: "TOKEN".into(),
+                value: placeholder.into(),
+            }];
+            upsert_in_home(temp.path(), edit).unwrap();
+            assert_eq!(
+                read_json_file(&claude)["mcpServers"]["fs"]["env"]["TOKEN"],
+                "secret-value-123",
+                "placeholder {placeholder}"
+            );
+        }
+        let before = fs::read(&claude).unwrap();
+        let mut edit = input_named("claude_code", "fs");
+        edit.env = vec![McpEnvInput {
+            key: "BRAND_NEW".into(),
+            value: "••••••••".into(),
+        }];
+        assert!(upsert_in_home(temp.path(), edit).is_err());
+        assert_eq!(fs::read(&claude).unwrap(), before);
     }
 }

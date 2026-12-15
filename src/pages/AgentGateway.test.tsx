@@ -1,13 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@/lib/api");
 
 import * as api from "@/lib/api";
 import { renderWithProviders } from "@/components/test-utils";
+import { ToastContainer } from "@/components/common/Toast";
+import { useAgentGateway } from "@/store/agentGateway";
+import type { AgentGatewayTaskDetail, TaskSummary } from "@/lib/bindings";
 import { AgentGateway } from "./AgentGateway";
-
-afterEach(() => cleanup());
 
 function agent(
   id: "codex-native" | "claude-code",
@@ -133,9 +134,85 @@ function manager(
   };
 }
 
-describe("AgentGateway product flow", () => {
+function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    task_id: "task-9",
+    session_id: "session-9",
+    agent: "codex-native",
+    state: "running",
+    prompt_preview: "Review the parser",
+    cancel_requested: false,
+    created_at: "2026-04-01T00:00:00Z",
+    started_at: "2026-04-01T00:00:00Z",
+    finished_at: null,
+    timeout_secs: 600,
+    has_final_answer: false,
+    error: null,
+    ...overrides,
+  };
+}
+
+function taskDetail(
+  overrides: Partial<AgentGatewayTaskDetail> = {}
+): AgentGatewayTaskDetail {
+  return {
+    task_id: "task-9",
+    session_id: "session-9",
+    state: "running",
+    prompt: "Review the parser and list problems",
+    final_answer: null,
+    error: null,
+    cancel_requested: false,
+    created_at: "2026-04-01T00:00:00Z",
+    started_at: "2026-04-01T00:00:00Z",
+    finished_at: null,
+    timeout_secs: 600,
+    ...overrides,
+  };
+}
+
+function taskList(tasks: TaskSummary[], total = tasks.length) {
+  return {
+    page: {
+      tasks,
+      total,
+      next_offset: total > tasks.length ? tasks.length : null,
+      running: 0,
+    },
+    service_running: true,
+  };
+}
+
+const renderPage = (route = "/agents") =>
+  renderWithProviders(
+    <>
+      <AgentGateway />
+      <ToastContainer />
+    </>,
+    { route }
+  );
+const tool = (name: string) => screen.findByRole("group", { name });
+const click = async (within_: HTMLElement, name: string | RegExp) =>
+  fireEvent.click(within(within_).getByRole("button", { name }));
+const dialog = () => screen.findByRole("dialog");
+
+async function testCodex() {
+  await click(await tool("Codex"), "Test…");
+  await click(await dialog(), "Start test");
+}
+
+describe("AgentGateway", () => {
   beforeEach(() => {
+    vi.resetAllMocks();
     localStorage.clear();
+    useAgentGateway.setState({
+      overview: null,
+      overviewError: null,
+      manager: null,
+      managerError: null,
+      tests: {},
+    });
+    vi.mocked(api.listAgentGatewayTasks).mockResolvedValue(taskList([]));
     localStorage.setItem("agentgate_locale", "en");
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(overview());
     vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(manager());
@@ -153,6 +230,7 @@ describe("AgentGateway product flow", () => {
       session_id: "session-1",
       final_answer: "AGENTGATE_OK",
       error: null,
+      failure: null,
       duration_ms: 42,
       started_service: false,
     });
@@ -162,12 +240,18 @@ describe("AgentGateway product flow", () => {
     vi.mocked(api.startAgentGatewayService).mockResolvedValue(
       overview().service
     );
-    vi.mocked(api.stopAgentGatewayService).mockResolvedValue(
-      overview().service
-    );
-    vi.mocked(api.restartAgentGatewayService).mockResolvedValue(
-      overview().service
-    );
+    vi.mocked(api.stopAgentGatewayService).mockResolvedValue({
+      stopped: true,
+      running_task_count: 0,
+      running_task_ids: [],
+      status: overview().service,
+    });
+    vi.mocked(api.restartAgentGatewayService).mockResolvedValue({
+      stopped: true,
+      running_task_count: 0,
+      running_task_ids: [],
+      status: overview().service,
+    });
     vi.mocked(api.configureAgentGatewayMcp).mockResolvedValue({
       status: client("codeleveler", {
         config_status: "configured",
@@ -185,100 +269,151 @@ describe("AgentGateway product flow", () => {
     vi.mocked(api.openAgentGatewayDataDir).mockResolvedValue(true);
   });
 
-  it("explains the purpose and shows the three-step flow", async () => {
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
+  it("explains the purpose and keeps it apart from the model gateway", async () => {
+    renderPage();
     expect(
-      await screen.findByText("Let your AI assistant use Codex and Claude Code")
-    ).toBeInTheDocument();
-    expect(screen.getByText("① Choose an available Agent")).toBeInTheDocument();
-    expect(screen.getByText("② Connect your app")).toBeInTheDocument();
-    expect(screen.getByText("③ Start using it")).toBeInTheDocument();
-    expect(screen.getByText(/OpenAI Native/)).toBeInTheDocument();
-    expect(screen.getByText(/DeepSeek/)).toBeInTheDocument();
+      await screen.findByText(/Codex and Claude Code on this computer/)
+    ).toHaveTextContent(/separate from the model gateway/);
+    for (const name of [
+      "Who hands out tasks",
+      "The service between them",
+      "Who does the work",
+      "Tasks",
+    ]) {
+      expect(await screen.findByRole("region", { name })).toBeInTheDocument();
+    }
     expect(screen.queryByText("codex-cli 0.162.1")).not.toBeInTheDocument();
+  });
+
+  it("says the service has a problem in plain words, not the raw message", async () => {
+    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
+      manager({
+        agent: { ...overview().service, running: false },
+        agent_start_error: "Agent Gateway CLI is not installed",
+      })
+    );
+    renderPage();
+    const card = await tool("Task service");
+    expect(await within(card).findByText(/Open details/)).toBeInTheDocument();
+    expect(
+      screen.queryByText("Agent Gateway CLI is not installed")
+    ).not.toBeInTheDocument();
   });
 
   it("shows first-use guidance when no Agent is installed", async () => {
+    const missing = {
+      installed: false,
+      state: "not_installed",
+      available: false,
+      version: null,
+      executable: null,
+      source: "Unknown",
+      model: null,
+    };
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
       overview({
-        agents: [
-          agent("codex-native", {
-            installed: false,
-            state: "not_installed",
-            available: false,
-            version: null,
-            executable: null,
-            source: "Unknown",
-            model: null,
-          }),
-          agent("claude-code", {
-            installed: false,
-            state: "not_installed",
-            available: false,
-            version: null,
-            executable: null,
-            source: "Unknown",
-            model: null,
-          }),
-        ],
+        agents: [agent("codex-native", missing), agent("claude-code", missing)],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
+    renderPage();
+    for (const name of ["Codex", "Claude Code"]) {
+      const row = await tool(name);
+      expect(row).toHaveTextContent("Not installed");
+      expect(
+        within(row).getByRole("button", { name: "How to install" })
+      ).toBeInTheDocument();
+      expect(within(row).queryByRole("button", { name: "Test…" })).toBeNull();
+    }
     expect(
-      await screen.findByText("No usable Agent detected yet")
+      screen.getByText(/Get at least one tool on the right ready/)
     ).toBeInTheDocument();
-    expect(screen.getByText("Install Codex")).toBeInTheDocument();
-    expect(screen.getByText("Install Claude Code")).toBeInTheDocument();
   });
 
   it("reveals versions and paths only in details", async () => {
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Codex");
+    renderPage();
+    const codex = await tool("Codex");
     expect(screen.queryByText("codex-cli 0.162.1")).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByText("Details")[0]);
+    await click(codex, /Details/);
     expect(await screen.findByText("codex-cli 0.162.1")).toBeInTheDocument();
-    expect(
-      screen.getAllByText("/opt/homebrew/bin/codex").length
-    ).toBeGreaterThan(0);
+    expect(screen.getByText("/opt/homebrew/bin/codex")).toBeInTheDocument();
   });
 
-  it("saves a manual agent path from details", async () => {
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
+  it("says Codex uses its own default model, not the one in its config", async () => {
+    renderPage("/agents?agent=codex-native");
+    expect(
+      await screen.findByText(/Your Codex config is not used/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText("gpt-6.1-sol")).toBeNull();
+  });
 
-    await screen.findByText("Codex");
-    fireEvent.click(screen.getAllByText("Edit path")[0]);
-    const input = screen.getByPlaceholderText(
-      "Absolute path to the CLI (empty = auto-detect)"
-    );
-    fireEvent.change(input, { target: { value: "/new/codex" } });
-    fireEvent.click(screen.getByText("Save path"));
-
+  it("saves a manual agent path and says when a restart is needed", async () => {
+    vi.mocked(api.setAgentGatewayAgentPath).mockResolvedValue({
+      status: agent("codex-native", { configured_path: "/new/codex" }),
+      requires_service_restart: true,
+    });
+    renderPage("/agents?agent=codex-native");
+    fireEvent.click(await screen.findByRole("button", { name: "Set path…" }));
+    fireEvent.change(screen.getByLabelText("Full path"), {
+      target: { value: "/new/codex" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(api.setAgentGatewayAgentPath).toHaveBeenCalledWith(
         "codex-native",
         "/new/codex"
       )
     );
+    expect(
+      await screen.findByText(/Restart the service to use it/)
+    ).toBeVisible();
   });
 
-  it("configures CodeLeveler after confirmation", async () => {
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
+  it("returns a manual path to automatic detection", async () => {
+    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
+      overview({
+        agents: [agent("codex-native", { configured_path: "/new/codex" })],
+      })
+    );
+    renderPage("/agents?agent=codex-native");
+    fireEvent.click(await screen.findByRole("button", { name: "Set path…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find automatically" }));
+    await waitFor(() =>
+      expect(api.setAgentGatewayAgentPath).toHaveBeenCalledWith(
+        "codex-native",
+        null
+      )
+    );
+  });
 
-    await screen.findByText("CodeLeveler");
-    fireEvent.click(screen.getAllByText("Configure MCP")[0]);
-    await screen.findByText("Configure MCP?");
-    const buttons = screen.getAllByText("Configure MCP");
-    fireEvent.click(buttons[buttons.length - 1]);
-
+  it("shows the file and the exact entry before configuring CodeLeveler", async () => {
+    renderPage();
+    await click(await tool("CodeLeveler"), "Connect…");
+    const preview = await dialog();
+    expect(preview).toHaveTextContent("/Users/me/.leveler/config.toml");
+    expect(preview).toHaveTextContent('[[mcp_servers]] name = "muxlayer"');
+    expect(api.configureAgentGatewayMcp).not.toHaveBeenCalled();
+    await click(preview, "Write config");
     await waitFor(() =>
       expect(api.configureAgentGatewayMcp).toHaveBeenCalledWith(
         "codeleveler",
         true
       )
+    );
+  });
+
+  it("never overwrites an entry with the same name that was not added here", async () => {
+    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
+      overview({
+        clients: [
+          client("pi", { config_status: "conflict", command: "/other/tool" }),
+        ],
+      })
+    );
+    renderPage();
+    const pi = await tool("Pi Agent");
+    expect(pi).toHaveTextContent(/left alone/);
+    expect(within(pi).queryByRole("button", { name: /Connect|Update/ })).toBe(
+      null
     );
   });
 
@@ -296,13 +431,11 @@ describe("AgentGateway product flow", () => {
         ],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    expect(
-      await screen.findByText("Verification required")
-    ).toBeInTheDocument();
-    expect(screen.getAllByText("Test connection")[0]).toBeEnabled();
+    renderPage();
+    const codex = await tool("Codex");
+    expect(codex).toHaveTextContent("Sign-in not verified");
+    expect(codex).not.toHaveTextContent("Ready");
+    expect(within(codex).getByRole("button", { name: "Test…" })).toBeEnabled();
   });
 
   it("promotes an unverified Agent after a real successful test", async () => {
@@ -315,26 +448,20 @@ describe("AgentGateway product flow", () => {
             auth_state: "unknown",
             auth_detail: "",
           }),
-          agent("claude-code"),
         ],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Verification required");
-    fireEvent.click(screen.getAllByText("Test connection")[0]);
-    await screen.findByText("Test this agent?");
-    const buttons = screen.getAllByText("Test connection");
-    fireEvent.click(buttons[buttons.length - 1]);
-
-    expect(
-      await screen.findByText("A real call passed; this Agent is ready to use.")
-    ).toBeInTheDocument();
-    expect(screen.getAllByText("Available").length).toBeGreaterThan(0);
+    renderPage();
+    await click(await tool("Codex"), "Test…");
+    const cost = await dialog();
+    expect(cost).toHaveTextContent(/a little of your quota/);
+    expect(api.testAgentGatewayAgent).not.toHaveBeenCalled();
+    await click(cost, "Start test");
+    expect(await screen.findByText("Test passed")).toBeInTheDocument();
+    expect(screen.getByText(/You can hand it tasks now/)).toBeInTheDocument();
   });
 
-  it("turns a 401 into a user-facing failure while keeping raw details", async () => {
+  it("explains a failed test from its reason and keeps the raw text in details", async () => {
     vi.mocked(api.testAgentGatewayAgent).mockResolvedValue({
       success: false,
       agent: "codex-native",
@@ -343,30 +470,39 @@ describe("AgentGateway product flow", () => {
       session_id: "session-401",
       final_answer: null,
       error: "unexpected status 401 Unauthorized",
+      failure: "agent_failed",
       duration_ms: 100,
       started_service: false,
     });
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Codex");
-    fireEvent.click(screen.getAllByText("Test connection")[0]);
-    await screen.findByText("Test this agent?");
-    const buttons = screen.getAllByText("Test connection");
-    fireEvent.click(buttons[buttons.length - 1]);
-
+    renderPage();
+    await testCodex();
     expect(
-      await screen.findByText(
-        "Authentication failed. Check the Codex / Claude Code login and model configuration."
-      )
+      await screen.findByText(/most likely because of sign-in, quota or model/)
     ).toBeInTheDocument();
+    expect(screen.queryByText(/unexpected status 401/)).toBeNull();
+    await click(await tool("Codex"), /Details/);
+    expect(await screen.findByText("Technical details")).toBeInTheDocument();
+    expect(screen.getByText(/unexpected status 401/)).toBeInTheDocument();
+  });
+
+  it("tells a timeout apart from a failure", async () => {
+    vi.mocked(api.testAgentGatewayAgent).mockResolvedValue({
+      success: false,
+      agent: "codex-native",
+      state: "running",
+      task_id: "t",
+      session_id: "s",
+      final_answer: null,
+      error: "x",
+      failure: "timed_out",
+      duration_ms: 120_000,
+      started_service: false,
+    });
+    renderPage();
+    await testCodex();
     expect(
-      screen.getByText(/This does not necessarily mean the account is invalid/)
+      await screen.findByText(/No answer after two minutes/)
     ).toBeInTheDocument();
-    expect(screen.getByText("Technical details")).toBeInTheDocument();
-    expect(screen.getAllByText(/unexpected status 401/).length).toBeGreaterThan(
-      0
-    );
   });
 
   it("distinguishes a configured client from a client that cannot run", async () => {
@@ -381,20 +517,13 @@ describe("AgentGateway product flow", () => {
         ],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Pi Agent");
-    expect(screen.getByText("Client unavailable")).toBeInTheDocument();
+    renderPage();
+    const pi = await tool("Pi Agent");
+    expect(pi).toHaveTextContent("Installed but cannot run");
+    expect(pi).toHaveTextContent(/Pi needs Node.js/);
+    await click(pi, /Details/);
     expect(
-      screen.getByText(
-        "Pi was detected, but Node.js is not available in this environment. Make sure Node is installed and resolvable, or set a manual path."
-      )
-    ).toBeInTheDocument();
-    const detailsButtons = screen.getAllByText("Details");
-    fireEvent.click(detailsButtons[detailsButtons.length - 1]);
-    expect(
-      screen.getByText("env: node: No such file or directory")
+      await screen.findByText(/env: node: No such file or directory/)
     ).toBeInTheDocument();
   });
 
@@ -413,15 +542,19 @@ describe("AgentGateway product flow", () => {
         ],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Pi Agent");
-    expect(screen.getByText("Update required")).toBeInTheDocument();
-    const removeButtons = screen.getAllByText("Remove MCP");
-    expect(removeButtons[removeButtons.length - 1]).not.toBeDisabled();
-    const configureButtons = screen.getAllByText("Reconfigure");
-    expect(configureButtons[configureButtons.length - 1]).not.toBeDisabled();
+    renderPage();
+    const pi = await tool("Pi Agent");
+    expect(pi).toHaveTextContent("Points to an old program");
+    await click(pi, "Update…");
+    const preview = await dialog();
+    expect(preview).toHaveTextContent("/old/agentgate-serve");
+    expect(preview).toHaveTextContent("/opt/homebrew/bin/agentgate-serve");
+    await click(preview, "Cancel");
+    await click(pi, "Disconnect…");
+    await click(await dialog(), "Disconnect");
+    await waitFor(() =>
+      expect(api.removeAgentGatewayMcp).toHaveBeenCalledWith("pi", true)
+    );
   });
 
   it("keeps historical service errors out of the healthy summary", async () => {
@@ -436,25 +569,18 @@ describe("AgentGateway product flow", () => {
     vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
       manager({ agent: service })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    expect(
-      await screen.findByText("Agent service is healthy")
-    ).toBeInTheDocument();
+    renderPage();
+    const row = await tool("Task service");
+    await waitFor(() => expect(row).toHaveTextContent("Running"));
     expect(
       screen.queryByText("ERROR: database is locked")
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText("Advanced settings and diagnostics"));
-    expect(
-      screen.getByText(
-        "Historical error (current status above takes precedence)"
-      )
-    ).toBeInTheDocument();
+    await click(row, /Details/);
+    expect(await screen.findByText(/An earlier error/)).toBeInTheDocument();
     expect(screen.getByText("ERROR: database is locked")).toBeInTheDocument();
   });
 
-  it("shows the service as healthy when the manager reports it running despite a stale overview", async () => {
+  it("shows the service as running when the manager says so despite a stale overview", async () => {
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
       overview({
         service: {
@@ -464,48 +590,53 @@ describe("AgentGateway product flow", () => {
         },
       })
     );
-    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
-      manager({
-        agent: {
-          ...overview().service,
-          running: true,
-          error: null,
-        },
-      })
-    );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    expect(
-      await screen.findByText("Agent service is healthy")
-    ).toBeInTheDocument();
+    renderPage();
+    const row = await tool("Task service");
+    await waitFor(() => expect(row).toHaveTextContent("Running"));
+    expect(screen.queryByText("stale overview error")).toBeNull();
   });
 
-  it("warns before stopping a service with running tasks", async () => {
-    vi.mocked(api.getAgentGatewayServiceStatus).mockResolvedValue({
-      ...overview().service,
-      running: true,
-      service_version: "2.0.8",
-      running_tasks: ["task-9"],
+  it("stops gently first and only forces after showing which tasks would break", async () => {
+    vi.mocked(api.stopAgentGatewayService).mockResolvedValueOnce({
+      stopped: false,
+      running_task_count: 1,
+      running_task_ids: ["task-9"],
+      status: overview().service,
     });
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Codex");
-    fireEvent.click(screen.getByText("Advanced settings and diagnostics"));
-    fireEvent.click(screen.getByText("Stop service"));
-    expect(
-      await screen.findByText(/1 task\(s\) are currently running/)
-    ).toBeInTheDocument();
-    const stopButtons = screen.getAllByText("Stop service");
-    fireEvent.click(stopButtons[stopButtons.length - 1]);
-
+    renderPage();
+    const row = await tool("Task service");
     await waitFor(() =>
-      expect(api.stopAgentGatewayService).toHaveBeenCalledWith(true)
+      expect(within(row).getByRole("button", { name: "Stop" })).toBeEnabled()
     );
+    await click(row, "Stop");
+    const warning = await dialog();
+    expect(api.stopAgentGatewayService).toHaveBeenLastCalledWith(false);
+    expect(warning).toHaveTextContent("1 tasks are still running");
+    expect(warning).toHaveTextContent("task-9");
+    await click(warning, "Interrupt and stop");
+    await waitFor(() =>
+      expect(api.stopAgentGatewayService).toHaveBeenLastCalledWith(true)
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("stops without asking when nothing is running", async () => {
+    renderPage();
+    const row = await tool("Task service");
+    await waitFor(() => expect(row).toHaveTextContent("Running"));
+    await click(row, "Restart");
+    expect(await screen.findByText("Service restarted")).toBeInTheDocument();
+    expect(api.restartAgentGatewayService).toHaveBeenCalledTimes(1);
+    expect(api.restartAgentGatewayService).toHaveBeenCalledWith(false);
   });
 
   it("offers a copyable instruction only when an Agent and client are ready", async () => {
+    const { unmount } = renderPage();
+    expect(
+      await screen.findByText(/Connect CodeLeveler or Pi on the left/)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy this" })).toBeNull();
+    unmount();
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
       overview({
         clients: [
@@ -518,38 +649,126 @@ describe("AgentGateway product flow", () => {
         ],
       })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Codex");
-    fireEvent.click(screen.getAllByText("Test connection")[0]);
-    await screen.findByText("Test this agent?");
-    const testButtons = screen.getAllByText("Test connection");
-    fireEvent.click(testButtons[testButtons.length - 1]);
-
+    renderPage();
     expect(
-      await screen.findByText(
-        "You can now use Agent Gateway from CodeLeveler or Pi. Open the client and enter:"
-      )
+      await screen.findByText("Send this in CodeLeveler:")
     ).toBeInTheDocument();
-    expect(screen.getByText("Copy instruction")).toBeInTheDocument();
-    expect(screen.getAllByText(/agent_run/).length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("button", { name: "Copy this" })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/agent_run/)).toBeInTheDocument();
   });
 
-  it("toggles Agent auto-start from advanced settings", async () => {
+  it("toggles Agent auto-start", async () => {
     vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
       manager({ agent_auto_start: false })
     );
-
-    renderWithProviders(<AgentGateway />, { route: "/agent-gateway" });
-
-    await screen.findByText("Codex");
-    fireEvent.click(screen.getByText("Advanced settings and diagnostics"));
-    const autoStart = screen.getByLabelText("Start Agent Gateway with Desktop");
+    renderPage();
+    const autoStart = await screen.findByRole("switch", {
+      name: "Start with MuxLayer",
+    });
     expect(autoStart).not.toBeChecked();
     fireEvent.click(autoStart);
     await waitFor(() =>
       expect(api.setAgentGatewayAutoStart).toHaveBeenCalledWith(true)
     );
+  });
+
+  it("guides to the download when the command-line tool is missing", async () => {
+    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
+      overview({
+        cli: { ...overview().cli, installed: false, path: null, version: null },
+      })
+    );
+    renderPage();
+    expect(
+      await screen.findByText(/agentgate-serve command-line tool is missing/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open download page" })
+    ).toBeInTheDocument();
+    expect(
+      within(await tool("Codex")).getByRole("button", { name: "Test…" })
+    ).toBeDisabled();
+  });
+
+  describe("tasks", () => {
+    it("lists tasks, opens one and asks before cancelling", async () => {
+      vi.mocked(api.listAgentGatewayTasks).mockResolvedValue(
+        taskList([task()])
+      );
+      vi.mocked(api.getAgentGatewayTask).mockResolvedValue(taskDetail());
+      vi.mocked(api.cancelAgentGatewayTask).mockResolvedValue(
+        taskDetail({ cancel_requested: true })
+      );
+      renderPage();
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Review the parser/ })
+      );
+      expect(
+        await screen.findByText("Review the parser and list problems")
+      ).toBeInTheDocument();
+      expect(screen.getByText("10 min")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel task…" }));
+      expect(api.cancelAgentGatewayTask).not.toHaveBeenCalled();
+      await click(await dialog(), "Cancel task");
+      // 取消只是提出请求，没停下来之前不能说已经取消。
+      expect(await screen.findByText("Cancelling…")).toBeInTheDocument();
+      expect(screen.queryByText("Cancelled")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Cancel task…" })).toBeNull();
+    });
+
+    it("says a task ran into its time limit", async () => {
+      const error = {
+        code: "adapter" as const,
+        message: "raw timeout",
+        timed_out: true,
+      };
+      vi.mocked(api.listAgentGatewayTasks).mockResolvedValue(
+        taskList([task({ state: "failed", error })])
+      );
+      vi.mocked(api.getAgentGatewayTask).mockResolvedValue(
+        taskDetail({ state: "failed", error })
+      );
+      renderPage("/agents?task=task-9");
+      expect(await screen.findByText(/hit its time limit/)).toBeInTheDocument();
+      expect(
+        await screen.findByRole("button", { name: /Timed out/ })
+      ).toBeInTheDocument();
+    });
+
+    it("does not show a failed read as an empty list", async () => {
+      vi.mocked(api.listAgentGatewayTasks).mockRejectedValue({
+        code: "INTERNAL",
+        message: "database is locked",
+      });
+      renderPage();
+      expect(
+        await screen.findByText("Could not read tasks")
+      ).toBeInTheDocument();
+      expect(screen.queryByText("No tasks yet")).toBeNull();
+    });
+
+    it("filters and pages on the backend", async () => {
+      vi.mocked(api.listAgentGatewayTasks).mockResolvedValue(
+        taskList([task()], 45)
+      );
+      renderPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+      await waitFor(() =>
+        expect(api.listAgentGatewayTasks).toHaveBeenLastCalledWith(
+          expect.objectContaining({ offset: 1, states: [] })
+        )
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Not finished" }));
+      await waitFor(() =>
+        expect(api.listAgentGatewayTasks).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            offset: 0,
+            states: ["failed", "cancelled", "interrupted"],
+          })
+        )
+      );
+    });
   });
 });

@@ -290,12 +290,14 @@ pub(crate) fn validate_token(headers: &HeaderMap) -> Result<(), GatewayError> {
         .unwrap_or("");
 
     let (token, source) = if auth_header.is_empty() {
-        // 2. Fallback to x-api-key (used by some Anthropic SDK versions / Claude Code)
-        let x_api_key = headers
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        (x_api_key, "x-api-key")
+        // 2. Anthropic 客户端用 x-api-key,Gemini CLI 用 x-goog-api-key
+        ["x-api-key", "x-goog-api-key"]
+            .into_iter()
+            .find_map(|name| {
+                let value = headers.get(name)?.to_str().ok()?;
+                (!value.is_empty()).then_some((value, name))
+            })
+            .unwrap_or(("", "x-api-key"))
     } else {
         (
             auth_header.strip_prefix("Bearer ").unwrap_or(auth_header),
@@ -310,7 +312,7 @@ pub(crate) fn validate_token(headers: &HeaderMap) -> Result<(), GatewayError> {
                 "Gateway access token is missing",
             )
             .with_detail(
-                "The request does not include Authorization: Bearer <token> or X-Api-Key <token>",
+                "The request does not include Authorization: Bearer <token>, X-Api-Key or X-Goog-Api-Key",
             )
             .with_suggestion(
                 "Re-apply the tool configuration from MuxLayer or check the token file",
@@ -726,6 +728,27 @@ pub(crate) fn route_candidate_skip_reasons(
     reasons
 }
 
+pub(crate) fn new_request_id() -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("req_{}", &id[..12])
+}
+
+/// 从登记表取这条日志对应的尝试信息。必须在调用线程上取:后台写入时请求可能已结束。
+pub(crate) fn log_meta(
+    request_id: &str,
+    error_code: Option<&str>,
+) -> crate::storage::request_logs::LogMeta {
+    let attempt = crate::gateway::activity::attempt_meta(request_id);
+    crate::storage::request_logs::LogMeta {
+        attempt_index: attempt.attempt_index,
+        attempt_latency_ms: attempt.attempt_latency_ms,
+        provider_id: attempt.provider_id,
+        route_profile_id: attempt.route_profile_id,
+        error_code: error_code.map(str::to_string),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn log_request_error(
     db: &crate::storage::db::DbPool,
     client_type: &str,
@@ -746,15 +769,36 @@ pub(crate) fn log_request_error(
         "",
         "",
         err,
-        if err.code == "RESPONSES_PARSE_ERROR" {
-            400
-        } else if err.code == "PROVIDER_API_KEY_MISSING" {
-            401
-        } else {
-            500
-        },
+        status_for_code(&err.code).as_u16() as i64,
         latency_ms,
     );
+}
+
+/// 网关自身产生的错误 → HTTP 状态码。响应与日志共用这一张表,两处不会各说各话。
+///
+/// 预算拦截用 400:这是计费限制而不是服务端故障。5xx / 429 会让客户端自动重试,
+/// Codex 连 402 也重试(实测 6 次);Anthropic 官方的「余额不足」同样是 400。
+pub(crate) fn status_for_code(code: &str) -> StatusCode {
+    use crate::errors::codes;
+    match code {
+        codes::RESPONSES_PARSE_ERROR
+        | codes::CHAT_PARSE_ERROR
+        | codes::MESSAGES_PARSE_ERROR
+        | codes::GEMINI_PARSE_ERROR
+        | codes::TRANSFORM_ERROR
+        | codes::DAILY_BUDGET_EXCEEDED
+        | "TOOL_OUTPUT_NOT_FOUND"
+        | "TOOL_CALL_NOT_FOUND" => StatusCode::BAD_REQUEST,
+        "PROVIDER_API_KEY_MISSING" | "GATEWAY_AUTH_MISSING" | "GATEWAY_AUTH_INVALID" => {
+            StatusCode::UNAUTHORIZED
+        }
+        "REQUEST_BODY_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
+        "ACTIVE_PROVIDER_NOT_FOUND" | codes::ROUTE_PROFILE_EMPTY | codes::NO_PROVIDER_CANDIDATE => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        c if c.starts_with("UPSTREAM") => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 /// 流式响应中途客户端断开时写入请求日志的状态码(沿用 nginx 的 499 约定),
@@ -789,11 +833,19 @@ pub(crate) fn stream_error_status(err: &AppError) -> i64 {
 }
 
 /// 请求入口的日预算闸(同步 SQLite)放到 blocking 线程池里查。
-/// 返回 true 表示需要强制最便宜候选。
-pub(crate) async fn check_budget(db: &crate::storage::db::DbPool) -> Result<bool, GatewayError> {
+/// 返回 true 表示需要强制最便宜候选;拦截时记一条日志,让用户查得到为什么没发出去。
+pub(crate) async fn check_budget(
+    db: &crate::storage::db::DbPool,
+    client_type: &str,
+    route: &str,
+    request_id: &str,
+) -> Result<bool, GatewayError> {
     crate::runtime::db_blocking(db, crate::gateway::budget::check_new_request_with_conn)
         .await
-        .map_err(GatewayError)
+        .map_err(|err| {
+            log_request_error(db, client_type, route, request_id, "", None, &err, 0);
+            GatewayError(err)
+        })
 }
 
 /// 选路:按 `protocols` 顺序找第一个能选出 provider 的路由档位(后一个是兜底),
@@ -851,6 +903,46 @@ pub(crate) fn log_request_success(
     trace_json: Option<&str>,
     usage: crate::gateway::usage::TokenUsage,
 ) {
+    log_request_success_for(
+        db,
+        client_type,
+        route,
+        request_id,
+        raw_request,
+        converted_request,
+        raw_response,
+        converted_response,
+        tool_calls,
+        provider,
+        model,
+        status_code,
+        latency_ms,
+        trace_json,
+        usage,
+        None,
+    );
+}
+
+/// 同 [`log_request_success`];`parent_request_id` 标明这是网关为哪条请求额外发出的调用。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn log_request_success_for(
+    db: &crate::storage::db::DbPool,
+    client_type: &str,
+    route: &str,
+    request_id: &str,
+    raw_request: &str,
+    converted_request: &str,
+    raw_response: &str,
+    converted_response: &str,
+    tool_calls: Option<&str>,
+    provider: &str,
+    model: &str,
+    status_code: i64,
+    latency_ms: i64,
+    trace_json: Option<&str>,
+    usage: crate::gateway::usage::TokenUsage,
+    parent_request_id: Option<&str>,
+) {
     let crate::gateway::usage::TokenUsage {
         input: input_tokens,
         output: output_tokens,
@@ -890,8 +982,17 @@ pub(crate) fn log_request_success(
     let provider = provider.to_string();
     let model = model.to_string();
     let trace_json = trace_json.map(str::to_string);
+    let mut meta = log_meta(&request_id, None);
+    meta.parent_request_id = parent_request_id.map(str::to_string);
     crate::runtime::db_blocking_detached(db, "log_request_success", move |conn| {
-        let cost = crate::gateway::usage::cost_for_request(conn, &provider, &model, &usage);
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
         let trace_json = enrich_trace_with_route_decision(
             conn,
             &route,
@@ -900,7 +1001,7 @@ pub(crate) fn log_request_success(
             &raw_request,
             trace_json.as_deref(),
         );
-        crate::storage::request_logs::insert(
+        crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,
             &client_type,
@@ -925,6 +1026,7 @@ pub(crate) fn log_request_success(
             Some("gateway"),
             None,
             Some(&request_id),
+            &meta,
         )
     });
 }
@@ -943,6 +1045,41 @@ pub(crate) fn log_request_error_full(
     status_code: i64,
     latency_ms: i64,
 ) {
+    log_request_error_with_usage(
+        db,
+        client_type,
+        route,
+        request_id,
+        raw_request,
+        converted_request,
+        provider,
+        model,
+        err,
+        status_code,
+        latency_ms,
+        Default::default(),
+        None,
+    );
+}
+
+/// 失败 / 取消的请求也可能已经产生用量(流到一半断开)。上游报过用量就如实记账;
+/// 没报过就保持为空,表示未知,不能当成 0。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn log_request_error_with_usage(
+    db: &crate::storage::db::DbPool,
+    client_type: &str,
+    route: &str,
+    request_id: &str,
+    raw_request: &str,
+    converted_request: &str,
+    provider: &str,
+    model: &str,
+    err: &AppError,
+    status_code: i64,
+    latency_ms: i64,
+    usage: crate::gateway::usage::TokenUsage,
+    parent_request_id: Option<&str>,
+) {
     // Surface suggestion alongside the raw detail so users see actionable hints
     // (e.g. MiMo's "go activate the Web Search Plugin") right in the log card,
     // not buried in the JSON trace.
@@ -956,10 +1093,24 @@ pub(crate) fn log_request_error_full(
         "suggestion": err.suggestion,
     })
     .to_string();
-    let provider = if provider.is_empty() {
-        "unknown"
-    } else {
-        provider
+    // 各入口对上游错误统一传 502;真实的上游状态码(429 限流、401 鉴权)才有诊断价值。
+    let status_code = match crate::gateway::failover::upstream_status_of(err) {
+        Some(upstream) if status_code == 502 => i64::from(upstream),
+        _ => status_code,
+    };
+    // 调用方不知道供应商时(选路前失败、等应答时断开)用登记表里的当前尝试。
+    let mut meta = log_meta(request_id, Some(&err.code));
+    meta.parent_request_id = parent_request_id.map(str::to_string);
+    let attempt = crate::gateway::activity::attempt_meta(request_id);
+    let provider = match (provider, attempt.provider_name.as_deref()) {
+        ("", Some(current)) => current,
+        ("", None) => "unknown",
+        (given, _) => given,
+    };
+    let model = match (model, attempt.model.as_deref()) {
+        ("", Some(current)) => current,
+        ("", None) => "unknown",
+        (given, _) => given,
     };
     // Prometheus 指标（错误也算一次请求）
     crate::gateway::metrics::record_request(
@@ -976,9 +1127,17 @@ pub(crate) fn log_request_error_full(
     let raw_request = raw_request.to_string();
     let converted_request = converted_request.to_string();
     let provider = provider.to_string();
-    let model = if model.is_empty() { "unknown" } else { model }.to_string();
+    let model = model.to_string();
     crate::runtime::db_blocking_detached(db, "log_request_error", move |conn| {
-        crate::storage::request_logs::insert(
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
+        crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,
             &client_type,
@@ -995,41 +1154,51 @@ pub(crate) fn log_request_error_full(
             None,
             Some(&error_msg),
             Some(&trace),
-            None,
-            None,
-            None, // no cost for errors
-            None,
-            None, // no cache tokens for errors
+            usage.input,
+            usage.output,
+            cost,
+            usage.cache_write,
+            usage.cache_read,
             Some("gateway"),
             None,
             Some(&request_id),
+            &meta,
         )
     });
 }
 
-/// /v1/messages 的最终错误出口。流 bootstrap 识别出的上游错误帧(有分类状态码、
-/// 没有原始 body)回 Anthropic 形态 `{"type":"error","error":{type,message}}`:
-/// overloaded_error → 529、rate_limit_error → 429,其余用分类状态码(非 4xx/5xx 按 502),
-/// 让 Claude Code 走自己的 overloaded / 限流重试。其它错误照旧交给 [`GatewayError`]。
-pub(crate) fn messages_error_response(err: AppError) -> Result<Response, GatewayError> {
-    let Some(status) = err
-        .upstream
-        .as_deref()
-        .filter(|u| u.body.is_none())
-        .map(|u| u.status)
-    else {
-        return Err(GatewayError(err));
-    };
-    let (frame_type, frame_message) = crate::gateway::sse_bootstrap::error_frame_fields(&err);
-    let status = match frame_type.as_deref() {
-        Some("overloaded_error") => 529,
-        Some("rate_limit_error") => 429,
-        _ if (400..600).contains(&status) => status,
-        _ => 502,
+/// /v1/messages 的最终错误出口,一律回 Anthropic 形态
+/// `{"type":"error","error":{type,message}}`,让 Claude Code 按自己的规则处理。
+///
+/// - 上游原样返回的错误体:照旧透传;
+/// - 流 bootstrap 识别出的上游错误帧:overloaded_error → 529、rate_limit_error → 429,
+///   其余用分类状态码(非 4xx/5xx 按 502);
+/// - 网关自己的错误(预算、选路、解析):状态码取 [`status_for_code`]。
+pub(crate) fn messages_error_response(err: AppError) -> Response {
+    let upstream = err.upstream.as_deref();
+    if upstream.is_some_and(|u| u.body.is_some()) {
+        return GatewayError(err).into_response();
+    }
+    let (status, frame_type, frame_message) = match upstream.map(|u| u.status) {
+        Some(upstream_status) => {
+            let (frame_type, frame_message) =
+                crate::gateway::sse_bootstrap::error_frame_fields(&err);
+            let status = match frame_type.as_deref() {
+                Some("overloaded_error") => 529,
+                Some("rate_limit_error") => 429,
+                _ if (400..600).contains(&upstream_status) => upstream_status,
+                _ => 502,
+            };
+            (status, frame_type, frame_message)
+        }
+        None => (status_for_code(&err.code).as_u16(), None, None),
     };
     let error_type = frame_type.unwrap_or_else(|| {
         match status {
+            _ if err.code == crate::errors::codes::DAILY_BUDGET_EXCEEDED => "billing_error",
+            400 => "invalid_request_error",
             401 => "authentication_error",
+            402 => "billing_error",
             403 => "permission_error",
             413 => "request_too_large",
             429 => "rate_limit_error",
@@ -1038,19 +1207,46 @@ pub(crate) fn messages_error_response(err: AppError) -> Result<Response, Gateway
         }
         .to_string()
     });
-    let body = json!({
-        "type": "error",
-        "error": {
-            "type": error_type,
-            "message": frame_message.unwrap_or(err.message),
-        }
-    });
+    let message = frame_message.unwrap_or_else(|| display_message(&err));
+    let body = json!({"type": "error", "error": {"type": error_type, "message": message}});
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    Ok((status, Json(body)).into_response())
+    (status, Json(body)).into_response()
+}
+
+/// Gemini 入口里网关自己的错误,按 Google API 形态 `{"error":{code,message,status}}` 返回;
+/// 上游错误照旧交给 [`GatewayError`]。
+pub(crate) fn gemini_error_response(err: AppError) -> Response {
+    if err.upstream.is_some() {
+        return GatewayError(err).into_response();
+    }
+    let status = status_for_code(&err.code);
+    let google_status = match status.as_u16() {
+        _ if err.code == crate::errors::codes::DAILY_BUDGET_EXCEEDED => "FAILED_PRECONDITION",
+        400 | 413 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        402 => "FAILED_PRECONDITION",
+        502 | 503 => "UNAVAILABLE",
+        _ => "INTERNAL",
+    };
+    let body = json!({"error": {
+        "code": status.as_u16(),
+        "message": display_message(&err),
+        "status": google_status,
+        "details": [{"reason": err.code}],
+    }});
+    (status, Json(body)).into_response()
+}
+
+fn display_message(err: &AppError) -> String {
+    match err.detail.as_deref() {
+        Some(detail) if !detail.is_empty() => format!("{}: {detail}", err.message),
+        _ => err.message.clone(),
+    }
 }
 
 // ── Error type for axum ────────────────────────────────────────
 
+#[derive(Debug)]
 pub struct GatewayError(pub AppError);
 
 impl From<AppError> for GatewayError {
@@ -1066,7 +1262,7 @@ impl IntoResponse for GatewayError {
         if let Some(crate::errors::UpstreamFailure {
             status,
             body: Some(body),
-        }) = self.0.upstream.map(|u| *u)
+        }) = self.0.upstream.as_deref().cloned()
         {
             let status = StatusCode::from_u16(status)
                 .ok()
@@ -1078,25 +1274,10 @@ impl IntoResponse for GatewayError {
                 .body(axum::body::Body::from(body))
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
         }
-        let status = match self.0.code.as_str() {
-            "RESPONSES_PARSE_ERROR"
-            | "TRANSFORM_ERROR"
-            | "TOOL_OUTPUT_NOT_FOUND"
-            | "TOOL_CALL_NOT_FOUND" => StatusCode::BAD_REQUEST,
-            "PROVIDER_API_KEY_MISSING" | "GATEWAY_AUTH_MISSING" | "GATEWAY_AUTH_INVALID" => {
-                StatusCode::UNAUTHORIZED
-            }
-            "REQUEST_BODY_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-            "ACTIVE_PROVIDER_NOT_FOUND" => StatusCode::SERVICE_UNAVAILABLE,
-            c if c.starts_with("UPSTREAM") => StatusCode::BAD_GATEWAY,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        };
+        let status = status_for_code(&self.0.code);
 
         // Build error message with detail for better client display
-        let full_message = match &self.0.detail {
-            Some(detail) if !detail.is_empty() => format!("{}: {}", self.0.message, detail),
-            _ => self.0.message.clone(),
-        };
+        let full_message = display_message(&self.0);
 
         // Use OpenAI-compatible error format so clients (Codex, Claude Code, etc.)
         // can parse and display the error message correctly.

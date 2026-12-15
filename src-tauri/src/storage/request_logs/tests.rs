@@ -36,7 +36,14 @@ fn empty_logs_db() -> Connection {
             source TEXT,
             session_id TEXT,
             external_id TEXT,
-            route_profile_id TEXT
+            route_profile_id TEXT,
+            attempt_index INTEGER,
+            attempt_latency_ms INTEGER,
+            provider_id TEXT,
+            error_code TEXT,
+            parent_request_id TEXT,
+            cost_basis TEXT,
+            input_excludes_cache INTEGER
         );
         CREATE TABLE route_profiles (
             id TEXT PRIMARY KEY,
@@ -215,6 +222,52 @@ fn cost_breakdown_by_model_and_client() {
 }
 
 #[test]
+fn cost_breakdown_by_provider_counts_usage_without_a_cost() {
+    let conn = empty_logs_db();
+    let ins = |rid: &str, provider: &str, cost: Option<f64>| {
+        insert(
+            &conn,
+            rid,
+            "Codex",
+            provider,
+            "m",
+            "/v1/x",
+            200,
+            10,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(100),
+            Some(20),
+            cost,
+            None,
+            None,
+            Some("gateway"),
+            None,
+            None,
+        )
+        .unwrap();
+    };
+    ins("r1", "Cheap", Some(0.01));
+    ins("r2", "Cheap", None);
+    ins("r3", "Dear", Some(0.05));
+
+    let by_provider = aggregate_cost_by_provider(&conn, None, 100).unwrap();
+    let keys: Vec<_> = by_provider.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys, ["Dear", "Cheap"]);
+    assert_eq!(by_provider[0].unpriced_count, 0);
+    // 没算出费用的那次不能悄悄当成 0 元。
+    assert_eq!(by_provider[1].request_count, 2);
+    assert_eq!(by_provider[1].unpriced_count, 1);
+    assert!((by_provider[1].cost - 0.01).abs() < 1e-9);
+}
+
+#[test]
 fn cost_breakdown_filters_zero_token_noise() {
     let conn = empty_logs_db();
     let ins = |rid: &str, model: &str, input: Option<i64>, output: Option<i64>| {
@@ -384,7 +437,7 @@ fn delete_by_session_removes_only_that_session() {
             Some(0.0),
             None,
             None,
-            Some("gateway"),
+            Some("codex_session"),
             Some(sess),
             None,
         )
@@ -535,6 +588,14 @@ fn aggregate_route_profile_stats_from_trace_json() {
     assert!((stats[0].success_rate - 0.5).abs() < 1e-9);
     assert_eq!(stats[0].avg_latency_ms, 200);
     assert!((stats[0].cost - 0.05).abs() < 1e-9);
+    assert_eq!(stats[0].unpriced_count, 0);
+    conn.execute(
+        "UPDATE request_logs SET cost = NULL, input_tokens = 5 WHERE status_code = 200",
+        [],
+    )
+    .unwrap();
+    let stats = aggregate_route_profile_stats(&conn, None).unwrap();
+    assert_eq!(stats[0].unpriced_count, 1);
 }
 
 #[test]
@@ -984,6 +1045,12 @@ fn extract_cache_tokens_deepseek_prompt_cache_hit() {
     let (w, r) = extract_cache_tokens(&usage);
     assert_eq!(w, None);
     assert_eq!(r, Some(64));
+}
+
+#[test]
+fn extract_cache_tokens_gemini() {
+    let usage = serde_json::json!({"promptTokenCount": 100, "cachedContentTokenCount": 80});
+    assert_eq!(extract_cache_tokens(&usage), (None, Some(80)));
 }
 
 #[test]

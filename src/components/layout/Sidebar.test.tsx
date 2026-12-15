@@ -1,150 +1,126 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, fireEvent, act } from "@testing-library/react";
-import { Sidebar } from "./Sidebar";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/components/test-utils";
+import { ToastContainer } from "@/components/common/Toast";
 import * as api from "@/lib/api";
-import { useProviders, __resetGlobalStoresForTest } from "@/store/global";
-import type { ProviderView } from "@/types/provider";
+import type { GatewayStatus } from "@/types/gateway";
+import { useGatewayStatus, __resetGlobalStoresForTest } from "@/store/global";
+import { useGatewayControl } from "@/store/gatewayControl";
+import { useLines } from "@/store/lines";
+import { useSessionAttention } from "@/store/sessionAttention";
+import { Sidebar } from "./Sidebar";
 
-vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: vi.fn().mockResolvedValue("1.4.4"),
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  getGatewayStatus: vi.fn(),
+  getGatewayManagerStatus: vi.fn(),
+  startGateway: vi.fn(),
+  stopGateway: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
-  return {
-    ...actual,
-    listProviders: vi.fn().mockResolvedValue([]),
-  };
-});
-
-const sampleProvider: ProviderView = {
-  id: "p1",
-  name: "DeepSeek",
-  provider_type: "deepseek",
-} as ProviderView;
+const status = (running: boolean) =>
+  ({ running, host: "127.0.0.1", port: 9090 }) as GatewayStatus;
 
 describe("Sidebar", () => {
   beforeEach(() => {
-    __resetGlobalStoresForTest();
     localStorage.clear();
     vi.clearAllMocks();
+    __resetGlobalStoresForTest();
+    useGatewayControl.setState({ pending: null, startError: null });
+    useLines.setState({ value: null, error: null });
+    useSessionAttention.setState({ total: null });
+    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue({
+      model: status(false),
+      model_start_error: null,
+    } as never);
   });
 
-  it("renders navigation links and app version", async () => {
-    useProviders.setState({
-      items: [sampleProvider],
-      loading: false,
-      error: null,
-    });
+  it("shows six entries plus settings, and nothing else as navigation", () => {
+    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("href"))
+    ).toEqual([
+      "/",
+      "/providers",
+      "/requests",
+      "/sessions",
+      "/agents",
+      "/extensions",
+      "/settings",
+    ]);
+  });
 
-    renderWithProviders(<Sidebar />);
-
-    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Providers" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Clients" })).toBeInTheDocument();
-    expect(screen.getAllByText("MuxLayer").length).toBeGreaterThan(0);
-    expect(document.querySelector("aside img")?.getAttribute("src")).toMatch(
-      /svg/i
+  it("collapses, keeps names for screen readers, and remembers the choice", () => {
+    const { unmount } = renderWithProviders(
+      <Sidebar onOpenSearch={() => {}} />
     );
-    expect(await screen.findByText("v1.4.4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(screen.queryByText("Providers")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Providers" })).toBeInTheDocument();
+    unmount();
+    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    expect(
+      screen.getByRole("button", { name: "Expand sidebar" })
+    ).toBeInTheDocument();
   });
 
-  it("groups navigation links by purpose", () => {
-    useProviders.setState({
-      items: [sampleProvider],
-      loading: false,
-      error: null,
-    });
-
-    renderWithProviders(<Sidebar />);
-
-    expect(screen.getAllByText("Overview").length).toBeGreaterThan(0);
-    expect(screen.getByText("Models")).toBeInTheDocument();
-    expect(screen.getByText("Gateway")).toBeInTheDocument();
-    expect(screen.getByText("Tools")).toBeInTheDocument();
-    expect(screen.getByText("System")).toBeInTheDocument();
+  it("shows waiting sessions only when there are some", () => {
+    useSessionAttention.setState({ total: 2 });
+    const { unmount } = renderWithProviders(
+      <Sidebar onOpenSearch={() => {}} />
+    );
+    expect(screen.getByLabelText("2 sessions waiting for you")).toBeVisible();
+    unmount();
+    useSessionAttention.setState({ total: 0 });
+    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    expect(screen.queryByLabelText(/waiting for you/)).toBeNull();
   });
 
-  it("owns navigation overflow without pushing the footer out of the window", async () => {
-    useProviders.setState({
-      items: [sampleProvider],
-      loading: false,
-      error: null,
+  it("says which port is taken when the gateway cannot start", async () => {
+    useGatewayStatus.setState({ value: status(false) });
+    vi.mocked(api.getGatewayStatus).mockResolvedValue(status(false));
+    vi.mocked(api.startGateway).mockRejectedValue({
+      code: "GATEWAY_PORT_IN_USE",
+      message: "in use",
     });
-
-    renderWithProviders(<Sidebar />);
-
-    const sidebar = screen.getByRole("complementary");
-    const navigation = screen.getByRole("navigation");
-    const footer = (await screen.findByText("v1.4.4")).parentElement
-      ?.parentElement;
-
-    expect(sidebar).toHaveClass("h-full", "min-h-0");
-    expect(navigation).toHaveClass("min-h-0", "overflow-y-auto");
-    expect(footer).toHaveClass("shrink-0");
-  });
-
-  it("toggles collapsed state", async () => {
-    useProviders.setState({
-      items: [sampleProvider],
-      loading: false,
-      error: null,
-    });
-
-    renderWithProviders(<Sidebar />);
-
-    const collapseBtn = screen.getByTitle(/Collapse sidebar/i);
+    renderWithProviders(
+      <>
+        <Sidebar onOpenSearch={() => {}} />
+        <ToastContainer />
+      </>
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Gateway stopped/ }));
     await act(async () => {
-      fireEvent.click(collapseBtn);
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
     });
-
-    expect(screen.queryByText("Overview")).not.toBeInTheDocument();
-    expect(screen.queryByText("Models")).not.toBeInTheDocument();
-    expect(screen.getByTitle(/Expand sidebar/i)).toBeInTheDocument();
-    expect(localStorage.getItem("agentgate_sidebar_collapsed")).toBe("1");
-
-    const expandBtn = screen.getByTitle(/Expand sidebar/i);
-    await act(async () => {
-      fireEvent.click(expandBtn);
-    });
-
-    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
-    expect(screen.getByTitle(/Collapse sidebar/i)).toBeInTheDocument();
-    expect(localStorage.getItem("agentgate_sidebar_collapsed")).toBe("0");
+    expect(
+      await screen.findByRole("button", {
+        name: "Gateway did not start Port 9090 is in use",
+      })
+    ).toBeInTheDocument();
   });
 
-  it("shows quick setup banner when no providers are configured", async () => {
-    localStorage.setItem("agentgate_show_quick_setup", "1");
-    useProviders.setState({ items: [], loading: true, error: null });
-
-    await act(async () => {
-      renderWithProviders(<Sidebar />);
+  it("asks before stopping and warns about requests in progress", async () => {
+    useGatewayStatus.setState({ value: status(true) });
+    useLines.setState({
+      value: {
+        lines: [],
+        budget: "normal",
+        unassigned_active: [{} as never, {} as never],
+      },
     });
-
-    expect(screen.getByText(/Quick Setup/i)).toBeInTheDocument();
-  });
-
-  it("does not refetch providers endlessly when the list is empty", async () => {
-    vi.mocked(api.listProviders).mockResolvedValue([]);
-    useProviders.setState({ items: [], loading: false, error: null });
-
+    vi.mocked(api.stopGateway).mockResolvedValue(status(false));
+    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /Gateway running/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(api.stopGateway).not.toHaveBeenCalled();
+    expect(screen.getByText(/2 requests are in progress/)).toBeVisible();
     await act(async () => {
-      renderWithProviders(<Sidebar />);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     });
-
-    expect(api.listProviders).toHaveBeenCalledTimes(1);
-  });
-
-  it("hides quick setup when provider loading failed", async () => {
-    localStorage.setItem("agentgate_show_quick_setup", "1");
-    useProviders.setState({ items: [], loading: false, error: "db down" });
-
-    await act(async () => {
-      renderWithProviders(<Sidebar />);
-    });
-
-    expect(screen.queryByText(/Quick Setup/i)).toBeNull();
+    expect(api.stopGateway).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("button", { name: /Gateway stopped/ })
+    ).toBeInTheDocument();
   });
 });

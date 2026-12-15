@@ -133,7 +133,7 @@ pub fn import(conn: &mut Connection, payload: &ConfigExport) -> Result<ImportSum
         ));
     }
 
-    let tx = conn.transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
 
     // Truncate. `provider_runtime_status` is FK-loose runtime data — wipe it too
     // so we don't end up pointing at provider_ids that no longer exist.
@@ -158,14 +158,17 @@ pub fn import(conn: &mut Connection, payload: &ConfigExport) -> Result<ImportSum
         };
         tx.execute(
             "INSERT INTO providers (id, name, provider_type, base_url, api_key, default_model, reasoning_model, supported_models, model_mapping, extra_headers, anthropic_base_url, responses_base_url,
-                                    protocol, timeout_seconds, status, supports_vision, auto_cache_control, supports_cache, model_capabilities, enabled, is_active, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                                    protocol, timeout_seconds, status, supports_vision, auto_cache_control, supports_cache, model_capabilities, enabled, is_active, created_at, updated_at,
+                                    provider_quirks, body_filter_enabled, thinking_rectifier_enabled, error_mapper_enabled, model_degradation_chain, model_context_windows)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'not_tested', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
             params![
                 p.id, p.name, p.provider_type, p.base_url, api_key,
                 p.default_model, p.reasoning_model, p.supported_models, p.model_mapping, p.extra_headers,
-                p.anthropic_base_url, p.responses_base_url, p.protocol, p.timeout_seconds, p.status,
+                p.anthropic_base_url, p.responses_base_url, p.protocol, p.timeout_seconds,
                 p.supports_vision, p.auto_cache_control, p.supports_cache, p.model_capabilities,
                 p.enabled, p.is_active, p.created_at, p.updated_at,
+                p.provider_quirks, p.body_filter_enabled, p.thinking_rectifier_enabled,
+                p.error_mapper_enabled, p.model_degradation_chain, p.model_context_windows,
             ],
         )?;
     }
@@ -174,11 +177,12 @@ pub fn import(conn: &mut Connection, payload: &ConfigExport) -> Result<ImportSum
     for rpe in &payload.route_profiles {
         let rp = &rpe.profile;
         tx.execute(
-            "INSERT INTO route_profiles (id, name, client_type, input_protocol, mode, active_provider_id, enabled, is_default, created_at, updated_at)
-             VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO route_profiles (id, name, client_type, input_protocol, mode, active_provider_id, enabled, is_default, created_at, updated_at, selection_strategy)
+             VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 rp.id, rp.name, rp.input_protocol, rp.mode, rp.active_provider_id,
                 rp.enabled, rp.is_default, rp.created_at, rp.updated_at,
+                rp.selection_strategy,
             ],
         )?;
     }
@@ -244,6 +248,7 @@ mod tests {
         let p = crate::storage::providers::create(
             conn,
             CreateProviderInput {
+                requires_api_key: None,
                 name: name.into(),
                 provider_type: "deepseek".into(),
                 base_url: "https://api.deepseek.com".into(),
@@ -369,6 +374,34 @@ mod tests {
         let restored_rp = crate::storage::route_profiles::list_all(&fresh).unwrap();
         assert_eq!(restored_rp.len(), 1);
         assert_eq!(restored_rp[0].providers_count, 1);
+    }
+
+    #[test]
+    fn import_keeps_every_provider_option_and_requires_verification_again() {
+        let mut conn = setup_db();
+        let id = create_provider(&conn, "Opts", "sk-x");
+        conn.execute(
+            "UPDATE providers SET status = 'connected', provider_quirks = '{\"no_api_key\":true}',
+                    body_filter_enabled = 1, thinking_rectifier_enabled = 0, error_mapper_enabled = 1,
+                    model_degradation_chain = '{\"a\":[\"b\"]}', model_context_windows = '{\"a\":1}'
+             WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+        let before = crate::storage::providers::get_by_id(&conn, &id).unwrap();
+        let dump = export(&conn, true).unwrap();
+        import(&mut conn, &dump).unwrap();
+        let after = crate::storage::providers::get_by_id(&conn, &id).unwrap();
+        assert_eq!(after.provider_quirks, before.provider_quirks);
+        assert_eq!(after.body_filter_enabled, Some(1));
+        assert_eq!(after.thinking_rectifier_enabled, Some(0));
+        assert_eq!(after.error_mapper_enabled, Some(1));
+        assert_eq!(
+            after.model_degradation_chain,
+            before.model_degradation_chain
+        );
+        assert_eq!(after.model_context_windows, before.model_context_windows);
+        assert_eq!(after.status, "not_tested", "换机导入后需要重新验证");
     }
 
     #[test]

@@ -71,6 +71,8 @@ async fn rejected_second_service_does_not_recover_the_owners_running_tasks() {
             events: vec![],
             cancel_requested: false,
             created_at: now,
+            started_at: None,
+            timeout_secs: None,
             finished_at: None,
         })
         .unwrap();

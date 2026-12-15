@@ -4,35 +4,7 @@ use crate::errors::AppError;
 use crate::models::route_profile::*;
 
 pub fn list_all(conn: &Connection) -> Result<Vec<RouteProfileView>, AppError> {
-    let mut stmt = conn.prepare(
-        "SELECT rp.id, rp.name, rp.input_protocol, rp.mode,
-                rp.active_provider_id, rp.enabled, rp.is_default, rp.created_at, rp.updated_at,
-                p.name as provider_name,
-                (SELECT COUNT(*) FROM route_profile_providers WHERE route_profile_id = rp.id) as cnt,
-                rp.selection_strategy
-         FROM route_profiles rp
-         LEFT JOIN providers p ON p.id = rp.active_provider_id
-         ORDER BY rp.is_default DESC, rp.created_at ASC",
-    )?;
-
-    let rows = stmt.query_map([], |row| {
-        Ok(RouteProfileView {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            input_protocol: row.get(2)?,
-            mode: row.get(3)?,
-            active_provider_id: row.get(4)?,
-            enabled: row.get(5)?,
-            is_default: row.get(6)?,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-            active_provider_name: row.get(9)?,
-            providers_count: row.get(10)?,
-            selection_strategy: row.get(11)?,
-        })
-    })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    crate::storage::route_primary::view_all(conn)
 }
 
 pub fn get_by_id(conn: &Connection, id: &str) -> Result<RouteProfile, AppError> {
@@ -93,18 +65,37 @@ pub fn update(
     input: UpdateRouteProfileInput,
 ) -> Result<RouteProfile, AppError> {
     let existing = get_by_id(conn, id)?;
+    if existing.is_default && input.enabled == Some(false) {
+        return Err(AppError::new(
+            crate::errors::codes::ROUTE_PROFILE_DISABLE_DEFAULT_FORBIDDEN,
+            "Cannot disable the default route profile",
+        )
+        .with_suggestion("Make another route the default first."));
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let name = input.name.unwrap_or(existing.name);
-    let mode = input.mode.unwrap_or(existing.mode);
+    let mode = input.mode.unwrap_or_else(|| existing.mode.clone());
+    // 手动看指定的供应商、故障转移看顺序;切换模式时首选不能跟着悄悄换人。
+    let keep_primary = if mode != existing.mode {
+        crate::storage::route_primary::primary_of(conn, id)?
+    } else {
+        None
+    };
     let selection_strategy = input
         .selection_strategy
         .unwrap_or(existing.selection_strategy);
     let enabled = input.enabled.unwrap_or(existing.enabled);
 
-    conn.execute(
-        "UPDATE route_profiles SET name=?1, mode=?2, selection_strategy=?3, enabled=?4, updated_at=?5 WHERE id=?6",
-        params![&name, &mode, &selection_strategy, enabled, &now, id],
-    )?;
+    in_savepoint(conn, |c| {
+        c.execute(
+            "UPDATE route_profiles SET name=?1, mode=?2, selection_strategy=?3, enabled=?4, updated_at=?5 WHERE id=?6",
+            params![&name, &mode, &selection_strategy, enabled, &now, id],
+        )?;
+        if let Some(primary) = &keep_primary {
+            crate::storage::route_primary::keep_primary_after_mode_change(c, id, primary)?;
+        }
+        Ok(())
+    })?;
     get_by_id(conn, id)
 }
 
@@ -127,38 +118,32 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// 多语句写操作的原子包装。用 SAVEPOINT 而不是 BEGIN:调用方(如 route_templates)
-/// 可能已在外层事务里,SAVEPOINT 既能独立开事务,也能嵌套在外层事务内。
-/// 语句失败或 RELEASE 失败(最外层 RELEASE 即 COMMIT,可能 BUSY / 延迟约束失败)都回滚,
-/// 保证连接回到进入前的事务状态,不会在池化连接上遗留写事务、永久持有写锁。
-/// (rusqlite 的 Savepoint 需要 &mut Connection,与本模块 &Connection 的调用方不兼容。)
-fn in_savepoint<T>(
+/// 多语句写操作的原子包装。独立调用时开写事务;调用方(如 route_templates)
+/// 已在事务里时用 SAVEPOINT 嵌套,失败只回滚这一段。
+/// 语句失败或提交失败(如延迟约束)都回滚,保证连接回到进入前的事务状态,
+/// 不会在池化连接上遗留写事务、永久持有写锁。
+pub(crate) fn in_savepoint<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let outermost = conn.is_autocommit();
+    if conn.is_autocommit() {
+        // 提前返回或 commit 失败时 Transaction 在 Drop 里 ROLLBACK。
+        let tx = crate::storage::db::begin_write(conn)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        return Ok(value);
+    }
     conn.execute_batch("SAVEPOINT route_profiles_write")?;
     let result = f(conn).and_then(|v| {
         conn.execute_batch("RELEASE route_profiles_write")?;
         Ok(v)
     });
-    let Err(e) = result else {
-        return result;
-    };
-    if let Err(rb) =
-        conn.execute_batch("ROLLBACK TO route_profiles_write; RELEASE route_profiles_write")
-    {
-        // 保存点已不存在(如 SQLite 已自动回滚)或回滚本身失败:本函数开启的事务
-        // 仍挂着时整体 ROLLBACK 兜底;回滚错误一并暴露。
-        let mut detail = format!("rollback failed: {rb}");
-        if outermost && !conn.is_autocommit() {
-            if let Err(final_rb) = conn.execute_batch("ROLLBACK") {
-                detail.push_str(&format!("; final rollback failed: {final_rb}"));
-            }
+    result.map_err(|e| {
+        match conn.execute_batch("ROLLBACK TO route_profiles_write; RELEASE route_profiles_write") {
+            Ok(()) => e,
+            Err(rb) => e.with_detail(format!("rollback failed: {rb}")),
         }
-        return Err(e.with_detail(detail));
-    }
-    Err(e)
+    })
 }
 
 pub fn set_default(conn: &Connection, id: &str) -> Result<RouteProfile, AppError> {
@@ -171,7 +156,7 @@ pub fn set_default(conn: &Connection, id: &str) -> Result<RouteProfile, AppError
             params![&now, &profile.input_protocol],
         )?;
         c.execute(
-            "UPDATE route_profiles SET is_default = 1, updated_at = ?1 WHERE id = ?2",
+            "UPDATE route_profiles SET is_default = 1, enabled = 1, updated_at = ?1 WHERE id = ?2",
             params![&now, id],
         )?;
         Ok(())
@@ -315,11 +300,32 @@ pub fn remove_provider(
     profile_id: &str,
     provider_id: &str,
 ) -> Result<(), AppError> {
-    conn.execute(
-        "DELETE FROM route_profile_providers WHERE route_profile_id=?1 AND provider_id=?2",
-        params![profile_id, provider_id],
-    )?;
-    Ok(())
+    let profile = get_by_id(conn, profile_id)?;
+    let others = list_providers(conn, profile_id)?
+        .iter()
+        .any(|m| m.provider_id != provider_id);
+    let is_primary = crate::storage::route_primary::primary_of(conn, profile_id)?.as_deref()
+        == Some(provider_id);
+    // 手动模式只用首选一家。移除它等于换一家付费,必须由用户指定换成谁。
+    if profile.mode == "manual" && is_primary && others {
+        return Err(AppError::new(
+            crate::errors::codes::ROUTE_PRIMARY_REMOVE_FORBIDDEN,
+            "The provider is the primary of this route",
+        )
+        .with_suggestion("Set another provider as the primary first."));
+    }
+    in_savepoint(conn, |c| {
+        c.execute(
+            "DELETE FROM route_profile_providers WHERE route_profile_id=?1 AND provider_id=?2",
+            params![profile_id, provider_id],
+        )?;
+        c.execute(
+            "UPDATE route_profiles SET active_provider_id = NULL
+             WHERE id = ?1 AND active_provider_id = ?2",
+            params![profile_id, provider_id],
+        )?;
+        Ok(())
+    })
 }
 
 pub fn reorder_providers(
@@ -327,14 +333,28 @@ pub fn reorder_providers(
     profile_id: &str,
     provider_ids: &[String],
 ) -> Result<(), AppError> {
-    let now = chrono::Utc::now().to_rfc3339();
-    for (i, pid) in provider_ids.iter().enumerate() {
-        conn.execute(
-            "UPDATE route_profile_providers SET priority=?1, updated_at=?2 WHERE route_profile_id=?3 AND provider_id=?4",
-            params![(i + 1) as i64, &now, profile_id, pid],
-        )?;
+    let mut current: Vec<String> = list_providers(conn, profile_id)?
+        .into_iter()
+        .map(|m| m.provider_id)
+        .collect();
+    let mut requested = provider_ids.to_vec();
+    current.sort();
+    requested.sort();
+    if current != requested {
+        return Err(AppError::validation(
+            "The new order must list every provider of the route exactly once",
+        ));
     }
-    Ok(())
+    let now = chrono::Utc::now().to_rfc3339();
+    in_savepoint(conn, |c| {
+        for (i, pid) in provider_ids.iter().enumerate() {
+            c.execute(
+                "UPDATE route_profile_providers SET priority=?1, updated_at=?2 WHERE route_profile_id=?3 AND provider_id=?4",
+                params![(i + 1) as i64, &now, profile_id, pid],
+            )?;
+        }
+        Ok(())
+    })
 }
 
 pub fn update_provider_conditions(
@@ -370,6 +390,7 @@ mod tests {
         let p = providers::create(
             conn,
             CreateProviderInput {
+                requires_api_key: None,
                 name: "TestProvider".to_string(),
                 provider_type: "openai".to_string(),
                 base_url: "https://api.openai.com".to_string(),
@@ -654,6 +675,102 @@ mod tests {
         assert!(default.is_some());
     }
 
+    #[test]
+    fn default_route_cannot_be_disabled_into_no_default() {
+        let conn = setup_db();
+        let profile = get_default_for_protocol(&conn, "openai_responses")
+            .unwrap()
+            .unwrap();
+        let result = update(
+            &conn,
+            &profile.id,
+            UpdateRouteProfileInput {
+                name: None,
+                mode: None,
+                selection_strategy: None,
+                enabled: Some(false),
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().code,
+            "ROUTE_PROFILE_DISABLE_DEFAULT_FORBIDDEN"
+        );
+        assert!(get_default_for_protocol(&conn, "openai_responses")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn making_a_disabled_route_default_enables_it() {
+        let conn = setup_db();
+        let created = create(
+            &conn,
+            CreateRouteProfileInput {
+                name: "Second".into(),
+                input_protocol: "openai_responses".into(),
+                mode: None,
+            },
+        )
+        .unwrap();
+        update(
+            &conn,
+            &created.id,
+            UpdateRouteProfileInput {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let view = crate::storage::route_primary::view(&conn, &created.id).unwrap();
+        assert_eq!(
+            view.not_in_effect_reason,
+            Some(RouteNotInEffectReason::Disabled)
+        );
+        set_default(&conn, &created.id).unwrap();
+        assert_eq!(
+            get_default_for_protocol(&conn, "openai_responses")
+                .unwrap()
+                .unwrap()
+                .id,
+            created.id
+        );
+    }
+
+    #[test]
+    fn manual_route_refuses_to_remove_its_primary_while_others_remain() {
+        let conn = setup_db();
+        let profile = get_default_for_protocol(&conn, "openai_responses")
+            .unwrap()
+            .unwrap();
+        let seed = profile.active_provider_id.unwrap();
+        let other = create_test_provider(&conn);
+        add_provider(&conn, &profile.id, &other, Default::default()).unwrap();
+        let err = remove_provider(&conn, &profile.id, &seed).unwrap_err();
+        assert_eq!(err.code, "ROUTE_PRIMARY_REMOVE_FORBIDDEN");
+        remove_provider(&conn, &profile.id, &other).unwrap();
+        remove_provider(&conn, &profile.id, &seed).unwrap();
+        assert_eq!(
+            get_by_id(&conn, &profile.id).unwrap().active_provider_id,
+            None
+        );
+    }
+
+    #[test]
+    fn reorder_must_list_every_member_once() {
+        let conn = setup_db();
+        let profile = get_default_for_protocol(&conn, "openai_responses")
+            .unwrap()
+            .unwrap();
+        let other = create_test_provider(&conn);
+        add_provider(&conn, &profile.id, &other, Default::default()).unwrap();
+        assert_eq!(
+            reorder_providers(&conn, &profile.id, &[other])
+                .unwrap_err()
+                .code,
+            "VALIDATION_ERROR"
+        );
+    }
+
     fn default_ids(conn: &Connection, protocol: &str) -> Vec<String> {
         let mut stmt = conn
             .prepare("SELECT id FROM route_profiles WHERE input_protocol = ?1 AND is_default = 1")
@@ -801,6 +918,44 @@ mod tests {
             rp.active_provider_id.as_deref(),
             Some(new_provider.as_str())
         );
+    }
+
+    /// 先读后写的保存,读写之间另一个连接(网关写日志)提交了,不能报「数据库被锁」。
+    #[test]
+    fn in_savepoint_survives_a_commit_from_another_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.db");
+        let open = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;")
+                .unwrap();
+            conn
+        };
+        let saving = open();
+        saving
+            .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        let logging = open();
+        let mut log_write = None;
+        in_savepoint(&saving, |c| {
+            let _: i64 = c.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))?;
+            log_write = Some(std::thread::spawn(move || {
+                logging.execute("INSERT INTO t VALUES (1)", [])
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.execute("INSERT INTO t VALUES (2)", [])?;
+            Ok(())
+        })
+        .expect("保存要等对方写完,而不是直接失败");
+        log_write
+            .unwrap()
+            .join()
+            .unwrap()
+            .expect("日志写入也要成功");
+        let rows: i64 = saving
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 
     #[test]

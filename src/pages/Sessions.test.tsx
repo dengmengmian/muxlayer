@@ -1,137 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { I18nProvider } from "@/lib/i18n";
 
 vi.mock("@/lib/api");
 
 import * as api from "@/lib/api";
 import { renderWithProviders } from "@/components/test-utils";
 import { Sessions } from "./Sessions";
-import type {
-  HistoryMessage,
-  LiveSessionView,
-  ScanReport,
-  SessionCapabilities,
-  SessionListItem,
-  SessionListPage,
-  SessionReadPage,
-} from "@/lib/api";
-
-const capabilities: SessionCapabilities = {
-  discover: true,
-  read_history: true,
-  native_resume_supported: true,
-  muxlayer_resume: false,
-  muxlayer_attach: false,
-  muxlayer_submit: false,
-  muxlayer_steer: false,
-  muxlayer_interrupt: false,
-  muxlayer_approval: false,
-  muxlayer_clarification: false,
-};
-
-function item(overrides: Partial<SessionListItem> = {}): SessionListItem {
-  return {
-    device_id: "dev",
-    agent: "codex",
-    native_session_id: "native-1",
-    namespace: "ns",
-    title: "Fix the parser",
-    title_source: "first_user",
-    project: "/work/app",
-    cwd: "/work/app",
-    created_at: "2026-04-01T00:00:00Z",
-    updated_at: "2026-04-02T00:00:00Z",
-    last_message_summary: "parser summary",
-    read_status: "readable",
-    source_availability: "available",
-    last_error: null,
-    native_history_status: "completed",
-    native_status_source: "event_msg",
-    runtime_status: "unknown",
-    runtime_verified: false,
-    conflict: false,
-    source_path: "/tmp/rollout.jsonl",
-    message_count: 2,
-    bad_line_count: 0,
-    capabilities,
-    ...overrides,
-  };
-}
-
-function scan(overrides: Partial<ScanReport> = {}): ScanReport {
-  return {
-    status: "completed",
-    previous_status: null,
-    started_at: null,
-    finished_at: null,
-    sessions_seen: 1,
-    source_errors: [],
-    agents: [],
-    ...overrides,
-  };
-}
-
-function page(
-  items: SessionListItem[],
-  overrides: Partial<SessionListPage> = {}
-): SessionListPage {
-  return {
-    device_id: "dev",
-    items,
-    next_cursor: null,
-    scan: scan({ sessions_seen: items.length }),
-    source_errors: [],
-    ...overrides,
-  };
-}
-
-function message(overrides: Partial<HistoryMessage> = {}): HistoryMessage {
-  return {
-    id: "m1",
-    role: "user",
-    kind: "text",
-    text: "please fix",
-    text_truncated: false,
-    tool_name: null,
-    tool_detail: null,
-    tool_detail_truncated: false,
-    created_at: "2026-04-02T00:00:00Z",
-    auxiliary: false,
-    ...overrides,
-  };
-}
-
-function read(overrides: Partial<SessionReadPage> = {}): SessionReadPage {
-  return {
-    device_id: "dev",
-    agent: "codex",
-    native_session_id: "native-1",
-    namespace: "ns",
-    messages: [
-      message(),
-      message({
-        id: "m2",
-        role: "assistant",
-        text: "done",
-        tool_name: "edit",
-        tool_detail: "diff body",
-      }),
-    ],
-    older_cursor: "older-1",
-    read_status: "readable",
-    source_availability: "available",
-    error: null,
-    native_history_status: "completed",
-    native_status_source: "event_msg",
-    runtime_status: "unknown",
-    runtime_verified: false,
-    ...overrides,
-  };
-}
+import { useSessionDrafts } from "@/store/sessionDrafts";
+import {
+  capabilities,
+  item,
+  liveView,
+  message,
+  page,
+  read,
+  scan,
+} from "./sessions/fixtures";
 
 describe("Sessions", () => {
   beforeEach(() => {
     localStorage.setItem("agentgate_locale", "en");
+    localStorage.setItem("muxlayer_session_panel", "1");
+    useSessionDrafts.setState({ drafts: {}, answers: {}, sent: {} });
+    vi.mocked(api.sessionFind).mockResolvedValue(null);
+    vi.mocked(api.sessionLevelerOperations).mockResolvedValue([]);
+    vi.mocked(api.aggregateRequestLogsBySession).mockResolvedValue([]);
     vi.mocked(api.sessionRefresh).mockReset();
     vi.mocked(api.sessionProjects).mockReset();
     vi.mocked(api.sessionList).mockReset();
@@ -221,7 +116,9 @@ describe("Sessions", () => {
     renderWithProviders(<Sessions />);
     await screen.findByText("No sessions yet");
     vi.mocked(api.sessionList).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "CodeLeveler" }));
+    fireEvent.change(screen.getByLabelText("Tool"), {
+      target: { value: "codeleveler" },
+    });
     await waitFor(() =>
       expect(api.sessionList).toHaveBeenCalledWith(
         expect.objectContaining({ agent: "codeleveler" })
@@ -267,9 +164,79 @@ describe("Sessions", () => {
     const details = document.querySelector("details");
     expect(details).not.toBeNull();
     expect(details?.hasAttribute("open")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Load earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Earlier messages" }));
     expect(await screen.findByText("earlier question")).toBeInTheDocument();
     expect(screen.getByText("please fix")).toBeInTheDocument();
+  });
+
+  it("folds long system instructions so the conversation stays readable", async () => {
+    vi.mocked(api.sessionList).mockResolvedValue(page([item()]));
+    vi.mocked(api.sessionRead).mockResolvedValue(
+      read({
+        messages: [
+          message({
+            id: "sys",
+            role: "system",
+            text: "You are Codex\nlong rules",
+            auxiliary: true,
+          }),
+          message({ id: "u", text: "reply OK" }),
+        ],
+      })
+    );
+    renderWithProviders(<Sessions />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Fix the parser/ })
+    );
+    const body = await screen.findByText(/long rules/);
+    const fold = body.closest("details");
+    expect(fold).not.toBeNull();
+    expect(fold).not.toHaveAttribute("open");
+    expect(screen.getByText("reply OK").closest("details")).toBeNull();
+  });
+
+  it("says the cost is unknown instead of $0 and links to this session only", async () => {
+    vi.mocked(api.sessionList).mockResolvedValue(page([item()]));
+    vi.mocked(api.aggregateRequestLogsBySession).mockResolvedValue([
+      {
+        session_id: "native-1",
+        source: "gateway",
+        provider: "P",
+        providers: ["P"],
+        model: "m",
+        first_seen: "2026-04-01T00:00:00Z",
+        last_seen: "2026-04-01T00:00:00Z",
+        request_count: 2,
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost: 0,
+        unpriced_count: 2,
+      },
+    ]);
+    const router = createMemoryRouter(
+      [
+        { path: "/sessions", element: <Sessions /> },
+        { path: "/requests", element: null },
+      ],
+      { initialEntries: ["/sessions"] }
+    );
+    render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Fix the parser/ })
+    );
+    const usage = await screen.findByText(/2 requests, 15 tokens/);
+    expect(usage).toHaveTextContent("No price");
+    expect(usage).not.toHaveTextContent("$0");
+    fireEvent.click(screen.getByRole("button", { name: /requests/i }));
+    await waitFor(() =>
+      expect(router.state.location.search).toBe("?session=native-1")
+    );
   });
 
   it("does not present a recorded running status as a live process", async () => {
@@ -283,9 +250,10 @@ describe("Sessions", () => {
       ])
     );
     renderWithProviders(<Sessions />);
-    expect(
-      await screen.findByText(/Recorded status: running/)
-    ).toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Fix the parser/ })
+    );
+    expect(await screen.findByText("Running (recorded)")).toBeInTheDocument();
     expect(screen.queryByTestId("live-running")).toBeNull();
   });
 
@@ -329,8 +297,8 @@ describe("Sessions", () => {
     );
     renderWithProviders(<Sessions />);
     expect(
-      (await screen.findAllByText("Some history could not be read")).length
-    ).toBeGreaterThan(0);
+      await screen.findByText("Session history could not be read")
+    ).toBeInTheDocument();
     expect(screen.queryByText("No sessions yet")).toBeNull();
     expect(screen.getByText(/file is not a database/)).toBeInTheDocument();
   });
@@ -353,53 +321,21 @@ describe("Sessions", () => {
     renderWithProviders(<Sessions />);
     expect(await screen.findByText("No sessions yet")).toBeInTheDocument();
     expect(
-      screen.getByText("Claude Code history directory is not present.")
+      screen.getByText("Claude Code history folder was not found")
     ).toBeInTheDocument();
-    expect(screen.queryByText("Some history could not be read")).toBeNull();
+    expect(screen.queryByText(/could not be read/)).toBeNull();
   });
 
-  function liveView(overrides: Partial<LiveSessionView> = {}): LiveSessionView {
-    return {
-      agent: "codeleveler",
-      native_session_id: "lvl",
-      namespace: "a",
-      project: "/work/app",
-      socket: "/tmp/leveler.sock",
-      connection: "synced",
-      runtime_online: true,
-      runtime_id: "rt",
-      runtime_pid: 1,
-      turn_running: true,
-      native_status: "running",
-      task_terminal: "",
-      goal: "ship it",
-      plan_steps: [],
-      messages: [
-        {
-          key: "m",
-          role: "assistant",
-          kind: "text",
-          text: "partial answer",
-          tool_name: "",
-          tool_detail: "",
-          streaming: true,
-        },
-      ],
-      approval: null,
-      clarification: null,
-      background: [],
-      omitted_turns: 0,
-      missed_deltas: false,
-      restarted: false,
-      resumable_task: false,
-      last_sequence: 1,
-      has_sequence: true,
-      ...overrides,
-    };
-  }
-
   it("attaches a codeleveler session and does not attach codex", async () => {
-    vi.mocked(api.sessionLevelerAttach).mockResolvedValue(liveView());
+    vi.mocked(api.sessionLevelerAttach).mockResolvedValue(
+      liveView({
+        capabilities: {
+          ...capabilities,
+          muxlayer_steer: true,
+          muxlayer_interrupt: true,
+        },
+      })
+    );
     vi.mocked(api.sessionList).mockResolvedValue(
       page([
         item({
@@ -428,9 +364,7 @@ describe("Sessions", () => {
     );
     expect(await screen.findByText(/partial answer/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Add to this task" })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add" })).toBeInTheDocument();
     expect(api.sessionLevelerAttach).toHaveBeenCalledWith(
       expect.objectContaining({
         agent: "codeleveler",
@@ -452,7 +386,7 @@ describe("Sessions", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
-  it("clears the draft and previous live view when switching sessions", async () => {
+  it("keeps each draft with its own session and drops the previous live view", async () => {
     const viewA = liveView({
       native_session_id: "lvl-a",
       namespace: "a",
@@ -519,11 +453,18 @@ describe("Sessions", () => {
     expect(await screen.findByText("answer B")).toBeInTheDocument();
     expect(document.querySelector("textarea")).toHaveValue("");
     expect(screen.queryByText("answer A")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Goal A/ }));
+    expect(await screen.findByText("answer A")).toBeInTheDocument();
+    expect(document.querySelector("textarea")).toHaveValue("draft for A");
   });
 
   it("keeps the draft when a send is rejected", async () => {
     vi.mocked(api.sessionLevelerAttach).mockResolvedValue(
-      liveView({ turn_running: false })
+      liveView({
+        turn_running: false,
+        capabilities: { ...capabilities, muxlayer_submit: true },
+      })
     );
     vi.mocked(api.sessionLevelerSend).mockRejectedValue({
       code: "LEVELER_CONFLICT",
@@ -548,7 +489,7 @@ describe("Sessions", () => {
     if (!composer) throw new Error("composer is missing");
     fireEvent.change(composer, { target: { value: "keep me" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("version conflict")).toBeInTheDocument();
+    expect(await screen.findByText(/version conflict/)).toBeInTheDocument();
     expect(composer).toHaveValue("keep me");
   });
 
@@ -556,7 +497,7 @@ describe("Sessions", () => {
     renderWithProviders(<Sessions />);
     await screen.findByText("No sessions yet");
     const calls = vi.mocked(api.sessionRefresh).mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rescan history" }));
     await waitFor(() =>
       expect(vi.mocked(api.sessionRefresh).mock.calls.length).toBeGreaterThan(
         calls

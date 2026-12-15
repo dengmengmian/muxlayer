@@ -1,106 +1,125 @@
-import { useEffect, lazy } from "react";
-import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
-import { events } from "@/lib/bindings";
-import { I18nProvider } from "@/lib/i18n";
-import { AppShell } from "@/components/layout/AppShell";
+import { lazy, useEffect } from "react";
+import {
+  Navigate,
+  Outlet,
+  RouterProvider,
+  createBrowserRouter,
+  useLocation,
+  useNavigate,
+  useParams,
+  type RouteObject,
+} from "react-router-dom";
 import { ToastContainer } from "@/components/common/Toast";
 import { UpdateChecker } from "@/components/common/UpdateChecker";
-// Dashboard 是首屏，保持同步加载；其余页面按路由拆 chunk——
-// react-markdown 等重依赖只被 Logs / Instructions 引用，跟着页面一起拆出主包。
-import { Dashboard } from "@/pages/Dashboard";
+import { AppShell } from "@/components/layout/AppShell";
+import { events } from "@/lib/bindings";
+import { I18nProvider } from "@/lib/i18n";
+// 首页同步加载；其余页面按路由拆包，重依赖不进主包。
+import { LinesPage } from "@/pages/Lines";
+import { LEGACY_ROUTES, legacyTarget, settingsTabTarget } from "./routes";
 
-const Tools = lazy(() =>
-  import("@/pages/Tools").then((m) => ({ default: m.Tools }))
+const SetupPage = lazy(() =>
+  import("@/pages/Setup").then((m) => ({ default: m.SetupPage }))
 );
 const Providers = lazy(() =>
   import("@/pages/Providers").then((m) => ({ default: m.Providers }))
 );
-const ProviderDetail = lazy(() =>
-  import("@/pages/ProviderDetail").then((m) => ({ default: m.ProviderDetail }))
-);
-const RoutesPage = lazy(() =>
-  import("@/pages/Routes").then((m) => ({ default: m.Routes }))
-);
-const Gateway = lazy(() =>
-  import("@/pages/Gateway").then((m) => ({ default: m.Gateway }))
-);
-const Logs = lazy(() =>
-  import("@/pages/Logs").then((m) => ({ default: m.Logs }))
-);
-const Diagnostics = lazy(() =>
-  import("@/pages/Diagnostics").then((m) => ({ default: m.Diagnostics }))
-);
-const Settings = lazy(() =>
-  import("@/pages/Settings").then((m) => ({ default: m.Settings }))
-);
-const QuickSetup = lazy(() =>
-  import("@/pages/QuickSetup").then((m) => ({ default: m.QuickSetup }))
-);
-const Instructions = lazy(() =>
-  import("@/pages/Instructions").then((m) => ({ default: m.Instructions }))
-);
-const Mcp = lazy(() => import("@/pages/Mcp").then((m) => ({ default: m.Mcp })));
-const AgentGateway = lazy(() =>
-  import("@/pages/AgentGateway").then((m) => ({ default: m.AgentGateway }))
-);
-const Skills = lazy(() =>
-  import("@/pages/Skills").then((m) => ({ default: m.Skills }))
-);
-const PetChat = lazy(() =>
-  import("@/pages/PetChat").then((m) => ({ default: m.PetChat }))
+const Requests = lazy(() =>
+  import("@/pages/Requests").then((m) => ({ default: m.Requests }))
 );
 const Sessions = lazy(() =>
   import("@/pages/Sessions").then((m) => ({ default: m.Sessions }))
 );
+const AgentGateway = lazy(() =>
+  import("@/pages/AgentGateway").then((m) => ({ default: m.AgentGateway }))
+);
+const Extensions = lazy(() =>
+  import("@/pages/Extensions").then((m) => ({ default: m.Extensions }))
+);
+const SettingsHome = lazy(() =>
+  import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
+);
 
-/// 宠物右键菜单会发页面导航事件,这里统一跳过去。
-function PetEventBridge() {
+/// 桌宠右键菜单发来的跳转。
+function PetNavigation() {
   const navigate = useNavigate();
   useEffect(() => {
-    const unSettings = events.petOpenSettings.listen(() =>
-      navigate("/settings?tab=pet")
-    );
-    const unGateway = events.petOpenGateway.listen(() => navigate("/gateway"));
-    const unLogs = events.petOpenLogs.listen(() =>
-      navigate("/logs?source=gateway")
-    );
+    const listeners = [
+      events.petOpenSettings.listen(() => navigate("/settings/pet")),
+      events.petOpenGateway.listen(() => navigate("/settings/gateway")),
+      events.petOpenLogs.listen(() => navigate("/requests?source=gateway")),
+    ];
     return () => {
-      unSettings.then((fn) => fn());
-      unGateway.then((fn) => fn());
-      unLogs.then((fn) => fn());
+      listeners.forEach((listener) => void listener.then((stop) => stop()));
     };
   }, [navigate]);
   return null;
 }
 
+function LegacyRedirect({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate replace to={legacyTarget(to, search)} />;
+}
+
+function ProviderRedirect() {
+  const { id = "" } = useParams();
+  return <Navigate replace to={`/providers?id=${encodeURIComponent(id)}`} />;
+}
+
+function SettingsIndex() {
+  const tab = new URLSearchParams(useLocation().search).get("tab");
+  return <Navigate replace to={settingsTabTarget(tab)} />;
+}
+
+function Root() {
+  return (
+    <>
+      <PetNavigation />
+      <Outlet />
+      <ToastContainer />
+      <UpdateChecker />
+    </>
+  );
+}
+
+export const appRoutes: RouteObject[] = [
+  {
+    element: <Root />,
+    children: [
+      {
+        element: <AppShell />,
+        children: [
+          { path: "/", element: <LinesPage /> },
+          { path: "/setup", element: <SetupPage /> },
+          { path: "/providers", element: <Providers /> },
+          { path: "/providers/:id", element: <ProviderRedirect /> },
+          { path: "/requests", element: <Requests /> },
+          { path: "/sessions", element: <Sessions /> },
+          { path: "/agents", element: <AgentGateway /> },
+          {
+            path: "/extensions",
+            element: <Navigate replace to="/extensions/mcp" />,
+          },
+          { path: "/extensions/:section", element: <Extensions /> },
+          { path: "/settings", element: <SettingsIndex /> },
+          { path: "/settings/:section/*", element: <SettingsHome /> },
+          ...Object.entries(LEGACY_ROUTES).map(([path, to]) => ({
+            path,
+            element: <LegacyRedirect to={to} />,
+          })),
+          { path: "*", element: <Navigate replace to="/" /> },
+        ],
+      },
+    ],
+  },
+];
+
+const router = createBrowserRouter(appRoutes);
+
 export function App() {
   return (
     <I18nProvider>
-      <BrowserRouter>
-        <PetEventBridge />
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/quick-setup" element={<QuickSetup />} />
-            <Route path="/tools" element={<Tools />} />
-            <Route path="/providers" element={<Providers />} />
-            <Route path="/providers/:id" element={<ProviderDetail />} />
-            <Route path="/routes" element={<RoutesPage />} />
-            <Route path="/gateway" element={<Gateway />} />
-            <Route path="/logs" element={<Logs />} />
-            <Route path="/diagnostics" element={<Diagnostics />} />
-            <Route path="/instructions" element={<Instructions />} />
-            <Route path="/mcp" element={<Mcp />} />
-            <Route path="/agent-gateway" element={<AgentGateway />} />
-            <Route path="/skills" element={<Skills />} />
-            <Route path="/pet-chat" element={<PetChat />} />
-            <Route path="/sessions" element={<Sessions />} />
-            <Route path="/settings" element={<Settings />} />
-          </Route>
-        </Routes>
-        <ToastContainer />
-        <UpdateChecker />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </I18nProvider>
   );
 }

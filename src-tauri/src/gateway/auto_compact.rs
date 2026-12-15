@@ -73,10 +73,19 @@ impl CompactPolicy {
 /// provider does not issue the same summary call twice.
 #[derive(Clone, Default)]
 pub struct CompactScope {
+    /// 触发压缩的原请求;摘要调用的用量和费用要能归到它头上。
+    parent_request_id: Option<String>,
     entries: std::sync::Arc<Mutex<HashMap<String, Result<String, String>>>>,
 }
 
 impl CompactScope {
+    pub fn for_request(request_id: &str) -> Self {
+        Self {
+            parent_request_id: Some(request_id.to_string()),
+            ..Self::default()
+        }
+    }
+
     fn get(&self, transcript: &str) -> Option<Result<String, String>> {
         self.entries
             .lock()
@@ -92,6 +101,9 @@ impl CompactScope {
             .insert(transcript.to_string(), result);
     }
 }
+
+/// 网关自己发出的摘要调用在请求日志里的 route。统计请求数时要排除,费用要算。
+pub const INTERNAL_COMPACT_ROUTE: &str = "/internal/compact";
 
 /// tail 预算:保留多少 token 的最近历史 verbatim。
 const TAIL_BUDGET_TOKENS: usize = 40_000;
@@ -531,57 +543,85 @@ pub(crate) async fn summarize_chunk(
 
 // ── 入口 ────────────────────────────────────────────────────
 
+/// 环境变量里的覆盖项。读取与判断分开,判断逻辑才能脱离进程全局状态测试。
+#[derive(Default)]
+struct EnvOverrides {
+    /// `AGENTGATE_AUTO_COMPACT=off|0|false|no` 显式全关。
+    is_disabled: bool,
+    /// `AGENTGATE_AUTO_COMPACT_PROVIDERS`:空 = 全部允许,否则只允许名单内的 name / type。
+    providers: Vec<String>,
+    /// `AGENTGATE_AUTO_COMPACT_TOKENS`:显式阈值。
+    tokens: Option<usize>,
+}
+
+impl EnvOverrides {
+    fn read() -> Self {
+        let value = |name: &str| {
+            crate::compat::env_value(
+                &format!("MUXLAYER_AUTO_COMPACT{name}"),
+                &format!("AGENTGATE_AUTO_COMPACT{name}"),
+            )
+        };
+        Self::parse(
+            value("").as_deref(),
+            value("_PROVIDERS").as_deref(),
+            value("_TOKENS").as_deref(),
+        )
+    }
+
+    fn parse(switch: Option<&str>, providers: Option<&str>, tokens: Option<&str>) -> Self {
+        Self {
+            is_disabled: switch.is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false" | "no"
+                )
+            }),
+            providers: providers
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            tokens: tokens
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|v| *v > 0),
+        }
+    }
+
+    fn allows(&self, config: &ProviderConfig) -> bool {
+        !self.is_disabled
+            && (self.providers.is_empty()
+                || self.providers.iter().any(|s| {
+                    s.eq_ignore_ascii_case(&config.name)
+                        || s.eq_ignore_ascii_case(&config.provider_type)
+                }))
+    }
+}
+
 /// 判断该请求是否启用自压缩,并返回触发阈值(token 数)。
-/// 默认开启;返回 None 表示本次不压缩。
-fn threshold_for(config: &ProviderConfig, model: &str, policy: CompactPolicy) -> Option<usize> {
-    if !policy.enabled || auto_compact_disabled() || !provider_allowed(config) {
+/// 返回 None 表示本次不压缩。
+fn threshold_for(
+    config: &ProviderConfig,
+    model: &str,
+    policy: CompactPolicy,
+    env: &EnvOverrides,
+) -> Option<usize> {
+    if !policy.enabled || !env.allows(config) {
         return None;
     }
-    Some(resolve_threshold(config, model, policy.usage_percent))
-}
-
-/// `AGENTGATE_AUTO_COMPACT=off|0|false|no` 显式全关。
-fn auto_compact_disabled() -> bool {
-    crate::compat::env_value("MUXLAYER_AUTO_COMPACT", "AGENTGATE_AUTO_COMPACT")
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "off" | "0" | "false" | "no"
-            )
-        })
-        .unwrap_or(false)
-}
-
-/// 未设 `AGENTGATE_AUTO_COMPACT_PROVIDERS` → 全部 provider 允许(默认开);
-/// 设置后只允许名单内的 provider name / type。
-fn provider_allowed(config: &ProviderConfig) -> bool {
-    let Some(list) = crate::compat::env_value(
-        "MUXLAYER_AUTO_COMPACT_PROVIDERS",
-        "AGENTGATE_AUTO_COMPACT_PROVIDERS",
-    ) else {
-        return true;
-    };
-    if list.trim().is_empty() {
-        return true;
-    }
-    list.split(',').any(|s| {
-        let s = s.trim();
-        !s.is_empty()
-            && (s.eq_ignore_ascii_case(&config.name)
-                || s.eq_ignore_ascii_case(&config.provider_type))
-    })
+    Some(resolve_threshold(config, model, policy.usage_percent, env))
 }
 
 /// 阈值优先级:`AGENTGATE_AUTO_COMPACT_TOKENS` 显式覆盖 > 用户/模型窗口 × usage%
 /// > catalog 内置窗口 × usage% > 默认 110K。
-fn resolve_threshold(config: &ProviderConfig, model: &str, usage_percent: usize) -> usize {
-    if let Some(explicit) = crate::compat::env_value(
-        "MUXLAYER_AUTO_COMPACT_TOKENS",
-        "AGENTGATE_AUTO_COMPACT_TOKENS",
-    )
-    .and_then(|v| v.trim().parse::<usize>().ok())
-    .filter(|v| *v > 0)
-    {
+fn resolve_threshold(
+    config: &ProviderConfig,
+    model: &str,
+    usage_percent: usize,
+    env: &EnvOverrides,
+) -> usize {
+    if let Some(explicit) = env.tokens {
         return explicit;
     }
     let pct = usage_percent.clamp(1, 95);
@@ -629,9 +669,11 @@ pub async fn maybe_compact_with_scope(
     db: Option<&crate::storage::db::DbPool>,
     scope: Option<CompactScope>,
 ) {
-    let Some(threshold) = threshold_for(config, &chat_req.model, policy) else {
+    let Some(threshold) = threshold_for(config, &chat_req.model, policy, &EnvOverrides::read())
+    else {
         return;
     };
+    let parent_request_id = scope.as_ref().and_then(|s| s.parent_request_id.clone());
 
     let original_tokens = estimate_tokens(&chat_req.messages);
     if original_tokens <= threshold {
@@ -683,7 +725,7 @@ pub async fn maybe_compact_with_scope(
                                 message,
                             )
                         });
-                        return (index, started.elapsed(), result, false);
+                        return (index, started.elapsed(), result, true);
                     }
                 }
                 let result = summarize_chunk(&client, &config, &model, &transcript).await;
@@ -710,10 +752,10 @@ pub async fn maybe_compact_with_scope(
                         let (cache_w, cache_r) =
                             crate::storage::request_logs::extract_cache_tokens(usage);
                         let request_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
-                        crate::gateway::routes::shared::log_request_success(
+                        crate::gateway::routes::shared::log_request_success_for(
                             db,
                             "MuxLayer",
-                            "/internal/compact",
+                            INTERNAL_COMPACT_ROUTE,
                             &request_id,
                             "",
                             "",
@@ -733,6 +775,7 @@ pub async fn maybe_compact_with_scope(
                                 input_semantics:
                                     crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
                             },
+                            parent_request_id.as_deref(),
                         );
                     }
                 }
@@ -746,6 +789,24 @@ pub async fn maybe_compact_with_scope(
                     error = %e.message,
                     "auto_compact: 摘要调用失败,降级为硬截断"
                 );
+                // 失败的摘要调用同样发往了上游,要能在原请求下看到。
+                if let Some(db) = db.filter(|_| !from_cache) {
+                    crate::gateway::routes::shared::log_request_error_with_usage(
+                        db,
+                        "MuxLayer",
+                        INTERNAL_COMPACT_ROUTE,
+                        &format!("cmp_{}", uuid::Uuid::new_v4().simple()),
+                        "",
+                        "",
+                        &config.name,
+                        &model,
+                        &e,
+                        crate::gateway::failover::upstream_status_of(&e).unwrap_or(502) as i64,
+                        elapsed.as_millis() as i64,
+                        Default::default(),
+                        parent_request_id.as_deref(),
+                    );
+                }
                 failed = true;
             }
         }
@@ -915,8 +976,14 @@ mod tests {
             model_context_windows: Default::default(),
         };
         cfg.model_context_windows.insert("m".into(), 100_000);
-        assert_eq!(resolve_threshold(&cfg, "m", 85), 85_000);
-        assert_eq!(resolve_threshold(&cfg, "m", 50), 50_000);
+        assert_eq!(
+            resolve_threshold(&cfg, "m", 85, &EnvOverrides::default()),
+            85_000
+        );
+        assert_eq!(
+            resolve_threshold(&cfg, "m", 50, &EnvOverrides::default()),
+            50_000
+        );
     }
 
     #[test]
@@ -925,12 +992,12 @@ mod tests {
         cfg.model_context_windows
             .insert("deepseek-flash".into(), 1_000_000);
         assert_eq!(
-            resolve_threshold(&cfg, "deepseek-flash[1m]", 85),
+            resolve_threshold(&cfg, "deepseek-flash[1m]", 85, &EnvOverrides::default()),
             850_000,
             "qualified id must resolve the same configured window as its base model"
         );
         assert_eq!(
-            resolve_threshold(&cfg, "deepseek-v4-pro[1m]", 85),
+            resolve_threshold(&cfg, "deepseek-v4-pro[1m]", 85, &EnvOverrides::default()),
             1_048_576 * 85 / 100,
             "catalog fallback must also strip the qualifier"
         );
@@ -957,7 +1024,8 @@ mod tests {
             CompactPolicy {
                 enabled: false,
                 usage_percent: 85
-            }
+            },
+            &EnvOverrides::default()
         )
         .is_none());
     }
@@ -1144,53 +1212,46 @@ mod tests {
         assert_eq!(cache_get(&key), Some("summary-A".to_string()));
     }
 
-    // env 是进程全局,用 #[serial(env)] 与其他动 env 的测试互斥。
     #[test]
-    #[serial_test::serial(env)]
     fn threshold_env_scenarios() {
         let config = test_config("mimo", "openai");
+        let none = EnvOverrides::default();
 
         // 1. 默认策略关闭（网关不越权做语义压缩）；显式开启后未收录窗口退回默认阈值
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT");
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT_PROVIDERS");
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT_TOKENS");
         assert!(!CompactPolicy::default().enabled);
-        assert!(threshold_for(&config, "m", CompactPolicy::default()).is_none());
+        assert!(threshold_for(&config, "m", CompactPolicy::default(), &none).is_none());
         let pol = CompactPolicy {
             enabled: true,
             usage_percent: CONTEXT_WINDOW_USAGE_PERCENT,
         };
         assert_eq!(
-            threshold_for(&config, "m", pol),
+            threshold_for(&config, "m", pol, &none),
             Some(DEFAULT_THRESHOLD_TOKENS)
         );
 
         // 2. 显式全关
-        std::env::set_var("AGENTGATE_AUTO_COMPACT", "off");
-        assert!(threshold_for(&config, "m", pol).is_none());
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT");
+        let env = EnvOverrides::parse(Some("off"), None, None);
+        assert!(threshold_for(&config, "m", pol, &env).is_none());
 
         // 3. 白名单收窄:在名单内 → 开启
-        std::env::set_var("AGENTGATE_AUTO_COMPACT_PROVIDERS", "openai");
+        let env = EnvOverrides::parse(None, Some("openai"), None);
         assert_eq!(
-            threshold_for(&config, "m", pol),
+            threshold_for(&config, "m", pol, &env),
             Some(DEFAULT_THRESHOLD_TOKENS)
         );
 
         // 4. 白名单收窄:不在名单内 → 关闭
-        std::env::set_var("AGENTGATE_AUTO_COMPACT_PROVIDERS", "deepseek");
-        assert!(threshold_for(&config, "m", pol).is_none());
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT_PROVIDERS");
+        let env = EnvOverrides::parse(None, Some("deepseek"), None);
+        assert!(threshold_for(&config, "m", pol, &env).is_none());
 
         // 5. 显式 tokens 覆盖
-        std::env::set_var("AGENTGATE_AUTO_COMPACT_TOKENS", "50000");
-        assert_eq!(threshold_for(&config, "m", pol), Some(50000));
-        std::env::remove_var("AGENTGATE_AUTO_COMPACT_TOKENS");
+        let env = EnvOverrides::parse(None, None, Some("50000"));
+        assert_eq!(threshold_for(&config, "m", pol, &env), Some(50000));
 
         // 6. 窗口自适应:catalog 收录的模型按窗口 ×85%
         let mimo = test_config("mimo", "mimo");
         assert_eq!(
-            threshold_for(&mimo, "mimo-v2.5-pro", pol),
+            threshold_for(&mimo, "mimo-v2.5-pro", pol, &none),
             Some(128_000 * CONTEXT_WINDOW_USAGE_PERCENT / 100)
         );
 
@@ -1200,7 +1261,7 @@ mod tests {
             .model_context_windows
             .insert("mimo-v2.5-pro".to_string(), 256_000);
         assert_eq!(
-            threshold_for(&custom, "mimo-v2.5-pro", pol),
+            threshold_for(&custom, "mimo-v2.5-pro", pol, &none),
             Some(256_000 * CONTEXT_WINDOW_USAGE_PERCENT / 100)
         );
     }

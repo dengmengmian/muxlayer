@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import pathlib
+import pwd
 import shutil
 import signal
 import sqlite3
@@ -18,6 +19,8 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 IDENTIFIER = "com.mengmian.agentgate"
+REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+REAL_LEFTOVERS = [REAL_HOME / "Library" / name / IDENTIFIER for name in ("WebKit", "Caches", "HTTPStorages")]
 
 
 def real_db_stat():
@@ -39,7 +42,11 @@ def free_port():
 
 def start_app(exe, env, log_path):
     log = open(log_path, "a")
-    proc = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    # WebKit 按系统账户而不是 $HOME 找缓存目录，只改 HOME 会在真实的 ~/Library 里留下目录。
+    # 用系统沙箱禁止写真实 HOME，做到真正隔离。
+    profile = f'(version 1)(allow default)(deny file-write* (subpath "{REAL_HOME}"))'
+    command = ["/usr/bin/sandbox-exec", "-p", profile, str(exe)]
+    proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     return proc
 
 
@@ -65,6 +72,7 @@ def main():
         print(f"dmg not found: {dmg}", file=sys.stderr)
         return 2
     before_real = real_db_stat()
+    leftovers_before = [path.exists() for path in REAL_LEFTOVERS]
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="muxlayer-installed-"))
     mount = tmp / "mnt"
     install = tmp / "install"
@@ -207,12 +215,14 @@ if let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopE
             "real_data_db_after": real_db_stat(),
             "real_data_db_unchanged": before_real == real_db_stat(),
             "app_created_under_isolated_home": db_file.exists(),
+            "real_home_left_clean": leftovers_before == [path.exists() for path in REAL_LEFTOVERS],
         }
         evidence["status"] = "PASS" if (
             evidence["first_launch"]["alive"]
             and evidence["restart"]["alive_after_3s"]
             and evidence["restart"]["provider_persisted"]
             and evidence["isolated"]["real_data_db_unchanged"]
+            and evidence["isolated"]["real_home_left_clean"]
         ) else "FAIL"
     except Exception as exc:
         evidence["error"] = f"{type(exc).__name__}: {str(exc)[:400]}"

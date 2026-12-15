@@ -160,8 +160,13 @@ impl GatewayHarness {
         .expect("insert mock provider");
 
         storage::providers::set_active(&conn, &provider_id).expect("set provider active");
-        // set_active 内部已调用 ensure_provider_in_default_route_profiles，把 mock provider
-        // 加进所有默认 route profile，所以这里不需要再手动 add_provider。
+        // set_active 只设全局备用,线路要显式设首选。
+        for profile in storage::route_profiles::list_all(&conn).expect("list routes") {
+            if profile.is_default {
+                storage::route_primary::set_primary(&conn, &profile.id, &provider_id)
+                    .expect("set route primary");
+            }
+        }
 
         // setup 阶段拿的 conn 在 server::start 前 drop,归还给 pool。
         drop(conn);

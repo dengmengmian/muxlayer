@@ -10,14 +10,16 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_gateway::{
     discovery, ipc, settings,
     settings::{CLAUDE_BIN_KEY, CODEX_BIN_KEY},
+    store, AgentError, StatusQuery, TaskPage, TaskQuery, TaskRecord, TaskState,
 };
 use crate::errors::{codes, AppError};
+use crate::security::redaction::redact_text;
 
 pub const MCP_SERVER_NAME: &str = "muxlayer";
 pub const SERVE_BIN_SETTING: &str = "agent_gateway.serve_bin";
@@ -78,6 +80,56 @@ pub struct AgentGatewayServiceStatus {
     pub error: Option<String>,
     pub install_hint: String,
     pub download_url: String,
+}
+
+/// 停止或重启的结果。正常停止遇到任务在跑时不停，`stopped` 为假，由调用方决定要不要强制。
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AgentGatewayStopOutcome {
+    pub stopped: bool,
+    /// 没停时是仍在运行的任务，强制停止时是被中断的任务。
+    pub running_task_count: u32,
+    pub running_task_ids: Vec<String>,
+    pub status: AgentGatewayServiceStatus,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AgentGatewayTaskList {
+    pub page: TaskPage,
+    pub service_running: bool,
+}
+
+/// 一条任务的完整记录。
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AgentGatewayTaskDetail {
+    pub task_id: String,
+    pub session_id: String,
+    pub state: TaskState,
+    pub prompt: String,
+    pub final_answer: Option<String>,
+    pub error: Option<AgentError>,
+    pub cancel_requested: bool,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub timeout_secs: Option<u32>,
+}
+
+impl From<TaskRecord> for AgentGatewayTaskDetail {
+    fn from(task: TaskRecord) -> Self {
+        Self {
+            task_id: task.task_id,
+            session_id: task.session_id,
+            state: task.state,
+            prompt: task.prompt,
+            final_answer: task.final_answer,
+            error: task.error,
+            cancel_requested: task.cancel_requested,
+            created_at: task.created_at,
+            started_at: task.started_at,
+            finished_at: task.finished_at,
+            timeout_secs: task.timeout_secs.map(|secs| secs as u32),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -148,8 +200,40 @@ pub struct AgentGatewayTestResult {
     pub session_id: Option<String>,
     pub final_answer: Option<String>,
     pub error: Option<String>,
+    /// 没通过时必有值。
+    pub failure: Option<AgentTestFailure>,
     pub duration_ms: u64,
     pub started_service: bool,
+}
+
+/// 连接测试没通过的原因，给界面选文案用，不用去认错误文本。
+#[derive(Debug, Clone, Copy, Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTestFailure {
+    TimedOut,
+    /// 跑完了，但回答不是要求的内容。
+    UnexpectedAnswer,
+    AgentFailed,
+    Cancelled,
+    Interrupted,
+}
+
+/// 没通过的原因。通过时返回空。
+fn test_failure(
+    state: &str,
+    final_answer: Option<&str>,
+    error: Option<&AgentError>,
+) -> Option<AgentTestFailure> {
+    if error.is_some_and(|error| error.timed_out) {
+        return Some(AgentTestFailure::TimedOut);
+    }
+    match state {
+        "completed" if final_answer.is_some_and(|answer| answer.contains("AGENTGATE_OK")) => None,
+        "completed" => Some(AgentTestFailure::UnexpectedAnswer),
+        "cancelled" => Some(AgentTestFailure::Cancelled),
+        "interrupted" => Some(AgentTestFailure::Interrupted),
+        _ => Some(AgentTestFailure::AgentFailed),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +255,7 @@ fn internal(message: impl Into<String>) -> AppError {
     AppError::internal(message)
 }
 
-fn agent_error(error: crate::agent_gateway::AgentError) -> AppError {
+fn agent_error(error: AgentError) -> AppError {
     AppError::new(format!("{:?}", error.code), error.message)
 }
 
@@ -440,27 +524,18 @@ async fn codex_agent(
         return status;
     }
     let path = probe.path.as_ref().expect("version implies path");
-    if let Some(output) = run_capture(path, &["login", "status"], VERSION_TIMEOUT)
-        .await
-        .ok()
-        .filter(|output| output.status.success())
-    {
-        let value = text(&output);
-        if value.to_ascii_lowercase().contains("logged in") {
-            status.auth_state = "authenticated".into();
-            status.auth_detail = value.lines().next().unwrap_or("Logged in").to_string();
-        } else if value.to_ascii_lowercase().contains("not logged in") {
-            status.auth_state = "not_configured".into();
-            status.auth_detail = value.lines().next().unwrap_or("Not logged in").to_string();
-        } else {
-            status.auth_state = "unknown".into();
-            status.auth_detail = value
-                .lines()
-                .next()
-                .unwrap_or("Unknown login state")
-                .to_string();
-        }
-    } else {
+    let login = match run_capture(path, &["login", "status"], VERSION_TIMEOUT).await {
+        Ok(output) => codex_login(output.status.code(), &text(&output)),
+        Err(_) => CodexLogin::Unknown,
+    };
+    let (auth_state, auth_detail) = match login {
+        CodexLogin::LoggedIn => ("authenticated", "Logged in"),
+        CodexLogin::LoggedOut => ("not_configured", "Not logged in"),
+        CodexLogin::Unknown => ("unknown", ""),
+    };
+    status.auth_state = auth_state.into();
+    status.auth_detail = auth_detail.into();
+    if login == CodexLogin::Unknown {
         status.warnings.push(
             "Could not read `codex login status`; authentication state is unverified.".into(),
         );
@@ -490,7 +565,10 @@ async fn codex_agent(
         .as_deref()
         .is_some_and(|url| url.contains("127.0.0.1") || url.contains("localhost"))
     {
-        status.source = format!("Local provider ({})", base_url.unwrap_or_default());
+        status.source = format!(
+            "Local provider ({})",
+            redact_text(&base_url.unwrap_or_default())
+        );
     } else if let Some(provider) = provider {
         status.source = if provider.eq_ignore_ascii_case("openai") {
             "OpenAI Native".into()
@@ -506,13 +584,48 @@ async fn codex_agent(
                 .into(),
         );
     }
-    let (state, available) = codex_auth_state(&status.auth_state);
+    let (state, available) = agent_auth_state(&status.auth_state);
     status.state = state.into();
     status.available = available;
     status
 }
 
-fn codex_auth_state(auth_state: &str) -> (&'static str, bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexLogin {
+    LoggedIn,
+    LoggedOut,
+    Unknown,
+}
+
+/// `codex login status` 用退出码表达结果：0 已登录，1 未登录。其它退出码（例如老版本
+/// 没有这个子命令）说明不了登录状态。
+///
+/// 退出码是 0、首行却说没登录时不能当成已登录，按未登录处理。只往保守方向纠正，
+/// 不会凭文字判定「已登录」。
+fn codex_login(exit_code: Option<i32>, output: &str) -> CodexLogin {
+    let denies = output.lines().next().is_some_and(|line| {
+        line.trim()
+            .to_ascii_lowercase()
+            .starts_with("not logged in")
+    });
+    match exit_code {
+        Some(0) if !denies => CodexLogin::LoggedIn,
+        Some(0 | 1) => CodexLogin::LoggedOut,
+        _ => CodexLogin::Unknown,
+    }
+}
+
+/// `claude auth status` 输出 JSON。读不到 `loggedIn` 时返回空，不当成未登录。
+fn claude_login(stdout: &[u8]) -> Option<(bool, Option<String>)> {
+    let value: Value = serde_json::from_slice(stdout).ok()?;
+    let method = value
+        .get("authMethod")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((value.get("loggedIn")?.as_bool()?, method))
+}
+
+fn agent_auth_state(auth_state: &str) -> (&'static str, bool) {
     match auth_state {
         "not_configured" => ("not_configured", false),
         "unknown" => ("unverified", true),
@@ -574,26 +687,12 @@ async fn claude_agent(
     )
     .await;
     let (model, base_url, token_present, config_path) = claude_settings();
-    let login_state = if let Some(path) = probe.path.as_ref() {
-        let output = run_capture(path, &["auth", "status"], VERSION_TIMEOUT)
+    let login = match probe.path.as_ref() {
+        Some(path) => run_capture(path, &["auth", "status"], VERSION_TIMEOUT)
             .await
-            .ok();
-        let logged_in = output
-            .as_ref()
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .and_then(|v| v.get("loggedIn").and_then(|v| v.as_bool()))
-            .unwrap_or(false);
-        let method = output
-            .as_ref()
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .and_then(|v| {
-                v.get("authMethod")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            });
-        (logged_in, method)
-    } else {
-        (false, None)
+            .ok()
+            .and_then(|output| claude_login(&output.stdout)),
+        None => None,
     };
     let mut status = AgentGatewayAgentStatus {
         id: "claude-code".into(),
@@ -622,7 +721,8 @@ async fn claude_agent(
     if probe.version.is_none() {
         return status;
     }
-    let (logged_in, method) = login_state;
+    let logged_in = login.as_ref().is_some_and(|(logged_in, _)| *logged_in);
+    let method = login.as_ref().and_then(|(_, method)| method.clone());
     if token_present {
         status.auth_state = "third_party_token".into();
         status.auth_detail = "Third-party Anthropic-compatible token/API key is configured".into();
@@ -631,10 +731,16 @@ async fn claude_agent(
         status.auth_detail = method
             .map(|method| format!("Logged in ({method})"))
             .unwrap_or_else(|| "Logged in".into());
-    } else {
+    } else if login.is_some() {
         status.auth_state = "not_configured".into();
         status.auth_detail = "No Claude Code login or third-party token was found".into();
+    } else {
+        status.warnings.push(
+            "Could not read `claude auth status`; authentication state is unverified.".into(),
+        );
     }
+    // 地址里可能带账号密码，展示和诊断都不能带出去。
+    let base_url = base_url.map(|url| redact_text(&url));
     status.source = match base_url.as_deref() {
         Some(url) if url.to_ascii_lowercase().contains("deepseek") => "DeepSeek".into(),
         Some(url) if url.contains("127.0.0.1") || url.contains("localhost") => {
@@ -656,10 +762,9 @@ async fn claude_agent(
                 .into(),
         );
     }
-    status.available = status.auth_state != "not_configured";
-    if !status.available {
-        status.state = "not_configured".into();
-    }
+    let (state, available) = agent_auth_state(&status.auth_state);
+    status.state = state.into();
+    status.available = available;
     status
 }
 
@@ -732,9 +837,7 @@ fn service_agents(value: &Value) -> Vec<AgentGatewayServiceAgent> {
         .unwrap_or_default()
 }
 
-async fn connect_service(
-    db_dir: &Path,
-) -> Result<ipc::IpcClient, crate::agent_gateway::AgentError> {
+async fn connect_service(db_dir: &Path) -> Result<ipc::IpcClient, AgentError> {
     ipc::IpcClient::connect(&ipc::ServicePaths::new(db_dir)).await
 }
 
@@ -821,48 +924,201 @@ pub(crate) async fn start_service(
     .with_suggestion("Check the Agent Service log and the installed agentgate-serve CLI."))
 }
 
+/// 停止服务。`force` 为假时，有任务在跑就不停。
 pub(crate) async fn stop_service(
     db_dir: &Path,
     cli: &CliProbe,
     force: bool,
-) -> Result<AgentGatewayServiceStatus, AppError> {
+) -> Result<AgentGatewayStopOutcome, AppError> {
     let status = service_status(db_dir, cli).await;
     if !status.running {
-        return Ok(status);
-    }
-    if !status.running_tasks.is_empty() && !force {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_SERVICE_BUSY,
-            format!(
-                "Agent Service has {} running task(s); confirm before stopping.",
-                status.running_tasks.len()
-            ),
-        )
-        .with_detail(status.running_tasks.join(", ")));
+        return Ok(stop_outcome(true, Vec::new(), status));
     }
     let mut client = connect_service(db_dir).await.map_err(agent_error)?;
-    match client.call("service_shutdown", json!({})).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => return Err(agent_error(error)),
-        Err(error) => return Err(agent_error(error)),
+    let can_check = supports(&mut client, ipc::FEATURE_STOP_IF_IDLE).await?;
+    if !force && !can_check && !status.running_tasks.is_empty() {
+        // 旧版本服务只会强制停止，只能先看一眼再决定，不能把判断交给它。
+        return Ok(stop_outcome(false, status.running_tasks.clone(), status));
+    }
+    let params = if force || !can_check {
+        json!({})
+    } else {
+        json!({ "only_if_idle": true })
+    };
+    let answer = call(&mut client, "service_shutdown", params).await?;
+    if answer["stopping"] != true {
+        let running = string_list(&answer["running_task_ids"]);
+        return Ok(stop_outcome(
+            false,
+            running,
+            service_status(db_dir, cli).await,
+        ));
     }
     let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if !ipc::ServicePaths::new(db_dir).socket.exists() {
-            break;
-        }
+    while Instant::now() < deadline && ipc::ServicePaths::new(db_dir).socket.exists() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Ok(service_status(db_dir, cli).await)
+    let after = service_status(db_dir, cli).await;
+    if after.running {
+        return Err(AppError::new(
+            codes::AGENT_GATEWAY_SERVICE_STOP_FAILED,
+            "Agent Service is still running after it was asked to stop",
+        ));
+    }
+    let interrupted = if force {
+        status.running_tasks
+    } else {
+        Vec::new()
+    };
+    Ok(stop_outcome(true, interrupted, after))
 }
 
 pub(crate) async fn restart_service(
     db_dir: &Path,
     cli: &CliProbe,
     force: bool,
-) -> Result<AgentGatewayServiceStatus, AppError> {
-    stop_service(db_dir, cli, force).await?;
-    start_service(db_dir, cli).await
+) -> Result<AgentGatewayStopOutcome, AppError> {
+    let stopped = stop_service(db_dir, cli, force).await?;
+    if !stopped.stopped {
+        return Ok(stopped);
+    }
+    Ok(AgentGatewayStopOutcome {
+        status: start_service(db_dir, cli).await?,
+        ..stopped
+    })
+}
+
+fn stop_outcome(
+    stopped: bool,
+    running_task_ids: Vec<String>,
+    status: AgentGatewayServiceStatus,
+) -> AgentGatewayStopOutcome {
+    AgentGatewayStopOutcome {
+        stopped,
+        running_task_count: running_task_ids.len() as u32,
+        running_task_ids,
+        status,
+    }
+}
+
+async fn call(client: &mut ipc::IpcClient, method: &str, params: Value) -> Result<Value, AppError> {
+    client
+        .call(method, params)
+        .await
+        .and_then(|answer| answer)
+        .map_err(agent_error)
+}
+
+async fn supports(client: &mut ipc::IpcClient, feature: &str) -> Result<bool, AppError> {
+    let status = call(client, "service_status", json!({})).await?;
+    Ok(string_list(&status["features"])
+        .iter()
+        .any(|item| item == feature))
+}
+
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 连得上就返回连接。服务没在跑返回空；在跑却连不上是错误，不能当成没在跑，
+/// 否则正在执行的任务会被显示成已中断。
+async fn running_client(db_dir: &Path) -> Result<Option<ipc::IpcClient>, AppError> {
+    let paths = ipc::ServicePaths::new(db_dir);
+    if !paths.socket.exists() || !paths.is_live() {
+        return Ok(None);
+    }
+    tokio::time::timeout(Duration::from_secs(5), connect_service(db_dir))
+        .await
+        .map_err(|_| agent_error(AgentError::timeout("Agent Service connection timed out")))?
+        .map(Some)
+        .map_err(agent_error)
+}
+
+fn task_database(db_dir: &Path) -> PathBuf {
+    db_dir.join("agentgate.db")
+}
+
+/// 任务列表。服务在跑就问服务，没在跑就只读它的数据库。
+pub(crate) async fn list_tasks(
+    db_dir: &Path,
+    query: TaskQuery,
+) -> Result<AgentGatewayTaskList, AppError> {
+    let client = running_client(db_dir).await?;
+    let service_running = client.is_some();
+    if let Some(mut client) = client {
+        if supports(&mut client, ipc::FEATURE_TASK_LIST).await? {
+            let answer = call(&mut client, "agent_tasks", json!(query)).await?;
+            let page = serde_json::from_value(answer)
+                .map_err(|error| internal(format!("Cannot read the task list: {error}")))?;
+            return Ok(AgentGatewayTaskList {
+                page,
+                service_running,
+            });
+        }
+    }
+    let path = task_database(db_dir);
+    let page =
+        tokio::task::spawn_blocking(move || store::read_task_page(&path, &query, service_running))
+            .await
+            .map_err(|error| internal(error.to_string()))?
+            .map_err(agent_error)?;
+    Ok(AgentGatewayTaskList {
+        page,
+        service_running,
+    })
+}
+
+/// 一条任务的完整记录，含提示词、回答和错误码。
+pub(crate) async fn task_detail(
+    db_dir: &Path,
+    task_id: String,
+) -> Result<AgentGatewayTaskDetail, AppError> {
+    if let Some(mut client) = running_client(db_dir).await? {
+        let query = StatusQuery {
+            task_id,
+            final_answer_offset: 0,
+            final_answer_limit: None,
+            events_offset: 0,
+            events_limit: None,
+        };
+        let answer = call(&mut client, "agent_status", json!(query)).await?;
+        return serde_json::from_value::<TaskRecord>(answer)
+            .map(Into::into)
+            .map_err(|error| internal(format!("Cannot read the task: {error}")));
+    }
+    let path = task_database(db_dir);
+    let wanted = task_id.clone();
+    tokio::task::spawn_blocking(move || store::read_task_record(&path, &wanted, false))
+        .await
+        .map_err(|error| internal(error.to_string()))?
+        .map_err(agent_error)?
+        .map(Into::into)
+        .ok_or_else(|| AppError::not_found("agent task", &task_id))
+}
+
+/// 请求取消。返回的是提交取消后的状态，不一定已经结束。
+pub(crate) async fn cancel_task(
+    db_dir: &Path,
+    task_id: &str,
+) -> Result<AgentGatewayTaskDetail, AppError> {
+    let mut client = running_client(db_dir).await?.ok_or_else(|| {
+        AppError::new(
+            codes::AGENT_GATEWAY_SERVICE_NOT_RUNNING,
+            "Agent Service is not running, so there is no task to cancel",
+        )
+    })?;
+    let answer = call(&mut client, "agent_cancel", json!({ "task_id": task_id })).await?;
+    serde_json::from_value::<TaskRecord>(answer)
+        .map(Into::into)
+        .map_err(|error| internal(format!("Cannot read the task: {error}")))
 }
 
 fn normalize_path(path: &Path) -> String {
@@ -1602,7 +1858,7 @@ pub(crate) async fn test_agent(
     let deadline = Instant::now() + TEST_TIMEOUT;
     let mut last_state = "queued".to_string();
     let mut final_answer = None;
-    let mut error = None;
+    let mut error: Option<AgentError> = None;
     while Instant::now() < deadline {
         let status = match client
             .call("agent_status", json!({ "task_id": task_id }))
@@ -1610,18 +1866,18 @@ pub(crate) async fn test_agent(
         {
             Ok(Ok(value)) => value,
             Ok(Err(agent_error_value)) => {
-                error = Some(agent_error_value.message);
+                error = Some(agent_error_value);
                 break;
             }
             Err(transport_error) => {
-                error = Some(transport_error.message);
+                error = Some(transport_error);
                 break;
             }
         };
         last_state = status["state"].as_str().unwrap_or("unknown").to_string();
         final_answer = status["final_answer"].as_str().map(str::to_string);
-        if status["error"]["message"].as_str().is_some() {
-            error = status["error"]["message"].as_str().map(str::to_string);
+        if let Ok(reported) = AgentError::deserialize(&status["error"]) {
+            error = Some(reported);
         }
         if matches!(
             last_state.as_str(),
@@ -1638,25 +1894,25 @@ pub(crate) async fn test_agent(
         let _ = client
             .call("agent_cancel", json!({ "task_id": task_id }))
             .await;
-        error = Some("Agent test timed out and was cancelled".into());
+        // 中途断开也会走到这里，那时已经有原因了，不能改说成超时。
+        error.get_or_insert_with(|| AgentError::timeout("Agent test timed out and was cancelled"));
     }
     let _ = std::fs::remove_dir_all(&repo);
-    let success = last_state == "completed"
-        && final_answer
-            .as_deref()
-            .is_some_and(|answer| answer.contains("AGENTGATE_OK"));
+    let failure = test_failure(&last_state, final_answer.as_deref(), error.as_ref());
     Ok(AgentGatewayTestResult {
-        success,
+        success: failure.is_none(),
         agent: agent_id.into(),
         state: last_state,
         task_id: Some(task_id),
         session_id: Some(session_id),
         final_answer,
-        error: if success {
-            None
-        } else {
-            Some(error.unwrap_or_else(|| "Agent did not return AGENTGATE_OK".into()))
-        },
+        error: failure.map(|_| {
+            error.map_or_else(
+                || "Agent did not return AGENTGATE_OK".into(),
+                |error| redact_text(&error.message),
+            )
+        }),
+        failure,
         duration_ms: started.elapsed().as_millis() as u64,
         started_service,
     })
@@ -1813,18 +2069,68 @@ pub(crate) async fn diagnostics(
             client.requires_upgrade
         ));
     }
-    Ok(lines.join("\n"))
+    Ok(redact_text(&lines.join("\n")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_gateway::ErrorCode;
 
     #[test]
     fn semver_parsing_handles_codeleveler_version_strings() {
         assert_eq!(parse_semver("1.0.16 (abc)"), Some((1, 0, 16)));
         assert_eq!(parse_semver("1.0.18 (e58c-dirty)"), Some((1, 0, 18)));
         assert_eq!(parse_semver("not a version"), None);
+    }
+
+    #[test]
+    fn a_failed_agent_test_reports_why_without_parsing_text() {
+        let failed = |timed_out| AgentError {
+            timed_out,
+            ..AgentError::new(ErrorCode::Adapter, "x")
+        };
+        let cases = [
+            ("completed", Some("AGENTGATE_OK"), None, None),
+            (
+                "completed",
+                Some("hello"),
+                None,
+                Some(AgentTestFailure::UnexpectedAnswer),
+            ),
+            (
+                "failed",
+                None,
+                Some(failed(false)),
+                Some(AgentTestFailure::AgentFailed),
+            ),
+            (
+                "failed",
+                None,
+                Some(failed(true)),
+                Some(AgentTestFailure::TimedOut),
+            ),
+            (
+                "running",
+                None,
+                Some(failed(true)),
+                Some(AgentTestFailure::TimedOut),
+            ),
+            ("cancelled", None, None, Some(AgentTestFailure::Cancelled)),
+            (
+                "interrupted",
+                None,
+                None,
+                Some(AgentTestFailure::Interrupted),
+            ),
+        ];
+        for (state, answer, error, expected) in cases {
+            assert_eq!(
+                test_failure(state, answer, error.as_ref()),
+                expected,
+                "{state}"
+            );
+        }
     }
 
     #[test]
@@ -2077,10 +2383,10 @@ mod tests {
 
     #[test]
     fn unknown_codex_auth_is_unverified_but_still_testable() {
-        assert_eq!(codex_auth_state("unknown"), ("unverified", true));
-        assert_eq!(codex_auth_state("authenticated"), ("available", true));
+        assert_eq!(agent_auth_state("unknown"), ("unverified", true));
+        assert_eq!(agent_auth_state("authenticated"), ("available", true));
         assert_eq!(
-            codex_auth_state("not_configured"),
+            agent_auth_state("not_configured"),
             ("not_configured", false)
         );
     }
@@ -2222,5 +2528,151 @@ mod tests {
             Some("service exited unexpectedly")
         );
         assert_eq!(format_service_log_line("   "), None);
+    }
+
+    #[test]
+    fn codex_login_is_judged_by_exit_code_not_by_a_substring() {
+        assert_eq!(
+            codex_login(Some(0), "Logged in using ChatGPT"),
+            CodexLogin::LoggedIn
+        );
+        assert_eq!(codex_login(Some(1), "Not logged in"), CodexLogin::LoggedOut);
+        assert_eq!(codex_login(Some(0), "Not logged in"), CodexLogin::LoggedOut);
+        assert_eq!(codex_login(Some(1), ""), CodexLogin::LoggedOut);
+        assert_eq!(
+            codex_login(Some(2), "unknown subcommand"),
+            CodexLogin::Unknown
+        );
+        assert_eq!(codex_login(None, "Logged in"), CodexLogin::Unknown);
+    }
+
+    #[test]
+    fn claude_login_is_unknown_when_the_answer_has_no_login_field() {
+        assert_eq!(
+            claude_login(br#"{"loggedIn":true,"authMethod":"claude.ai"}"#),
+            Some((true, Some("claude.ai".into())))
+        );
+        assert_eq!(claude_login(br#"{"loggedIn":false}"#), Some((false, None)));
+        assert_eq!(claude_login(br#"{"status":"logged in"}"#), None);
+        assert_eq!(claude_login(b"Logged in"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_logged_out_codex_is_not_reported_as_available() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("codex");
+        for (exit, expected) in [(1, "not_configured"), (0, "not_configured")] {
+            std::fs::write(
+                &cli,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 1.0.0'; exit 0; fi\necho 'Not logged in' >&2\nexit {exit}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = codex_agent(Some(cli.clone()), None).await;
+            if std::env::var_os("OPENAI_API_KEY").is_none()
+                && std::env::var_os("CODEX_API_KEY").is_none()
+            {
+                assert_eq!(status.auth_state, expected);
+                assert!(!status.available);
+            }
+        }
+    }
+
+    /// 真实 IPC：正常停止遇到任务在跑时不停，并报出数量；强制停止才中断。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_normal_stop_leaves_running_tasks_alone_and_reports_them() {
+        let dir = tempfile::Builder::new()
+            .prefix("ag")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let service = std::sync::Arc::new(
+            crate::agent_gateway::AgentService::with_store(
+                vec![std::sync::Arc::new(Waiting)],
+                crate::agent_gateway::SqliteStore::new(
+                    crate::storage::db::init_database(&dir.path().to_path_buf()).unwrap(),
+                ),
+            )
+            .unwrap(),
+        );
+        let host = tokio::spawn(ipc::serve(
+            service.clone(),
+            ipc::ServiceHostConfig {
+                paths: ipc::ServicePaths::new(dir.path()),
+                idle_timeout: None,
+            },
+        ));
+        let cli = CliProbe {
+            installed: false,
+            path: None,
+            version: None,
+            detection: "auto".into(),
+            error: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !service_status(dir.path(), &cli).await.running {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let task = service
+            .run(crate::agent_gateway::RunRequest {
+                agent: "waiting".into(),
+                cwd: dir.path().into(),
+                prompt: "wait".into(),
+                permission: crate::agent_gateway::PermissionMode::ReadOnly,
+                timeout_secs: None,
+            })
+            .unwrap();
+        let kept = stop_service(dir.path(), &cli, false).await.unwrap();
+        assert!(!kept.stopped);
+        assert_eq!(kept.running_task_count, 1);
+        assert_eq!(kept.running_task_ids, vec![task.task_id.clone()]);
+        assert!(kept.status.running);
+        let list = list_tasks(dir.path(), TaskQuery::default()).await.unwrap();
+        assert!(list.service_running);
+        assert_eq!(list.page.running, 1);
+
+        let forced = stop_service(dir.path(), &cli, true).await.unwrap();
+        assert!(forced.stopped);
+        assert_eq!(forced.running_task_count, 1);
+        host.await.unwrap().unwrap();
+        let list = list_tasks(dir.path(), TaskQuery::default()).await.unwrap();
+        assert!(!list.service_running);
+        assert_eq!(list.page.tasks[0].state, TaskState::Interrupted);
+        let detail = task_detail(dir.path(), task.task_id.clone()).await.unwrap();
+        assert_eq!(detail.prompt, "wait");
+        assert_eq!(
+            cancel_task(dir.path(), &task.task_id)
+                .await
+                .unwrap_err()
+                .code,
+            codes::AGENT_GATEWAY_SERVICE_NOT_RUNNING
+        );
+    }
+
+    /// 一直连不上的 Agent，用来占住一个任务。
+    struct Waiting;
+    impl crate::agent_gateway::AdapterFactory for Waiting {
+        fn descriptor(&self) -> crate::agent_gateway::AgentDescriptor {
+            crate::agent_gateway::AgentDescriptor {
+                id: "waiting".into(),
+                name: "Waiting".into(),
+                permissions: vec![crate::agent_gateway::PermissionMode::ReadOnly],
+                supports_continuation: false,
+                supports_cancel: true,
+            }
+        }
+        fn connect(
+            &self,
+        ) -> crate::agent_gateway::BoxFuture<
+            '_,
+            Result<std::sync::Arc<dyn crate::agent_gateway::AgentAdapter>, AgentError>,
+        > {
+            Box::pin(std::future::pending())
+        }
     }
 }

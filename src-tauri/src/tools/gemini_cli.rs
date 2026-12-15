@@ -6,7 +6,12 @@ use serde_json::Value;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 
 /// apply 在 `~/.gemini/.env` 里接管的 key。
 const ENV_API_KEY: &str = "GEMINI_API_KEY";
@@ -51,19 +56,15 @@ fn saved_env_path() -> PathBuf {
     saved_dir().join(".env")
 }
 
-/// 备份 apply 之前的 settings.json / .env(restore 从这里取被覆盖的原值)。
-fn save_official_settings() -> Result<(), AppError> {
-    cf::backup_file(
-        &settings_path()?,
-        &saved_settings_path(),
-        codes::GEMINI_SAVE_FAILED,
-    )?;
-    cf::backup_file(
-        &env_file_path()?,
-        &saved_env_path(),
-        codes::GEMINI_SAVE_FAILED,
-    )?;
-    Ok(())
+/// apply 之前的 settings.json / .env 备份(restore 从这里取被覆盖的原值)。
+fn official_backups(
+    settings: Option<&str>,
+    env: Option<&str>,
+) -> Result<Vec<PlannedFile>, AppError> {
+    Ok(vec![
+        cc::own_backup(&saved_settings_path(), settings, codes::GEMINI_SAVE_FAILED)?,
+        cc::own_backup(&saved_env_path(), env, codes::GEMINI_SAVE_FAILED)?,
+    ])
 }
 
 pub fn has_saved_official() -> bool {
@@ -300,56 +301,69 @@ fn parse_settings(content: &str) -> Result<Value, AppError> {
     })
 }
 
-fn restore_official_settings() -> Result<(), AppError> {
-    // settings.json
+/// 切回官方的计划。没有接管过就原样不动。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::GEMINI_RESTORE_FAILED;
     let sp = settings_path()?;
-    let content = cf::read_for_update(&sp, codes::GEMINI_RESTORE_FAILED)?;
-    if !content.is_empty() {
-        let mut doc = parse_settings(&content)?;
-        let snapshot = cf::read_optional(&saved_settings_path(), codes::GEMINI_RESTORE_FAILED)?
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-        let before = doc.clone();
-        restore_settings_doc(&mut doc, snapshot.as_ref());
-        if doc != before {
-            let serialized = serde_json::to_string_pretty(&doc).map_err(|e| {
-                AppError::new(
-                    codes::GEMINI_RESTORE_FAILED,
-                    format!("Cannot serialize: {e}"),
-                )
-            })?;
-            cf::write_verified(
-                &sp,
-                format!("{serialized}\n").as_bytes(),
-                None,
-                codes::GEMINI_RESTORE_FAILED,
-            )?;
-        }
-    }
-
-    // .env
     let env_path = env_file_path()?;
-    let env_content = cf::read_for_update(&env_path, codes::GEMINI_RESTORE_FAILED)?;
-    let env_snapshot = cf::read_optional(&saved_env_path(), codes::GEMINI_RESTORE_FAILED)?;
-    let restored = restore_env_content(&env_content, env_snapshot.as_deref());
-    if restored != env_content {
-        if restored.trim().is_empty() && env_snapshot.is_none() {
-            // .env 是 apply 新建的,撤销后只剩空白 → 删除,回到 apply 前「没有 .env」。
-            std::fs::remove_file(&env_path).map_err(|e| {
-                AppError::new(
-                    codes::GEMINI_RESTORE_FAILED,
-                    format!("Cannot remove .env: {e}"),
-                )
-            })?;
-        } else {
-            cf::write_verified(
-                &env_path,
-                restored.as_bytes(),
-                None,
-                codes::GEMINI_RESTORE_FAILED,
-            )?;
+    let settings = cf::read_optional(&sp, code)?;
+    let env = cf::read_optional(&env_path, code)?;
+    let official_settings =
+        cc::official_source(&saved_settings_path(), fallback, "settings.json", code)?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let official_env = cc::official_source(&saved_env_path(), fallback, ".env", code)?;
+
+    let mut doc = parse_settings(settings.as_deref().unwrap_or_default())?;
+    let is_managed = env.as_deref().is_some_and(env_is_ours) || legacy_settings_env_is_ours(&doc);
+    let mut plan = ChangePlan::default();
+    let mut restored_settings = settings.clone();
+    let mut restored_env = env.clone();
+    if is_managed {
+        if settings.is_some() {
+            let before = doc.clone();
+            restore_settings_doc(&mut doc, official_settings.as_ref());
+            if doc != before {
+                let text = serde_json::to_string_pretty(&doc)
+                    .map_err(|e| AppError::new(code, format!("Cannot serialize: {e}")))?;
+                restored_settings = Some(format!("{text}\n"));
+            }
         }
+        restored_env = env
+            .as_deref()
+            .map(|text| restore_env_content(text, official_env.as_deref()))
+            // .env 是 apply 新建的,撤销后只剩空白 → 删除,回到 apply 前「没有 .env」。
+            .filter(|text| !text.trim().is_empty() || official_env.is_some());
+        plan.changed_keys = vec![
+            "model.name".into(),
+            "security.auth.selectedType".into(),
+            ENV_API_KEY.into(),
+            ENV_BASE_URL.into(),
+        ];
     }
-    Ok(())
+    plan.files = vec![
+        PlannedFile::new("settings.json", sp, settings, restored_settings, None),
+        PlannedFile::new(".env", env_path, env, restored_env, None),
+    ];
+    Ok(plan)
+}
+
+/// Gemini CLI 现在会连到哪里:令牌和地址都在 `.env`,`selectedType` 决定用不用它们。
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    let settings = cc::read_document(&settings_path()?)?;
+    let env = cc::read_text(&env_file_path()?)?.unwrap_or_default();
+    let selected = cc::string_at(settings.as_ref(), &["security", "auth", "selectedType"]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: false,
+        base_url: ConfigValue::new(".env", ENV_BASE_URL, env_value(&env, ENV_BASE_URL)),
+        url_path: "",
+        token: ConfigValue::new(".env", ENV_API_KEY, env_value(&env, ENV_API_KEY)),
+        selection: Some(Selection {
+            is_selected: selected.as_deref() == Some(API_KEY_AUTH_TYPE),
+            current: ConfigValue::new("settings.json", "security.auth.selectedType", selected),
+            expected: API_KEY_AUTH_TYPE.into(),
+        }),
+        model: cc::string_at(settings.as_ref(), &["model", "name"]),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -411,25 +425,32 @@ pub fn detect() -> GeminiCliConfigStatus {
     }
 }
 
-pub fn apply(host: &str, port: i64, model: &str) -> Result<ApplyConfigResult, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-
+/// 接入计划:settings.json 写模型与认证方式,`.env` 写令牌与地址。
+pub fn plan_connect(target: &GatewayTarget, model: &str) -> Result<ChangePlan, AppError> {
     let sp = settings_path()?;
     let env_path = env_file_path()?;
-    let sp_str = sp.to_string_lossy().to_string();
-    let mut warnings = Vec::new();
+    let mut plan = ChangePlan::default();
 
     // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&sp, codes::GEMINI_CONFIG_WRITE_FAILED)?;
-    let existing_env = cf::read_for_update(&env_path, codes::GEMINI_CONFIG_WRITE_FAILED)?;
-    let mut doc = parse_settings(&existing)?;
+    let settings = cf::read_optional(&sp, codes::GEMINI_CONFIG_WRITE_FAILED)?;
+    let env = cf::read_optional(&env_path, codes::GEMINI_CONFIG_WRITE_FAILED)?;
+    let existing_env = env.as_deref().unwrap_or_default();
+    let mut doc = parse_settings(settings.as_deref().unwrap_or_default())?;
+    if !doc.is_object() {
+        return Err(AppError::new(
+            codes::GEMINI_CONFIG_PARSE_ERROR,
+            "settings.json root is not an object",
+        ));
+    }
 
     // Save official settings for toggle (skip if already agentgate)
-    if !env_is_ours(&existing_env) && !legacy_settings_env_is_ours(&doc) {
-        save_official_settings()?;
+    if !env_is_ours(existing_env) && !legacy_settings_env_is_ours(&doc) {
+        plan.own_backups = official_backups(settings.as_deref(), env.as_deref())?;
     }
+    let has_saved = match plan.own_backups.first() {
+        Some(backup) => backup.after.is_some(),
+        None => has_saved_official(),
+    };
 
     // Set model
     if !doc.get("model").is_some_and(|m| m.is_object()) {
@@ -452,42 +473,55 @@ pub fn apply(host: &str, port: i64, model: &str) -> Result<ApplyConfigResult, Ap
             format!("Cannot serialize: {e}"),
         )
     })?;
-    cf::write_verified(
-        &sp,
-        format!("{new_content}\n").as_bytes(),
-        None,
-        codes::GEMINI_CONFIG_WRITE_FAILED,
-    )?;
-
     // ~/.gemini/.env:只 upsert 我们的两行,用户的 GOOGLE_CLOUD_PROJECT 等保留;
     // 含 gateway token → 0600。
     let env_content = upsert_env_lines(
-        &existing_env,
+        existing_env,
         &[
-            (ENV_API_KEY, format!("{ENV_API_KEY}={token}")),
-            (ENV_BASE_URL, format!("{ENV_BASE_URL}=http://{host}:{port}")),
+            (ENV_API_KEY, format!("{ENV_API_KEY}={}", target.token)),
+            (ENV_BASE_URL, format!("{ENV_BASE_URL}={}", target.url(""))),
         ],
     );
-    cf::write_verified(
-        &env_path,
-        env_content.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::GEMINI_CONFIG_WRITE_FAILED,
-    )?;
-
-    if has_saved_official() {
-        warnings.push("Original settings saved. Use toggle to switch back.".to_string());
+    if has_saved {
+        plan.warnings
+            .push("Original settings saved. Use toggle to switch back.".to_string());
     }
+    plan.changed_keys = vec![
+        "model.name".to_string(),
+        "security.auth.selectedType".to_string(),
+        "GEMINI_API_KEY".to_string(),
+        "GOOGLE_GEMINI_BASE_URL".to_string(),
+    ];
+    plan.files = vec![
+        PlannedFile::new(
+            "settings.json",
+            sp,
+            settings,
+            Some(format!("{new_content}\n")),
+            None,
+        ),
+        PlannedFile::new(
+            ".env",
+            env_path,
+            env,
+            Some(env_content),
+            Some(cf::SECRET_FILE_MODE),
+        ),
+    ];
+    Ok(plan)
+}
 
+pub fn apply(host: &str, port: i64, model: &str) -> Result<ApplyConfigResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let token = cf::gateway_token("Gemini CLI", codes::GEMINI_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token), model)?;
+    plan.commit(codes::GEMINI_CONFIG_WRITE_FAILED)?;
     Ok(ApplyConfigResult {
         success: true,
-        config_path: sp_str,
-        changed_keys: vec![
-            "model.name".to_string(),
-            ".env GEMINI_API_KEY".to_string(),
-            ".env GOOGLE_GEMINI_BASE_URL".to_string(),
-        ],
-        warnings,
+        config_path: settings_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
     })
 }
 
@@ -498,7 +532,7 @@ pub fn toggle(host: &str, port: i64, model: &str) -> Result<ToggleResult, AppErr
     let config_path = settings_path()?.to_string_lossy().to_string();
 
     if status.has_agentgate {
-        restore_official_settings()?;
+        plan_switch_to_official(None)?.commit(codes::GEMINI_RESTORE_FAILED)?;
         Ok(ToggleResult {
             success: true,
             new_provider: "official".to_string(),
@@ -713,15 +747,19 @@ mod tests {
                 apply("127.0.0.1", 9090, &format!("model-{i}")).unwrap();
             }
         });
-        let b = std::thread::spawn(|| {
+        let db = crate::tools::mcp_change::tests::database();
+        let b = std::thread::spawn(move || {
             for i in 0..N {
-                crate::tools::mcp::upsert(crate::tools::mcp::UpsertMcpServerInput {
-                    client: "gemini".into(),
-                    name: format!("srv{i}"),
-                    command: "npx".into(),
-                    args: vec![],
-                    env: vec![],
-                })
+                crate::tools::mcp::upsert(
+                    &db,
+                    crate::tools::mcp::UpsertMcpServerInput {
+                        client: "gemini".into(),
+                        name: format!("srv{i}"),
+                        command: "npx".into(),
+                        args: vec![],
+                        env: vec![],
+                    },
+                )
                 .unwrap();
             }
         });

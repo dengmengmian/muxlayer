@@ -43,3 +43,35 @@ impl SyncResult {
         self.errors.extend(other.errors);
     }
 }
+
+/// 超过日志保留期的不导入:导进来一小时内就会被清理掉,下次同步又导一遍。
+fn drop_expired<T>(
+    conn: &rusqlite::Connection,
+    rows: Vec<T>,
+    timestamp: impl Fn(&T) -> &str,
+) -> Result<Vec<T>, crate::errors::AppError> {
+    let days = crate::storage::gateway_settings::get(conn)?.log_retention_days;
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            chrono::DateTime::parse_from_rfc3339(timestamp(row)).map_or(true, |at| at >= cutoff)
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rows_past_the_retention_period_are_not_imported() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        let days = crate::storage::gateway_settings::get(&conn)
+            .unwrap()
+            .log_retention_days;
+        let ago = |d: i64| (chrono::Utc::now() - chrono::Duration::days(d)).to_rfc3339();
+        let rows = vec![ago(days + 1), ago(days - 1), "not a time".to_string()];
+        let kept = super::drop_expired(&conn, rows.clone(), |r| r).unwrap();
+        assert_eq!(kept, rows[1..]);
+    }
+}

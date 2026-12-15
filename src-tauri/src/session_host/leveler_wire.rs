@@ -18,6 +18,8 @@ pub struct DecodedFrame {
     pub major: u16,
     pub minor: u16,
     pub body: Value,
+    /// 对端在信封里声明的能力名，原样保留。
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +142,23 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<DecodedFrame, WireError> {
         .get("body")
         .cloned()
         .ok_or_else(|| WireError::Protocol("body is missing".into()))?;
-    Ok(DecodedFrame { major, minor, body })
+    let capabilities = value
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(DecodedFrame {
+        major,
+        minor,
+        body,
+        capabilities,
+    })
 }
 
 fn read_exact_first(reader: &mut impl Read, buf: &mut [u8; 4]) -> Result<(), WireError> {

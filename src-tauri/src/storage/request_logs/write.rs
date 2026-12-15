@@ -61,16 +61,37 @@ fn should_vacuum_after_cleanup(
     freelist_count as f64 / page_count as f64 > CLEANUP_VACUUM_FREE_RATIO
 }
 
-/// 删除某个会话在 request_logs 里的全部行，返回删除行数。
+/// 删除从客户端日志导入的某个会话，返回删除行数。网关记下的请求是真实花费，
+/// 只解除和会话的关联，不删：否则删个会话，今天的花费和预算就变了。
 pub fn delete_by_session(conn: &Connection, session_id: &str) -> Result<usize, AppError> {
     let n = conn.execute(
-        "DELETE FROM request_logs WHERE session_id = ?1",
+        "DELETE FROM request_logs WHERE session_id = ?1 AND COALESCE(source, '') != 'gateway'",
+        [session_id],
+    )?;
+    conn.execute(
+        "UPDATE request_logs SET session_id = NULL WHERE session_id = ?1",
         [session_id],
     )?;
     if n > 0 {
         super::invalidate_cost_caches();
     }
     Ok(n)
+}
+
+/// 一次上游尝试的附加信息。测试与旧调用方不传时全部为空。
+#[derive(Debug, Clone, Default)]
+pub struct LogMeta {
+    pub attempt_index: Option<i64>,
+    pub attempt_latency_ms: Option<i64>,
+    pub provider_id: Option<String>,
+    pub route_profile_id: Option<String>,
+    pub error_code: Option<String>,
+    /// 网关为完成某条请求而额外发出的调用(如历史压缩摘要)归属的原请求。
+    pub parent_request_id: Option<String>,
+    /// 计价依据(JSON):写入时用的单价与来源,改价后仍能还原。
+    pub cost_basis: Option<String>,
+    /// 输入 token 是否不含缓存,没有用量时为空。以后补算费用靠它。
+    pub input_excludes_cache: Option<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -100,6 +121,63 @@ pub fn insert(
     session_id: Option<&str>,
     external_id: Option<&str>,
 ) -> Result<(), AppError> {
+    insert_with_meta(
+        conn,
+        request_id,
+        client,
+        provider,
+        model,
+        route,
+        status_code,
+        latency_ms,
+        raw_request,
+        converted_request,
+        raw_response,
+        converted_response,
+        sse_events,
+        tool_calls,
+        error_message,
+        trace_json,
+        input_tokens,
+        output_tokens,
+        cost,
+        cache_write_tokens,
+        cache_read_tokens,
+        source,
+        session_id,
+        external_id,
+        &LogMeta::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_with_meta(
+    conn: &Connection,
+    request_id: &str,
+    client: &str,
+    provider: &str,
+    model: &str,
+    route: &str,
+    status_code: i64,
+    latency_ms: i64,
+    raw_request: Option<&str>,
+    converted_request: Option<&str>,
+    raw_response: Option<&str>,
+    converted_response: Option<&str>,
+    sse_events: Option<&str>,
+    tool_calls: Option<&str>,
+    error_message: Option<&str>,
+    trace_json: Option<&str>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    cost: Option<f64>,
+    cache_write_tokens: Option<i64>,
+    cache_read_tokens: Option<i64>,
+    source: Option<&str>,
+    session_id: Option<&str>,
+    external_id: Option<&str>,
+    meta: &LogMeta,
+) -> Result<(), AppError> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     // 缺省视为 'gateway' —— 旧调用方迁移期间还没传，保持以前的语义。
@@ -112,15 +190,20 @@ pub fn insert(
     let converted_response = truncate_log_field(converted_response);
     let sse_events = truncate_log_field(sse_events);
     let trace_json = truncate_log_field(trace_json);
-    let route_profile_id = extract_route_profile_id(trace_json.as_deref());
+    let route_profile_id = meta
+        .route_profile_id
+        .clone()
+        .or_else(|| extract_route_profile_id(trace_json.as_deref()));
 
     conn.execute(
         "INSERT INTO request_logs (id, request_id, timestamp, client, provider, model, route,
                 status_code, latency_ms, raw_request, converted_request, raw_response,
                 converted_response, sse_events, tool_calls, error_message, trace_json,
                 input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
-                source, session_id, external_id, route_profile_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                source, session_id, external_id, route_profile_id,
+                attempt_index, attempt_latency_ms, provider_id, error_code, parent_request_id, cost_basis,
+                input_excludes_cache)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
         rusqlite::params![
             &id, request_id, &now, client, provider, model, route,
             status_code, latency_ms, raw_request.as_deref(), converted_request.as_deref(),
@@ -128,9 +211,12 @@ pub fn insert(
             tool_calls.as_deref(), error_message.as_deref(), trace_json.as_deref(),
             input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
             source, session_id, external_id, route_profile_id.as_deref(),
+            meta.attempt_index, meta.attempt_latency_ms, meta.provider_id, meta.error_code,
+            meta.parent_request_id, meta.cost_basis, meta.input_excludes_cache,
         ],
     )?;
-    super::stats::record_inserted_cost(&now, cost);
+    super::stats::record_inserted_cost(&now, source, cost);
+    crate::gateway::activity::notify_changed();
     Ok(())
 }
 
@@ -186,7 +272,7 @@ pub fn insert_session_log(
             cost,
         },
     )?;
-    super::stats::record_inserted_cost(&timestamp, cost);
+    super::stats::record_inserted_cost(&timestamp, source, cost);
     Ok(())
 }
 
@@ -257,6 +343,9 @@ pub fn external_ids_for_source(
             .join(",");
         let sql = format!(
             "SELECT external_id FROM request_logs
+             WHERE source = ?1 AND external_id IN ({placeholders})
+             UNION
+             SELECT external_id FROM session_log_matches
              WHERE source = ?1 AND external_id IN ({placeholders})"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -306,7 +395,12 @@ pub fn extract_cache_tokens(usage: &serde_json::Value) -> (Option<i64>, Option<i
                 .get("prompt_cache_hit_tokens")
                 .and_then(|v| v.as_i64())
         })
-        .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_i64()));
+        .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_i64()))
+        .or_else(|| {
+            usage
+                .get("cachedContentTokenCount")
+                .and_then(|v| v.as_i64())
+        });
     (write, read)
 }
 
@@ -386,6 +480,8 @@ pub struct SessionLogRow {
 #[derive(Debug, Default)]
 pub struct SessionLogBatchOutcome {
     pub imported: u32,
+    /// 网关已经记过、归到那条上的行数。
+    pub matched: u32,
     pub errors: Vec<(String, AppError)>,
     /// 实际提交的事务数(每 SESSION_LOG_BATCH_SIZE 行一个)。
     pub transactions: usize,
@@ -399,10 +495,17 @@ pub fn insert_session_logs(
 ) -> Result<SessionLogBatchOutcome, AppError> {
     let mut out = SessionLogBatchOutcome::default();
     for chunk in rows.chunks(SESSION_LOG_BATCH_SIZE) {
-        let tx = conn.unchecked_transaction()?;
+        let tx = crate::storage::db::begin_write(conn)?;
         for r in chunk {
-            match insert_session_log_row(&tx, r) {
-                Ok(_) => out.imported += 1,
+            let written = super::session_dedupe::attach_to_gateway(&tx, r).and_then(|matched| {
+                if !matched {
+                    insert_session_log_row(&tx, r)?;
+                }
+                Ok(matched)
+            });
+            match written {
+                Ok(true) => out.matched += 1,
+                Ok(false) => out.imported += 1,
                 Err(e) => out.errors.push((r.external_id.clone(), e)),
             }
         }
@@ -418,7 +521,7 @@ pub fn insert_session_logs(
 mod tests {
     use super::*;
     use crate::models::request_log::RequestLogFilter;
-    use crate::storage::request_logs::query;
+    use crate::storage::request_logs::{merge_gateway_duplicates, query};
     use rusqlite::Connection;
 
     fn empty_db() -> Connection {
@@ -450,7 +553,18 @@ mod tests {
                 source TEXT,
                 session_id TEXT,
                 external_id TEXT,
-                route_profile_id TEXT
+                route_profile_id TEXT,
+                attempt_index INTEGER,
+                attempt_latency_ms INTEGER,
+                provider_id TEXT,
+                error_code TEXT,
+                parent_request_id TEXT,
+                cost_basis TEXT,
+                input_excludes_cache INTEGER
+            );
+            CREATE TABLE session_log_matches (
+                source TEXT NOT NULL, external_id TEXT NOT NULL,
+                PRIMARY KEY (source, external_id)
             );",
         )
         .unwrap();
@@ -647,7 +761,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some("codex_session"),
             Some("s1"),
             None,
         )
@@ -674,7 +788,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some("codex_session"),
             Some("s2"),
             None,
         )
@@ -1043,6 +1157,94 @@ mod tests {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+    }
+
+    fn gateway_row(conn: &Connection, id: &str, ended: &str, latency_ms: i64, input: i64) {
+        conn.execute(
+            "INSERT INTO request_logs (id, request_id, timestamp, client, source, status_code,
+                latency_ms, input_tokens, output_tokens, cache_read_tokens, cost)
+             VALUES (?1, ?1, ?2, 'codex_exec/1', 'gateway', 200, ?3, ?4, 1, 2, 0.5)",
+            rusqlite::params![id, ended, latency_ms, input],
+        )
+        .unwrap();
+    }
+
+    fn rows_by_source(conn: &Connection) -> Vec<(String, Option<String>)> {
+        conn.prepare("SELECT source, session_id FROM request_logs ORDER BY source, session_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn at(timestamp: &str, input: i64, external_id: &str) -> SessionLogRow {
+        SessionLogRow {
+            timestamp: timestamp.into(),
+            input_tokens: Some(input),
+            external_id: external_id.into(),
+            session_id: "s-live".into(),
+            ..session_row(0)
+        }
+    }
+
+    #[test]
+    fn a_request_the_gateway_already_logged_is_not_counted_twice() {
+        let conn = empty_db();
+        gateway_row(&conn, "g1", "2026-06-01T12:02:00.350+00:00", 60_000, 100);
+        let rows = [
+            at("2026-06-01T12:01:10Z", 100, "same-request"),
+            at("2026-06-01T12:01:10Z", 101, "other-tokens"),
+            at("2026-06-01T12:00:30Z", 100, "before-it-started"),
+            at("2026-06-01T12:02:30Z", 100, "after-it-ended"),
+        ];
+        let outcome = insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!((outcome.matched, outcome.imported), (1, 3));
+        let gateway = ("gateway".to_string(), Some("s-live".to_string()));
+        assert!(rows_by_source(&conn).contains(&gateway));
+
+        // 清空记录后日志文件还在,不能又当成直连官方的用量导进来。
+        clear(&conn).unwrap();
+        let known =
+            external_ids_for_source(&conn, "claude_session", &["same-request".into()]).unwrap();
+        assert!(known.contains("same-request"));
+    }
+
+    #[test]
+    fn cache_tokens_do_not_hide_a_duplicate() {
+        let conn = empty_db();
+        // 网关按 OpenAI 口径记了 102(含缓存 2),Claude 的日志记 100 + 缓存 2。
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 1000, 102);
+        let outcome = insert_session_logs(&conn, &[at("2026-06-01T12:00:00Z", 100, "x")]).unwrap();
+        assert_eq!(outcome.matched, 1);
+    }
+
+    #[test]
+    fn duplicates_left_by_older_versions_are_merged_once() {
+        let conn = empty_db();
+        let rows = [
+            at("2026-06-01T12:00:00Z", 100, "dup"),
+            at("2026-06-01T13:30:00Z", 100, "direct"),
+        ];
+        insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 0);
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 2000, 100);
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 1);
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 0);
+        assert_eq!(rows_by_source(&conn).len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_session_keeps_what_the_gateway_spent() {
+        let conn = empty_db();
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 2000, 100);
+        let rows = [
+            at("2026-06-01T12:00:00Z", 100, "dup"),
+            at("2026-06-01T13:30:00Z", 100, "direct"),
+        ];
+        insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!(delete_by_session(&conn, "s-live").unwrap(), 1);
+        assert_eq!(rows_by_source(&conn), vec![("gateway".to_string(), None)]);
     }
 
     #[test]

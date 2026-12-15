@@ -1,0 +1,416 @@
+import type { MessageTable } from "../define";
+
+export const agents = {
+  "agents.title": ["Agent 互调", "Agent calls"],
+  "agents.trial": ["测试功能", "Beta"],
+  "agents.intro": [
+    "让 CodeLeveler 或 Pi 把任务交给本机的 Codex、Claude Code 去做。和模型网关是两回事：模型网关转发模型请求，这里派发任务，各自启停。",
+    "Let CodeLeveler or Pi hand tasks to Codex and Claude Code on this computer. It is separate from the model gateway, which forwards model requests. Each starts and stops on its own.",
+  ],
+  "agents.detect": ["重新检测", "Detect again"],
+  "agents.detecting": [
+    "正在检测本机装了哪些工具…",
+    "Checking which tools are installed…",
+  ],
+  "agents.detect_failed": [
+    "刚才的检测失败，下面是上一次的结果：{error}",
+    "The last check failed. Showing earlier results: {error}",
+  ],
+  "agents.cli_missing": [
+    "缺少命令行工具 agentgate-serve，Agent 互调用不了。",
+    "The agentgate-serve command-line tool is missing, so this does not work yet.",
+  ],
+  "agents.download": ["打开下载页", "Open download page"],
+  "agents.set_path": ["指定路径…", "Set path…"],
+  "agents.open_failed": ["打不开：{error}", "Could not open: {error}"],
+  "agents.technical": ["技术详情", "Technical details"],
+
+  "agents.callers": ["谁来派任务", "Who hands out tasks"],
+  "agents.workers": ["谁来干活", "Who does the work"],
+  "agents.service": ["中间的服务", "The service between them"],
+  "agents.details": ["看详情", "Details"],
+
+  "agents.client.configured": ["已接入", "Connected"],
+  "agents.client.not_configured": ["没接入", "Not connected"],
+  "agents.client.stale": ["指向旧的程序", "Points to an old program"],
+  "agents.client.conflict": ["有同名的其他配置", "Name already in use"],
+  "agents.client.not_installed": ["没安装", "Not installed"],
+  "agents.client.unavailable": ["装了但运行不起来", "Installed but cannot run"],
+  "agents.client.error": ["配置读不了", "Config unreadable"],
+  "agents.client_hint.configured": [
+    "配置已经写好。连没连上，要在 {name} 里看。",
+    "The config is in place. Check inside {name} whether it is connected.",
+  ],
+  "agents.client_hint.stale": [
+    "配置还在，但指向的程序不是现在这一个，更新一下就好。",
+    "The config points to a different program. Update it to fix this.",
+  ],
+  "agents.client_hint.conflict": [
+    "{name} 里已经有一个叫 muxlayer 的 MCP 服务，不是这里写的，所以没有动它。请先在配置文件里改名或删掉。",
+    "{name} already has an MCP server called muxlayer that was not added here, so it was left alone. Rename or remove it in the config file first.",
+  ],
+  "agents.client_hint.unavailable": [
+    "找到了 {name}，但运行不起来。先在终端里运行它，看看报什么错。",
+    "{name} was found but could not run. Try it in a terminal to see the error.",
+  ],
+  "agents.client_hint.unavailable_pi": [
+    "找到了 Pi，但运行不起来。Pi 需要 Node.js，先确认终端里能运行 node。",
+    "Pi was found but could not run. Pi needs Node.js, so check that node works in a terminal.",
+  ],
+  "agents.client_hint.error": [
+    "{name} 的配置文件读不出来，没有做任何改动。",
+    "The config file of {name} could not be read. Nothing was changed.",
+  ],
+  "agents.client_upgrade": [
+    "{name} 版本偏旧，任务出错时它可能显示不出来。建议升级。",
+    "This {name} version is old and may not show task errors. Consider upgrading.",
+  ],
+  "agents.connect": ["接入…", "Connect…"],
+  "agents.update": ["更新…", "Update…"],
+  "agents.disconnect": ["断开…", "Disconnect…"],
+
+  "agents.mcp.connect_title": ["接入 {name}？", "Connect {name}?"],
+  "agents.mcp.update_title": [
+    "更新 {name} 的配置？",
+    "Update {name}'s config?",
+  ],
+  "agents.mcp.disconnect_title": ["断开 {name}？", "Disconnect {name}?"],
+  "agents.mcp.will_add": [
+    "会在这个文件里加上下面这一段，其他内容不变：",
+    "This entry will be added to the file below. Everything else stays as is:",
+  ],
+  "agents.mcp.will_update": [
+    "会把这个文件里 muxlayer 这一段换成下面的内容，其他不变：",
+    "The muxlayer entry in the file below will be replaced with this. Everything else stays as is:",
+  ],
+  "agents.mcp.will_remove": [
+    "会从这个文件里删掉 muxlayer 这一段，其他内容不变：",
+    "The muxlayer entry will be removed from the file below. Everything else stays as is:",
+  ],
+  "agents.mcp.current": ["现在", "Now"],
+  "agents.mcp.after": ["改成", "Changes to"],
+  "agents.mcp.after_note": [
+    "改完后重新打开 {name} 才会生效。",
+    "Restart {name} for this to take effect.",
+  ],
+  "agents.mcp.connect": ["写入配置", "Write config"],
+  "agents.mcp.update": ["更新配置", "Update config"],
+  "agents.mcp.disconnect": ["断开", "Disconnect"],
+  "agents.mcp.connected": [
+    "已写入配置，重新打开 {name} 后生效",
+    "Config written. Restart {name} to use it",
+  ],
+  "agents.mcp.disconnected": ["已断开 {name}", "{name} disconnected"],
+  "agents.err.AGENT_GATEWAY_MCP_CONFLICT": [
+    "配置文件刚刚被改过，或者已有同名配置，没有写入。重新检测后再试。",
+    "The config file just changed or the name is taken. Nothing was written. Detect again and retry.",
+  ],
+  "agents.err.AGENT_GATEWAY_MCP_WRITE_FAILED": [
+    "配置写不进去，原文件没有变。",
+    "The config could not be written. The file was not changed.",
+  ],
+  "agents.err.AGENT_GATEWAY_CLIENT_NOT_INSTALLED": [
+    "没找到这个工具，没有写入。",
+    "The tool was not found. Nothing was written.",
+  ],
+  "agents.err.AGENT_GATEWAY_CLI_NOT_FOUND": [
+    "没找到 agentgate-serve，先安装或指定路径。",
+    "agentgate-serve was not found. Install it or set its path.",
+  ],
+  "agents.err.AGENT_GATEWAY_PATH_INVALID": [
+    "这个路径不能用。要填一个能运行的程序的完整路径。",
+    "This path does not work. Enter the full path of a program that can run.",
+  ],
+  "agents.err.AGENT_GATEWAY_AGENT_NOT_FOUND": [
+    "没找到这个工具。",
+    "The tool was not found.",
+  ],
+  "agents.err.AGENT_GATEWAY_AGENT_UNAVAILABLE": [
+    "这个工具现在用不了，先看它的状态说明。",
+    "This tool cannot be used right now. See its status first.",
+  ],
+  "agents.err.AGENT_GATEWAY_SERVICE_START_FAILED": [
+    "服务没有启动成功。",
+    "The service did not start.",
+  ],
+  "agents.err.AGENT_GATEWAY_SERVICE_STOP_FAILED": [
+    "服务没有停下来。",
+    "The service did not stop.",
+  ],
+  "agents.err.AGENT_GATEWAY_SERVICE_NOT_RUNNING": [
+    "服务没在运行，没有任务可以取消。",
+    "The service is not running, so there is nothing to cancel.",
+  ],
+  "agents.err.AGENT_GATEWAY_TEST_FAILED": [
+    "测试没能开始。",
+    "The test could not start.",
+  ],
+
+  "agents.agent.available": ["可用", "Ready"],
+  "agents.agent.unverified": ["登录状态没核实", "Sign-in not verified"],
+  "agents.agent.not_configured": ["没登录", "Not signed in"],
+  "agents.agent.not_executable": [
+    "装了但运行不起来",
+    "Installed but cannot run",
+  ],
+  "agents.agent.not_installed": ["没安装", "Not installed"],
+  "agents.agent.error": ["状态读不出来", "Status unavailable"],
+  "agents.agent.testing": ["正在测试…", "Testing…"],
+  "agents.agent.test_passed": ["测试通过", "Test passed"],
+  "agents.agent.test_failed": ["测试没通过", "Test failed"],
+  "agents.agent.last_test": ["上次测试", "Last test"],
+  "agents.agent_hint.unverified": [
+    "查不出有没有登录。测一次就知道。",
+    "Could not tell whether it is signed in. Run a test to find out.",
+  ],
+  "agents.agent_hint.not_configured": [
+    "先在终端里运行 {name} 并登录。",
+    "Run {name} in a terminal and sign in first.",
+  ],
+  "agents.agent_hint.not_executable": [
+    "找到了程序，但没有执行权限或文件损坏。",
+    "The program was found but cannot be run.",
+  ],
+  "agents.agent_hint.not_installed": [
+    "装好以后点「重新检测」。",
+    "Install it, then detect again.",
+  ],
+  "agents.agent_hint.error": [
+    "没能确认它现在的状态，请看详情。",
+    "Its status could not be confirmed. See details.",
+  ],
+  "agents.install": ["安装方法", "How to install"],
+  "agents.test": ["测一次…", "Test…"],
+  "agents.test.title": ["用 {name} 真跑一次？", "Run a real task with {name}?"],
+  "agents.test.body": [
+    "会在一个临时目录里让 {name} 回答一句话，用的是它自己的账号，会花一点额度。服务没开的话会先启动。最多等两分钟。",
+    "{name} will answer one short question in a temporary folder, using its own account and a little of your quota. The service starts first if needed. This takes up to two minutes.",
+  ],
+  "agents.test.confirm": ["开始测试", "Start test"],
+  "agents.test.passed": [
+    "用时 {seconds} 秒，可以派任务给它了。",
+    "Took {seconds} seconds. You can hand it tasks now.",
+  ],
+  "agents.test.timed_out": [
+    "等了两分钟还没答完，已经取消。",
+    "No answer after two minutes, so it was cancelled.",
+  ],
+  "agents.test.unexpected_answer": [
+    "它跑完了，但没有按要求回答。",
+    "It finished but did not answer as asked.",
+  ],
+  "agents.test.agent_failed": [
+    "{name} 没跑成，多半是登录、额度或模型配置的问题。先在终端里直接用它问一句，能答就再测一次。",
+    "{name} failed, most likely because of sign-in, quota or model settings. Ask it something in a terminal first, then test again.",
+  ],
+  "agents.test.cancelled": ["这次测试被取消了。", "This test was cancelled."],
+  "agents.test.interrupted": [
+    "服务在测试中途停了，再测一次。",
+    "The service stopped during the test. Try again.",
+  ],
+
+  "agents.auth.authenticated": ["已登录", "Signed in"],
+  "agents.auth.api_key": ["用 API 密钥", "API key"],
+  "agents.auth.third_party_token": ["用第三方服务的密钥", "Third-party key"],
+  "agents.auth.not_configured": ["没登录", "Not signed in"],
+  "agents.auth.unknown": ["没核实", "Not verified"],
+  "agents.permission.read_only": [
+    "只能读文件，不能修改",
+    "Can read files, cannot change them",
+  ],
+
+  "agents.service.name": ["任务服务", "Task service"],
+  "agents.service.running": ["正在运行", "Running"],
+  "agents.service.stopped": ["没在运行", "Not running"],
+  "agents.service.starting": ["正在启动…", "Starting…"],
+  "agents.service.error": ["需要处理", "Needs attention"],
+  "agents.service.unknown": ["正在读取状态…", "Reading status…"],
+  "agents.service.unreadable": ["读不到状态", "Status unavailable"],
+  "agents.service.tasks": ["正在跑 {n} 个任务", "{n} tasks running"],
+  "agents.service.idle": ["没有在跑的任务", "No tasks running"],
+  "agents.service.problem": [
+    "服务没能启动或连不上。打开「看详情」可以看到原因。",
+    "The service could not start or be reached. Open details to see why.",
+  ],
+  "agents.service.stopped_hint": [
+    "已接入的工具派任务时会自动启动它，也可以现在启动。",
+    "It starts by itself when a connected tool hands out a task. You can also start it now.",
+  ],
+  "agents.service.start": ["启动", "Start"],
+  "agents.service.stop": ["停止", "Stop"],
+  "agents.service.restart": ["重启", "Restart"],
+  "agents.service.auto_start": [
+    "打开 MuxLayer 时一起启动",
+    "Start with MuxLayer",
+  ],
+  "agents.service.started": ["服务已启动", "Service started"],
+  "agents.service.stopped_done": ["服务已停止", "Service stopped"],
+  "agents.service.restarted": ["服务已重启", "Service restarted"],
+  "agents.service.restart_needed": [
+    "路径已保存，重启服务后生效",
+    "Path saved. Restart the service to use it",
+  ],
+  "agents.service.busy_title": [
+    "还有 {n} 个任务在跑",
+    "{n} tasks are still running",
+  ],
+  "agents.service.busy_stop": [
+    "服务没有停。现在停止会中断这些任务，它们不会自动接着跑：",
+    "The service was not stopped. Stopping now interrupts these tasks, and they will not continue by themselves:",
+  ],
+  "agents.service.busy_restart": [
+    "服务没有重启。现在重启会中断这些任务，它们不会自动接着跑：",
+    "The service was not restarted. Restarting now interrupts these tasks, and they will not continue by themselves:",
+  ],
+  "agents.service.force_stop": ["中断任务并停止", "Interrupt and stop"],
+  "agents.service.force_restart": ["中断任务并重启", "Interrupt and restart"],
+  "agents.service.start_error": ["上次没启动成功", "The last start failed"],
+  "agents.service.last_error": [
+    "以前的错误记录，不代表现在有问题",
+    "An earlier error. It does not mean something is wrong now",
+  ],
+
+  "agents.info.version": ["版本", "Version"],
+  "agents.info.path": ["程序位置", "Program"],
+  "agents.info.custom_path": ["程序位置（手动指定）", "Program (set by you)"],
+  "agents.info.auth": ["登录", "Sign-in"],
+  "agents.info.model": ["模型", "Model"],
+  "agents.info.model_codex": [
+    "Codex 官方默认模型，不看你的 Codex 配置",
+    "Codex's own default. Your Codex config is not used",
+  ],
+  "agents.info.config": ["配置文件", "Config file"],
+  "agents.info.permissions": ["能做什么", "Permissions"],
+  "agents.info.registered": ["在服务里登记", "Registered in the service"],
+  "agents.info.registered_yes": ["已登记", "Yes"],
+  "agents.info.registered_no": [
+    "没登记，重启服务后再看",
+    "No. Restart the service and check again",
+  ],
+  "agents.info.mcp_name": ["MCP 名称", "MCP name"],
+  "agents.info.command": ["配置里的命令", "Configured command"],
+  "agents.info.service_version": ["服务版本", "Service version"],
+  "agents.info.cli_version": ["程序版本", "Program version"],
+  "agents.info.data_dir": ["数据目录", "Data folder"],
+  "agents.copy": ["复制{what}", "Copy {what}"],
+  "agents.copy_config": ["复制配置", "Copy config"],
+
+  "agents.path.title": ["{name} 的程序位置", "Where {name} is"],
+  "agents.path.label": ["完整路径", "Full path"],
+  "agents.path.save": ["保存", "Save"],
+  "agents.path.auto": ["改回自动查找", "Find automatically"],
+  "agents.path.saved": ["已保存", "Saved"],
+
+  "agents.try.title": ["派一个任务试试", "Hand out a task"],
+  "agents.try.no_agent": [
+    "先让右边至少一个工具可用。",
+    "Get at least one tool on the right ready first.",
+  ],
+  "agents.try.no_client": [
+    "先在左边接入 CodeLeveler 或 Pi。",
+    "Connect CodeLeveler or Pi on the left first.",
+  ],
+  "agents.try.ready": ["在 {names} 里发这句话：", "Send this in {names}:"],
+  "agents.try.to": ["交给", "Hand to"],
+  "agents.try.prompt": [
+    "请调用 muxlayer 的 agent_list，然后用 agent_run，agent 选 {agent}，对当前项目做只读审查，列出主要问题和代码证据；不要修改任何文件。",
+    "Call muxlayer's agent_list, then agent_run with agent {agent}. Review this project read-only and list the main problems with evidence from the code. Do not change any files.",
+  ],
+  "agents.try.copy": ["复制这句话", "Copy this"],
+
+  "agents.tasks": ["任务", "Tasks"],
+  "agents.tasks.all": ["全部", "All"],
+  "agents.tasks.active": ["进行中", "In progress"],
+  "agents.tasks.done": ["完成", "Done"],
+  "agents.tasks.unfinished": ["没完成", "Not finished"],
+  "agents.tasks.none": ["还没有派过任务", "No tasks yet"],
+  "agents.tasks.none_filtered": ["没有这样的任务", "No such tasks"],
+  "agents.tasks.failed": ["任务列表读不出来", "Could not read tasks"],
+  "agents.tasks.stale": [
+    "刚才的刷新失败：{error}",
+    "The last refresh failed: {error}",
+  ],
+  "agents.tasks.range": [
+    "{from} 到 {to}，共 {total} 个",
+    "{from}–{to} of {total}",
+  ],
+  "agents.tasks.newer": ["上一页", "Previous"],
+  "agents.tasks.older": ["下一页", "Next"],
+  "agents.task": ["任务详情", "Task details"],
+  "agents.task.queued": ["排队中", "Queued"],
+  "agents.task.running": ["正在跑", "Running"],
+  "agents.task.completed": ["完成", "Done"],
+  "agents.task.failed": ["失败", "Failed"],
+  "agents.task.cancelled": ["已取消", "Cancelled"],
+  "agents.task.interrupted": ["中途断了", "Interrupted"],
+  "agents.task.cancelling": ["正在取消…", "Cancelling…"],
+  "agents.task.timed_out": ["超过时限", "Timed out"],
+  "agents.task.prompt": ["交代的事", "What was asked"],
+  "agents.task.answer": ["回答", "Answer"],
+  "agents.task.no_answer": ["还没有回答", "No answer yet"],
+  "agents.task.error": ["没完成的原因", "Why it did not finish"],
+  "agents.task.info": ["关于这个任务", "About this task"],
+  "agents.task.limit": ["时限", "Time limit"],
+  "agents.task.no_limit": ["不限时", "No limit"],
+  "agents.task.took": ["用时", "Took"],
+  "agents.task.elapsed": ["已经跑了", "Running for"],
+  "agents.task.created": ["开始时间", "Started"],
+  "agents.task.id": ["任务编号", "Task ID"],
+  "agents.task.session": ["会话编号", "Session ID"],
+  "agents.task.agent": ["谁在做", "Done by"],
+  "agents.task.cancel": ["取消任务…", "Cancel task…"],
+  "agents.task.cancel_title": ["取消这个任务？", "Cancel this task?"],
+  "agents.task.cancel_body": [
+    "{name} 会停下来，已经花掉的额度不会退。派任务的工具会收到「已取消」。",
+    "{name} will stop. Quota already used is not returned. The tool that asked will be told it was cancelled.",
+  ],
+  "agents.task.cancel_yes": ["取消任务", "Cancel task"],
+  "agents.task.keep": ["让它继续", "Keep running"],
+  "agents.task.cancel_sent": [
+    "已经请求取消，停下来可能要几秒",
+    "Cancellation requested. It may take a few seconds",
+  ],
+  "agents.task.gone": ["找不到这个任务", "Task not found"],
+  "agents.task_err.timed_out": [
+    "到了时限还没做完，已经停下。",
+    "It hit its time limit and was stopped.",
+  ],
+  "agents.task_err.busy": [
+    "这个会话当时正在做别的任务。",
+    "That session was busy with another task.",
+  ],
+  "agents.task_err.adapter": [
+    "执行的工具报错了，多半是登录、额度或模型配置的问题。",
+    "The tool reported an error, most likely sign-in, quota or model settings.",
+  ],
+  "agents.task_err.protocol": [
+    "没看懂执行工具的输出，可能是版本不匹配。",
+    "The tool's output could not be understood. Its version may not match.",
+  ],
+  "agents.task_err.process_exited": [
+    "执行的程序中途退出了。",
+    "The program exited before finishing.",
+  ],
+  "agents.task_err.storage": [
+    "结果没能存下来。",
+    "The result could not be saved.",
+  ],
+  "agents.task_err.unsupported_permission": [
+    "要的权限不支持，目前只能只读。",
+    "The requested permission is not supported. Only read-only works for now.",
+  ],
+  "agents.task_err.other": ["任务没有执行成功。", "The task did not succeed."],
+
+  "agents.custom.title": ["接入其他工具", "Connect another tool"],
+  "agents.custom.body": [
+    "支持 MCP 的工具都能接。把下面的配置加进去就行，里面没有密钥。",
+    "Any tool that supports MCP works. Add this config. It contains no keys.",
+  ],
+  "agents.diagnostics": ["诊断信息", "Diagnostics"],
+  "agents.diagnostics.copy": ["复制诊断信息", "Copy diagnostics"],
+  "agents.diagnostics.copied": [
+    "已复制，里面没有密钥",
+    "Copied. It contains no keys",
+  ],
+  "agents.open_data": ["打开数据目录", "Open data folder"],
+} satisfies MessageTable;

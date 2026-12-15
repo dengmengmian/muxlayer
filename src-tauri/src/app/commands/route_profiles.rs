@@ -28,29 +28,8 @@ pub fn get_route_profile(
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    let profile = storage::route_profiles::get_by_id(&conn, &id)?;
     let providers = storage::route_profiles::list_providers(&conn, &id)?;
-    let view = {
-        let active_name: Option<String> = profile.active_provider_id.as_ref().and_then(|pid| {
-            storage::providers::get_by_id(&conn, pid)
-                .ok()
-                .map(|p| p.name)
-        });
-        crate::models::route_profile::RouteProfileView {
-            id: profile.id.clone(),
-            name: profile.name,
-            input_protocol: profile.input_protocol,
-            mode: profile.mode,
-            selection_strategy: profile.selection_strategy,
-            active_provider_id: profile.active_provider_id,
-            active_provider_name: active_name,
-            enabled: profile.enabled,
-            is_default: profile.is_default,
-            providers_count: providers.len() as i64,
-            created_at: profile.created_at,
-            updated_at: profile.updated_at,
-        }
-    };
+    let view = storage::route_primary::view(&conn, &id)?;
     Ok(crate::models::route_profile::RouteProfileDetail {
         profile: view,
         providers,
@@ -68,20 +47,7 @@ pub fn create_route_profile(
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
     let profile = storage::route_profiles::create(&conn, input)?;
-    Ok(crate::models::route_profile::RouteProfileView {
-        id: profile.id,
-        name: profile.name,
-        input_protocol: profile.input_protocol,
-        mode: profile.mode,
-        selection_strategy: profile.selection_strategy,
-        active_provider_id: profile.active_provider_id,
-        active_provider_name: None,
-        enabled: profile.enabled,
-        is_default: profile.is_default,
-        providers_count: 0,
-        created_at: profile.created_at,
-        updated_at: profile.updated_at,
-    })
+    storage::route_primary::view(&conn, &profile.id)
 }
 
 #[tauri::command]
@@ -89,52 +55,50 @@ pub fn create_route_profile(
 pub fn update_route_profile(
     id: String,
     input: crate::models::route_profile::UpdateRouteProfileInput,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<crate::models::route_profile::RouteProfileView, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    let profile = storage::route_profiles::update(&conn, &id, input)?;
-    let cnt: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM route_profile_providers WHERE route_profile_id=?1",
-        [&id],
-        |r| r.get(0),
-    )?;
-    Ok(crate::models::route_profile::RouteProfileView {
-        id: profile.id,
-        name: profile.name,
-        input_protocol: profile.input_protocol,
-        mode: profile.mode,
-        selection_strategy: profile.selection_strategy,
-        active_provider_id: profile.active_provider_id,
-        active_provider_name: None,
-        enabled: profile.enabled,
-        is_default: profile.is_default,
-        providers_count: cnt,
-        created_at: profile.created_at,
-        updated_at: profile.updated_at,
+    let profile =
+        storage::route_primary::with_version(&conn, &id, expected_version.as_deref(), |c| {
+            storage::route_profiles::update(c, &id, input)
+        })?;
+    storage::route_primary::view(&conn, &profile.id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_route_profile(
+    id: String,
+    expected_version: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    storage::route_primary::with_version(&conn, &id, expected_version.as_deref(), |c| {
+        storage::route_profiles::delete(c, &id)
     })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_route_profile(id: String, state: State<'_, AppState>) -> Result<bool, AppError> {
+pub fn set_default_route_profile(
+    id: String,
+    expected_version: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::delete(&conn, &id)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub fn set_default_route_profile(id: String, state: State<'_, AppState>) -> Result<bool, AppError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::set_default(&conn, &id)?;
+    storage::route_primary::with_version(&conn, &id, expected_version.as_deref(), |c| {
+        storage::route_profiles::set_default(c, &id)
+    })?;
     Ok(true)
 }
 
@@ -143,37 +107,45 @@ pub fn set_default_route_profile(id: String, state: State<'_, AppState>) -> Resu
 pub fn set_route_profile_mode(
     id: String,
     mode: String,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::update(
-        &conn,
-        &id,
-        crate::models::route_profile::UpdateRouteProfileInput {
-            name: None,
-            mode: Some(mode),
-            selection_strategy: None,
-            enabled: None,
-        },
-    )?;
+    storage::route_primary::with_version(&conn, &id, expected_version.as_deref(), |c| {
+        storage::route_profiles::update(
+            c,
+            &id,
+            crate::models::route_profile::UpdateRouteProfileInput {
+                mode: Some(mode),
+                ..Default::default()
+            },
+        )
+    })?;
     Ok(true)
 }
 
+/// 设置这条线路的首选(手动与故障转移模式都生效);不在线路里的供应商会加入。
 #[tauri::command]
 #[specta::specta]
 pub fn set_route_active_provider(
     route_profile_id: String,
     provider_id: String,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::set_active_provider(&conn, &route_profile_id, &provider_id)?;
+    storage::route_primary::with_version(
+        &conn,
+        &route_profile_id,
+        expected_version.as_deref(),
+        |c| storage::route_primary::set_primary(c, &route_profile_id, &provider_id),
+    )?;
     Ok(true)
 }
 
@@ -183,13 +155,19 @@ pub fn add_provider_to_route(
     route_profile_id: String,
     provider_id: String,
     input: crate::models::route_profile::AddProviderToRouteInput,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::add_provider(&conn, &route_profile_id, &provider_id, input)?;
+    storage::route_primary::with_version(
+        &conn,
+        &route_profile_id,
+        expected_version.as_deref(),
+        |c| storage::route_profiles::add_provider(c, &route_profile_id, &provider_id, input),
+    )?;
     Ok(true)
 }
 
@@ -198,13 +176,19 @@ pub fn add_provider_to_route(
 pub fn remove_provider_from_route(
     route_profile_id: String,
     provider_id: String,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::remove_provider(&conn, &route_profile_id, &provider_id)?;
+    storage::route_primary::with_version(
+        &conn,
+        &route_profile_id,
+        expected_version.as_deref(),
+        |c| storage::route_profiles::remove_provider(c, &route_profile_id, &provider_id),
+    )?;
     Ok(true)
 }
 
@@ -213,13 +197,19 @@ pub fn remove_provider_from_route(
 pub fn reorder_route_providers(
     route_profile_id: String,
     provider_ids: Vec<String>,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::reorder_providers(&conn, &route_profile_id, &provider_ids)?;
+    storage::route_primary::with_version(
+        &conn,
+        &route_profile_id,
+        expected_version.as_deref(),
+        |c| storage::route_profiles::reorder_providers(c, &route_profile_id, &provider_ids),
+    )?;
     Ok(true)
 }
 
@@ -229,17 +219,25 @@ pub fn update_route_provider_conditions(
     route_profile_id: String,
     provider_id: String,
     routing_conditions: Option<String>,
+    expected_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    storage::route_profiles::update_provider_conditions(
+    storage::route_primary::with_version(
         &conn,
         &route_profile_id,
-        &provider_id,
-        routing_conditions.as_deref(),
+        expected_version.as_deref(),
+        |c| {
+            storage::route_profiles::update_provider_conditions(
+                c,
+                &route_profile_id,
+                &provider_id,
+                routing_conditions.as_deref(),
+            )
+        },
     )?;
     Ok(true)
 }
@@ -274,14 +272,63 @@ pub fn apply_route_template(
 #[specta::specta]
 pub fn rollback_route_template(
     profile_id: String,
+    discard_changes: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<bool, AppError> {
+) -> Result<crate::storage::route_templates::RouteTemplateRollbackResult, AppError> {
     let conn = state
         .db
         .get()
         .map_err(|_| AppError::internal("DB lock failed"))?;
-    crate::storage::route_templates::rollback(&conn, &profile_id)?;
-    Ok(true)
+    crate::storage::route_templates::rollback(&conn, &profile_id, discard_changes.unwrap_or(false))
+}
+
+/// 可撤销的模板套用记录;没有可撤销的则为 null。
+#[tauri::command]
+#[specta::specta]
+pub fn get_route_template_rollback(
+    profile_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<crate::storage::route_templates::RouteTemplateRollback>, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    crate::storage::route_templates::rollback_info(&conn, &profile_id)
+}
+
+/// 预览把供应商设为首选会影响哪些线路、从谁换到谁。`profile_ids` 为空表示全部线路。
+/// 只读;用户选定后把要改的线路和版本交给 `apply_route_primary_change`。
+#[tauri::command]
+#[specta::specta]
+pub fn preview_route_primary_change(
+    provider_id: String,
+    profile_ids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::route_profile::RoutePrimaryChange>, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    storage::route_primary::preview_change(
+        &conn,
+        &provider_id,
+        profile_ids.as_deref().unwrap_or_default(),
+    )
+}
+
+/// 执行预览过的首选变更。任何一条线路在预览后被改过,整批都不生效。
+#[tauri::command]
+#[specta::specta]
+pub fn apply_route_primary_change(
+    provider_id: String,
+    targets: Vec<crate::models::route_profile::RouteProfileVersion>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::route_profile::RouteProfileView>, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    storage::route_primary::apply_change(&conn, &provider_id, &targets)
 }
 
 #[tauri::command]
@@ -437,6 +484,7 @@ mod tests {
                 selection_strategy: None,
                 enabled: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -451,7 +499,7 @@ mod tests {
         let state = test_state();
         let profile = create_test_profile(&state);
         let deleted =
-            delete_route_profile(profile.id.clone(), unsafe { as_state(&state) }).unwrap();
+            delete_route_profile(profile.id.clone(), None, unsafe { as_state(&state) }).unwrap();
         assert!(deleted);
         let err = get_route_profile(profile.id, unsafe { as_state(&state) }).unwrap_err();
         assert_eq!(err.code, "ROUTE_PROFILE_NOT_FOUND");
@@ -461,8 +509,8 @@ mod tests {
     fn delete_route_profile_rejects_default() {
         let state = test_state();
         let profile = create_test_profile(&state);
-        set_default_route_profile(profile.id.clone(), unsafe { as_state(&state) }).unwrap();
-        let err = delete_route_profile(profile.id, unsafe { as_state(&state) }).unwrap_err();
+        set_default_route_profile(profile.id.clone(), None, unsafe { as_state(&state) }).unwrap();
+        let err = delete_route_profile(profile.id, None, unsafe { as_state(&state) }).unwrap_err();
         assert_eq!(err.code, "ROUTE_PROFILE_DELETE_DEFAULT_FORBIDDEN");
     }
 
@@ -470,16 +518,37 @@ mod tests {
     fn set_default_route_profile_marks_default() {
         let state = test_state();
         let profile = create_test_profile(&state);
-        set_default_route_profile(profile.id.clone(), unsafe { as_state(&state) }).unwrap();
+        set_default_route_profile(profile.id.clone(), None, unsafe { as_state(&state) }).unwrap();
         let detail = get_route_profile(profile.id, unsafe { as_state(&state) }).unwrap();
         assert!(detail.profile.is_default);
+    }
+
+    #[test]
+    fn edit_based_on_a_stale_version_is_rejected() {
+        let state = test_state();
+        let profile = create_test_profile(&state);
+        let rename = |name: &str, version: &str| {
+            update_route_profile(
+                profile.id.clone(),
+                UpdateRouteProfileInput {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+                Some(version.into()),
+                unsafe { as_state(&state) },
+            )
+        };
+        let renamed = rename("First", &profile.version).unwrap();
+        let err = rename("Second", &profile.version).unwrap_err();
+        assert_eq!(err.code, "ROUTE_PROFILE_VERSION_CONFLICT");
+        assert_eq!(rename("Second", &renamed.version).unwrap().name, "Second");
     }
 
     #[test]
     fn set_route_profile_mode_updates_mode() {
         let state = test_state();
         let profile = create_test_profile(&state);
-        set_route_profile_mode(profile.id.clone(), "failover".to_string(), unsafe {
+        set_route_profile_mode(profile.id.clone(), "failover".to_string(), None, unsafe {
             as_state(&state)
         })
         .unwrap();
@@ -504,6 +573,7 @@ mod tests {
                 failover_on_error_keywords: None,
                 routing_conditions: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -512,7 +582,7 @@ mod tests {
         assert_eq!(detail.providers.len(), 1);
         assert_eq!(detail.providers[0].provider_id, provider_id);
 
-        remove_provider_from_route(profile.id.clone(), provider_id.clone(), unsafe {
+        remove_provider_from_route(profile.id.clone(), provider_id.clone(), None, unsafe {
             as_state(&state)
         })
         .unwrap();
@@ -537,11 +607,12 @@ mod tests {
                 failover_on_error_keywords: None,
                 routing_conditions: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
 
-        set_route_active_provider(profile.id.clone(), provider_id.clone(), unsafe {
+        set_route_active_provider(profile.id.clone(), provider_id.clone(), None, unsafe {
             as_state(&state)
         })
         .unwrap();
@@ -568,6 +639,7 @@ mod tests {
                 failover_on_error_keywords: None,
                 routing_conditions: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -582,6 +654,7 @@ mod tests {
                 failover_on_error_keywords: None,
                 routing_conditions: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -589,6 +662,7 @@ mod tests {
         reorder_route_providers(
             profile.id.clone(),
             vec![pid2.clone(), pid1.clone()],
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -615,6 +689,7 @@ mod tests {
                 failover_on_error_keywords: None,
                 routing_conditions: None,
             },
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();
@@ -624,6 +699,7 @@ mod tests {
             profile.id.clone(),
             provider_id.clone(),
             Some(cond.to_string()),
+            None,
             unsafe { as_state(&state) },
         )
         .unwrap();

@@ -262,7 +262,7 @@ pub(super) async fn handle_anthropic_stream_response(
                     Err(err_msg) => {
                         // 客户端断开记 499 + client disconnected,上游失败记 502。
                         let err = stream_task_error(&err_msg);
-                        log_request_error_full(
+                        log_request_error_with_usage(
                             &db,
                             &client_type,
                             "/v1/responses",
@@ -274,6 +274,11 @@ pub(super) async fn handle_anthropic_stream_response(
                             &err,
                             stream_error_status(&err),
                             latency,
+                            crate::gateway::usage::TokenUsage::from_optional(
+                                acc.usage.as_ref(),
+                                crate::gateway::usage::InputCacheSemantics::ExcludesCache,
+                            ),
+                            None,
                         );
                     }
                 }

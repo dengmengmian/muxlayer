@@ -1,0 +1,605 @@
+import type { MessageTable } from "../define";
+
+export const providers = {
+  "prov.list": ["供应商列表", "Provider list"],
+  "prov.add": ["添加供应商", "Add provider"],
+  "prov.search": ["搜名称或模型", "Search name or model"],
+  "prov.no_match": ["没有匹配的内容", "No matches"],
+  "prov.empty": ["还没有供应商", "No providers yet"],
+  "prov.empty_note": [
+    "供应商是真正回答请求的模型服务。准备好一把 API 密钥，或先在本机运行 Ollama、LM Studio。",
+    "A provider is the model service that answers requests. Have an API key ready, or run Ollama or LM Studio on this computer.",
+  ],
+  "prov.missing": ["找不到这家供应商", "Provider not found"],
+  "prov.missing_note": [
+    "它可能已经被删除，从左边选另一家。",
+    "It may have been deleted. Pick another one on the left.",
+  ],
+  "prov.stale": [
+    "刚才的刷新失败，下面是上一次读到的内容：{error}",
+    "The last refresh failed. Showing the previous content: {error}",
+  ],
+  "prov.list_join": ["、", ", "],
+  "prov.optional": ["可以不填", "Optional"],
+  "prov.unknown": ["不知道", "Unknown"],
+
+  "prov.avail.verified": ["验证通过", "Verified"],
+  "prov.avail.unverified": ["没验证", "Not verified"],
+  "prov.avail.verification_failed": ["验证失败", "Failed"],
+  "prov.avail.missing_credentials": ["缺密钥", "No API key"],
+  "prov.avail.disabled": ["已停用", "Disabled"],
+  "prov.avail_note.unverified": [
+    "还不知道能不能用，测一次连接就知道",
+    "Test the connection to see if it works",
+  ],
+  "prov.avail_note.verification_failed": [
+    "改好设置后再测一次",
+    "Fix the settings, then test again",
+  ],
+  "prov.avail_note.missing_credentials": [
+    "填上密钥才能用",
+    "Add a key to use it",
+  ],
+  "prov.avail_note.disabled": ["所有线路都会跳过它", "Every line skips it"],
+  "prov.tested_at": ["{time}测过", "Tested {time}"],
+
+  "prov.test": ["测试连接", "Test connection"],
+  "prov.save_first": ["先保存修改", "Save your changes first"],
+  "prov.test.running": [
+    "正在测试。只读一次模型列表，不花钱",
+    "Testing. This only reads the model list and is free",
+  ],
+  "prov.test.not_run": ["没测成：{error}", "The test did not run: {error}"],
+  "prov.test.ok": ["连接正常，用了 {time}", "Connected in {time}"],
+  "prov.test.key_ok": ["正常，{time}", "works, {time}"],
+  "prov.test.raw": ["供应商返回的原文", "Original response"],
+  "prov.test.open_site": ["打开供应商网站", "Open provider site"],
+  "prov.test.changed": [
+    "测试期间设置被改过，这次结果没有记下来，请再测一次。",
+    "The settings changed during the test, so this result was not recorded. Test again.",
+  ],
+  "prov.test.missing_api_key": ["没有填密钥", "No API key is set"],
+  "prov.test.invalid_api_key": [
+    "密钥被拒绝。检查有没有复制全，或者已经失效",
+    "The key was rejected. Check that it is complete and still valid",
+  ],
+  "prov.test.insufficient_balance": [
+    "余额不足，去供应商网站充值",
+    "Out of credit. Top up on the provider site",
+  ],
+  "prov.test.rate_limited": [
+    "请求太频繁，被限流了，过一会儿再试",
+    "Rate limited. Try again in a while",
+  ],
+  "prov.test.model_not_found": [
+    "供应商没有这个默认模型，换一个再测",
+    "The provider does not have this default model. Pick another one",
+  ],
+  "prov.test.region_blocked": [
+    "供应商不向你所在的地区提供服务",
+    "The provider does not serve your region",
+  ],
+  "prov.test.endpoint_not_found": [
+    "地址不对，供应商没有这个接口",
+    "Wrong address: the provider has no such endpoint",
+  ],
+  "prov.test.upstream_error": [
+    "供应商出了故障，过一会儿再试",
+    "The provider has a problem. Try again later",
+  ],
+  "prov.test.dns_failed": [
+    "找不到这个地址，检查拼写和网络",
+    "The address could not be found. Check the spelling and your network",
+  ],
+  "prov.test.network_timeout": [
+    "等太久没有回应，检查网络或代理",
+    "No response in time. Check your network or proxy",
+  ],
+  "prov.test.connection_refused": [
+    "连不上这个地址，检查服务有没有在运行",
+    "The connection was refused. Check that the service is running",
+  ],
+  "prov.test.web_search_plugin_disabled": [
+    "这把密钥没有开通联网搜索",
+    "Web search is not enabled for this key",
+  ],
+  "prov.test.unexpected_response": [
+    "连上了，但返回的内容看不懂，检查地址是不是模型服务",
+    "Connected, but the response was not understood. Check that this is a model service",
+  ],
+  "prov.test.some_keys_failed": [
+    "有的密钥不能用，请求会轮到它们时失败",
+    "Some keys do not work. Requests that use them will fail",
+  ],
+  "prov.test.unknown": ["连接失败", "The connection failed"],
+
+  "prov.unsaved": ["有没保存的修改", "Unsaved changes"],
+  "prov.fix_errors": ["先改好标红的地方", "Fix the fields marked in red"],
+  "prov.discard": ["放弃", "Discard"],
+  "prov.save": ["保存", "Save"],
+  "prov.save_and_test": ["保存并测试", "Save and test"],
+  "prov.apply": ["确定", "Apply"],
+  "prov.unreadable": [
+    "存着的{what}读不懂，先按空显示。不改它就会原样保留。",
+    "The saved {what} could not be read and is shown as empty. It is kept as is unless you change it.",
+  ],
+  "prov.field.protocols": ["支持的协议", "protocols"],
+  "prov.field.models": ["模型列表", "model list"],
+  "prov.field.capabilities": ["模型能力", "model capabilities"],
+  "prov.field.contextWindows": ["上下文长度", "context sizes"],
+  "prov.field.mapping": ["模型名对照", "model names"],
+
+  "prov.error.required": ["这里要填", "Required"],
+  "prov.error.timeout": ["填大于 0 的整数", "Enter a whole number above 0"],
+  "prov.error.positive": ["填大于 0 的整数", "Enter a whole number above 0"],
+  "prov.error.amount": ["填数字，例如 0.28", "Enter a number such as 0.28"],
+  "prov.error.headers": [
+    '格式不对，应该像 {"名字": "内容"}',
+    'Wrong format. It should look like {"Name": "value"}',
+  ],
+  "prov.error.mapping_empty": [
+    "两边都要填，不要的行删掉",
+    "Fill in both sides or delete the row",
+  ],
+  "prov.error.mapping_duplicate": [
+    "左边的名字重复了",
+    "The same name appears twice on the left",
+  ],
+
+  "prov.lines": ["用在哪里", "Where it is used"],
+  "prov.lines_none": [
+    "没有线路在用它，所以不会收到请求。设为首选后开始接请求。",
+    "No line uses it, so it gets no requests. Make it preferred to start using it.",
+  ],
+  "prov.plan_inactive": ["没生效", "Not active"],
+  "prov.is_fallback": [
+    "它是全局备用：线路没有自己的首选时用它。",
+    "It is the global fallback, used when a line has no preferred provider.",
+  ],
+  "prov.set_preferred": ["设为首选…", "Make preferred…"],
+  "prov.preferred_disabled": ["先启用它", "Enable it first"],
+  "prov.preferred_title": [
+    "让 {name} 当哪些线路的首选？",
+    "Make {name} preferred on which lines?",
+  ],
+  "prov.preferred_note": [
+    "勾选的线路从下一个请求起改用它，没勾的不变。",
+    "Checked lines use it from the next request. Others stay the same.",
+  ],
+  "prov.preferred_change": [
+    "首选从 {from} 改为 {to}。",
+    "Preferred changes from {from} to {to}.",
+  ],
+  "prov.preferred_joins": [
+    "它会加入这条线路。",
+    "It will be added to this line.",
+  ],
+  "prov.preferred_already": ["已经是首选", "Already preferred"],
+  "prov.preferred_apply": ["修改 {n} 条线路", "Change {n} lines"],
+  "prov.blocked.PROVIDER_DISABLED": [
+    "供应商已停用，不能当首选",
+    "The provider is disabled",
+  ],
+  "prov.blocked.ROUTE_PRIMARY_DECIDED_BY_STRATEGY": [
+    "这条线路按价格或速度自动选，没有固定首选",
+    "This line picks by price or speed, so it has no fixed preference",
+  ],
+  "prov.blocked.other": ["现在不能改（{code}）", "Cannot change now ({code})"],
+
+  "prov.connection": ["连接", "Connection"],
+  "prov.name": ["名称", "Name"],
+  "prov.name_taken": [
+    "已经有同名的，请求记录里会分不清",
+    "This name is taken, so request records will be hard to tell apart",
+  ],
+  "prov.type": ["供应商", "Provider"],
+  "prov.type_custom": [
+    "其他兼容 OpenAI 的服务",
+    "Other OpenAI-compatible service",
+  ],
+  "prov.keys": ["密钥", "API keys"],
+  "prov.key": ["密钥", "API key"],
+  "prov.keys_none": ["没有填", "Not set"],
+  "prov.keys_edit": ["查看和修改", "View and edit"],
+  "prov.keys_add": ["填写密钥", "Add key"],
+  "prov.keys_failed": [
+    "密钥没读出来，已保存的不受影响：{error}",
+    "Could not read the keys. The saved ones are unchanged: {error}",
+  ],
+  "prov.keys_hint": [
+    "填多把时轮流用。全部删掉再保存，就是清空。",
+    "Several keys are used in turn. Remove all of them and save to clear.",
+  ],
+  "prov.key_n": ["第 {n} 把密钥", "Key {n}"],
+  "prov.key_show": ["显示密钥 {n}", "Show key {n}"],
+  "prov.key_hide": ["隐藏密钥 {n}", "Hide key {n}"],
+  "prov.key_remove": ["移除密钥 {n}", "Remove key {n}"],
+  "prov.key_more": ["再加一把", "Add another key"],
+  "prov.no_key": ["不需要密钥", "No key needed"],
+  "prov.no_key_hint": ["本机模型服务用", "For model services on this computer"],
+  "prov.base_url": ["地址", "Address"],
+  "prov.base_url_hint": [
+    "供应商文档里的基础地址，通常以 /v1 结尾",
+    "The base URL from the provider docs, often ending in /v1",
+  ],
+  "prov.protocols": ["支持的协议", "Protocols"],
+  "prov.protocol_url": ["{name} 的地址", "Address for {name}"],
+  "prov.protocol_url_same": ["不填就用上面的地址", "Same address as above"],
+  "prov.protocols_hint": [
+    "勾上的协议原样转发，其余自动转换。",
+    "Checked protocols are forwarded as is. Others are converted.",
+  ],
+
+  "prov.models": ["模型", "Models"],
+  "prov.models_read": ["从供应商读取…", "Read from provider…"],
+  "prov.models_add": ["手动添加…", "Add manually…"],
+  "prov.models_add_confirm": ["添加", "Add"],
+  "prov.model_id": ["模型名", "Model ID"],
+  "prov.model_id_hint": [
+    "和供应商文档里写的完全一样",
+    "Exactly as written in the provider docs",
+  ],
+  "prov.model_exists": ["已经在列表里了", "Already in the list"],
+  "prov.default_model": ["默认模型", "Default model"],
+  "prov.default_model_hint": [
+    "请求的模型在这家没有时，用它代替",
+    "Used when this provider does not have the requested model",
+  ],
+  "prov.reasoning_model": ["推理模型", "Reasoning model"],
+  "prov.reasoning_model_hint": [
+    "需要深度思考的请求用它",
+    "Used for requests that need deep reasoning",
+  ],
+  "prov.col.model": ["模型名", "Model"],
+  "prov.col.capabilities": ["能力", "Capabilities"],
+  "prov.col.context": ["上下文", "Context"],
+  "prov.col.price": ["价格", "Price"],
+  "prov.price_unit_note": [
+    "价格是每百万 Token 的输入 / 输出，单位美元。",
+    "Prices are USD per million tokens, input / output.",
+  ],
+  "prov.tag.default": ["默认", "Default"],
+  "prov.tag.reasoning": ["推理", "Reasoning"],
+  "prov.model_actions": ["{name} 的操作", "Actions for {name}"],
+  "prov.make_default": ["设为默认模型", "Make default"],
+  "prov.make_reasoning": ["设为推理模型", "Make reasoning model"],
+  "prov.edit_model": ["能力和上下文…", "Capabilities and context…"],
+  "prov.edit_price": ["价格…", "Price…"],
+  "prov.remove_model": ["从列表移除", "Remove from list"],
+
+  "prov.cap.text": ["文字", "Text"],
+  "prov.cap.vision": ["看图", "Images"],
+  "prov.cap.audio_in": ["听音频", "Audio in"],
+  "prov.cap.tts": ["语音合成", "Speech"],
+  "prov.cap.video_in": ["看视频", "Video"],
+  "prov.cap.reasoning": ["推理", "Reasoning"],
+  "prov.cap.tools": ["用工具", "Tools"],
+  "prov.cap.web_search": ["联网搜索", "Web search"],
+  "prov.capabilities": ["这个模型会什么", "What this model can do"],
+  "prov.capabilities_guess": ["按名字识别", "Guess from name"],
+  "prov.capabilities_hint": [
+    "带图片的请求只会交给会看图的模型",
+    "Requests with images only go to models that accept images",
+  ],
+  "prov.context": ["上下文长度", "Context size"],
+  "prov.context_hint": [
+    "单位 Token。对话快满时据此压缩历史，不填用内置的值。",
+    "In tokens. Used to compact long chats in time. Leave empty for the built-in value.",
+  ],
+
+  "prov.read_title": ["供应商有哪些模型", "Models at the provider"],
+  "prov.read_failed": ["没读到模型列表", "Could not read the model list"],
+  "prov.read_note": [
+    "读到 {n} 个。勾选要用的，保存后才生效。",
+    "Found {n}. Check the ones to use. They apply after you save.",
+  ],
+  "prov.read_default_missing": [
+    "默认模型 {name} 不在里面，请求可能失败。",
+    "The default model {name} is not among them, so requests may fail.",
+  ],
+  "prov.read_search": ["筛选模型", "Filter models"],
+  "prov.read_all": ["全选", "Select all"],
+  "prov.read_none": ["全不选", "Select none"],
+  "prov.read_gone": ["供应商没返回", "Not returned"],
+  "prov.read_apply": ["用这 {n} 个", "Use these {n}"],
+
+  "prov.price_none": ["没有价格", "No price"],
+  "prov.price_per_request": ["每次", "per request"],
+  "prov.price_failed": [
+    "价格没读到：{error}",
+    "Could not read prices: {error}",
+  ],
+  "prov.price_title": ["{name} 的价格", "Price of {name}"],
+  "prov.price_source.custom": ["现在用你设的价格。", "Using your own price."],
+  "prov.price_source.builtin": [
+    "现在用内置价格。",
+    "Using the built-in price.",
+  ],
+  "prov.price_source.builtin_other_provider": [
+    "现在借用同名模型在别家的内置价格，可能不准。",
+    "Using the built-in price of the same model at another provider, which may be off.",
+  ],
+  "prov.price_source.none": [
+    "现在没有价格，它的请求算不出花费。",
+    "There is no price, so its requests have no cost.",
+  ],
+  "prov.price_note": [
+    "改价只影响以后的请求，已经记下的花费不变。以前没价格、算不出花费的请求，会按这个价补算。",
+    " Changes apply to future requests. Recorded costs stay the same. Past requests that had no price are filled in with this one.",
+  ],
+  "prov.price_scope": ["适用范围", "Applies to"],
+  "prov.price_scope_one": ["只这个模型", "This model"],
+  "prov.price_scope_all": ["这家全部模型", "All models here"],
+  "prov.price_unit": ["计价方式", "Billing"],
+  "prov.price_by_token": ["按 Token", "Per token"],
+  "prov.price_by_request": ["按次", "Per request"],
+  "prov.price.input": ["输入", "Input"],
+  "prov.price.output": ["输出", "Output"],
+  "prov.price.cacheRead": ["读缓存", "Cache read"],
+  "prov.price.cacheWrite": ["写缓存", "Cache write"],
+  "prov.price.request": ["每次（美元）", "Per request (USD)"],
+  "prov.price_auto": ["不填就自动推算", "Worked out automatically"],
+  "prov.price_from": ["从什么时候起", "Starting"],
+  "prov.price_from_hint": [
+    "不填就是现在。供应商早就调价了，可以填那时。",
+    "Leave empty for now, or enter when the provider changed its price.",
+  ],
+  "prov.price_save": ["保存价格", "Save price"],
+  "prov.price_stop": ["不再用自己的价格", "Stop using my price"],
+  "prov.price_stop_title": ["不再用自己设的价格？", "Stop using your price?"],
+  "prov.price_stop_body": [
+    "以后的请求改用内置价格；没有内置价格就算不出花费。历史记录保留。",
+    "Future requests use the built-in price, or have no cost if there is none. History is kept.",
+  ],
+  "prov.price_history": ["改价记录", "Price history"],
+  "prov.price_now": ["现在", "now"],
+
+  "prov.mapping": ["模型名对照", "Model names"],
+  "prov.mapping_hint": [
+    "工具发来左边的名字时，换成右边的发给供应商。通常不用设。",
+    "When a tool sends the name on the left, the one on the right goes to the provider. Usually not needed.",
+  ],
+  "prov.mapping_add": ["加一条", "Add row"],
+  "prov.mapping_from": [
+    "第 {n} 条：工具发来的名字",
+    "Row {n}: name from the tool",
+  ],
+  "prov.mapping_to": [
+    "第 {n} 条：供应商的名字",
+    "Row {n}: name at the provider",
+  ],
+  "prov.mapping_from_placeholder": ["工具发来的", "From the tool"],
+  "prov.mapping_to_placeholder": ["发给供应商的", "To the provider"],
+  "prov.mapping_remove": ["删除第 {n} 条", "Delete row {n}"],
+
+  "prov.usage": ["最近表现", "Recent activity"],
+  "prov.usage_none": [
+    "近 7 天没有请求走过它",
+    "No requests in the last 7 days",
+  ],
+  "prov.usage_day": ["24 小时调用", "Calls, 24 h"],
+  "prov.usage_day_ok": ["24 小时成功", "Succeeded, 24 h"],
+  "prov.usage_day_avg": ["24 小时平均耗时", "Average time, 24 h"],
+  "prov.usage_hour_ok": ["1 小时成功", "Succeeded, 1 h"],
+  "prov.usage_hour_p95": ["1 小时 95% 不超过", "95% within, 1 h"],
+  "prov.usage_week_model": ["近 7 天各模型", "By model, last 7 days"],
+  "prov.usage_calls": ["调用", "Calls"],
+  "prov.latency_label": [
+    "最近 {n} 次调用的耗时，最慢 {max}，失败 {failed} 次",
+    "Time of the last {n} calls, slowest {max}, {failed} failed",
+  ],
+  "prov.latency_caption": [
+    "最近 {n} 次调用的耗时，最高的一根是 {max}，红色是失败",
+    "Time of the last {n} calls. The tallest bar is {max}; red means failed",
+  ],
+  "prov.recent_errors": ["最近 {n} 次错误", "Last {n} errors"],
+  "prov.view_requests": ["看它的请求", "View its requests"],
+  "prov.runtime_quota": [
+    "额度用完了，线路暂时跳过它",
+    "Out of quota. Lines skip it for now",
+  ],
+  "prov.runtime_cooling": [
+    "连续失败，正在冷却，{time}后恢复",
+    "Cooling down after failures, back in {time}",
+  ],
+  "prov.runtime_paused": [
+    "失败太多，线路暂时跳过它",
+    "Too many failures. Lines skip it for now",
+  ],
+  "prov.runtime_reason": [
+    "连续失败 {n} 次，最近一次：{why}",
+    "{n} failures in a row. Latest: {why}",
+  ],
+  "prov.cooling": ["冷却中", "Cooling down"],
+  "prov.probe_ok": [
+    "定时检查：{time}通过，用了 {ms}",
+    "Regular check: passed {time}, {ms}",
+  ],
+  "prov.probe_bad": [
+    "定时检查：{time}没通过。{why}",
+    "Regular check: failed {time}. {why}",
+  ],
+  "prov.restore_now": ["现在就恢复", "Restore now"],
+
+  "prov.advanced": ["高级", "Advanced"],
+  "prov.timeout": ["最多等多久", "Timeout"],
+  "prov.timeout_hint": [
+    "单位秒。超过就算失败，自动切换的线路会换下一家。",
+    "In seconds. After this the request fails, and lines that switch move on.",
+  ],
+  "prov.headers": ["附加请求头", "Extra headers"],
+  "prov.headers_hint": [
+    "供应商要求时才填，JSON 格式",
+    "JSON. Only if the provider asks for it",
+  ],
+  "prov.cache": ["自动标记缓存", "Mark cache automatically"],
+  "prov.cache_hint": [
+    "重复的长内容按缓存价计费，通常更便宜",
+    "Repeated long content is billed at the cache price, which is usually cheaper",
+  ],
+  "prov.vision_label": ["能不能看图", "Accepts images"],
+  "prov.cache_label": ["支持缓存", "Supports cache"],
+  "prov.probe_vision": ["测试能不能看图？", "Test image support?"],
+  "prov.probe_cache": ["测试支不支持缓存？", "Test cache support?"],
+  "prov.probe_cost": [
+    "会向供应商发真实请求，可能产生少量费用。",
+    "This sends real requests and may cost a little.",
+  ],
+  "prov.probe_run": ["开始测试", "Run test"],
+  "prov.probe_again": ["测一下…", "Test…"],
+  "prov.probe_yes": ["支持", "Yes"],
+  "prov.probe_no": ["不支持", "No"],
+  "prov.probe_unknown": ["没测过", "Not tested"],
+  "prov.tip_open": ["去网关设置", "Open gateway settings"],
+  "prov.tip.deepseek": [
+    "请求报 400 时：图片或工具报错打开「请求字段过滤」，思考参数报错打开「推理参数校正」。",
+    "If requests return 400: turn on request field filtering for image or tool errors, and reasoning correction for thinking errors.",
+  ],
+  "prov.tip.kimi": [
+    "请求报 400 时：思考参数报错打开「推理参数校正」，temperature 报错打开「请求字段过滤」。",
+    "If requests return 400: turn on reasoning correction for thinking errors, and request field filtering for temperature errors.",
+  ],
+  "prov.tip.moonshot": [
+    "请求报 400 时：思考参数报错打开「推理参数校正」，temperature 报错打开「请求字段过滤」。",
+    "If requests return 400: turn on reasoning correction for thinking errors, and request field filtering for temperature errors.",
+  ],
+  "prov.tip.mimo": [
+    "联网搜索或工具选择报错时，打开「请求字段过滤」。",
+    "Turn on request field filtering if web search or tool choice fails.",
+  ],
+  "prov.tip.minimax": [
+    "请求报 400 时，打开「请求字段过滤」，去掉它不接受的参数。",
+    "If requests return 400, turn on request field filtering to drop parameters it rejects.",
+  ],
+  "prov.tip.sensenova": [
+    "请求报 400 时，打开「请求字段过滤」，合并系统消息并去掉它不支持的工具字段。",
+    "If requests return 400, turn on request field filtering to merge system messages and drop unsupported tool fields.",
+  ],
+  "prov.tip.glm": [
+    "请求因多余字段报 400 时，打开「请求字段过滤」。",
+    "If requests return 400 for extra fields, turn on request field filtering.",
+  ],
+  "prov.tip.dashscope": [
+    "请求因多余字段报 400 时，打开「请求字段过滤」。",
+    "If requests return 400 for extra fields, turn on request field filtering.",
+  ],
+  "prov.tip.volcengine": [
+    "请求因多余字段报 400 时，打开「请求字段过滤」。",
+    "If requests return 400 for extra fields, turn on request field filtering.",
+  ],
+  "prov.tip.custom_openai_compatible": [
+    "请求因不认识的字段报错时，打开「请求字段过滤」。",
+    "If the server rejects unknown fields, turn on request field filtering.",
+  ],
+
+  "prov.enable": ["启用", "Enable"],
+  "prov.disable": ["停用", "Disable"],
+  "prov.disable_open": ["停用…", "Disable…"],
+  "prov.disable_title": ["停用 {name}？", "Disable {name}?"],
+  "prov.disable_body": [
+    "设置都保留，随时能再启用。这些在用的线路会受影响：",
+    "Settings are kept and you can enable it again. These active lines are affected:",
+  ],
+  "prov.disable_unused": [
+    "没有在用的线路受影响。设置都保留，随时能再启用。",
+    "No active line is affected. Settings are kept and you can enable it again.",
+  ],
+  "prov.disable_empties": [
+    "没有别的供应商能接，请求会失败",
+    "has no other usable provider, so requests will fail",
+  ],
+  "prov.disable_primary": [
+    "首选没了，改由后面的供应商接请求",
+    "loses its preferred provider; the next one takes over",
+  ],
+  "prov.disable_backup": ["少一家备用", "has one backup fewer"],
+  "prov.fallback": ["设为全局备用…", "Make global fallback…"],
+  "prov.fallback_already": ["已经是全局备用", "Already the global fallback"],
+  "prov.fallback_title": [
+    "把 {name} 设为全局备用？",
+    "Make {name} the global fallback?",
+  ],
+  "prov.fallback_body": [
+    "线路没有自己的首选时用它。不改变任何线路的设置。",
+    "It is used when a line has no preferred provider. No line is changed.",
+  ],
+
+  "prov.delete": ["删除", "Delete"],
+  "prov.delete_open": ["删除…", "Delete…"],
+  "prov.delete_title": ["删除 {name}？", "Delete {name}?"],
+  "prov.delete_body": [
+    "密钥和设置会一起删掉，不能恢复。请求记录保留。",
+    "Its keys and settings are removed for good. Request records are kept.",
+  ],
+  "prov.delete_unused": ["没有线路在用它。", "No line uses it."],
+  "prov.delete_fallback": [
+    "它是全局备用，删除后就没有全局备用了。",
+    "It is the global fallback. There will be none after deletion.",
+  ],
+  "prov.delete_empties": [
+    "删除后这条线路没有供应商，请求会失败",
+    "This line will have no provider, so requests will fail",
+  ],
+  "prov.delete_backup": [
+    "它不是首选，删除后少一家备用",
+    "It is not preferred here; the line has one backup fewer",
+  ],
+  "prov.delete_heir": ["改由谁当首选", "New preferred provider"],
+  "prov.delete_heir_for": [
+    "{name} 的新首选",
+    "New preferred provider for {name}",
+  ],
+  "prov.delete_pick": ["请选择", "Choose one"],
+
+  "prov.speedtest": ["全部测速", "Speed test all"],
+  "prov.speedtest_note": [
+    "给每家启用的供应商发一个很短的真实请求，会花极少的钱。",
+    "Sends one very short real request to every enabled provider, which costs a tiny amount.",
+  ],
+  "prov.speedtest_run": ["开始测速", "Start"],
+  "prov.speedtest_again": ["再测一次", "Run again"],
+  "prov.speedtest_none": ["没有启用的供应商", "No enabled provider"],
+  "prov.speedtest_connect": ["连上", "Connect"],
+  "prov.speedtest_first": ["开始回答", "First reply"],
+  "prov.speedtest_total": ["总耗时", "Total"],
+  "prov.speedtest_failed": ["失败：{why}", "Failed: {why}"],
+
+  "prov.add_way": ["添加方式", "How to add"],
+  "prov.add_by_key": ["用 API 密钥", "With an API key"],
+  "prov.add_local": ["本机模型", "Local models"],
+  "prov.add_key_hint": [
+    "粘贴后会自动认出是哪家。只存在这台电脑上。",
+    "Paste it to detect the provider. It stays on this computer.",
+  ],
+  "prov.add_pick_type": ["选择供应商", "Choose a provider"],
+  "prov.add_unknown_key": [
+    "认不出这把密钥，请自己选",
+    "This key was not recognized. Choose the provider",
+  ],
+  "prov.add_guessed": [
+    "按密钥认出来的，不对可以改",
+    "Detected from the key. Change it if wrong",
+  ],
+  "prov.add_model_hint": ["先用这个，添加后能改", "You can change it later"],
+  "prov.add_note": [
+    "添加后不会自动接请求，要用时再设为某条线路的首选。",
+    "It gets no requests until you make it preferred on a line.",
+  ],
+  "prov.add_and_test": ["添加并测试", "Add and test"],
+  "prov.local_note": [
+    "查找正在运行的 Ollama、LM Studio 等服务",
+    "Looks for running services such as Ollama and LM Studio",
+  ],
+  "prov.local_scan": ["重新查找", "Scan again"],
+  "prov.local_none": [
+    "没找到。先启动服务，再重新查找。",
+    "None found. Start the service, then scan again.",
+  ],
+  "prov.local_model": ["{name} 的默认模型", "Default model for {name}"],
+  "prov.local_no_model": [
+    "里面还没有模型，先下载一个",
+    "It has no model yet. Download one first",
+  ],
+  "prov.local_add": ["添加 {name}", "Add {name}"],
+  "prov.local_add_short": ["添加", "Add"],
+} satisfies MessageTable;

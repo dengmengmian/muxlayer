@@ -18,6 +18,14 @@ pub type DbConn = r2d2::PooledConnection<SqliteConnectionManager>;
 /// 桌面应用 QPS 不大,4 个 connection 足够吸收短期 burst。
 const POOL_MAX_SIZE: u32 = 8;
 
+/// 开一个写事务,一开始就排队拿写锁。
+///
+/// 默认的 DEFERRED 事务先读后写时,读写之间只要有别的连接提交(网关随时在写日志),
+/// SQLite 会立刻返回「database is locked」,busy_timeout 不起作用。
+pub fn begin_write(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+}
+
 /// 每个连接初始化时统一开 WAL + 外键约束,跟旧单连接实现保持行为一致。
 fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     // WAL 下多连接并发写仍会 SQLITE_BUSY。给 5s 重试窗口,避免高并发瞬间直接失败。

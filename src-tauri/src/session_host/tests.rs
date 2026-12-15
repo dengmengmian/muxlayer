@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 
 use super::model::{SessionListQuery, SessionReadQuery};
-use super::query::{list_page, read_page};
+use super::query::{find_item, list_page, read_page};
 use super::registry::load_session;
 use super::scan::{scan, scan_with_roots, ScanRoots};
 use crate::storage::migrations::run_migrations;
@@ -136,9 +136,9 @@ fn reads_three_agent_histories_without_changing_bytes() {
     leveler_conn
         .execute(
             "INSERT INTO session_messages (id, session_id, ordinal, payload, created_at) VALUES (8, 'lvl-1', 2, ?1, '2026-01-03T00:00:02Z')",
-            params![format!(
-                r#"{{"role":"assistant","content":[{{"type":"text","text":"planned"}},{{"type":"tool_call","call":{{"name":"shell","arguments":{{"cmd":"ls"}}}}}}]}}"#
-            )],
+            params![
+                r#"{"role":"assistant","content":[{"type":"text","text":"planned"},{"type":"tool_call","call":{"name":"shell","arguments":{"cmd":"ls"}}}]}"#
+            ],
         )
         .unwrap();
     leveler_conn
@@ -176,6 +176,8 @@ fn reads_three_agent_histories_without_changing_bytes() {
         &rollout,
         &[
             r#"{"timestamp":"2026-01-02T00:00:00Z","type":"session_meta","payload":{"id":"thread-1","cwd":"/work/codex","timestamp":"2026-01-02T00:00:00Z"}}"#.into(),
+            r##"{"timestamp": "2026-01-02T00:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /work/codex\n\nrules"}]}}"##.into(),
+            r##"{"timestamp": "2026-01-02T00:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/codex</cwd>"}]}}"##.into(),
             r#"{"timestamp":"2026-01-02T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","id":"msg_user","content":[{"type":"input_text","text":"ship it"}]}}"#.into(),
             r#"{"timestamp":"2026-01-02T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"ulid-user","content":"ship it"}}}"#.into(),
             r#"{"timestamp":"2026-01-02T00:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"msg_asst","content":[{"type":"output_text","text":"done"}]}}"#.into(),
@@ -223,6 +225,20 @@ fn reads_three_agent_histories_without_changing_bytes() {
         .find(|item| item.agent == "codeleveler")
         .unwrap();
     assert_eq!(leveler_item.native_session_id, "lvl-1");
+    let found = find_item(
+        &conn,
+        &data,
+        "codeleveler",
+        "lvl-1",
+        &leveler_item.namespace,
+    )
+    .unwrap()
+    .expect("an indexed session can be looked up without paging");
+    assert_eq!(found.title, leveler_item.title);
+    assert_eq!(found.project, leveler_item.project);
+    assert!(find_item(&conn, &data, "codeleveler", "lvl-1", "elsewhere")
+        .unwrap()
+        .is_none());
     assert_eq!(leveler_item.title, "Plan the parser");
     assert_eq!(leveler_item.title_source, "goal");
     assert_eq!(leveler_item.cwd, "/work/leveler");
@@ -250,6 +266,23 @@ fn reads_three_agent_histories_without_changing_bytes() {
         .unwrap();
     assert_eq!(codex_item.native_session_id, "thread-1");
     assert_eq!(codex_item.title, "ship it");
+    // 旧版本把 Codex 塞进对话的环境信息当成标题存了下来。升级后重建,不留着。
+    conn.execute(
+        "UPDATE session_host_sessions SET title = '<environment_context> <cwd>/work'
+         WHERE agent = 'codex'",
+        [],
+    )
+    .unwrap();
+    crate::storage::migrations::run_migrations(&conn).unwrap();
+    scan_at(&conn, &data, Some(&leveler), Some(&claude), Some(&codex));
+    let rebuilt: String = conn
+        .query_row(
+            "SELECT title FROM session_host_sessions WHERE agent = 'codex'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rebuilt, "ship it");
     assert_eq!(codex_item.native_history_status, "completed");
     assert_eq!(codex_item.runtime_status, "unknown");
     assert!(!codex_item.namespace.contains("rollout"));
@@ -1771,4 +1804,82 @@ fn agent_process_ids() -> std::collections::BTreeSet<String> {
             }
         })
         .collect()
+}
+
+#[test]
+fn resume_commands_come_only_from_clients_that_have_one() {
+    use super::model::resume_command;
+    assert_eq!(
+        resume_command("claude-code", "0b5c-1").as_deref(),
+        Some("claude --resume 0b5c-1")
+    );
+    assert_eq!(
+        resume_command("codex_session", "0b5c-1").as_deref(),
+        Some("codex resume 0b5c-1")
+    );
+    for client in [
+        "codeleveler",
+        "gateway",
+        "mixed",
+        "gemini-cli",
+        "opencode",
+        "",
+    ] {
+        assert_eq!(resume_command(client, "0b5c-1"), None, "{client}");
+    }
+    for id in ["", "a b", "a;rm -rf x", "$(id)", "--help"] {
+        assert_eq!(resume_command("claude-code", id), None, "{id}");
+    }
+}
+
+#[test]
+fn the_list_says_how_it_is_sorted_and_how_to_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = open_index(dir.path());
+    let device = super::identity::device_id(&conn, dir.path()).unwrap();
+    for (agent, id, updated) in [
+        ("codex", "older", Some("2026-01-01T00:00:00Z")),
+        ("claude-code", "newer", Some("2026-02-01T00:00:00Z")),
+        ("codeleveler", "undated", None),
+    ] {
+        conn.execute(
+            "INSERT INTO session_host_sessions
+                (device_id, agent, native_session_id, namespace, title, title_source, project,
+                 cwd, updated_at, locator_json, read_status, source_availability,
+                 native_history_status, native_status_source, runtime_status, runtime_verified,
+                 capabilities_json, native_json)
+             VALUES (?1, ?2, ?3, 'ns', 't', 'goal', '', '', ?4, '{}', 'readable', 'available',
+                     'unknown', '', 'unknown', 0, '{}', '{}')",
+            params![device, agent, id, updated],
+        )
+        .unwrap();
+    }
+    let query = SessionListQuery {
+        agent: None,
+        project: None,
+        search: None,
+        cursor: None,
+        limit: None,
+    };
+    let page = list_page(&conn, dir.path(), query).unwrap();
+    assert_eq!(page.sort, super::model::SessionSort::UpdatedAtDesc);
+    assert_eq!(page.attention_total as usize, page.attention.len());
+    let resume: Vec<_> = page
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.native_session_id.as_str(),
+                item.resume_command.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        resume,
+        vec![
+            ("newer", Some("claude --resume newer")),
+            ("older", Some("codex resume older")),
+            ("undated", None),
+        ]
+    );
 }

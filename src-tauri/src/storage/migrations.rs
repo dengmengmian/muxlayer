@@ -56,6 +56,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
     // 历史 NULL cost 的回填不在这里做:大库全表扫描会拖慢启动,改由启动后的后台任务
     // 调 `pricing::backfill_costs`(此时所有列已就绪,每次启动重试直到补完)。
     crate::storage::pricing::ensure_defaults(&tx)?;
+    crate::storage::pricing::migrate_legacy_custom_prices(&tx)?;
     rename_retired_deepseek_models(&tx)?;
     enable_deepseek_native_responses(&tx)?;
     tx.commit()?;
@@ -112,6 +113,7 @@ fn add_column_if_missing(
 /// **不要**给新增表 bump user_version:2.0.5 及更早版本看到更高的 user_version 会拒绝
 /// 启动,而空的新表对旧版本完全无害。所以这里只做 `CREATE TABLE IF NOT EXISTS`。
 fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
+    crate::storage::pricing::create_price_records_table(conn)?;
     // Agent Gateway 的 Task / Session 持久化(第二阶段)。与 Model Gateway 的 session
     // 缓存完全独立,旧版本读到这两张空表不会有任何行为变化。
     conn.execute_batch(
@@ -234,6 +236,23 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
             sessions_seen INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    // Session Host 的操作台账：应用重启后仍能说清每条命令有没有结果。
+    conn.execute_batch(crate::session_host::OPERATIONS_DDL)?;
+    // 会话索引可以随时从原始文件重建。旧版本把 Codex 的环境信息当成了标题,删掉这些行,
+    // 下次扫描会重新读出用户真正说的第一句。
+    const INJECTED_TITLE: &str = "agent = 'codex' AND source_availability = 'available'
+        AND (title LIKE '<environment_context>%' OR title LIKE '<user_instructions>%'
+             OR title LIKE '# AGENTS.md instructions for %' OR title LIKE '<turn_aborted>%')";
+    conn.execute_batch(&format!(
+        "DELETE FROM session_host_messages WHERE agent = 'codex' AND native_session_id IN
+            (SELECT native_session_id FROM session_host_sessions WHERE {INJECTED_TITLE});
+         DELETE FROM session_host_sessions WHERE {INJECTED_TITLE};"
+    ))?;
+    // 宠物主动调用模型的开关。旧行为空,读取时按原来的行为(开)处理。
+    add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
+    // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
+    add_column_if_missing(conn, "agent_tasks", "started_at", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
     Ok(())
 }
 
@@ -244,6 +263,56 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
     // 2.0.5 读 model_pricing 用显式列名,多出这两列不影响降级后打开。
     add_column_if_missing(conn, "model_pricing", "cache_read_price", "REAL")?;
     add_column_if_missing(conn, "model_pricing", "cache_write_price", "REAL")?;
+    // 一条逻辑请求可能经过多次上游尝试,每次尝试一行,同一个 request_id。
+    // 旧行这些列为 NULL,查询按写入顺序推断最后一次尝试,不回填。
+    // cost_basis 是计价依据(JSON,见 pricing::CostBasis),NULL = 升级前的成本,没留依据。
+    for (column, kind) in [
+        ("attempt_index", "INTEGER"),
+        ("attempt_latency_ms", "INTEGER"),
+        ("provider_id", "TEXT"),
+        ("error_code", "TEXT"),
+        ("parent_request_id", "TEXT"),
+        ("cost_basis", "TEXT"),
+        // 输入 token 是否不含缓存(1 = 不含,Anthropic 口径),补算费用要用。NULL = 旧记录,不知道。
+        ("input_excludes_cache", "INTEGER"),
+    ] {
+        add_column_if_missing(conn, "request_logs", column, kind)?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_request_logs_request_id
+            ON request_logs(request_id, attempt_index);
+         CREATE INDEX IF NOT EXISTS idx_request_logs_parent
+            ON request_logs(parent_request_id) WHERE parent_request_id IS NOT NULL;
+         -- 线路状态在网关繁忙时会频繁刷新,每一项都必须能直接定位到最近一行。
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_time
+            ON request_logs(route_profile_id, timestamp) WHERE route_profile_id != '';
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_failed
+            ON request_logs(route_profile_id, timestamp) WHERE status_code >= 400;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_switched
+            ON request_logs(route_profile_id, timestamp) WHERE attempt_index > 1;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id_time
+            ON request_logs(provider_id, timestamp) WHERE provider_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id_failed
+            ON request_logs(provider_id, timestamp)
+            WHERE provider_id IS NOT NULL AND status_code >= 400;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_time
+            ON request_logs(provider, timestamp);
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_failed
+            ON request_logs(provider, timestamp) WHERE status_code >= 400;",
+    )?;
+    // 套用模板后线路的版本,撤销前用来判断之后是否又被改过。
+    add_column_if_missing(conn, "route_template_snapshots", "applied_version", "TEXT")?;
+    // 最近一次测试连接的时间与错误码。旧版本只写 status,不认识这两列也不受影响。
+    add_column_if_missing(conn, "providers", "last_verified_at", "TEXT")?;
+    add_column_if_missing(conn, "providers", "last_verify_error_code", "TEXT")?;
+    // 会话日志里已经对上网关记录的条目,再次同步时跳过。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_log_matches (
+            source TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            PRIMARY KEY (source, external_id)
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 
@@ -1094,9 +1163,12 @@ fn legacy_baseline_v1(conn: &Connection) -> Result<(), AppError> {
     // Ensure pet_settings has exactly one row
     let pet_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM pet_settings", [], |row| row.get(0))?;
+    // 新装:宠物默认隐藏,也不主动调用模型。已有的行不动。
     if pet_count == 0 {
+        add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
         conn.execute(
-            "INSERT INTO pet_settings (id, pet_type, visible, pos_x, pos_y) VALUES (1, 'robot', 1, 100.0, 100.0)",
+            "INSERT INTO pet_settings (id, pet_type, visible, pos_x, pos_y, proactive_enabled)
+             VALUES (1, 'robot', 0, 100.0, 100.0, 0)",
             [],
         )?;
     }
@@ -1794,6 +1866,9 @@ mod tests {
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_session_id;
              DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_enabled;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_url;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;",
@@ -1880,6 +1955,9 @@ mod tests {
         run_migrations(&conn).unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;
              INSERT INTO request_logs (id, request_id, timestamp, trace_json)
                VALUES ('bad', 'bad', '2026-01-01T00:00:00+00:00', '{\"route_decision\":{\"profile_id\":\"rp');

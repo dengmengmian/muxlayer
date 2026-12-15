@@ -83,6 +83,31 @@ pub fn evaluate_from_conn(conn: &rusqlite::Connection) -> Result<BudgetDecision,
     ))
 }
 
+/// 界面上「今天花了多少、还剩多少」。口径与预算闸一致:只算经网关花掉的钱。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
+pub struct BudgetStatus {
+    pub spent_today: f64,
+    /// 今天有多少次用了 Token 却没有价格。它们不在 `spent_today` 里,预算也管不到。
+    pub unpriced_today: i64,
+    /// 没开预算或没填金额时为 None。
+    pub limit: Option<f64>,
+    /// `notify_only` | `block` | `force_cheapest`
+    pub strategy: String,
+}
+
+pub fn status(conn: &rusqlite::Connection) -> Result<BudgetStatus, AppError> {
+    let settings = crate::storage::gateway_settings::get(conn)?;
+    let limit = settings
+        .cost_budget_threshold
+        .filter(|t| settings.cost_budget_enabled && t.is_finite() && *t > 0.0);
+    Ok(BudgetStatus {
+        spent_today: crate::storage::request_logs::today_cost(conn)?,
+        unpriced_today: crate::storage::request_logs::today_unpriced(conn)?,
+        limit,
+        strategy: settings.cost_budget_strategy,
+    })
+}
+
 /// Convert Block into a gateway AppError with actionable message.
 pub fn block_error(today_cost: f64, threshold: f64) -> AppError {
     AppError::new(
@@ -261,6 +286,53 @@ mod tests {
         let pool = crate::storage::db::init_database(&dir).unwrap();
         let decision = evaluate_from_db(&pool).unwrap();
         assert_eq!(decision, BudgetDecision::Allow);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_counts_gateway_spend_only_and_hides_a_disabled_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("agentgate_budget_status_{}", uuid::Uuid::new_v4()));
+        let pool = crate::storage::db::init_database(&dir).unwrap();
+        let conn = pool.get().unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        for (id, source, cost) in [("a", "gateway", 0.5), ("b", "claude_session", 9.0)] {
+            conn.execute(
+                "INSERT INTO request_logs (id, request_id, timestamp, source, cost)
+                 VALUES (?1, ?1, ?2, ?3, ?4)",
+                rusqlite::params![id, now, source, cost],
+            )
+            .unwrap();
+        }
+        let set = |enabled| {
+            crate::storage::gateway_settings::update(
+                &conn,
+                crate::models::gateway::UpdateGatewaySettingsInput {
+                    cost_budget_enabled: Some(enabled),
+                    cost_budget_threshold: Some(2.0),
+                    cost_budget_strategy: Some(STRATEGY_BLOCK.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+
+        set(true);
+        let on = status(&conn).unwrap();
+        assert!((on.spent_today - 0.5).abs() < 1e-9);
+        assert_eq!(on.unpriced_today, 0);
+        conn.execute(
+            "INSERT INTO request_logs (id, request_id, timestamp, source, status_code, input_tokens)
+             VALUES ('np', 'np', ?1, 'gateway', 200, 10), ('nt', 'nt', ?1, 'gateway', 502, NULL)",
+            [chrono::Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+        assert_eq!(status(&conn).unwrap().unpriced_today, 1);
+        assert_eq!(on.limit, Some(2.0));
+        assert_eq!(on.strategy, STRATEGY_BLOCK);
+
+        set(false);
+        assert_eq!(status(&conn).unwrap().limit, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

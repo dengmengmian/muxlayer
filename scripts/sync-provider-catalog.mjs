@@ -28,7 +28,8 @@ function writeJson(file, value) {
 }
 
 function loadProviders() {
-  return fs.readdirSync(catalogDir)
+  return fs
+    .readdirSync(catalogDir)
     .filter((file) => file.endsWith(".json"))
     .sort()
     .map((file) => ({
@@ -36,7 +37,9 @@ function loadProviders() {
       path: path.join(catalogDir, file),
       provider: readJson(path.join(catalogDir, file)),
     }))
-    .filter(({ provider }) => !providerFilter || provider.type === providerFilter);
+    .filter(
+      ({ provider }) => !providerFilter || provider.type === providerFilter
+    );
 }
 
 function keyForSync(sync) {
@@ -121,22 +124,32 @@ function normalizeRemoteModels(payload, sync) {
     .map(modelIdFromItem)
     .filter((id) => typeof id === "string" && id.trim())
     .map((id) => id.trim())
-    .map((id) => sync.idPrefixToStrip && id.startsWith(sync.idPrefixToStrip)
-      ? id.slice(sync.idPrefixToStrip.length)
-      : id)
-    .filter((id) => include.length === 0 || include.some((pattern) => pattern.test(id)))
+    .map((id) =>
+      sync.idPrefixToStrip && id.startsWith(sync.idPrefixToStrip)
+        ? id.slice(sync.idPrefixToStrip.length)
+        : id
+    )
+    .filter(
+      (id) =>
+        include.length === 0 || include.some((pattern) => pattern.test(id))
+    )
     .filter((id) => !exclude.some((pattern) => pattern.test(id)));
   return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
 }
 
 function catalogModels(provider) {
   if (provider.supportedModels?.length) {
-    return [...new Set(provider.supportedModels)].sort((a, b) => a.localeCompare(b));
+    return [...new Set(provider.supportedModels)].sort((a, b) =>
+      a.localeCompare(b)
+    );
   }
-  return [...new Set((provider.models ?? [])
-    .map((model) => model.id)
-    .filter((id) => id && id !== "*"))]
-    .sort((a, b) => a.localeCompare(b));
+  return [
+    ...new Set(
+      (provider.models ?? [])
+        .map((model) => model.id)
+        .filter((id) => id && id !== "*")
+    ),
+  ].sort((a, b) => a.localeCompare(b));
 }
 
 function diffModels(catalog, remote) {
@@ -161,13 +174,18 @@ function applyRemoteModels(provider, remoteModels) {
 
 function formatList(values) {
   if (values.length === 0) return "-";
-  return values.slice(0, 12).join(", ") + (values.length > 12 ? `, ... (+${values.length - 12})` : "");
+  return (
+    values.slice(0, 12).join(", ") +
+    (values.length > 12 ? `, ... (+${values.length - 12})` : "")
+  );
 }
 
 async function main() {
   const providers = loadProviders();
   if (providerFilter && providers.length === 0) {
-    throw new Error(`No provider catalog entry matched --provider=${providerFilter}`);
+    throw new Error(
+      `No provider catalog entry matched --provider=${providerFilter}`
+    );
   }
 
   const results = [];
@@ -182,7 +200,11 @@ async function main() {
 
     const key = keyForSync(provider.sync);
     if (!key.value) {
-      results.push({ type: provider.type, status: "skipped", reason: `missing ${key.envVar}` });
+      results.push({
+        type: provider.type,
+        status: "skipped",
+        reason: `missing ${key.envVar}`,
+      });
       continue;
     }
 
@@ -191,7 +213,8 @@ async function main() {
       const remote = normalizeRemoteModels(payload, provider.sync);
       const catalog = catalogModels(provider);
       const diff = diffModels(catalog, remote);
-      const shouldFail = diff.missingRemote.length > 0 || (strict && diff.newRemote.length > 0);
+      const shouldFail =
+        diff.missingRemote.length > 0 || (strict && diff.newRemote.length > 0);
       failed = failed || (check && shouldFail);
 
       if (update && remote.length > 0) {
@@ -210,19 +233,32 @@ async function main() {
       });
     } catch (error) {
       failed = true;
-      results.push({ type: provider.type, status: "error", reason: error.message });
+      results.push({
+        type: provider.type,
+        status: "error",
+        reason: error.message,
+      });
     }
   }
 
   console.log("Provider catalog sync report:");
   for (const result of results) {
     if (result.status === "ok" || result.status === "drift") {
-      console.log(`  - ${result.type}: ${result.status} (catalog ${result.catalogCount}, remote ${result.remoteCount})`);
-      if (result.missingRemote.length > 0) console.log(`    missing upstream: ${formatList(result.missingRemote)}`);
-      if (result.newRemote.length > 0) console.log(`    new upstream: ${formatList(result.newRemote)}`);
-      if (result.updated) console.log("    catalog file updated from upstream model ids");
+      console.log(
+        `  - ${result.type}: ${result.status} (catalog ${result.catalogCount}, remote ${result.remoteCount})`
+      );
+      if (result.missingRemote.length > 0)
+        console.log(
+          `    missing upstream: ${formatList(result.missingRemote)}`
+        );
+      if (result.newRemote.length > 0)
+        console.log(`    new upstream: ${formatList(result.newRemote)}`);
+      if (result.updated)
+        console.log("    catalog file updated from upstream model ids");
     } else {
-      console.log(`  - ${result.type}: ${result.status}${result.reason ? ` (${result.reason})` : ""}`);
+      console.log(
+        `  - ${result.type}: ${result.status}${result.reason ? ` (${result.reason})` : ""}`
+      );
     }
   }
 

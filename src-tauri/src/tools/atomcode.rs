@@ -5,7 +5,12 @@ use serde::Serialize;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 use crate::tools::toml_merge;
 
 const AGENTGATE_MODEL: &str = "muxlayer";
@@ -70,20 +75,54 @@ pub(crate) fn restore_content(current: &str, snapshot: Option<&str>) -> String {
     toml_merge::remove_section(&out, PROVIDER_SECTION)
 }
 
-fn restore_official_config() -> Result<(), AppError> {
+/// 切回官方的计划。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::ATOMCODE_RESTORE_FAILED;
     let path = config_path()?;
-    let current = cf::read_for_update(&path, codes::ATOMCODE_RESTORE_FAILED)?;
-    let snapshot = cf::read_optional(&saved_config_path(), codes::ATOMCODE_RESTORE_FAILED)?;
-    let restored = restore_content(&current, snapshot.as_deref());
-    if restored == current {
-        return Ok(());
-    }
-    cf::write_verified(
-        &path,
-        restored.as_bytes(),
-        None,
-        codes::ATOMCODE_RESTORE_FAILED,
-    )
+    let current = cf::read_optional(&path, code)?;
+    let snapshot = cc::official_source(&saved_config_path(), fallback, "config.toml", code)?;
+    let restored = current
+        .as_deref()
+        .map(|text| restore_content(text, snapshot.as_deref()));
+    Ok(ChangePlan {
+        changed_keys: vec![DEFAULT_PROVIDER_KEY.into(), PROVIDER_SECTION.into()],
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            restored,
+            None,
+        )],
+        ..Default::default()
+    })
+}
+
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "config.toml";
+    let doc = cc::read_document(&config_path()?)?;
+    let doc = doc.as_ref();
+    let field = |key: &str| cc::string_at(doc, &["providers", "agentgate", key]);
+    let selected = cc::string_at(doc, &[DEFAULT_PROVIDER_KEY]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: cc::has_path(doc, &["providers", "agentgate"]),
+        base_url: ConfigValue::new(
+            FILE,
+            format!("{PROVIDER_SECTION}.base_url"),
+            field("base_url"),
+        ),
+        url_path: "/v1",
+        token: ConfigValue::new(
+            FILE,
+            format!("{PROVIDER_SECTION}.api_key"),
+            field("api_key"),
+        ),
+        selection: Some(Selection {
+            is_selected: selected.as_deref() == Some("agentgate"),
+            current: ConfigValue::new(FILE, DEFAULT_PROVIDER_KEY, selected),
+            expected: "agentgate".into(),
+        }),
+        model: field("model"),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -142,47 +181,58 @@ pub fn detect() -> AtomCodeConfigStatus {
     }
 }
 
+/// 接入计划。AtomCode 用户通常还有自己的 [providers.deepseek] / [providers.kimi],
+/// 只动顶层 `default_provider` 和 `[providers.agentgate]`。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
+    let code = codes::ATOMCODE_CONFIG_WRITE_FAILED;
+    let path = config_path()?;
+    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
+    let current = cf::read_optional(&path, code)?;
+    let existing = current.as_deref().unwrap_or_default();
+    cc::require_toml(existing, &path, code)?;
+
+    let mut own_backups = Vec::new();
+    if !is_ours(existing) {
+        own_backups.push(cc::own_backup(
+            &saved_config_path(),
+            current.as_deref(),
+            codes::ATOMCODE_SAVE_FAILED,
+        )?);
+    }
+    let merged =
+        toml_merge::upsert_top_level_key(existing, DEFAULT_PROVIDER_KEY, DEFAULT_PROVIDER_VALUE);
+    let section_body = format!(
+        "type = \"openai\"\napi_key = \"{}\"\nmodel = \"{AGENTGATE_MODEL}\"\nbase_url = \"{}\"\ncontext_window = 1000000\n",
+        target.token,
+        target.url("/v1")
+    );
+    let merged = toml_merge::upsert_section(&merged, PROVIDER_SECTION, &section_body);
+    Ok(ChangePlan {
+        own_backups,
+        changed_keys: vec![PROVIDER_SECTION.to_string()],
+        // config.toml 里带着 gateway token → 0600。
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            Some(merged),
+            Some(cf::SECRET_FILE_MODE),
+        )],
+        ..Default::default()
+    })
+}
+
 pub fn apply(host: &str, port: i64, _model: &str) -> Result<ApplyConfigResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-
-    let path = config_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    let warnings = Vec::new();
-
-    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&path, codes::ATOMCODE_CONFIG_WRITE_FAILED)?;
-
-    // Save official config for toggle (skip if already agentgate)
-    if !is_ours(&existing) {
-        cf::backup_file(&path, &saved_config_path(), codes::ATOMCODE_SAVE_FAILED)?;
-    }
-
-    // Surgical merge: AtomCode users routinely keep their own
-    // [providers.deepseek] / [providers.kimi] / [providers.openai] alongside us.
-    // Old code overwrote the whole file and erased them — now we only touch
-    // top-level `default_provider` and `[providers.agentgate]`.
-    let mut merged =
-        toml_merge::upsert_top_level_key(&existing, DEFAULT_PROVIDER_KEY, DEFAULT_PROVIDER_VALUE);
-    let section_body = format!(
-        "type = \"openai\"\napi_key = \"{token}\"\nmodel = \"{AGENTGATE_MODEL}\"\nbase_url = \"http://{host}:{port}/v1\"\ncontext_window = 1000000\n"
-    );
-    merged = toml_merge::upsert_section(&merged, PROVIDER_SECTION, &section_body);
-
-    // config.toml 里带着 gateway token → 0600。
-    cf::write_verified(
-        &path,
-        merged.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::ATOMCODE_CONFIG_WRITE_FAILED,
-    )?;
-
+    let token = cf::gateway_token("AtomCode", codes::ATOMCODE_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token))?;
+    plan.commit(codes::ATOMCODE_CONFIG_WRITE_FAILED)?;
     Ok(ApplyConfigResult {
         success: true,
-        config_path: path_str,
-        changed_keys: vec![PROVIDER_SECTION.to_string()],
-        warnings,
+        config_path: config_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
     })
 }
 
@@ -193,7 +243,7 @@ pub fn toggle(host: &str, port: i64, model: &str) -> Result<ToggleResult, AppErr
     let config_path = config_path()?.to_string_lossy().to_string();
 
     if status.has_agentgate {
-        restore_official_config()?;
+        plan_switch_to_official(None)?.commit(codes::ATOMCODE_RESTORE_FAILED)?;
         Ok(ToggleResult {
             success: true,
             new_provider: "official".to_string(),

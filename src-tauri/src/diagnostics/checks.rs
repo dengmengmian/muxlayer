@@ -110,11 +110,9 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
         match conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)
         }) {
-            Ok(n) => checks.push(CheckItem::ok(
-                &format!("count_{table}"),
-                label,
-                &format!("{n} rows"),
-            )),
+            Ok(n) => checks.push(
+                CheckItem::ok(&format!("count_{table}"), label, &format!("{n} rows")).with_value(n),
+            ),
             Err(_) => checks.push(CheckItem::failed(
                 &format!("count_{table}"),
                 label,
@@ -134,6 +132,7 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
                     "Log size",
                     &format!("{n} logs - consider cleanup"),
                 )
+                .with_value(n)
                 .with_suggestion("Reduce log retention in Settings"),
             );
         }
@@ -145,11 +144,14 @@ pub fn database_check(db: &crate::storage::db::DbPool) -> CheckReport {
         [], |r| r.get(0),
     ).unwrap_or(0);
     if orphan_rpp > 0 {
-        checks.push(CheckItem::warning(
-            "orphan_rpp",
-            "Orphan route providers",
-            &format!("{orphan_rpp} route provider entries reference missing providers"),
-        ));
+        checks.push(
+            CheckItem::warning(
+                "orphan_rpp",
+                "Orphan route providers",
+                &format!("{orphan_rpp} route provider entries reference missing providers"),
+            )
+            .with_value(orphan_rpp),
+        );
     } else {
         checks.push(CheckItem::ok(
             "orphan_rpp",
@@ -213,6 +215,7 @@ pub fn gateway_auth_check(db: &crate::storage::db::DbPool) -> CheckReport {
                     "Token leakage",
                     &format!("Token found in {leaked} log entries!"),
                 )
+                .with_value(leaked)
                 .with_suggestion("Clear logs and check redaction logic"),
             );
         } else {
@@ -245,6 +248,7 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
             "Enabled providers",
             &format!("{enabled} enabled"),
         )
+        .with_value(enabled)
     } else {
         CheckItem::failed("enabled_count", "Enabled providers", "No enabled providers")
             .with_suggestion("Enable at least one provider in Providers page")
@@ -254,8 +258,8 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
     let active = providers.iter().find(|p| p.is_active);
     match active {
         Some(p) => {
-            checks.push(CheckItem::ok("active", "Active provider", &p.name));
-            if p.api_key.as_ref().is_none_or(|k| k.is_empty()) {
+            checks.push(CheckItem::ok("active", "Active provider", &p.name).with_value(&p.name));
+            if p.requires_api_key() && p.api_keys().is_empty() {
                 checks.push(
                     CheckItem::failed("active_key", "Active provider API key", "API key not set")
                         .with_suggestion("Set API key in Providers page"),
@@ -283,11 +287,14 @@ pub fn provider_check(db: &crate::storage::db::DbPool) -> CheckReport {
         [chrono::Utc::now().to_rfc3339()], |r| r.get(0),
     ).unwrap_or(0);
     if cooldown_count > 0 {
-        checks.push(CheckItem::warning(
-            "cooldown",
-            "Providers in cooldown",
-            &format!("{cooldown_count} in cooldown"),
-        ));
+        checks.push(
+            CheckItem::warning(
+                "cooldown",
+                "Providers in cooldown",
+                &format!("{cooldown_count} in cooldown"),
+            )
+            .with_value(cooldown_count),
+        );
     } else {
         checks.push(CheckItem::ok(
             "cooldown",
@@ -329,32 +336,42 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
     //   requires_openai_auth = true
     // 旧设计是 model_provider = "agentgate"，两种都算正确，都不该 warn。
     match status.current_provider.as_deref() {
-        Some("OpenAI") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to OpenAI (hijack mode — IDE plugins compatible)",
-        )),
-        Some("deepseek") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to deepseek (historical session compatibility)",
-        )),
-        Some("agentgate") if status.is_agentgate_active => checks.push(CheckItem::ok(
-            "model_provider",
-            "model_provider",
-            "Set to agentgate (legacy mode)",
-        )),
+        Some("OpenAI") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to OpenAI (hijack mode — IDE plugins compatible)",
+            )
+            .with_value("OpenAI"),
+        ),
+        Some("deepseek") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to deepseek (historical session compatibility)",
+            )
+            .with_value("deepseek"),
+        ),
+        Some("agentgate") if status.is_agentgate_active => checks.push(
+            CheckItem::ok(
+                "model_provider",
+                "model_provider",
+                "Set to agentgate (legacy mode)",
+            )
+            .with_value("agentgate"),
+        ),
         Some(other) => checks.push(
             CheckItem::warning(
                 "model_provider",
                 "model_provider",
                 &format!("Unexpected value: {other}"),
             )
-            .with_suggestion("Re-apply Codex config from Tools page"),
+            .with_value(other)
+            .with_suggestion("Reconnect Codex on the Lines page"),
         ),
         None => checks.push(
             CheckItem::warning("model_provider", "model_provider", "Not set")
-                .with_suggestion("Re-apply Codex config from Tools page"),
+                .with_suggestion("Reconnect Codex on the Lines page"),
         ),
     }
 
@@ -375,7 +392,7 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                 "Polluted: contains both MuxLayer token and ChatGPT tokens (legacy bug)",
             )
             .with_suggestion(
-                "Re-apply Codex config from Tools page — MuxLayer will restore from saved backup",
+                "Reconnect Codex on the Lines page — MuxLayer will restore from saved backup",
             ),
         );
     } else {
@@ -400,11 +417,14 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                 )
             });
             if active_url.as_deref() == Some(expected_url.as_str()) {
-                checks.push(CheckItem::ok(
-                    "base_url",
-                    "Base URL",
-                    &format!("Matches gateway: {expected_url}"),
-                ));
+                checks.push(
+                    CheckItem::ok(
+                        "base_url",
+                        "Base URL",
+                        &format!("Matches gateway: {expected_url}"),
+                    )
+                    .with_value(&expected_url),
+                );
             } else {
                 checks.push(
                     CheckItem::warning(
@@ -412,7 +432,9 @@ pub fn codex_config_check(db: &crate::storage::db::DbPool) -> CheckReport {
                         "Base URL",
                         "May not match current gateway settings",
                     )
-                    .with_suggestion("Re-apply config if gateway host/port changed"),
+                    .with_suggestion(
+                        "Reconnect Codex on the Lines page if the gateway address changed",
+                    ),
                 );
             }
         }
@@ -463,9 +485,7 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
                     "Token match",
                     "Token in settings doesn't match current token",
                 )
-                .with_suggestion(
-                    "Re-apply Claude Code config from Tools page (token was regenerated)",
-                ),
+                .with_suggestion("Reconnect Claude Code on the Lines page (token was regenerated)"),
             );
         }
     }
@@ -473,13 +493,16 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
     // Base URL
     if let Some(ref url) = status.active_base_url {
         if url.contains("127.0.0.1") || url.contains("localhost") {
-            checks.push(CheckItem::ok("base_url", "Base URL", url));
+            checks.push(CheckItem::ok("base_url", "Base URL", url).with_value(url));
         } else {
-            checks.push(CheckItem::warning(
-                "base_url",
-                "Base URL",
-                &format!("Points to {url}, not MuxLayer"),
-            ));
+            checks.push(
+                CheckItem::warning(
+                    "base_url",
+                    "Base URL",
+                    &format!("Points to {url}, not MuxLayer"),
+                )
+                .with_value(url),
+            );
         }
     }
 
@@ -488,7 +511,7 @@ pub fn claude_code_config_check(_db: &crate::storage::db::DbPool) -> CheckReport
         checks.push(CheckItem::ok("conflicts", "Env conflicts", "No conflicts"));
     } else {
         for c in &status.conflicts {
-            checks.push(CheckItem::warning("conflict", "Env conflict", c));
+            checks.push(CheckItem::warning("conflict", "Env conflict", c).with_value(c));
         }
     }
 
@@ -515,16 +538,19 @@ pub fn route_profile_check(db: &crate::storage::db::DbPool) -> CheckReport {
         return CheckReport::new("Route Profile Check", checks);
     }
 
-    checks.push(CheckItem::ok(
-        "profiles",
-        "Route profiles",
-        &format!("{} profiles", profiles.len()),
-    ));
+    checks.push(
+        CheckItem::ok(
+            "profiles",
+            "Route profiles",
+            &format!("{} profiles", profiles.len()),
+        )
+        .with_value(profiles.len()),
+    );
 
     let default = profiles.iter().find(|p| p.is_default);
     match default {
         Some(d) => {
-            checks.push(CheckItem::ok("default", "Default profile", &d.name));
+            checks.push(CheckItem::ok("default", "Default profile", &d.name).with_value(&d.name));
             if d.providers_count == 0 {
                 checks.push(
                     CheckItem::failed(
@@ -532,14 +558,17 @@ pub fn route_profile_check(db: &crate::storage::db::DbPool) -> CheckReport {
                         "Default providers",
                         "No providers in default profile",
                     )
-                    .with_suggestion("Add providers in Routes page"),
+                    .with_suggestion("Add a provider on the Lines page"),
                 );
             } else {
-                checks.push(CheckItem::ok(
-                    "default_providers",
-                    "Default providers",
-                    &format!("{} providers", d.providers_count),
-                ));
+                checks.push(
+                    CheckItem::ok(
+                        "default_providers",
+                        "Default providers",
+                        &format!("{} providers", d.providers_count),
+                    )
+                    .with_value(d.providers_count),
+                );
             }
             if d.mode == "failover" && d.providers_count < 2 {
                 checks.push(CheckItem::warning(
@@ -614,16 +643,44 @@ fn write_bundle_file(
     Ok(())
 }
 
-fn to_pretty_json<T: serde::Serialize>(
+/// 诊断包里的每一份 JSON 都从这里出去,统一脱敏。新增文件不用各自记得处理。
+fn to_redacted_json<T: serde::Serialize>(
     value: &T,
     name: &str,
+    secrets: &[String],
 ) -> Result<String, crate::errors::AppError> {
-    serde_json::to_string_pretty(value).map_err(|e| {
-        crate::errors::AppError::new(
-            crate::errors::codes::DIAGNOSTIC_EXPORT_FAILED,
-            format!("Cannot serialize {name}: {e}"),
-        )
-    })
+    serde_json::to_value(value)
+        .map(|value| crate::security::redaction::redact_json(value, secrets))
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .map_err(|e| {
+            crate::errors::AppError::new(
+                crate::errors::codes::DIAGNOSTIC_EXPORT_FAILED,
+                format!("Cannot serialize {name}: {e}"),
+            )
+        })
+}
+
+/// 当前存着的所有密钥。读不出来就返回错误:不知道密钥是什么,就没法保证日志里没有。
+fn known_secrets(conn: &rusqlite::Connection) -> Result<Vec<String>, crate::errors::AppError> {
+    use crate::security::redaction;
+    let providers = storage::providers::list_all(conn)?;
+    let settings = storage::gateway_settings::get(conn)?;
+    let mut secrets = redaction::provider_secrets(&providers);
+    let addresses = providers
+        .iter()
+        .flat_map(|p| {
+            [
+                Some(p.base_url.as_str()),
+                p.anthropic_base_url.as_deref(),
+                p.responses_base_url.as_deref(),
+            ]
+        })
+        .chain([settings.outbound_proxy_url.as_deref()])
+        .flatten();
+    for address in addresses {
+        secrets.extend(redaction::url_secrets(address));
+    }
+    Ok(secrets)
 }
 
 pub fn export_bundle(
@@ -652,14 +709,20 @@ pub fn export_bundle(
     })?;
 
     let mut files = Vec::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
+    let secrets = db
+        .get()
+        .map_err(|_| crate::errors::AppError::internal("DB lock failed"))
+        .and_then(|conn| known_secrets(&conn));
+    let secrets_known = secrets.is_ok();
+    let secrets = secrets.unwrap_or_default();
 
     // 1. Self test report
     let report = full_self_test(db);
     write_bundle_file(
         &bundle_dir,
         "self_test_report.json",
-        &to_pretty_json(&report, "self test report")?,
+        &to_redacted_json(&report, "self test report", &secrets)?,
         &mut files,
     )?;
 
@@ -669,15 +732,13 @@ pub fn export_bundle(
             write_bundle_file(
                 &bundle_dir,
                 "gateway_settings.json",
-                &to_pretty_json(&settings, "gateway settings")?,
+                &to_redacted_json(&settings, "gateway settings", &secrets)?,
                 &mut files,
             )?;
         }
 
         // 3. Providers (redacted)
         let providers = storage::providers::list_all(&conn).unwrap_or_default();
-        // 所有当前存储的 key / 自定义 header 值,用于日志文本的精确脱敏。
-        let known_secrets = redaction::provider_secrets(&providers);
         let redacted: Vec<serde_json::Value> = providers
             .iter()
             .map(|p| {
@@ -693,7 +754,7 @@ pub fn export_bundle(
         write_bundle_file(
             &bundle_dir,
             "providers.redacted.json",
-            &to_pretty_json(&redacted, "providers")?,
+            &to_redacted_json(&redacted, "providers", &secrets)?,
             &mut files,
         )?;
 
@@ -702,12 +763,17 @@ pub fn export_bundle(
         write_bundle_file(
             &bundle_dir,
             "route_profiles.json",
-            &to_pretty_json(&profiles, "route profiles")?,
+            &to_redacted_json(&profiles, "route profiles", &secrets)?,
             &mut files,
         )?;
 
         // 5. Recent logs (redacted)
-        if include_logs {
+        if include_logs && !secrets_known {
+            warnings.push(
+                "Request logs were left out because stored credentials could not be read for redaction"
+                    .to_string(),
+            );
+        } else if include_logs {
             let filter = crate::models::request_log::RequestLogFilter {
                 client: None,
                 provider: None,
@@ -730,14 +796,14 @@ pub fn export_bundle(
                         "client": l.client, "provider": l.provider, "model": l.model,
                         "route": l.route, "status_code": l.status_code, "latency_ms": l.latency_ms,
                         "error_message": l.error_message.as_ref()
-                            .map(|m| redaction::redact_text_with_secrets(m, &known_secrets)),
+                            .map(|m| redaction::redact_text_with_secrets(m, &secrets)),
                     })
                 })
                 .collect();
             write_bundle_file(
                 &bundle_dir,
                 "recent_logs.redacted.json",
-                &to_pretty_json(&redacted_logs, "recent logs")?,
+                &to_redacted_json(&redacted_logs, "recent logs", &secrets)?,
                 &mut files,
             )?;
         }
@@ -753,7 +819,7 @@ pub fn export_bundle(
     write_bundle_file(
         &bundle_dir,
         "config_summaries.json",
-        &to_pretty_json(&config_summary, "config summaries")?,
+        &to_redacted_json(&config_summary, "config summaries", &secrets)?,
         &mut files,
     )?;
 
@@ -761,7 +827,7 @@ pub fn export_bundle(
     let readme = "MuxLayer Diagnostic Bundle\n\
         ==========================\n\n\
         This bundle contains diagnostic information for troubleshooting.\n\
-        All API keys and tokens have been redacted.\n\n\
+        API keys, tokens, and proxy credentials have been redacted.\n\n\
         DO NOT share this bundle publicly if it contains request payloads.\n";
     write_bundle_file(&bundle_dir, "README.txt", readme, &mut files)?;
 
@@ -777,7 +843,7 @@ pub fn export_bundle(
     write_bundle_file(
         &bundle_dir,
         "manifest.json",
-        &to_pretty_json(&manifest, "manifest")?,
+        &to_redacted_json(&manifest, "manifest", &secrets)?,
         &mut manifest_files,
     )?;
 
@@ -1318,6 +1384,69 @@ mod tests {
         }
         assert!(logs.contains("rejected"));
 
+        cleanup(&home);
+        let _ = std::fs::remove_dir_all(&db_temp);
+    }
+
+    /// 代理密码可能出现在设置、供应商地址和错误日志里,整个包里一处都不能有。
+    #[test]
+    fn export_bundle_never_contains_the_proxy_password() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = setup_temp_home();
+        let (pool, db_temp) = setup_db_pool();
+        let conn = pool.get().unwrap();
+        conn.execute(
+            "UPDATE gateway_settings SET outbound_proxy_enabled = 1,
+                outbound_proxy_url = 'http://bob:pr%40xy-passw0rd@10.0.0.1:7890'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE providers SET base_url = 'https://svc:ba5e-passw0rd@relay.example/v1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO request_logs (id, request_id, timestamp, error_message) VALUES ('p', 'p', '2024-01-01T00:00:00Z', ?1)",
+            params!["proxy http://bob:pr%40xy-passw0rd@10.0.0.1:7890 rejected pr@xy-passw0rd; relay said \"ba5e-passw0rd\""],
+        )
+        .unwrap();
+        drop(conn);
+
+        let result = export_bundle(&pool, true, 10).unwrap();
+        assert!(result.warnings.is_empty());
+        let mut all = String::new();
+        for entry in std::fs::read_dir(&result.path).unwrap() {
+            all += &std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        }
+        for secret in [
+            "pr%40xy-passw0rd",
+            "pr@xy-passw0rd",
+            "ba5e-passw0rd",
+            "bob:",
+        ] {
+            assert!(!all.contains(secret), "{secret} leaked");
+        }
+        // 地址还在,仍能用来排查。
+        assert!(all.contains("10.0.0.1:7890"));
+        assert!(all.contains("relay.example"));
+
+        cleanup(&home);
+        let _ = std::fs::remove_dir_all(&db_temp);
+    }
+
+    #[test]
+    fn export_bundle_leaves_logs_out_when_credentials_cannot_be_read() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = setup_temp_home();
+        let (pool, db_temp) = setup_db_pool();
+        pool.get()
+            .unwrap()
+            .execute_batch("ALTER TABLE providers RENAME TO providers_gone;")
+            .unwrap();
+        let result = export_bundle(&pool, true, 10).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!result.files.iter().any(|f| f.contains("logs")));
         cleanup(&home);
         let _ = std::fs::remove_dir_all(&db_temp);
     }

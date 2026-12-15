@@ -7,6 +7,11 @@ use crate::models::request_log::RequestLogFilter;
 
 use super::query::apply_log_filter;
 
+/// 应该有花费却算不出金额:用了 token 没有价格,或请求成功但供应商没报告用量。
+const UNPRICED: &str =
+    "cost IS NULL AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0
+    OR (source = 'gateway' AND status_code BETWEEN 200 AND 299))";
+
 /// 按 session_id 聚合用量：Logs 页「按会话分组」视图用。
 /// 同一个 session_id 跨 gateway + client_session 多来源时，source 字段返回 'mixed'。
 pub fn aggregate_by_session(
@@ -19,7 +24,7 @@ pub fn aggregate_by_session(
     // CASE WHEN COUNT(DISTINCT source) > 1，所以用字符串聚合解决。
     // filter 走和 list 一样的行级 WHERE：只保留匹配的行再 GROUP BY，即「含匹配请求
     // 的会话」——让会话视图跟着客户端/来源/模型等筛选条件走。
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT
         session_id,
         GROUP_CONCAT(DISTINCT source) AS sources,
@@ -33,7 +38,8 @@ pub fn aggregate_by_session(
         COALESCE(SUM(output_tokens), 0) AS output_tokens,
         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
         COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-        COALESCE(SUM(cost), 0.0) AS cost
+        COALESCE(SUM(cost), 0.0) AS cost,
+        COALESCE(SUM({UNPRICED}), 0) AS unpriced_count
         FROM request_logs
         WHERE session_id IS NOT NULL AND session_id != ''",
     );
@@ -76,6 +82,7 @@ pub fn aggregate_by_session(
             cache_read_tokens: r.get(10)?,
             cache_write_tokens: r.get(11)?,
             cost: r.get(12)?,
+            unpriced_count: r.get(13)?,
         })
     })?;
     let mut out = Vec::new();
@@ -85,7 +92,7 @@ pub fn aggregate_by_session(
     Ok(out)
 }
 
-/// 按某维度（model / client）聚合成本与用量——成本仪表盘用。
+/// 按某维度（model / client / provider）聚合成本与用量——成本仪表盘用。
 /// `group_col` 仅接受内部白名单值，杜绝 SQL 注入。
 fn aggregate_cost_grouped(
     conn: &Connection,
@@ -94,7 +101,7 @@ fn aggregate_cost_grouped(
     limit: i64,
 ) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
     // 白名单校验：列名直接拼进 SQL，绝不允许外部值。
-    debug_assert!(matches!(group_col, "model" | "client"));
+    debug_assert!(matches!(group_col, "model" | "client" | "provider"));
     let limit = limit.clamp(1, 1000);
     // since 为 None 时统计全量；为 Some 时只统计该时间点之后（与 Dashboard 的
     // rangeDays 区间口径一致）。
@@ -114,12 +121,13 @@ fn aggregate_cost_grouped(
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            SUM(cost IS NULL) AS unpriced_count
         FROM request_logs
         WHERE {col} IS NOT NULL AND {col} != ''{time_clause}
           -- 过滤无 token 用量的噪音条目（失败请求 / synthetic 错误兜底 / 上游未返回
-          -- usage 的直通请求），它们对成本统计零贡献。
-          AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) > 0
+          -- usage 的直通请求），它们对成本统计零贡献。按次计价的没有用量也有花费，要留下。
+          AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0 OR cost > 0)
         GROUP BY {col}
         ORDER BY cost DESC, request_count DESC
         LIMIT ?{limit_idx}",
@@ -150,6 +158,7 @@ fn aggregate_cost_grouped(
             cache_read_tokens: r.get(5)?,
             cache_write_tokens: r.get(6)?,
             cost: r.get(7)?,
+            unpriced_count: r.get(8)?,
             has_price: true, // 占位，按模型聚合时下面用 pricing 表覆盖
         })
     })?;
@@ -186,18 +195,28 @@ pub fn aggregate_cost_by_client(
     aggregate_cost_grouped(conn, "client", since, limit)
 }
 
+/// 按供应商聚合用量与成本，按成本倒序。
+pub fn aggregate_cost_by_provider(
+    conn: &Connection,
+    since: Option<&str>,
+    limit: i64,
+) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
+    aggregate_cost_grouped(conn, "provider", since, limit)
+}
+
 pub fn aggregate_route_profile_stats(
     conn: &Connection,
     since: Option<&str>,
 ) -> Result<Vec<crate::models::route_profile::RouteProfileStats>, AppError> {
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT
             COALESCE(request_logs.route_profile_id, legacy_profile.id) AS profile_id,
             COUNT(*) AS request_count,
             SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS success_count,
             SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            COALESCE(SUM({UNPRICED}), 0)
          FROM request_logs
          LEFT JOIN route_profiles legacy_profile
            ON request_logs.route_profile_id IS NULL
@@ -237,6 +256,7 @@ pub fn aggregate_route_profile_stats(
             },
             avg_latency_ms: r.get::<_, f64>(4)?.round() as i64,
             cost: r.get(5)?,
+            unpriced_count: r.get(6)?,
         })
     };
 
@@ -260,14 +280,15 @@ pub fn aggregate_provider_detail_stats(
 ) -> Result<crate::models::request_log::ProviderDetailStats, AppError> {
     let limit = limit.clamp(1, 200);
 
-    let mut model_sql = String::from(
+    let mut model_sql = format!(
         "SELECT
             model,
             COUNT(*) AS request_count,
             COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0) AS success_count,
             COALESCE(SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END), 0) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            COALESCE(SUM({UNPRICED}), 0)
          FROM request_logs
          WHERE source = 'gateway'
            AND provider = ?1
@@ -295,6 +316,7 @@ pub fn aggregate_provider_detail_stats(
             },
             avg_latency_ms: r.get::<_, f64>(4)?.round() as i64,
             cost: r.get(5)?,
+            unpriced_count: r.get(6)?,
         })
     };
     let model_rows = if let Some(since) = since {
@@ -358,7 +380,7 @@ pub fn avg_latency_by_provider(
 ) -> Result<std::collections::HashMap<String, f64>, AppError> {
     let since = (chrono::Utc::now() - chrono::Duration::hours(lookback_hours.max(1))).to_rfc3339();
     let mut stmt = conn.prepare(
-        "SELECT provider, AVG(latency_ms)
+        "SELECT provider, AVG(COALESCE(attempt_latency_ms, latency_ms))
          FROM request_logs
          WHERE provider IS NOT NULL AND provider != ''
            AND source = 'gateway'
@@ -439,7 +461,8 @@ pub(super) fn local_day_range<Tz: chrono::TimeZone>(
     )
 }
 
-/// Cheap daily spend: only `SUM(cost)` for today's rows. Used by the budget gate.
+/// 今天经网关真正花出去的钱,预算闸用这个口径。从客户端本地日志导入的用量不算:
+/// 那是用户直连官方产生的,拦网关请求也省不下来,还会和网关自己的记录重复计。
 /// "今天"按本机时区切日。
 pub fn today_cost(conn: &Connection) -> Result<f64, AppError> {
     today_cost_at(conn, chrono::Utc::now(), &chrono::Local)
@@ -453,7 +476,23 @@ pub fn today_cost_at<Tz: chrono::TimeZone>(
 ) -> Result<f64, AppError> {
     let (start, end) = local_day_range(now.with_timezone(tz).date_naive(), tz);
     conn.query_row(
-        "SELECT COALESCE(SUM(cost), 0.0) FROM request_logs WHERE timestamp >= ?1 AND timestamp < ?2",
+        "SELECT COALESCE(SUM(cost), 0.0) FROM request_logs
+         WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2",
+        [&start, &end],
+        |r| r.get(0),
+    )
+    .map_err(AppError::from)
+}
+
+/// 今天花了钱却算不出多少的请求数。界面要说出来,不能让花费看起来是全部。
+pub fn today_unpriced(conn: &Connection) -> Result<i64, AppError> {
+    let today = chrono::Local::now().date_naive();
+    let (start, end) = local_day_range(today, &chrono::Local);
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM request_logs
+         WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2 AND {UNPRICED}"
+        ),
         [&start, &end],
         |r| r.get(0),
     )
@@ -486,7 +525,10 @@ pub fn today_cost_cached(conn: &Connection) -> Result<f64, AppError> {
 }
 
 /// 写入一行后把其成本增量计入今日缓存(行不在缓存那天则忽略)。
-pub(super) fn record_inserted_cost(timestamp: &str, cost: Option<f64>) {
+pub(super) fn record_inserted_cost(timestamp: &str, source: &str, cost: Option<f64>) {
+    if source != "gateway" {
+        return;
+    }
     if let Ok(mut guard) = TODAY_COST_CACHE.lock() {
         if let Some(cache) = guard.as_mut() {
             cache.apply_insert(timestamp, cost);
@@ -500,6 +542,23 @@ pub fn invalidate_cost_caches() {
         *g = None;
     }
 }
+
+/// 请求数、失败数、成功数、输入、输出、费用、写缓存、读缓存。
+type DailyRow = (i64, i64, i64, i64, i64, f64, i64, i64);
+
+/// 一行是否代表一条逻辑请求的最终结果。请求数、成功率、平均耗时按它统计;
+/// Token 和费用仍然累加所有行,因为失败的尝试和历史压缩也可能花钱。
+fn is_request_sql() -> String {
+    format!(
+        "r.source = 'gateway' AND r.route IS NOT '{}' AND NOT {}",
+        crate::gateway::auto_compact::INTERNAL_COMPACT_ROUTE,
+        super::logical::SUPERSEDED_SQL
+    )
+}
+
+/// 真正的失败:不含用户自己取消(499)和预算拦截。
+const IS_FAILURE_SQL: &str = "(r.status_code >= 400 OR r.status_code < 200)
+    AND r.status_code != 499 AND r.error_code IS NOT 'DAILY_BUDGET_EXCEEDED'";
 
 /// Compute stats over a sliding window of `daily_window` past days. The
 /// always-on totals (lifetime) plus today aggregates are independent of the
@@ -521,6 +580,7 @@ pub fn get_stats_for_range_at<Tz: chrono::TimeZone>(
     let daily_window = daily_window.clamp(1, 365);
     let local_today = now.with_timezone(tz).date_naive();
     let (today_start, today_end) = local_day_range(local_today, tz);
+    let is_request = is_request_sql();
 
     // Request quality metrics are gateway-only. Client-local session imports
     // are usage records, not live proxy requests; they carry synthetic
@@ -545,15 +605,15 @@ pub fn get_stats_for_range_at<Tz: chrono::TimeZone>(
         today_cache_write,
         today_cache_read,
     ): (i64, i64, i64, f64, i64, i64, i64, i64, i64, i64, f64, f64, i64, i64, i64, i64) = conn.query_row(
-        "SELECT
-            COALESCE(SUM(CASE WHEN source = 'gateway' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN source = 'gateway' AND status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN source = 'gateway' AND (status_code >= 400 OR status_code < 200) THEN 1 ELSE 0 END), 0),
-            COALESCE(AVG(CASE WHEN source = 'gateway' AND status_code >= 200 AND status_code < 300 THEN latency_ms END), 0),
+        &format!("SELECT
+            COALESCE(SUM(CASE WHEN is_request THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN is_request AND status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN is_request AND is_failure THEN 1 ELSE 0 END), 0),
+            COALESCE(AVG(CASE WHEN is_request AND status_code >= 200 AND status_code < 300 THEN latency_ms END), 0),
             COALESCE(SUM(input_tokens), 0),
             COALESCE(SUM(output_tokens), 0),
-            COALESCE(SUM(CASE WHEN source = 'gateway' AND (timestamp >= ?1 AND timestamp < ?2) THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN source = 'gateway' AND (timestamp >= ?1 AND timestamp < ?2) AND (status_code >= 400 OR status_code < 200) THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN is_request AND (timestamp >= ?1 AND timestamp < ?2) THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN is_request AND (timestamp >= ?1 AND timestamp < ?2) AND is_failure THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN (timestamp >= ?1 AND timestamp < ?2) THEN input_tokens ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN (timestamp >= ?1 AND timestamp < ?2) THEN output_tokens ELSE 0 END), 0),
             COALESCE(SUM(cost), 0.0),
@@ -562,7 +622,10 @@ pub fn get_stats_for_range_at<Tz: chrono::TimeZone>(
             COALESCE(SUM(cache_read_tokens), 0),
             COALESCE(SUM(CASE WHEN (timestamp >= ?1 AND timestamp < ?2) THEN cache_write_tokens ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN (timestamp >= ?1 AND timestamp < ?2) THEN cache_read_tokens ELSE 0 END), 0)
-        FROM request_logs",
+        FROM (SELECT r.status_code, r.latency_ms, r.timestamp, r.input_tokens, r.output_tokens,
+                     r.cost, r.cache_write_tokens, r.cache_read_tokens,
+                     ({is_request}) AS is_request, ({IS_FAILURE_SQL}) AS is_failure
+              FROM request_logs r)"),
         [&today_start, &today_end],
         |r| {
             Ok((
@@ -588,13 +651,14 @@ pub fn get_stats_for_range_at<Tz: chrono::TimeZone>(
         day_params.push(end);
     }
     let values = vec!["(?, ?, ?)"; days.len()].join(", ");
-    let mut daily_map: std::collections::HashMap<String, (i64, i64, i64, i64, f64, i64, i64)> =
+    let mut daily_map: std::collections::HashMap<String, DailyRow> =
         std::collections::HashMap::new();
     let mut stmt = conn.prepare(&format!(
         "WITH days(day, start_ts, end_ts) AS (VALUES {values})
          SELECT days.day,
-                COALESCE(SUM(CASE WHEN r.source = 'gateway' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN r.source = 'gateway' AND (r.status_code >= 400 OR r.status_code < 200) THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ({is_request}) THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ({is_request}) AND {IS_FAILURE_SQL} THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ({is_request}) AND r.status_code >= 200 AND r.status_code < 300 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(r.input_tokens), 0),
                 COALESCE(SUM(r.output_tokens), 0),
                 COALESCE(SUM(r.cost), 0.0),
@@ -607,31 +671,32 @@ pub fn get_stats_for_range_at<Tz: chrono::TimeZone>(
     let rows = stmt.query_map(rusqlite::params_from_iter(day_params.iter()), |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, f64>(5)?,
-            r.get::<_, i64>(6)?,
-            r.get::<_, i64>(7)?,
+            (
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ),
         ))
     })?;
     for row in rows {
-        let (day, count, errs, inp, outp, cost, cw, cr) = row?;
-        daily_map.insert(day, (count, errs, inp, outp, cost, cw, cr));
+        let (day, values): (String, DailyRow) = row?;
+        daily_map.insert(day, values);
     }
     let mut daily = Vec::new();
     for d in &days {
         let day = d.format("%Y-%m-%d").to_string();
-        let (count, errs, inp, outp, cost, cw, cr) = daily_map
-            .get(&day)
-            .copied()
-            .unwrap_or((0, 0, 0, 0, 0.0, 0, 0));
+        let (count, errs, success, inp, outp, cost, cw, cr) =
+            daily_map.get(&day).copied().unwrap_or_default();
         daily.push(DailyStat {
             date: day,
             total: count,
             errors: errs,
-            success: count - errs,
+            success,
             input_tokens: inp,
             output_tokens: outp,
             cost,
@@ -751,14 +816,14 @@ pub fn get_provider_health(
         "SELECT
             COUNT(*),
             COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
-            COALESCE(AVG(CASE WHEN status_code >= 200 AND status_code < 300 THEN latency_ms END), 0),
-            COALESCE((SELECT latency_ms FROM request_logs
+            COALESCE(AVG(CASE WHEN status_code >= 200 AND status_code < 300 THEN COALESCE(attempt_latency_ms, latency_ms) END), 0),
+            COALESCE((SELECT COALESCE(attempt_latency_ms, latency_ms) FROM request_logs
                 WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2 AND status_code >= 200 AND status_code < 300
-                ORDER BY latency_ms DESC LIMIT 1 OFFSET (
+                ORDER BY COALESCE(attempt_latency_ms, latency_ms) DESC LIMIT 1 OFFSET (
                     SELECT MAX(0, CAST(COUNT(*) * 0.05 AS INTEGER)) FROM request_logs
                     WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2 AND status_code >= 200 AND status_code < 300
                 )), 0)
-         FROM request_logs WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2",
+         FROM request_logs WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2 AND status_code != 499",
         rusqlite::params![provider_name, &one_hour_ago],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
@@ -768,8 +833,8 @@ pub fn get_provider_health(
         "SELECT
             COUNT(*),
             COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
-            COALESCE(AVG(CASE WHEN status_code >= 200 AND status_code < 300 THEN latency_ms END), 0)
-         FROM request_logs WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2",
+            COALESCE(AVG(CASE WHEN status_code >= 200 AND status_code < 300 THEN COALESCE(attempt_latency_ms, latency_ms) END), 0)
+         FROM request_logs WHERE source = 'gateway' AND provider = ?1 AND timestamp >= ?2 AND status_code != 499",
         rusqlite::params![provider_name, &one_day_ago],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -777,7 +842,7 @@ pub fn get_provider_health(
     // Recent errors (last 10)
     let mut stmt = conn.prepare(
         "SELECT timestamp, status_code, error_message FROM request_logs
-         WHERE source = 'gateway' AND provider = ?1 AND (status_code >= 400 OR status_code < 200) AND error_message IS NOT NULL
+         WHERE source = 'gateway' AND provider = ?1 AND (status_code >= 400 OR status_code < 200) AND status_code != 499 AND error_message IS NOT NULL
          ORDER BY timestamp DESC LIMIT 10"
     )?;
     let recent_errors: Vec<RecentError> = stmt

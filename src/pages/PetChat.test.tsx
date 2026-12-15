@@ -1,53 +1,165 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
-  render,
-  waitFor,
-  screen,
-  cleanup,
+  act,
   fireEvent,
+  screen,
+  waitFor,
+  within,
 } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/lib/api";
+import { renderPage } from "@/components/test-utils";
+import { PetSettings } from "./settings/PetSettings";
+import { PetChat } from "./PetChat";
 
-vi.mock("@/lib/api", () => ({
-  getPetSettings: vi.fn(() => Promise.resolve({ pet_type: "robot" })),
-  getPetChatHistory: vi.fn(() => Promise.resolve("[]")),
-  savePetChatHistory: vi.fn((history: string) => Promise.resolve(history)),
-  getPetMemory: vi.fn(() => Promise.resolve("{}")),
-  savePetMemory: vi.fn(() => Promise.resolve(true)),
-  petChat: vi.fn(() => Promise.resolve("hello")),
+vi.mock("@/lib/api");
+
+const { listeners } = vi.hoisted(() => ({
+  listeners: {} as Record<string, (event: { payload: unknown }) => void>,
 }));
-
 vi.mock("@/lib/bindings", () => ({
   events: Object.fromEntries(
-    ["petSettingsChanged", "petChatUpdated", "petMemoryChanged"].map((key) => [
+    [
+      "petSettingsChanged",
+      "petChatUpdated",
+      "petMemoryChanged",
+      "petClickThroughChanged",
+    ].map((key) => [
       key,
-      { listen: vi.fn(() => Promise.resolve(() => {})) },
+      {
+        listen: (callback: (event: { payload: unknown }) => void) => {
+          listeners[key] = callback;
+          return Promise.resolve(() => {});
+        },
+      },
     ])
   ),
 }));
 
-import * as api from "@/lib/api";
-import { PetChat } from "./PetChat";
+const pet = { pet_type: "robot", visible: true, proactive_enabled: true };
+const history = JSON.stringify([{ role: "user", content: "早上好", ts: 1 }]);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.getPetSettings).mockResolvedValue(pet as never);
+  vi.mocked(api.getPetChatHistory).mockResolvedValue(history);
+  vi.mocked(api.getPetMemory).mockResolvedValue(
+    '{"name":"小李","_topic_at":"x"}'
+  );
+  vi.mocked(api.savePetChatHistory).mockImplementation(async (value) => value);
+  vi.mocked(api.savePetMemory).mockResolvedValue(true);
+  vi.mocked(api.getPetClickThrough).mockResolvedValue(false);
+});
 
 describe("PetChat", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    Element.prototype.scrollTo = vi.fn();
+  it("显示聊天记录，桌宠那边的新消息实时出现", async () => {
+    renderPage(<PetChat />);
+    expect(await screen.findByText("早上好")).toBeVisible();
+    act(() =>
+      listeners.petChatUpdated({
+        payload: JSON.stringify([
+          { role: "assistant", content: "早呀", ts: 2 },
+        ]),
+      })
+    );
+    expect(screen.getByText("早呀")).toBeVisible();
   });
 
-  afterEach(() => {
-    cleanup();
+  it("发送失败只显示原因，不混进聊天记录", async () => {
+    vi.mocked(api.petChat).mockRejectedValue({ code: "GATEWAY_NOT_RUNNING" });
+    renderPage(<PetChat />);
+    await screen.findByText("早上好");
+    fireEvent.change(screen.getByLabelText("说点什么"), {
+      target: { value: "在吗" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("先启动网关哦")).toBeVisible();
+    for (const [saved] of vi.mocked(api.savePetChatHistory).mock.calls) {
+      expect(saved).not.toContain("先启动网关");
+    }
   });
 
-  it("renders pet chat console sections", async () => {
-    render(<PetChat />);
+  it("编辑记忆时保留内部字段", async () => {
+    renderPage(<PetChat />);
+    fireEvent.click(await screen.findByRole("button", { name: "记忆 1" }));
+    fireEvent.change(screen.getByLabelText("内容 1"), {
+      target: { value: "小王" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(api.savePetMemory).toHaveBeenCalledWith(
+        JSON.stringify({ _topic_at: "x", name: "小王" })
+      )
+    );
+  });
 
-    await waitFor(() => expect(api.getPetChatHistory).toHaveBeenCalled());
-    expect(screen.getByText("petchat.title")).toBeInTheDocument();
-    expect(screen.getByText("petchat.conversation_stream")).toBeInTheDocument();
-    expect(screen.getByTestId("pet-memory-panel")).toHaveClass("hidden");
-    const memoryButtons = screen.getAllByText("petchat.memory_matrix");
-    fireEvent.click(memoryButtons[memoryButtons.length - 1]);
-    expect(screen.getByTestId("pet-memory-panel")).not.toHaveClass("hidden");
-    expect(screen.getByTestId("pet-chat-page")).toHaveClass("h-full");
+  it("清空聊天要确认", async () => {
+    renderPage(<PetChat />);
+    fireEvent.click(await screen.findByRole("button", { name: "清空聊天" }));
+    expect(api.savePetChatHistory).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "清空" })
+    );
+    expect(await screen.findByText("还没聊过")).toBeVisible();
+    expect(api.savePetChatHistory).toHaveBeenCalledWith("[]");
+  });
+
+  it("读不到记录时不显示成没聊过", async () => {
+    vi.mocked(api.getPetChatHistory).mockRejectedValue({ message: "坏了" });
+    renderPage(<PetChat />);
+    expect(await screen.findByText("读不到聊天记录")).toBeVisible();
+    expect(screen.queryByText("还没聊过")).toBeNull();
+  });
+});
+
+describe("PetSettings", () => {
+  it("主动说话被暂停时说明失败几次、多久后再试", async () => {
+    vi.mocked(api.getPetProactiveStatus).mockResolvedValue({
+      state: "circuit_open",
+      consecutive_failures: 5,
+      retry_after_secs: 600,
+    });
+    renderPage(<PetSettings />);
+    expect(
+      await screen.findByText(/连续失败 5 次.*10 分钟后再试/)
+    ).toBeVisible();
+  });
+
+  it("关掉主动说话、换样子、隐藏分别保存", async () => {
+    vi.mocked(api.getPetProactiveStatus).mockResolvedValue({
+      state: "ready",
+      consecutive_failures: 0,
+      retry_after_secs: null,
+    });
+    vi.mocked(api.updatePetSettings).mockImplementation(
+      async (patch) => ({ ...pet, ...patch }) as never
+    );
+    vi.mocked(api.setPetVisible).mockResolvedValue({
+      ...pet,
+      visible: false,
+    } as never);
+    renderPage(<PetSettings />);
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "让它主动说话" })
+    );
+    await waitFor(() =>
+      expect(api.updatePetSettings).toHaveBeenCalledWith({
+        proactive_enabled: false,
+      })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "章鱼" })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole("button", { name: "章鱼" }));
+    await waitFor(() =>
+      expect(api.updatePetSettings).toHaveBeenCalledWith({
+        pet_type: "octopus",
+      })
+    );
+    const visible = screen.getByRole("switch", { name: "在桌面上显示" });
+    await waitFor(() => expect(visible).toBeEnabled());
+    fireEvent.click(visible);
+    await waitFor(() =>
+      expect(visible).toHaveAttribute("aria-checked", "false")
+    );
   });
 });

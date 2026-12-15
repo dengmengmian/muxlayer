@@ -445,6 +445,18 @@ impl CodexLine {
     }
 }
 
+/// Codex 以用户身份塞进对话的环境信息和项目说明,不是用户说的话。标记由 Codex 自己写死。
+fn is_codex_context(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "<environment_context>",
+        "<user_instructions>",
+        "# AGENTS.md instructions for ",
+        "<turn_aborted>",
+    ];
+    let text = text.trim_start();
+    MARKERS.iter().any(|marker| text.starts_with(marker))
+}
+
 fn codex_response_item(
     payload: &Value,
     fallback_id: &str,
@@ -470,6 +482,7 @@ fn codex_response_item(
             let (role, auxiliary) = match (item_type, role_name) {
                 ("agent_message", _) => ("assistant", false),
                 (_, "assistant") => ("assistant", false),
+                (_, "user") if is_codex_context(&text) => ("system", true),
                 (_, "user") => ("user", false),
                 (_, "developer") => ("system", true),
                 (_, "system") => ("system", true),

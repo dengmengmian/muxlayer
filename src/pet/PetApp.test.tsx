@@ -46,6 +46,7 @@ vi.mock("@/lib/api", () => ({
   getPetChatHistory: vi.fn(() => Promise.resolve("[]")),
   savePetChatHistory: vi.fn((h: string) => Promise.resolve(h)),
   petChat: vi.fn(() => Promise.resolve("hello")),
+  petProactiveChat: vi.fn(() => Promise.resolve("hello")),
   getPetClickThrough: vi.fn(() => Promise.resolve(false)),
   showPetContextMenu: vi.fn(() => Promise.resolve(null)),
 }));
@@ -92,5 +93,25 @@ describe("PetApp", () => {
       expect(api.getPetSettings).toHaveBeenCalled();
     });
     expect(container.querySelector(".pet-container")).toBeInTheDocument();
+  });
+
+  it("falls back to the local error text when the backend refuses a proactive call", async () => {
+    vi.mocked(api.getPetGatewayStateLite).mockResolvedValue({
+      state: "running",
+      last_error: {
+        message: "upstream 502",
+        provider: "Kimi",
+        timestamp: new Date().toISOString(),
+      },
+    });
+    vi.mocked(api.petProactiveChat).mockRejectedValue({
+      code: "PET_CIRCUIT_OPEN",
+      message: "paused",
+    });
+    const { findByText } = render(<PetApp />);
+    expect(await findByText("Kimi: upstream 502")).toBeInTheDocument();
+    await waitFor(() => expect(api.petProactiveChat).toHaveBeenCalledTimes(1));
+    // 主动调用绝不能走用户聊天那条不限速的命令
+    expect(api.petChat).not.toHaveBeenCalled();
   });
 });

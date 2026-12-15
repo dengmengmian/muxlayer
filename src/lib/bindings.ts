@@ -38,6 +38,9 @@ async getProviderKeys(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 新建供应商。不加入任何线路、不改任何线路的首选——由用户另外选择。
+ */
 async createProvider(input: CreateProviderInput) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("create_provider", { input }) };
@@ -54,14 +57,22 @@ async updateProvider(id: string, input: UpdateProviderInput) : Promise<Result<Pr
     else return { status: "error", error: e  as any };
 }
 },
-async deleteProvider(id: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 删除供应商。`preview_provider_delete` 里 `needs_replacement` 的线路必须在
+ * `replacements` 里指定新首选,否则拒绝并返回 `PROVIDER_DELETE_NEEDS_REPLACEMENT`。
+ */
+async deleteProvider(id: string, replacements: RoutePrimaryReplacement[] | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id, replacements }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 设为全局备用:只在某条线路没有自己的首选时才会用到。不改任何线路;
+ * 要改线路首选用 `preview_route_primary_change` + `apply_route_primary_change`。
+ */
 async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_active_provider", { id }) };
@@ -70,6 +81,9 @@ async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 读取已保存供应商的模型列表。只返回,不写库;要保存由界面走 `update_provider`。
+ */
 async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("fetch_provider_models", { id }) };
@@ -78,6 +92,22 @@ async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 用还没保存的表单参数读取模型列表,不写库。`api_key` 为空且给了 `provider_id` 时
+ * 使用该供应商已保存的密钥(编辑表单里没有重新输入密钥的情况)。
+ */
+async previewProviderModels(input: PreviewProviderModelsInput) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_models", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 测试连接:逐把密钥读取模型列表(免费接口),每把单独给结论。
+ * 网关会轮流使用所有密钥,所以只要有一把不通,整体就不算通过。
+ */
 async testProvider(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_provider", { id }) };
@@ -111,6 +141,9 @@ async providerSpeedtestAll() : Promise<Result<ProviderSpeedReport[], AppError>> 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 视觉能力探测。**会发一次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderVision(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_vision", { id }) };
@@ -219,6 +252,39 @@ async setAgentGatewayAutoStart(enabled: boolean) : Promise<Result<boolean, AppEr
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 全部线路的真实状态:配置首选、预计使用、正在应答、最近应答、最近切换。
+ */
+async getLineOverview() : Promise<Result<LineOverview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_line_overview") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 按逻辑请求列出(一次请求的多次上游尝试只算一条)。
+ */
+async listRequests(query: RequestQuery) : Promise<Result<RequestPage, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_requests", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 一条请求的完整尝试链。
+ */
+async getRequestTrace(requestId: string) : Promise<Result<RequestTrace, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_request_trace", { requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listRequestLogs(filter: RequestLogFilter) : Promise<Result<RequestLogListItem[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_request_logs", { filter }) };
@@ -321,6 +387,17 @@ async aggregateCostByClient(days: number | null, limit: number | null) : Promise
 }
 },
 /**
+ * 按供应商聚合用量与成本。
+ */
+async aggregateCostByProvider(days: number | null, limit: number | null) : Promise<Result<CostBreakdown[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aggregate_cost_by_provider", { days, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Provider 详情页：按模型聚合成功率/成本，并返回最近延迟点。
  */
 async aggregateProviderDetailStats(provider: string, days: number | null, limit: number | null) : Promise<Result<ProviderDetailStats, AppError>> {
@@ -378,6 +455,76 @@ async syncGeminiSessions() : Promise<Result<SyncResult, AppError>> {
 async listTools() : Promise<Result<ToolConfigView[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_tools") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 客户端注册表:id、名称、协议、能否接入、配置文件位置、是否安装。界面只读这张表。
+ */
+async listClients() : Promise<Result<ClientRegistryEntry[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_clients") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 全部客户端的接入状态(含与当前网关的差异和最近一次真实请求成功)。
+ */
+async getClientStatuses() : Promise<Result<ClientStatus[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_client_statuses") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getClientStatus(client: ClientId) : Promise<Result<ClientStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_client_status", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览接入 / 切回官方 / 恢复会改哪些文件和键。不写任何文件。
+ */
+async previewClientChange(request: ClientChangeRequest) : Promise<Result<ClientChangePreview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_client_change", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的改动。`expected_fingerprint` 取自预览;期间文件变过则拒绝。
+ */
+async executeClientChange(request: ClientChangeRequest, expectedFingerprint: string) : Promise<Result<ClientChangeResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("execute_client_change", { request, expectedFingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 连接测试有哪些步骤、哪一步会产生费用。
+ */
+async planClientConnectionTest() : Promise<TestStepPlan[]> {
+    return await TAURI_INVOKE("plan_client_connection_test");
+},
+/**
+ * 用客户端配置文件里的地址和令牌走一遍真实网关链路。`consent = confirmed` 才执行会
+ * 产生费用的模型请求。
+ */
+async runClientConnectionTest(client: ClientId, consent: BillableConsent) : Promise<Result<ClientTestReport, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_client_connection_test", { client, consent }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -615,6 +762,9 @@ async openGeminiConfig() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 缓存能力探测。**会发两次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderCache(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_cache", { id }) };
@@ -631,9 +781,9 @@ async getProviderHealth(provider: string) : Promise<Result<ProviderHealth, AppEr
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null) : Promise<Result<boolean, AppError>> {
+async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -647,6 +797,9 @@ async listModelPricing() : Promise<Result<ModelPricing[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 旧界面用:按供应商名字或类型改价。新界面用 `set_model_price`。
+ */
 async upsertModelPricing(provider: string, modelPattern: string, inputPrice: number, outputPrice: number) : Promise<Result<ModelPricing, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("upsert_model_pricing", { provider, modelPattern, inputPrice, outputPrice }) };
@@ -655,6 +808,54 @@ async upsertModelPricing(provider: string, modelPattern: string, inputPrice: num
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+ * 之前因为没有价格而算不出花费的请求马上补算,不等下次启动才突然变。
+ */
+async setModelPrice(input: SetModelPriceInput) : Promise<Result<PriceRecord, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_model_price", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 自定义价格的全部记录(含历史),新的在前。参数缺省表示不筛选。
+ */
+async listPriceHistory(providerId: string | null, modelPattern: string | null) : Promise<Result<PriceRecord[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_price_history", { providerId, modelPattern }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 某个供应商的这些模型现在按什么价计费。
+ */
+async getEffectivePrices(providerId: string, models: string[]) : Promise<Result<EffectivePrice[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_effective_prices", { providerId, models }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 今天经网关花了多少、预算上限是多少。
+ */
+async getBudgetStatus() : Promise<Result<BudgetStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_budget_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 停用一条自定义价,之后恢复使用内置默认价。历史保留。
+ */
 async deleteModelPricing(id: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model_pricing", { id }) };
@@ -916,6 +1117,40 @@ async listMcpServers() : Promise<Result<McpServer[], AppError>> {
 }
 },
 /**
+ * 跨客户端 MCP 总览:每个 server 在每个客户端、每个作用域的取值(已脱敏),是否一致,
+ * 哪些字段不同。读取失败的客户端单独给出错误。
+ */
+async getMcpMatrix() : Promise<Result<McpMatrix, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_mcp_matrix") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览 MCP 改动:逐客户端列出会变的键。不写任何文件。
+ */
+async previewMcpChange(request: McpChangeRequest) : Promise<Result<McpTargetPreview[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_mcp_change", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的 MCP 改动,`expected` 取自预览。每个客户端独立返回结果。
+ */
+async executeMcpChange(request: McpChangeRequest, expected: McpExpectedTarget[]) : Promise<Result<McpTargetResult[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("execute_mcp_change", { request, expected }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 添加或更新指定客户端的 MCP server。只写入一个客户端配置文件，不做跨客户端同步。
  */
 async upsertMcpServer(input: UpsertMcpServerInput) : Promise<Result<McpServer, AppError>> {
@@ -1029,7 +1264,7 @@ async startAgentGatewayService() : Promise<Result<AgentGatewayServiceStatus, App
     else return { status: "error", error: e  as any };
 }
 },
-async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServiceStatus, AppError>> {
+async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayStopOutcome, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("stop_agent_gateway_service", { force }) };
 } catch (e) {
@@ -1037,9 +1272,36 @@ async stopAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServi
     else return { status: "error", error: e  as any };
 }
 },
-async restartAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayServiceStatus, AppError>> {
+async restartAgentGatewayService(force: boolean) : Promise<Result<AgentGatewayStopOutcome, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("restart_agent_gateway_service", { force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Agent 任务列表。服务没在跑也能看历史。
+ */
+async listAgentGatewayTasks(query: TaskQuery) : Promise<Result<AgentGatewayTaskList, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_agent_gateway_tasks", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentGatewayTask(taskId: string) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_gateway_task", { taskId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelAgentGatewayTask(taskId: string) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_agent_gateway_task", { taskId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1086,9 +1348,8 @@ async openAgentGatewayDataDir() : Promise<Result<boolean, AppError>> {
 }
 },
 /**
- * 回滚到某条历史记录所代表的盘上状态。snapshot 反序列化后按 file 写回原
- * absolute_path（不存在的文件被删除）。回滚本身**不**
- * 记录新历史，避免反复回滚把保留窗撑满。
+ * 回滚到某条历史记录所代表的盘上状态(不存在的文件被删除)。回滚前先存当前状态,
+ * 所以回滚本身也能在历史里再撤销。
  */
 async rollbackClientApply(historyId: string) : Promise<Result<HistoryEntry, AppError>> {
     try {
@@ -1134,65 +1395,68 @@ async createRouteProfile(input: CreateRouteProfileInput) : Promise<Result<RouteP
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProfile(id: string, input: UpdateRouteProfileInput) : Promise<Result<RouteProfileView, AppError>> {
+async updateRouteProfile(id: string, input: UpdateRouteProfileInput, expectedVersion: string | null) : Promise<Result<RouteProfileView, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async deleteRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async deleteRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setDefaultRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async setDefaultRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteProfileMode(id: string, mode: string) : Promise<Result<boolean, AppError>> {
+async setRouteProfileMode(id: string, mode: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteActiveProvider(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 设置这条线路的首选(手动与故障转移模式都生效);不在线路里的供应商会加入。
+ */
+async setRouteActiveProvider(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput) : Promise<Result<boolean, AppError>> {
+async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async removeProviderFromRoute(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+async removeProviderFromRoute(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async reorderRouteProviders(routeProfileId: string, providerIds: string[]) : Promise<Result<boolean, AppError>> {
+async reorderRouteProviders(routeProfileId: string, providerIds: string[], expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds }) };
+    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1214,9 +1478,9 @@ async applyRouteTemplate(input: RouteTemplateInput) : Promise<Result<RouteTempla
     else return { status: "error", error: e  as any };
 }
 },
-async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppError>> {
+async rollbackRouteTemplate(profileId: string, discardChanges: boolean | null) : Promise<Result<RouteTemplateRollbackResult, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId }) };
+    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId, discardChanges }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1225,6 +1489,51 @@ async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppErro
 async hasRouteTemplateRollback(profileId: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 可撤销的模板套用记录;没有可撤销的则为 null。
+ */
+async getRouteTemplateRollback(profileId: string) : Promise<Result<RouteTemplateRollback | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览把供应商设为首选会影响哪些线路、从谁换到谁。`profile_ids` 为空表示全部线路。
+ * 只读;用户选定后把要改的线路和版本交给 `apply_route_primary_change`。
+ */
+async previewRoutePrimaryChange(providerId: string, profileIds: string[] | null) : Promise<Result<RoutePrimaryChange[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_route_primary_change", { providerId, profileIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的首选变更。任何一条线路在预览后被改过,整批都不生效。
+ */
+async applyRoutePrimaryChange(providerId: string, targets: RouteProfileVersion[]) : Promise<Result<RouteProfileView[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_route_primary_change", { providerId, targets }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 删除前查看影响:涉及哪些线路、是不是首选、删后还剩谁。只读。
+ */
+async previewProviderDelete(id: string) : Promise<Result<ProviderDeleteImpact, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_delete", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1368,7 +1677,10 @@ async openAppDataDir() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
-async testToolConnection() : Promise<Result<JsonValue, AppError>> {
+/**
+ * 端到端测试:网关 → 供应商真实请求(**每种已配置协议一次计费请求**)→ 客户端配置与进程。
+ */
+async testToolConnection() : Promise<Result<ToolConnectionTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_tool_connection") };
 } catch (e) {
@@ -1481,9 +1793,34 @@ async savePetChatHistory(history: string) : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 用户自己发的消息。
+ */
 async petChat(messages: JsonValue[]) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pet_chat", { messages }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 宠物自己发起的调用(问候、播报、错误解读、搭话、记忆提取)。能不能发由后端判定。
+ */
+async petProactiveChat(messages: JsonValue[]) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pet_proactive_chat", { messages }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 宠物现在能不能主动调用模型;不能的话是什么原因、还要等多久。
+ */
+async getPetProactiveStatus() : Promise<Result<PetProactiveStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_pet_proactive_status") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1590,12 +1927,13 @@ async readGlobalInstructions(scope: string) : Promise<Result<InstructionsStatus,
 }
 },
 /**
- * 手动编辑后保存。和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
+ * 手动编辑后保存。`expected_fingerprint` 传打开时拿到的指纹,文件被别的程序改过则拒绝。
+ * 和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
  * 原文，便于事后回滚。
  */
-async writeGlobalInstructions(scope: string, content: string) : Promise<Result<InstructionsStatus, AppError>> {
+async writeGlobalInstructions(scope: string, content: string, expectedFingerprint: string | null) : Promise<Result<InstructionsStatus, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("write_global_instructions", { scope, content }) };
+    return { status: "ok", data: await TAURI_INVOKE("write_global_instructions", { scope, content, expectedFingerprint }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1604,9 +1942,9 @@ async writeGlobalInstructions(scope: string, content: string) : Promise<Result<I
 /**
  * 把模板按 overwrite / append 写入目标 scope。同样在写盘前打 snapshot。
  */
-async applyInstructionsTemplate(scope: string, templateId: string, mode: string) : Promise<Result<InstructionsStatus, AppError>> {
+async applyInstructionsTemplate(scope: string, templateId: string, mode: string, expectedFingerprint: string | null) : Promise<Result<InstructionsStatus, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("apply_instructions_template", { scope, templateId, mode }) };
+    return { status: "ok", data: await TAURI_INVOKE("apply_instructions_template", { scope, templateId, mode, expectedFingerprint }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1641,6 +1979,17 @@ async importInstructions(payload: string) : Promise<Result<InstructionsStatus[],
 async listSkills() : Promise<Result<Skill[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_skills") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 全部 skill 及各来源目录的读取状态;某个目录读不出来时其它来源照常返回。
+ */
+async getSkillsOverview() : Promise<Result<SkillsOverview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_skills_overview") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1691,11 +2040,42 @@ async exportSkills() : Promise<Result<SkillsExport, AppError>> {
 }
 },
 /**
- * 从备份 JSON 恢复 skill（已存在的目录跳过，不覆盖）。
+ * 从备份 JSON 恢复 skill。已存在的不覆盖，没导入的逐条带原因返回。
  */
-async importSkills(payload: string) : Promise<Result<Skill[], AppError>> {
+async importSkills(payload: string) : Promise<Result<SkillsImportResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("import_skills", { payload }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 界面上有没有没保存的修改。退出应用时据此决定要不要先问。
+ */
+async setUnsavedChanges(hasUnsavedChanges: boolean) : Promise<void> {
+    await TAURI_INVOKE("set_unsaved_changes", { hasUnsavedChanges });
+},
+/**
+ * 用户选择放弃修改并退出。
+ */
+async confirmQuit() : Promise<void> {
+    await TAURI_INVOKE("confirm_quit");
+},
+/**
+ * 用户选择留下继续编辑。
+ */
+async cancelQuit() : Promise<void> {
+    await TAURI_INVOKE("cancel_quit");
+},
+/**
+ * 把导出内容存进系统的「下载」文件夹,返回实际路径。
+ * 
+ * 应用内网页自带的下载在 macOS 上会被系统直接取消,而且不报错,所以由后端写。
+ */
+async saveExportFile(fileName: string, content: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_export_file", { fileName, content }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1712,6 +2092,17 @@ async sessionList(query: SessionListQuery) : Promise<Result<SessionListPage, App
 async sessionRead(query: SessionReadQuery) : Promise<Result<SessionReadPage, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("session_read", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 按身份取一条会话，深链和待处理提醒用。还没进索引时返回空。
+ */
+async sessionFind(agent: string, nativeSessionId: string, namespace: string) : Promise<Result<SessionListItem | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_find", { agent, nativeSessionId, namespace }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1765,6 +2156,61 @@ async sessionLevelerAttach(session: SessionRef) : Promise<Result<LiveSessionView
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 手动重连：只恢复订阅，不启动 Runtime，不执行任务。
+ */
+async sessionLevelerReconnect(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_reconnect", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 停止自动重连，停在离线状态。
+ */
+async sessionLevelerCancelReconnect(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_cancel_reconnect", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 这个会话最近的操作记录，新的在前。
+ */
+async sessionLevelerOperations(session: SessionRef, limit: number | null) : Promise<Result<SessionOperation[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_operations", { session, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 用户确认知道某条命令结果未知。不重发，也不改变结果。
+ */
+async sessionLevelerAcknowledgeOperation(session: SessionRef, operationId: string) : Promise<Result<SessionOperation, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_acknowledge_operation", { session, operationId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 按日志里的会话来源给出终端恢复命令。没有可靠恢复方式时返回空。
+ */
+async sessionResumeCommand(sessionId: string, source: string) : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_resume_command", { sessionId, source }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sessionLevelerCreate(workspace: string, instruction: string, collaboration: string, requestId: string) : Promise<Result<LiveSessionView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("session_leveler_create", { workspace, instruction, collaboration, requestId }) };
@@ -1781,9 +2227,9 @@ async sessionLevelerOpen(session: SessionRef) : Promise<Result<LiveSessionView, 
     else return { status: "error", error: e  as any };
 }
 },
-async sessionLevelerResume(session: SessionRef, content: string) : Promise<Result<ControlOutcome, AppError>> {
+async sessionLevelerResume(session: SessionRef, content: string, operationId: string | null) : Promise<Result<ControlOutcome, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("session_leveler_resume", { session, content }) };
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_resume", { session, content, operationId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1805,9 +2251,9 @@ async sessionLevelerInterrupt(session: SessionRef) : Promise<Result<ControlOutco
     else return { status: "error", error: e  as any };
 }
 },
-async sessionLevelerApproval(session: SessionRef, requestId: string, decision: string) : Promise<Result<ControlOutcome, AppError>> {
+async sessionLevelerApproval(session: SessionRef, requestId: string, decision: ApprovalDecision, confirmPersistent: boolean | null) : Promise<Result<ControlOutcome, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("session_leveler_approval", { session, requestId, decision }) };
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_approval", { session, requestId, decision, confirmPersistent }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1835,6 +2281,7 @@ async sessionLevelerAddSocket(socket: string, workspace: string) : Promise<Resul
 
 
 export const events = __makeEvents__<{
+gatewayActivityChanged: GatewayActivityChanged,
 petBubble: PetBubble,
 petChatUpdated: PetChatUpdated,
 petClickThroughChanged: PetClickThroughChanged,
@@ -1844,8 +2291,10 @@ petMemoryReset: PetMemoryReset,
 petOpenGateway: PetOpenGateway,
 petOpenLogs: PetOpenLogs,
 petOpenSettings: PetOpenSettings,
-petSettingsChanged: PetSettingsChanged
+petSettingsChanged: PetSettingsChanged,
+quitRequested: QuitRequested
 }>({
+gatewayActivityChanged: "gateway-activity-changed",
 petBubble: "pet-bubble",
 petChatUpdated: "pet-chat-updated",
 petClickThroughChanged: "pet-click-through-changed",
@@ -1855,7 +2304,8 @@ petMemoryReset: "pet-memory-reset",
 petOpenGateway: "pet-open-gateway",
 petOpenLogs: "pet-open-logs",
 petOpenSettings: "pet-open-settings",
-petSettingsChanged: "pet-settings-changed"
+petSettingsChanged: "pet-settings-changed",
+quitRequested: "quit-requested"
 })
 
 /** user-defined constants **/
@@ -1864,7 +2314,21 @@ petSettingsChanged: "pet-settings-changed"
 
 /** user-defined types **/
 
+/**
+ * 已放弃的尝试及原因。
+ */
+export type AbandonedAttempt = { attempt: AttemptRef; error_code: string; status_code: number | null; 
+/**
+ * 供应商本身不可用(缺密钥、已删除),没有真正发往上游。
+ */
+skipped: boolean }
+export type ActiveRequest = { request_id: string; client: string; route: string; route_profile_id: string | null; started_at: string; phase: RequestPhase; current: AttemptRef | null; abandoned: AbandonedAttempt[] }
 export type AddProviderToRouteInput = { priority: number | null; model_override: string | null; cooldown_seconds: number | null; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null }
+export type AgentError = { code: ErrorCode; message: string; 
+/**
+ * 因为等太久而结束。单独成字段而不是新错误码：旧版本读到不认识的错误码会解码失败。
+ */
+timed_out: boolean }
 export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null }
 export type AgentGatewayCliStatus = { installed: boolean; path: string | null; version: string | null; detection: string; error: string | null; install_hint: string; download_url: string }
 export type AgentGatewayClientStatus = { id: string; name: string; installed: boolean; version: string | null; executable: string | null; config_path: string; config_exists: boolean; mcp_name: string; config_status: string; configured: boolean; managed: boolean; matching: boolean; command: string | null; args: string[]; copy_command: string; copy_args: string[]; copy_json: string; copy_toml: string; compatibility: string; requires_upgrade: boolean; warning: string | null; error: string | null; live_status_available: boolean; live_status_note: string }
@@ -1874,13 +2338,93 @@ export type AgentGatewayOverview = { cli: AgentGatewayCliStatus; data_dir: strin
 export type AgentGatewayPathResult = { status: AgentGatewayAgentStatus; requires_service_restart: boolean }
 export type AgentGatewayServiceAgent = { id: string; name: string; permissions: string[] }
 export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string | null; cli_version: string | null; data_dir: string; running: boolean; service_version: string | null; running_tasks: string[]; agents: AgentGatewayServiceAgent[]; last_error: string | null; error: string | null; install_hint: string; download_url: string }
-export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; duration_ms: number; started_service: boolean }
+/**
+ * 停止或重启的结果。正常停止遇到任务在跑时不停，`stopped` 为假，由调用方决定要不要强制。
+ */
+export type AgentGatewayStopOutcome = { stopped: boolean; 
+/**
+ * 没停时是仍在运行的任务，强制停止时是被中断的任务。
+ */
+running_task_count: number; running_task_ids: string[]; status: AgentGatewayServiceStatus }
+/**
+ * 一条任务的完整记录。
+ */
+export type AgentGatewayTaskDetail = { task_id: string; session_id: string; state: TaskState; prompt: string; final_answer: string | null; error: AgentError | null; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null }
+export type AgentGatewayTaskList = { page: TaskPage; service_running: boolean }
+export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; 
+/**
+ * 没通过时必有值。
+ */
+failure: AgentTestFailure | null; duration_ms: number; started_service: boolean }
 export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
+/**
+ * 连接测试没通过的原因，给界面选文案用，不用去认错误文本。
+ */
+export type AgentTestFailure = "timed_out" | 
+/**
+ * 跑完了，但回答不是要求的内容。
+ */
+"unexpected_answer" | "agent_failed" | "cancelled" | "interrupted"
 export type AppError = { code: string; message: string; detail: string | null; suggestion: string | null }
+export type ApprovalChoice = { decision: ApprovalDecision; scope: ApprovalScope; 
+/**
+ * 为真时必须带上 `confirm_persistent` 才会提交。
+ */
+requires_confirmation: boolean }
+export type ApprovalDecision = "approve_once" | "approve_session" | "approve_project" | "approve_always" | "deny"
+/**
+ * 一次审批决定影响多久。
+ */
+export type ApprovalScope = 
+/**
+ * 只影响这一次请求。
+ */
+"single" | 
+/**
+ * 会话结束前有效。
+ */
+"session" | 
+/**
+ * 写进授权记录，以后不再询问。必须显式确认。
+ */
+"persistent"
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
 export type AtomCodeToggleResult = { success: boolean; new_provider: string; config_path: string }
-export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
+/**
+ * 一次上游尝试。
+ */
+export type AttemptRef = { index: number; provider_id: string; provider_name: string; model: string }
+/**
+ * 会话为什么需要用户处理。
+ */
+export type AttentionReason = "approval" | "clarification" | "outcome_unknown"
+/**
+ * 是否同意执行会产生费用的步骤。
+ */
+export type BillableConsent = "skip" | "confirmed"
+export type BudgetState = "normal" | "blocking" | "forcing_cheapest"
+/**
+ * 界面上「今天花了多少、还剩多少」。口径与预算闸一致:只算经网关花掉的钱。
+ */
+export type BudgetStatus = { spent_today: number; 
+/**
+ * 今天有多少次用了 Token 却没有价格。它们不在 `spent_today` 里,预算也管不到。
+ */
+unpriced_today: number; 
+/**
+ * 没开预算或没填金额时为 None。
+ */
+limit: number | null; 
+/**
+ * `notify_only` | `block` | `force_cheapest`
+ */
+strategy: string }
+export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null; 
+/**
+ * 这一项查到的具体数字、名字或地址。界面按 `id` 写说明,再带上它。
+ */
+value?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
 export type ClaudeCodeEnvStatus = { settings_path: string; settings_exists: boolean; current_env: Partial<{ [key in string]: string }>; detected_profiles: ProfileDetection[]; conflicts: string[]; active_base_url: string | null; active_model: string | null; has_api_key: boolean; has_auth_token: boolean; has_agentgate: boolean; auth_mode: string; recommendations: string[]; has_saved_official: boolean }
@@ -1907,6 +2451,75 @@ applied_profile_id: string | null;
  * 当前 deploymentMode（"1p" / "3p" / None）
  */
 deployment_mode: string | null }
+export type ClientChangePreview = { 
+/**
+ * 历史记录里的 client_id(全局指令与 MCP 也有自己的 id)。
+ */
+client_id: string; files: FileChangePreview[]; warnings: string[]; 
+/**
+ * false:目标状态与现状相同,执行也不会写任何文件。
+ */
+has_changes: boolean; 
+/**
+ * 执行时原样传回;期间任何相关文件被改过都会被拒绝。
+ */
+fingerprint: string }
+export type ClientChangeRequest = 
+/**
+ * 接入,或在地址 / 令牌变了之后重新配置。
+ */
+{ kind: "connect"; client: ClientId; legacy_deepseek?: boolean | null } | { kind: "switch_to_official"; client: ClientId } | 
+/**
+ * 恢复到某条历史记录保存的状态。
+ */
+{ kind: "restore"; history_id: string }
+export type ClientChangeResult = { client_id: string; has_changes: boolean; 
+/**
+ * 改动前状态的历史记录,恢复它即可撤销本次改动;没有改动时为空。
+ */
+undo_history_id: string | null; files: FileChangePreview[]; warnings: string[] }
+export type ClientConfigFile = { name: string; path: string; exists: boolean }
+export type ClientConfigState = "not_installed" | "not_connected" | "connected" | "stale_address" | "stale_token" | "unreadable"
+/**
+ * 一个已接入客户端的检查结果。
+ */
+export type ClientConnectionCheck = { client_id: string; 
+/**
+ * 配置文件里写的地址是否就是当前运行中的网关。
+ */
+config_ok: boolean; running: boolean; count: number }
+/**
+ * 客户端 id。序列化后的字符串也是 `client_apply_history.client_id` 的取值。
+ */
+export type ClientId = "claude_code" | "claude_desktop" | "codex" | "opencode" | "atomcode" | "gemini" | "kimi_cli" | "grok_build" | "deepseek_harness" | "codeleveler"
+export type ClientInstall = { state: InstallState; program_path: string | null }
+/**
+ * 客户端和网关之间说的协议。取值与路由档案的 input_protocol 一致。
+ */
+export type ClientProtocol = "openai_responses" | "openai_chat_completions" | "anthropic_messages" | "gemini"
+export type ClientRegistryEntry = { id: ClientId; display_name: string; description: string; icon: string; protocol: ClientProtocol; connect_support: ConnectSupport; config_files: ClientConfigFile[]; install: ClientInstall; supports_mcp: boolean }
+export type ClientStatus = { client: ClientId; display_name: string; state: ClientConfigState; install: ClientInstall; 
+/**
+ * 磁盘上有 MuxLayer 写入的配置(不论是否仍有效)。
+ */
+is_config_written: boolean; 
+/**
+ * 客户端选用了它,且地址、令牌都与当前网关一致。
+ */
+matches_current_gateway: boolean; differences: ConfigDifference[]; base_url: string | null; read_failure: ConfigReadFailure | null; 
+/**
+ * 最近一次由 MuxLayer 改动这个客户端配置的时间(RFC3339)。
+ */
+last_changed_at: string | null; last_success: LastSuccess }
+export type ClientTestReport = { client: ClientId; verdict: TestVerdict; steps: TestStepResult[]; 
+/**
+ * 配置里的网关地址(已去掉凭据)。
+ */
+base_url: string | null; 
+/**
+ * 模型请求实际使用的模型名。
+ */
+model: string; tested_at: string }
 export type CodelevelerApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type CodelevelerConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type CodexApplyConfigResult = { success: boolean; config_path: string; auth_json_path: string; backup_path: string | null; auth_backup_path: string | null; token_path: string; changed_keys: string[]; warnings: string[] }
@@ -1946,13 +2559,55 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
-export type ControlOutcome = { outcome: string; command_id: string; message: string; view: LiveSessionView }
+/**
+ * 配置里某个键的当前值与应有值;令牌已脱敏。
+ */
+export type ConfigDifference = { field: DifferenceField; file: string; key: string; actual: string | null; expected: string }
+/**
+ * 配置存在但读不出来。`message` 不含文件内容。
+ */
+export type ConfigReadFailure = { path: string; reason: ReadFailureReason; message: string }
+/**
+ * 现在能不能接入;不能时说明缺什么。
+ */
+export type ConnectSupport = "supported" | 
+/**
+ * Claude Desktop 还没启用过第三方推理网关,没有可写的配置目录。
+ */
+"requires_third_party_mode" | "unsupported_platform"
+export type ConnectionProbeResult = { protocol: string; model: string; path: string; ok: boolean; status_code: number | null; error: string | null }
+export type ControlOutcome = { 
+/**
+ * `accepted` 或 `reconciled`。
+ */
+outcome: string; command_id: string; message: string; view: LiveSessionView }
 /**
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
  */
 export type ConversationMessage = { role: string; text: string; timestamp: string | null }
 /**
- * 成本仪表盘用：按某维度（模型 / 客户端）聚合的成本与用量。
+ * 一条请求成本的计价依据,序列化后存进 `request_logs.cost_basis`。
+ * 记录后不随改价变化。
+ */
+export type CostBasis = { recorded_by: CostRecordedBy; source: PriceSource; price_id: string; 
+/**
+ * 价格归属的供应商名字(自定义价)或类型(内置价)。
+ */
+price_provider: string; model: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 实际用于计算的单价。
+ */
+input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; 
+/**
+ * 这条价格的生效时间;内置价为本机开始使用它的时间。
+ */
+effective_from: string | null; 
+/**
+ * 请求发生时还没有任何可用价格,用的是之后才有的价格。
+ */
+retroactive: boolean; calculated_at: string }
+/**
+ * 成本仪表盘用：按某维度（模型 / 客户端 / 供应商）聚合的成本与用量。
  */
 export type CostBreakdown = { 
 /**
@@ -1964,17 +2619,91 @@ key: string;
  */
 provider: string | null; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number; 
 /**
+ * 有 Token 但没算出费用的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number; 
+/**
  * 该模型在价格表里有没有价（仅按模型聚合时有意义）。用于 UI 区分
  * "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
  */
 has_price: boolean }
-export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null }
+export type CostRecordedBy = 
+/**
+ * 请求发生时计算。
+ */
+"realtime" | 
+/**
+ * 事后按当时的价目估算。
+ */
+"backfill"
+export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null; 
+/**
+ * false = 不需要密钥(本地模型服务)。缺省按需要密钥处理。
+ */
+requires_api_key?: boolean | null }
 export type CreateRouteProfileInput = { name: string; input_protocol: string; mode: string | null }
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type DeepSeekHarnessConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type DifferenceField = "base_url" | "token" | 
+/**
+ * 客户端没有选用 MuxLayer 这套配置。
+ */
+"selection"
+/**
+ * 某个供应商的某个模型现在按什么价计费。
+ */
+export type EffectivePrice = { model: string; 
+/**
+ * 与真实请求用同一套匹配规则算出;null = 没有可用价格,请求会没有费用。
+ */
+basis: CostBasis | null }
+export type ErrorCode = "invalid_request" | "unsupported_permission" | "unknown_agent" | "not_found" | "busy" | "closed" | "adapter" | "protocol" | "process_exited" | 
+/**
+ * 持久化失败：写入不可靠时不允许把任务报告为成功（第二阶段新增）。
+ */
+"storage" | 
+/**
+ * 本地 IPC 未通过认证（第二阶段新增）。
+ */
+"unauthorized"
+export type ExpectedProvider = { provider_id: string; provider_name: string; model: string; reason: ExpectedReason }
+/**
+ * 预计使用的供应商为什么不是配置的首选。
+ */
+export type ExpectedReason = "preferred" | 
+/**
+ * 按最便宜 / 最快排序,没有固定首选。
+ */
+"strategy" | "preferred_disabled" | "preferred_cooling_down" | 
+/**
+ * 首选带分流条件,普通请求不满足。
+ */
+"preferred_conditional" | "preferred_not_in_line" | 
+/**
+ * 没有设置首选,用排在最前的。
+ */
+"no_preference" | 
+/**
+ * 超出预算,强制用最便宜的。
+ */
+"budget_cheapest"
 export type ExportResult = { success: boolean; path: string; files: string[]; warnings: string[] }
+export type FailureKind = "budget" | "cancelled" | "no_route" | "missing_credential" | "network" | "auth" | "rate_limited" | "quota" | "timeout" | "server" | "invalid_request" | "other"
+/**
+ * 一个文件的影响预览。
+ */
+export type FileChangePreview = { name: string; path: string; operation: FileOperation; keys: KeyChange[]; 
+/**
+ * 无法拆成键级差异(纯文本,或现有内容解析不了),整个文件会被替换。
+ */
+replaces_whole_file: boolean }
+export type FileOperation = "create" | "modify" | "delete" | "unchanged"
 export type FullSelfTestReport = { overall_status: string; reports: CheckReport[]; summary: string; created_at: string }
+/**
+ * 进行中的请求或请求日志有变化。载荷是递增的版本号,前端收到后重新读后端状态。
+ */
+export type GatewayActivityChanged = number
 export type GatewayAuthSettings = { gateway_auth_enabled: boolean; auth_mode: string; token_path: string; masked_token: string; codex_auth_type: string; claude_code_auth_type: string }
 export type GatewayManagerStatus = { model: GatewayStatus | null; model_error: string | null; model_start_error: string | null; model_starting: boolean; model_auto_start: boolean; agent: AgentGatewayServiceStatus; agent_start_error: string | null; agent_starting: boolean; agent_auto_start: boolean; bundled_cli: string | null }
 export type GatewaySettings = { id: number; host: string; port: number; active_provider_id: string | null; input_protocol: string; output_protocol: string; auto_start: boolean; log_retention_days: number; 
@@ -2071,7 +2800,7 @@ export type HistoryEntry = { id: string; client_id: string;
  */
 action: string; 
 /**
- * 序列化后的 `ClientSnapshot`。
+ * 序列化后的 `ClientSnapshot`;返回给界面的那份不含文件内容。
  */
 snapshot_json: string; 
 /**
@@ -2093,6 +2822,15 @@ export type ImportSummary = { providers_imported: number; route_profiles_importe
  * false = 没带或用户选了不导入密钥。
  */
 secrets_applied: boolean }
+export type InstallState = 
+/**
+ * 找到了可执行文件或应用。
+ */
+"installed" | 
+/**
+ * 没找到程序,但有它的配置文件(可能装在我们没查的位置)。
+ */
+"config_only" | "not_installed"
 /**
  * 指令备份（6.5）：把两个 scope 的全局指令内容打包成一份 JSON，便于迁移。
  * 沿用「不新增重复导出格式」原则——结构跟 SkillsExport 一样朴素。
@@ -2110,7 +2848,11 @@ export type InstructionsStatus = { scope: string; path: string; exists: boolean;
 /**
  * 文件 UTF-8 原文。`exists=false` 时为空字符串。
  */
-content: string; size_bytes: number }
+content: string; size_bytes: number; 
+/**
+ * 保存时原样传回,用来发现文件在编辑期间被别的程序改过。
+ */
+fingerprint: string }
 export type InstructionsTemplate = { id: string; title: string; description: string; 
 /**
  * 分组：general / coding / review / debug / security / docs。
@@ -2121,16 +2863,117 @@ category: string;
  * "claude" / "codex" / "all"
  */
 scopes: string[]; content: string }
+/**
+ * 网关为完成某条请求额外发出的调用(目前只有历史压缩摘要)。
+ */
+export type InternalCall = { log_id: string; provider: string | null; model: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; error_message: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * 一个键的前后值(已脱敏)。
+ */
+export type KeyChange = { key: string; kind: KeyChangeKind; before: string | null; after: string | null; 
+/**
+ * 值是密钥,before / after 是掩码。
+ */
+is_secret: boolean }
+export type KeyChangeKind = "added" | "removed" | "changed"
+export type KeyTestResult = { 
+/**
+ * 在密钥列表里的位置,从 0 开始。
+ */
+index: number; 
+/**
+ * 脱敏标识;不需要密钥的供应商为 null。
+ */
+masked_key: string | null; success: boolean; status_code: number | null; error_code: string | null; message: string | null; latency_ms: number }
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
-export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
+/**
+ * 最近一次真实请求成功,取自请求日志。
+ */
+export type LastSuccess = { state: "succeeded"; request_id: string; timestamp: string; provider: string | null; model: string | null; is_after_last_change: boolean } | 
+/**
+ * 日志里没有这个客户端的成功请求 —— 未知,不等于失败。
+ */
+{ state: "never_observed" } | 
+/**
+ * 网关无法从请求里认出这个客户端 —— 未知。
+ */
+{ state: "not_attributable" }
+export type LineMember = { provider_id: string; provider_name: string; position: number; state: MemberState; cooldown_until: string | null; last_success_at: string | null; last_failure: ProviderFailure | null; model_override: string | null; routing_conditions: string | null }
+export type LineOverview = { lines: LineStatus[]; budget: BudgetState; 
+/**
+ * 没有归属到任何方案的进行中请求(选路之前,或走全局备用)。
+ */
+unassigned_active: ActiveRequest[] }
+export type LineStatus = { profile: RouteProfileView; 
+/**
+ * 网关当前是否真的使用这个方案(同协议下只有默认且启用的生效)。
+ */
+is_effective: boolean; preferred_provider_id: string | null; 
+/**
+ * 下一条普通文字请求预计走谁;生效方案才有。
+ */
+expected: ExpectedProvider | null; 
+/**
+ * 现在发请求会直接失败的原因码,如线路为空。
+ */
+blocked_code: string | null; 
+/**
+ * 有分流条件时,不同请求可能走不同供应商。
+ */
+has_conditions: boolean; members: LineMember[]; 
+/**
+ * 正在处理的请求及各自的实际供应商。
+ */
+active: ActiveRequest[]; 
+/**
+ * 最近一次成功应答。
+ */
+last_answer: RequestSummary | null; 
+/**
+ * 最近一次发生过自动切换的请求。
+ */
+last_switch: RequestSummary | null; 
+/**
+ * 最近一次最终失败的请求(不含用户取消)。
+ */
+last_failure: RequestSummary | null }
+export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[]; choices: ApprovalChoice[] }
 export type LiveBackgroundTask = { task_id: string; label: string; state: string }
 export type LiveClarification = { request_id: string; question: string; options: string[]; questions: LiveQuestion[] }
 export type LiveMessage = { key: string; role: string; kind: string; text: string; tool_name: string; tool_detail: string; streaming: boolean }
 export type LivePlanStep = { description: string; status: string }
 export type LiveQuestion = { header: string; question: string; kind: string; options: string[]; allow_other: boolean }
-export type LiveSessionView = { agent: string; native_session_id: string; namespace: string; project: string; socket: string; connection: string; runtime_online: boolean; runtime_id: string; runtime_pid: number; turn_running: boolean; native_status: string; task_terminal: string; goal: string; plan_steps: LivePlanStep[]; messages: LiveMessage[]; approval: LiveApproval | null; clarification: LiveClarification | null; background: LiveBackgroundTask[]; omitted_turns: number; missed_deltas: boolean; restarted: boolean; resumable_task: boolean; last_sequence: number; has_sequence: boolean }
+export type LiveSessionView = { agent: string; native_session_id: string; namespace: string; project: string; socket: string; 
+/**
+ * 连接代次。每次重新接入加一，随命令带回可以防止旧页面误操作。
+ */
+generation: number; 
+/**
+ * `synced` / `reconnecting` / `offline` / `unknown`。
+ */
+connection: string; 
+/**
+ * 正在进行第几次自动重连，0 表示没有在重连。
+ */
+reconnect_attempt: number; reconnect_limit: number; 
+/**
+ * 最近一次断开的原因码，连着时为空。
+ */
+connection_error: string; runtime_online: boolean; 
+/**
+ * Runtime 自己报告还接不接新任务。
+ */
+accepting_work: boolean; runtime_id: string; runtime_pid: number; 
+/**
+ * Runtime 在协议信封里声明的能力名，原样给出。
+ */
+runtime_capabilities: string[]; turn_running: boolean; native_status: string; task_terminal: string; goal: string; plan_steps: LivePlanStep[]; messages: LiveMessage[]; approval: LiveApproval | null; clarification: LiveClarification | null; background: LiveBackgroundTask[]; omitted_turns: number; missed_deltas: boolean; restarted: boolean; resumable_task: boolean; last_sequence: number; has_sequence: boolean; capabilities: SessionCapabilities; 
+/**
+ * 结果未知、用户还没确认过的命令。
+ */
+unresolved_operations: SessionOperation[] }
 export type LocalEndpoint = { 
 /**
  * Display name, e.g. "Ollama".
@@ -2148,22 +2991,197 @@ reachable: boolean;
  * Models from GET /v1/models when reachable and JSON-shaped.
  */
 models: string[]; hint: string }
+/**
+ * 一个 server 在某个客户端某个作用域里的取值。
+ */
+export type McpCell = { client: ClientId; scope: McpScope; transport: McpTransport; command: string; args: string[]; cwd: string | null; url: string | null; headers: McpMaskedValue[]; env: McpMaskedValue[]; is_enabled: boolean; 
+/**
+ * 该客户端特有、不参与比较的字段名。
+ */
+extra_fields: string[]; 
+/**
+ * 同一行里编号相同的格子配置完全相同。
+ */
+variant: number; 
+/**
+ * 这份配置里能确定的问题的编号,如 `command_not_found`。
+ */
+issues: string[] }
+export type McpChangeRequest = 
+/**
+ * 新增或编辑。
+ */
+{ kind: "upsert"; location: McpLocation; name: string; draft: McpServerDraft } | { kind: "rename"; location: McpLocation; name: string; new_name: string; draft?: McpServerDraft } | { kind: "delete"; location: McpLocation; name: string } | 
+/**
+ * 把源位置的 server 原样复制到每个目标(目标同名的会变成和源一致)。
+ */
+{ kind: "sync"; source: McpLocation; name: string; targets: McpLocation[] } | 
+/**
+ * 导入导出文件。同名 server 已有的 env / headers 不会被清空。
+ */
+{ kind: "import"; payload: string; targets?: ClientId[] }
+export type McpClientColumn = { client: ClientId; display_name: string; config_path: string; config_exists: boolean; supports_project_scope: boolean; supports_enabled: boolean; 
+/**
+ * 读不出来时,这个客户端有没有某个 server 是未知的。
+ */
+read_error: AppError | null }
 export type McpEnvInput = { key: string; value: string }
 export type McpEnvVar = { key: string; value?: string | null; is_sensitive: boolean; has_value: boolean }
+export type McpExpectedTarget = { client: ClientId; fingerprint: string }
+export type McpLocation = { client: ClientId; scope: McpScope }
+export type McpMaskedValue = { key: string; 
+/**
+ * 已脱敏;编辑时原样传回表示保留原值。
+ */
+value: string; is_secret: boolean }
+export type McpMatrix = { clients: McpClientColumn[]; servers: McpRow[] }
+/**
+ * 写入时需要用户知道的事。
+ */
+export type McpNotice = 
+/**
+ * 源里有、但目标客户端没有对应写法的字段,不会带过去。
+ */
+{ kind: "field_not_copied"; server: string; field: string } | 
+/**
+ * 导出文件里没有这个密钥的值,目标也没有旧值,需要手动补上。
+ */
+{ kind: "secret_missing"; server: string; key: string }
+export type McpRow = { name: string; cells: McpCell[]; 
+/**
+ * 出现的地方配置都相同(不代表每个客户端都有,见 `missing_clients`)。
+ */
+is_consistent: boolean; 
+/**
+ * 各处取值不同的字段,如 `url`、`env.TOKEN`。
+ */
+differing_fields: string[]; 
+/**
+ * 能读但没有这个 server 的客户端;读取失败的客户端不在其中。
+ */
+missing_clients: ClientId[] }
+/**
+ * 配置生效的范围。
+ */
+export type McpScope = 
+/**
+ * 对该用户的所有项目生效。
+ */
+{ kind: "user" } | 
+/**
+ * 只在一个项目里生效(Claude Code 的 local 作用域,也存在 `~/.claude.json`)。
+ */
+{ kind: "project"; path: string }
 /**
  * 一条 MCP server 配置(跨客户端归一后的形态)。
  */
-export type McpServer = { id: string; name: string; transport: string; command: string; args: string[]; 
+export type McpServer = { id: string; name: string; transport: string; command: string; 
+/**
+ * 密钥参数已脱敏;编辑时原样传回即保留原值。
+ */
+args: string[]; 
+/**
+ * 远程 server 的地址(已脱敏)。
+ */
+url: string | null; headers: McpEnvVar[]; 
 /**
  * 只暴露 env 元数据,value 不返回(常含敏感 token)。
  */
 env: McpEnvVar[]; enabled_clients: string[]; sources: McpServerSource[]; validation: McpValidationState }
+/**
+ * 编辑内容。`None` 的字段保持原样;headers / env 给出时是完整列表(没列出的键会删掉),
+ * 其中留空或脱敏的值保留原密钥。
+ */
+export type McpServerDraft = { transport?: McpTransport | null; command?: string | null; args?: string[] | null; 
+/**
+ * 空字符串 = 清除。
+ */
+cwd?: string | null; url?: string | null; headers?: McpEnvInput[] | null; env?: McpEnvInput[] | null; is_enabled?: boolean | null }
 export type McpServerSource = { client: string; source: string; config_path: string; raw_name: string }
+export type McpTargetOutcome = 
+/**
+ * 已写入;恢复 `undo_history_id` 可撤销。
+ */
+{ state: "written"; undo_history_id: string } | 
+/**
+ * 已经是目标状态,没有写文件。
+ */
+{ state: "unchanged" } | { state: "failed"; error: AppError }
+export type McpTargetPreview = { client: ClientId; config_path: string; 
+/**
+ * MCP 部分的键级差异(已脱敏)。
+ */
+changes: KeyChange[]; notices: McpNotice[]; 
+/**
+ * 执行时原样传回;算不出来(见 `error`)时为空。
+ */
+fingerprint: string | null; error: AppError | null }
+export type McpTargetResult = { client: ClientId; outcome: McpTargetOutcome }
+export type McpTransport = "stdio" | "http" | "sse" | 
+/**
+ * 既没有 command 也没有 url。
+ */
+"unknown"
 export type McpValidationIssue = { code: string; message: string; field?: string | null }
 export type McpValidationState = { status: string; issues: McpValidationIssue[] }
-export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
+export type MemberState = 
+/**
+ * 最近一次真实请求成功。
+ */
+"healthy" | 
+/**
+ * 没有真实请求记录,不能断言可用。
+ */
+"unknown" | "cooling_down" | 
+/**
+ * 最近一次真实请求失败,但还没进入冷却。
+ */
+"failing" | "missing_credential" | 
+/**
+ * 在这条线路里被停用。
+ */
+"disabled_in_line" | 
+/**
+ * 供应商整体被停用。
+ */
+"provider_disabled" | 
+/**
+ * 分流条件无法解析,选路时会跳过它。
+ */
+"invalid_conditions"
+/**
+ * 价格列表的一行:内置默认价,或某个供应商当前生效的自定义价(按 token 计)。
+ * 按次计价和历史记录见 [`PriceRecord`]。
+ */
+export type ModelPricing = { id: string; 
+/**
+ * 内置价是供应商类型;自定义价是供应商名字。
+ */
+provider: string; 
+/**
+ * 自定义价所属的供应商;内置价为 null。
+ */
+provider_id: string | null; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type OperationKind = "create_session" | "open_session" | "send" | "resume_task" | "interrupt" | "approval" | "clarification"
+export type OperationState = 
+/**
+ * 已发出，还没有结果。
+ */
+"submitted" | 
+/**
+ * Runtime 确认收到，或由权威快照对账确认。
+ */
+"confirmed" | 
+/**
+ * 明确没有执行：没连上，或被 Runtime 拒绝。
+ */
+"failed" | 
+/**
+ * 可能执行了也可能没有。不会自动重发。
+ */
+"unknown"
 /**
  * 宠物窗口顶部气泡——Gateway 启停、错误、统计提示等都走这条。
  * `r#type` 字面值:`"info" | "success" | "error" | "chat"`,前端窄类型在 src/types。
@@ -2203,16 +3221,94 @@ export type PetOpenLogs = null
  * Pet 右键菜单的「打开设置」,主窗口路由到 /settings?tab=pet。
  */
 export type PetOpenSettings = null
-export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; pos_y: number }
+export type PetProactiveState = "ready" | "disabled" | "hidden" | "busy" | "rate_limited" | "backing_off" | "circuit_open"
+export type PetProactiveStatus = { state: PetProactiveState; consecutive_failures: number; 
+/**
+ * 多少秒后可以再试。只有限速、退避和熔断时有值。
+ */
+retry_after_secs: number | null }
+export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; pos_y: number; 
+/**
+ * 宠物能不能自己调用模型(问候、播报、搭话等)。用户主动聊天不受影响。
+ */
+proactive_enabled: boolean }
 /**
  * 宠物 settings 改了——pet 窗口跨实例同步用。
  */
 export type PetSettingsChanged = PetSettings
+/**
+ * 用未保存的表单参数读取模型列表。
+ */
+export type PreviewProviderModelsInput = { 
+/**
+ * 编辑已有供应商时给出;`api_key` 为空就用它已保存的密钥。
+ */
+provider_id: string | null; provider_type: string; base_url: string; 
+/**
+ * 单个密钥或 JSON 数组。
+ */
+api_key: string | null; extra_headers: string | null; timeout_seconds: number | null; requires_api_key: boolean | null }
+/**
+ * 一条自定义价格记录。改价会新增一条并结束上一条,从不改写旧记录。
+ */
+export type PriceRecord = { id: string; 
+/**
+ * null = 没有对应的已配置供应商(例如从客户端日志同步来的官方账号用量)。
+ */
+provider_id: string | null; 
+/**
+ * 定价时供应商的名字。
+ */
+provider_name: string; 
+/**
+ * 模型 ID,或 `*` 表示该供应商的所有模型。
+ */
+model_pattern: string; unit: PriceUnit; input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; effective_from: string; 
+/**
+ * null = 仍在生效。
+ */
+effective_until: string | null }
+export type PriceSource = 
+/**
+ * 用户为这个供应商设的价格。
+ */
+"custom" | 
+/**
+ * 内置默认价,供应商类型一致。
+ */
+"builtin" | 
+/**
+ * 内置默认价,来自其他类型的同名模型(例如中转站转卖)。
+ */
+"builtin_other_provider"
+/**
+ * 计价单位。一个供应商的一个模型同一时间只有一种计价方式。
+ */
+export type PriceUnit = "usd_per_1m_tokens" | "usd_per_request"
 export type ProfileDetection = { path: string; exists: boolean; has_anthropic_vars: boolean; var_count: number }
+/**
+ * 供应商可用性的唯一结论,由后端给出。按声明顺序判定:已停用 > 缺凭证 > 验证状态。
+ */
+export type ProviderAvailability = "missing_credentials" | "unverified" | "verified" | "verification_failed" | "disabled"
+/**
+ * 更新供应商时可以「明确清空」的字段。放进 `UpdateProviderInput::clear_fields`
+ * 表示清空;字段缺省或为 null 一律表示「不改」。
+ */
+export type ProviderClearField = "api_key" | "reasoning_model" | "supported_models" | "model_mapping" | "extra_headers" | "anthropic_base_url" | "responses_base_url" | "auto_cache_control" | "model_capabilities" | "provider_quirks" | "body_filter_enabled" | "thinking_rectifier_enabled" | "error_mapper_enabled" | "model_degradation_chain" | "model_context_windows"
+export type ProviderDeleteImpact = { provider_id: string; provider_name: string; 
+/**
+ * 是全局备用;删除后全局备用为空,不会自动换成别人。
+ */
+is_global_fallback: boolean; routes: RouteDeleteImpact[] }
 export type ProviderDetailStats = { provider: string; latency_points: ProviderLatencyPoint[]; model_stats: ProviderModelStats[] }
+export type ProviderFailure = { at: string; kind: FailureKind; status_code: number | null; request_id: string }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
 export type ProviderLatencyPoint = { timestamp: string; model: string | null; latency_ms: number; status_code: number | null }
-export type ProviderModelStats = { model: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
+export type ProviderModelStats = { model: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number; 
+/**
+ * 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number }
 export type ProviderRuntimeStatus = { provider_id: string; available: boolean; consecutive_failures: number; last_error: string | null; last_error_code: string | null; last_error_at: string | null; cooldown_until: string | null; quota_exhausted: boolean; 
 /**
  * 主动健康探测结果（后台定期探测，仅展示，不参与路由决策）
@@ -2226,15 +3322,57 @@ export type ProviderTestResult = { success: boolean; status: string; message: st
  * Older clients that ignore this field still see the legacy `message`
  * string verbatim — backward compatible.
  */
-diagnostic?: TestDiagnostic | null }
-export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
+diagnostic?: TestDiagnostic | null; 
+/**
+ * 失败原因的错误码;`some_keys_failed` 表示多把密钥里只有一部分不通。
+ */
+error_code: string | null; 
+/**
+ * 测试连接时逐把密钥的结果;能力探测不填。
+ */
+keys: KeyTestResult[]; 
+/**
+ * 测试期间供应商配置被改过,本次结果没有写入可用性结论。
+ */
+config_changed_during_test: boolean }
+export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; 
+/**
+ * 可用性结论。界面只看这个,不要自己用 status / masked_api_key 推断。
+ */
+availability: ProviderAvailability; 
+/**
+ * 最近一次测试连接的时间(UTC)。旧版本测过的供应商没有记录时间,为 null。
+ */
+last_verified_at: string | null; 
+/**
+ * 最近一次测试失败的错误码;成功或未测为 null。
+ */
+last_verify_error_code: string | null; 
+/**
+ * false = 用户声明不需要密钥的供应商。
+ */
+requires_api_key: boolean; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
 /**
  * JSON: {"model_id": context_window_tokens}. 用户覆盖 catalog 的上下文窗口值,
  * 供 auto_compact 计算压缩阈值;优先级高于内置 catalog。
  */
 model_context_windows: string | null; enabled: boolean; is_active: boolean; created_at: string; updated_at: string }
+/**
+ * 用户要退出应用,但界面上还有没保存的修改。主窗口收到后询问是否放弃。
+ */
+export type QuitRequested = null
+export type ReadFailureReason = "permission_denied" | "not_utf_8" | "invalid_syntax" | 
+/**
+ * 家目录不可用等导致路径都定不下来。
+ */
+"path_unavailable" | "io"
 export type RecentError = { timestamp: string; status_code: number; message: string }
 export type RenameMcpServerInput = { client: string; old_name: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
+export type RequestAttempt = { log_id: string; index: number | null; provider: string | null; provider_id: string | null; model: string | null; status_code: number | null; latency_ms: number | null; failure_kind: FailureKind | null; error_code: string | null; error_message: string | null; finished_at: string; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; cost: number | null; 
+/**
+ * 计价依据 JSON;旧记录没有。
+ */
+cost_basis: string | null }
 export type RequestLogDetail = { id: string; request_id: string; timestamp: string; client: string | null; provider: string | null; model: string | null; route: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; cache_write_tokens: number | null; cache_read_tokens: number | null; raw_request: string | null; converted_request: string | null; raw_response: string | null; converted_response: string | null; sse_events: string | null; tool_calls: string | null; error_message: string | null; trace_json: string | null; source: string | null; session_id: string | null; external_id: string | null }
 export type RequestLogFilter = { client: string | null; provider: string | null; model: string | null; route_profile_id: string | null; status: string | null; error_type: string | null; keyword: string | null; 
 /**
@@ -2255,18 +3393,197 @@ source: string | null;
  * 会话指纹：gateway 来源走 session_affinity；客户端日志来源是文件里的 session id
  */
 session_id: string | null }
+/**
+ * 一条逻辑请求的最终结果。
+ */
+export type RequestOutcome = "succeeded" | 
+/**
+ * 前面的供应商失败,自动切换后成功。
+ */
+"succeeded_after_switch" | "failed" | 
+/**
+ * 客户端在得到完整应答前断开。
+ */
+"cancelled" | 
+/**
+ * 超出每日预算,网关没有发往上游。
+ */
+"blocked" | 
+/**
+ * 从客户端本地日志导入的用量,不经过网关,没有成败可言。
+ */
+"imported" | "unknown"
+export type RequestPage = { items: RequestSummary[]; total: number }
+export type RequestPhase = 
+/**
+ * 正在选供应商,还没发往上游。
+ */
+"selecting" | 
+/**
+ * 已发往上游,等待应答。
+ */
+"waiting" | 
+/**
+ * 上一个供应商失败,正在试下一个。
+ */
+"switching" | 
+/**
+ * 上游已应答,正在向客户端返回内容。
+ */
+"responding"
+/**
+ * 请求列表的查询条件。时间为 UTC RFC3339,半开区间 [from, to)。
+ */
+export type RequestQuery = { from: string | null; to: string | null; client: string | null; 
+/**
+ * 任意一次尝试用过该供应商即命中。
+ */
+provider: string | null; model: string | null; route: string | null; route_profile_id: string | null; outcome: RequestOutcome | null; failure_kind: FailureKind | null; keyword: string | null; 
+/**
+ * 'gateway' / 'imported' / 具体来源名。
+ */
+source: string | null; session_id: string | null; limit: number | null; offset: number | null }
 export type RequestStats = { total: number; success: number; errors: number; success_rate: number; avg_latency_ms: number; today_total: number; today_errors: number; total_input_tokens: number; total_output_tokens: number; today_input_tokens: number; today_output_tokens: number; total_cost: number; today_cost: number; total_cache_write_tokens: number; total_cache_read_tokens: number; today_cache_write_tokens: number; today_cache_read_tokens: number; 
 /**
  * 今日触发本地 Codex remote compaction 的次数(trace.mode = "codex_compact")。
  */
 today_codex_compact: number; daily: DailyStat[]; providers: ProviderStat[] }
+export type RequestSummary = { 
+/**
+ * 最后一次尝试的日志行 id,查原始内容用。
+ */
+log_id: string; request_id: string; timestamp: string; client: string | null; route: string | null; route_profile_id: string | null; outcome: RequestOutcome; failure_kind: FailureKind | null; 
+/**
+ * 最后一次尝试的供应商;成功时就是实际应答方。
+ */
+provider: string | null; provider_id: string | null; model: string | null; status_code: number | null; 
+/**
+ * 从网关收到请求算起的总耗时。
+ */
+latency_ms: number | null; attempts: number; 
+/**
+ * 之前失败或被跳过的供应商,按尝试顺序。
+ */
+abandoned_providers: string[]; 
+/**
+ * 各次尝试合计。None 表示上游没有报告,不等于 0。
+ */
+input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; 
+/**
+ * 含各次尝试和为它发出的历史压缩调用。
+ */
+cost: number | null; error_code: string | null; error_message: string | null; source: string; session_id: string | null }
+export type RequestTrace = { summary: RequestSummary; attempts: RequestAttempt[]; internal_calls: InternalCall[] }
+/**
+ * 删除供应商对一条线路的影响。
+ */
+export type RouteDeleteImpact = { profile_id: string; profile_name: string; input_protocol: string; in_effect: boolean; version: string; 
+/**
+ * 是这条线路的首选。
+ */
+is_primary: boolean; 
+/**
+ * 删除后线路里还剩谁。
+ */
+remaining_members: RouteMemberBrief[]; 
+/**
+ * 删除后线路为空,经过它的请求会失败。
+ */
+becomes_empty: boolean; 
+/**
+ * 删除时必须为这条线路指定新的首选。
+ */
+needs_replacement: boolean }
+export type RouteMemberBrief = { provider_id: string; provider_name: string }
+/**
+ * 线路当前不处理请求的原因。
+ */
+export type RouteNotInEffectReason = 
+/**
+ * 同一入口协议只有默认方案会处理请求。
+ */
+"not_default" | "disabled" | "no_members"
+/**
+ * 把某供应商设为某条线路首选的影响。
+ */
+export type RoutePrimaryChange = { profile_id: string; profile_name: string; input_protocol: string; is_default: boolean; in_effect: boolean; mode: string; version: string; from_provider_id: string | null; from_provider_name: string | null; from_availability: ProviderAvailability | null; to_provider_id: string; to_provider_name: string; to_availability: ProviderAvailability; 
+/**
+ * false = 已经是首选,执行也不会改动。
+ */
+changed: boolean; 
+/**
+ * 目标供应商目前不在这条线路里,执行后会加入。
+ */
+joins_route: boolean; 
+/**
+ * 目标供应商在这条线路里带有附加条件,执行后会清除(首选要能接所有请求)。
+ */
+clears_conditions: boolean; 
+/**
+ * 不能执行的原因(错误码)。
+ */
+blocked_code: string | null }
+/**
+ * 删除供应商时,为它担任首选的线路指定接替者。
+ */
+export type RoutePrimaryReplacement = { profile_id: string; version: string; new_primary_id: string }
 export type RouteProfileDetail = { profile: RouteProfileView; providers: RouteProfileProviderView[] }
 export type RouteProfileProviderView = { id: string; provider_id: string; provider_name: string; provider_type: string; provider_protocol: string; has_anthropic_url: boolean; supports_vision: boolean | null; model_capabilities: string | null; priority: number; enabled: boolean; model_override: string | null; cooldown_seconds: number; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null; runtime_available: boolean; cooldown_until: string | null; consecutive_failures: number }
-export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
-export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string }
-export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean }
-export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean }
+export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number; 
+/**
+ * 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number }
+/**
+ * 预览时拿到的线路版本,执行时带回。
+ */
+export type RouteProfileVersion = { profile_id: string; version: string }
+export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string; 
+/**
+ * 没有附加条件的请求先交给谁(手动与故障转移模式统一口径)。
+ * 线路为空,或由「最便宜/最快」策略逐次决定时为 null。
+ */
+primary_provider_id: string | null; 
+/**
+ * 首选供应商的名字;首选已不存在时为 null。
+ */
+primary_provider_name: string | null; 
+/**
+ * 这条线路现在是否真的在处理请求。
+ */
+in_effect: boolean; not_in_effect_reason: RouteNotInEffectReason | null; 
+/**
+ * 线路配置的版本。修改时原样带回,线路已被改过则拒绝。
+ */
+version: string }
+export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean; 
+/**
+ * 预览返回的 `versions` 原样带回;线路在预览后被改过则拒绝。
+ */
+expected_versions?: RouteProfileVersion[] | null }
+export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean; 
+/**
+ * 各线路当前版本,套用时带回。
+ */
+versions: RouteProfileVersion[] }
 export type RouteTemplateRole = { role: string; provider_id: string; provider_name: string; is_local: boolean; routing_conditions: string | null; priority: number }
+/**
+ * 可撤销的模板套用记录。
+ */
+export type RouteTemplateRollback = { template_id: string; applied_at: string; 
+/**
+ * 套用后线路又被改过。旧版本留下的记录无法判断,为 null。
+ */
+changed_since_apply: boolean | null }
+export type RouteTemplateRollbackResult = { 
+/**
+ * 快照里有、但已被删除的供应商数量,这些成员没有恢复。
+ */
+skipped_members: number; 
+/**
+ * 原来的首选已被删除。线路不会自动换成别人,需要用户重新指定。
+ */
+primary_missing: boolean }
 export type RunningProcess = { pid: number; command: string }
 /**
  * Live runtime KPIs surfaced in the bottom footer of Dashboard / Routes.
@@ -2291,13 +3608,50 @@ uptime_seconds: number; gateway_running: boolean; gateway_port: number;
 total_requests: number; total_tokens: number; total_cost: number; success_rate_lifetime: number }
 export type RuntimeProbe = { socket: string; workspace: string; online: boolean; runtime_id: string; pid: number; version: string; config_fingerprint: string; accepting_work: boolean; active_turns: number; error: string }
 export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
-export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; muxlayer_resume: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean; muxlayer_clarification: boolean }
-export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities }
-export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; scan: ScanReport; source_errors: SourceError[] }
+export type SessionAttention = { agent: string; native_session_id: string; namespace: string; reasons: AttentionReason[] }
+export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; 
+/**
+ * 接着执行一条停下的任务。
+ */
+muxlayer_resume: boolean; 
+/**
+ * 只恢复和 Runtime 的连接，不启动进程，不执行任务。
+ */
+muxlayer_reconnect: boolean; 
+/**
+ * 在 Runtime 里重新打开会话，必要时启动 Runtime，不执行任务。
+ */
+muxlayer_open: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean; muxlayer_clarification: boolean }
+export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities; attention: AttentionReason[]; resume_command: string | null }
+export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; sort: SessionSort; 
+/**
+ * 本机所有需要用户处理的会话，不受筛选和分页影响。
+ */
+attention: SessionAttention[]; attention_total: number; scan: ScanReport; source_errors: SourceError[] }
 export type SessionListQuery = { agent: string | null; project: string | null; search: string | null; cursor: string | null; limit: number | null }
+/**
+ * 给界面看的一条操作记录。
+ */
+export type SessionOperation = { operation_id: string; kind: OperationKind; state: OperationState; generation: number; error_code: string | null; 
+/**
+ * 用户已经知道这条结果未知，不再计入待处理。
+ */
+acknowledged: boolean; submitted_at: string; updated_at: string }
 export type SessionReadPage = { device_id: string; agent: string; native_session_id: string; namespace: string; messages: HistoryMessage[]; older_cursor: string | null; read_status: string; source_availability: string; error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean }
 export type SessionReadQuery = { device_id: string | null; agent: string; native_session_id: string; namespace: string; cursor: string | null; limit: number | null }
-export type SessionRef = { agent: string; native_session_id: string; namespace: string; project: string }
+export type SessionRef = { agent: string; native_session_id: string; namespace: string; project: string; 
+/**
+ * 调用方看到的那一代连接。填了就会校验，连接已经换代时命令被拒绝。
+ */
+generation?: number | null }
+/**
+ * 列表按什么排的。
+ */
+export type SessionSort = 
+/**
+ * 会话最近更新时间倒序，没有时间的排在最后。
+ */
+"updated_at_desc"
 /**
  * 按 session 维度聚合的用量摘要。Logs 页「按会话分组」视图用。
  */
@@ -2309,7 +3663,28 @@ source: string; provider: string | null;
 /**
  * 该会话用过的全部 provider（去重，按出现顺序近似）。
  */
-providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number }
+providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number; 
+/**
+ * 有花费却算不出金额的次数;大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count: number }
+export type SetModelPriceInput = { provider_id: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 按 token 计价时必填。
+ */
+input_price: number | null; output_price: number | null; 
+/**
+ * 缺省时按默认倍率推算。
+ */
+cache_read_price: number | null; cache_write_price: number | null; 
+/**
+ * 按次计价时必填。
+ */
+request_price: number | null; 
+/**
+ * RFC 3339。缺省为现在;不能晚于现在,也不能早于上一条记录的生效时间。
+ */
+effective_from: string | null }
 /**
  * 一个本地 skill（归一后的展示形态）。
  */
@@ -2329,13 +3704,50 @@ name: string;
 /**
  * frontmatter 的 description，缺失为空串。
  */
-description: string; enabled: boolean; path: string }
+description: string; enabled: boolean; 
+/**
+ * 安装位置。
+ */
+path: string; 
+/**
+ * 安装位置是符号链接时指向的真实目录(多个客户端共用一份时常见)。
+ */
+link_target: string | null; 
+/**
+ * 会加载这个目录的客户端。
+ */
+applicable_clients: ClientId[]; 
+/**
+ * SKILL.md 读不出来的原因;此时名称只能退回目录名,描述为空。
+ */
+read_error: string | null }
 export type SkillExportItem = { 
 /**
  * 来源客户端。导入时按它写回对应目录；缺省回退 claude。
  */
 source?: string; name: string; description?: string; enabled: boolean; files: SkillFile[] }
 export type SkillFile = { rel_path: string; content: string }
+/**
+ * 备份里的一个 skill 为什么没导入。
+ */
+export type SkillSkipReason = 
+/**
+ * 同名 skill 已经在那里,不覆盖。
+ */
+"already_exists" | "unknown_source" | "invalid_name" | 
+/**
+ * 备份里这个 skill 没有 SKILL.md。
+ */
+"no_manifest" | "write_failed"
+/**
+ * 一个 skills 根目录的读取结果。
+ */
+export type SkillSource = { source: string; path: string; state: SkillSourceState; error: string | null; applicable_clients: ClientId[] }
+export type SkillSourceState = "readable" | 
+/**
+ * 目录不存在:这个客户端还没装过 skill。
+ */
+"missing" | "unreadable"
 /**
  * 导出/备份用结构（6.5）。文本文件内容内联，二进制文件跳过并上报。
  */
@@ -2344,18 +3756,118 @@ export type SkillsExport = { version: number; skills: SkillExportItem[];
  * 导出时因非 UTF-8 被跳过的文件相对路径，不静默丢弃。
  */
 skipped_files?: string[] }
+export type SkillsImportResult = { imported: Skill[]; skipped: SkippedSkill[] }
+/**
+ * 全部来源的状态与 skill;某个目录读不出来不影响其它来源。
+ */
+export type SkillsOverview = { sources: SkillSource[]; skills: Skill[] }
+export type SkipReason = 
+/**
+ * 前面的步骤没通过,这一步没有意义。
+ */
+"blocked_by_earlier_step" | 
+/**
+ * 会产生费用,调用方没有同意。
+ */
+"billable_not_confirmed"
+export type SkippedSkill = { source: string; name: string; reason: SkillSkipReason; error: string | null }
 export type SourceError = { agent: string; path: string; availability: string; message: string }
+export type StepFailure = "config_unreadable" | "not_connected" | "config_outdated" | 
+/**
+ * 配置里的地址不是本机也不是当前网关,不向它发送令牌。
+ */
+"foreign_address" | "unreachable" | "timeout" | 
+/**
+ * 有程序在应答,但不是 MuxLayer。
+ */
+"not_muxlayer" | "token_rejected" | "http_error" | 
+/**
+ * 状态码成功但内容不是可用的模型响应。
+ */
+"invalid_response"
+export type StepOutcome = { state: "passed" } | { state: "failed"; reason: StepFailure; http_status: number | null; error_code: string | null; detail: string | null } | { state: "skipped"; reason: SkipReason }
 export type SyncMcpServerInput = { from_client: string; name: string; to_clients?: string[] }
 /**
  * One sync run's outcome — same shape across all clients. Aggregated for
  * the GUI's "synced X conversations, Y new messages" status.
  */
 export type SyncResult = { files_scanned: number; imported: number; skipped: number; errors: string[] }
+export type TaskPage = { tasks: TaskSummary[]; total: number; next_offset: number | null; 
+/**
+ * 不受筛选影响的未结束任务数。
+ */
+running: number }
+/**
+ * 任务列表的查询条件。都不填就是全部，新的在前。
+ */
+export type TaskQuery = { states?: TaskState[]; agent?: string | null; session_id?: string | null; offset?: number; limit?: number | null }
+export type TaskState = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted"
+/**
+ * 列表里的一条任务。不带完整提示词、回答和过程事件，那些用 `agent_status` 取。
+ */
+export type TaskSummary = { task_id: string; session_id: string; agent: string; state: TaskState; prompt_preview: string; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; has_final_answer: boolean; error: AgentError | null }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
+export type TestStep = 
+/**
+ * 读磁盘上的客户端配置。
+ */
+"read_config" | 
+/**
+ * 配置里的地址和令牌与当前网关一致。
+ */
+"config_matches_gateway" | 
+/**
+ * 配置里的地址上确实有 MuxLayer 网关在应答。
+ */
+"gateway_reachable" | 
+/**
+ * 网关接受配置里的令牌。
+ */
+"gateway_auth" | 
+/**
+ * 经网关向供应商发一次最小的模型请求。
+ */
+"model_request"
+export type TestStepPlan = { step: TestStep; 
+/**
+ * 会消耗供应商额度。
+ */
+may_incur_cost: boolean }
+export type TestStepResult = { step: TestStep; may_incur_cost: boolean; outcome: StepOutcome; latency_ms: number | null }
+export type TestVerdict = 
+/**
+ * 每一步都真的执行并通过。
+ */
+"passed" | "failed" | 
+/**
+ * 执行过的都通过,但有步骤没执行。
+ */
+"incomplete"
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
+export type ToolConnectionErrorCode = "gateway_not_running" | "gateway_unhealthy" | "no_provider_configured" | "provider_probe_failed" | "client_config_stale"
+/**
+ * 各项 `*_ok`:true = 检查过且正常,false = 检查过且有问题,**null = 未检查**。
+ */
+export type ToolConnectionTestResult = { 
+/**
+ * 已接入客户端的配置是否都指向当前网关。没有已接入客户端时为 null。
+ */
+config_ok: boolean | null; gateway_ok: boolean | null; provider_ok: boolean | null; 
+/**
+ * 是否有已接入客户端的进程在运行。没有已接入客户端时为 null。
+ */
+client_process_ok: boolean | null; client_processes: ClientConnectionCheck[]; test_model: string | null; test_protocol: string | null; probes: ConnectionProbeResult[]; 
+/**
+ * 第一个发现的问题。
+ */
+error_code: ToolConnectionErrorCode | null; error: string | null }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }
-export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null }
-export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null }
+export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null; proactive_enabled: boolean | null }
+export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null; requires_api_key?: boolean | null; 
+/**
+ * 要明确清空的字段。同一字段不能既赋值又清空。
+ */
+clear_fields?: ProviderClearField[] }
 export type UpdateRouteProfileInput = { name: string | null; mode: string | null; selection_strategy: string | null; enabled: boolean | null }
 export type UpsertMcpServerInput = { client: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type WakeMode = "unsupported" | "disabled" | "continuous" | "request" | "cooldown" | "idle" | "error"
