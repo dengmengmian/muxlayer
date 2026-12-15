@@ -21,7 +21,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 function renderPalette() {
   return renderWithProviders(
     <>
-      <CommandPalette open onClose={() => {}} />
+      <CommandPalette onClose={() => {}} />
       <ToastContainer />
     </>
   );
@@ -40,7 +40,7 @@ describe("CommandPalette gateway actions", () => {
     });
     renderPalette();
 
-    fireEvent.click(screen.getByText("Start gateway service"));
+    fireEvent.click(screen.getByRole("option", { name: /Start/ }));
 
     expect(
       await screen.findByText("port 8080 already in use")
@@ -53,13 +53,31 @@ describe("CommandPalette gateway actions", () => {
       host: "127.0.0.1",
       port: 8080,
     } as GatewayStatus;
-    vi.mocked(api.restartGateway).mockResolvedValue(running);
+    vi.mocked(api.restartGateway).mockResolvedValue({ ...running, port: 8081 });
+    useGatewayStatus.setState({ value: running });
     renderPalette();
 
-    fireEvent.click(screen.getByText("Restart gateway service"));
+    fireEvent.click(screen.getByRole("option", { name: /Restart/ }));
 
     await waitFor(() =>
-      expect(useGatewayStatus.getState().value).toEqual(running)
+      expect(useGatewayStatus.getState().value?.port).toBe(8081)
     );
+  });
+
+  it("finds a page by its previous name and opens it with the keyboard", () => {
+    const onClose = vi.fn();
+    renderWithProviders(<CommandPalette onClose={onClose} />);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "failover" } });
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Lines");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes with Escape", () => {
+    const onClose = vi.fn();
+    renderWithProviders(<CommandPalette onClose={onClose} />);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

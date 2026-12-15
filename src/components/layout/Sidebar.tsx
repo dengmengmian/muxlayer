@@ -1,273 +1,142 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
-import {
-  LayoutDashboard,
-  Cloud,
-  GitBranch,
-  Radio,
-  Monitor,
-  ScrollText,
-  Stethoscope,
-  Settings,
-  Rocket,
-  PanelLeftClose,
-  PanelLeftOpen,
-  FileText,
-  Plug,
-  BookOpen,
-  MessageCircle,
-  Bot,
-  MessagesSquare,
-} from "lucide-react";
-import { getVersion } from "@tauri-apps/api/app";
+import { PanelLeftClose, PanelLeftOpen, Search, Settings } from "lucide-react";
 import logo from "@/assets/logo.svg";
-import { cn } from "@/lib/utils";
+import { PRIMARY_NAV, type NavEntry } from "@/app/routes";
+import { IconButton } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { useProviders } from "@/store/global";
+import { cn } from "@/lib/utils";
+import { GatewayMenu } from "./GatewayMenu";
 
-const navGroups = [
-  {
-    labelKey: "nav.group.overview",
-    items: [{ to: "/", labelKey: "nav.overview", icon: LayoutDashboard }],
-  },
-  {
-    labelKey: "nav.group.models",
-    items: [
-      { to: "/providers", labelKey: "nav.providers", icon: Cloud },
-      { to: "/routes", labelKey: "nav.routes", icon: GitBranch },
-    ],
-  },
-  {
-    labelKey: "nav.group.gateway",
-    items: [
-      { to: "/gateway", labelKey: "nav.gateway", icon: Radio },
-      { to: "/logs", labelKey: "nav.logs", icon: ScrollText },
-      { to: "/diagnostics", labelKey: "nav.diagnostics", icon: Stethoscope },
-    ],
-  },
-  {
-    labelKey: "nav.group.tools",
-    items: [
-      { to: "/sessions", labelKey: "nav.sessions", icon: MessagesSquare },
-      { to: "/tools", labelKey: "nav.clients", icon: Monitor },
-      { to: "/instructions", labelKey: "nav.instructions", icon: FileText },
-      { to: "/mcp", labelKey: "nav.mcp", icon: Plug },
-      { to: "/agent-gateway", labelKey: "nav.agent_gateway", icon: Bot },
-      { to: "/skills", labelKey: "nav.skills", icon: BookOpen },
-      { to: "/pet-chat", labelKey: "nav.pet_chat", icon: MessageCircle },
-    ],
-  },
-  {
-    labelKey: "nav.group.system",
-    items: [{ to: "/settings", labelKey: "nav.settings", icon: Settings }],
-  },
-];
+const COLLAPSED_KEY = "agentgate_sidebar_collapsed";
+const NARROW_QUERY = "(max-width: 1000px)";
+const IS_MAC =
+  typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
-export function Sidebar() {
-  const { t } = useI18n();
-  const [version, setVersion] = useState("");
-  const [showQuickSetup, setShowQuickSetup] = useState(false);
-  // 折叠状态：用 localStorage 持久化——用户折叠后下次打开仍是折叠的。
-  const [collapsed, setCollapsed] = useState<boolean>(
-    () => localStorage.getItem("agentgate_sidebar_collapsed") === "1"
+function useNarrowWindow(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => window.matchMedia?.(NARROW_QUERY).matches ?? false
   );
-  const toggleCollapse = () => {
-    const next = !collapsed;
-    setCollapsed(next);
-    localStorage.setItem("agentgate_sidebar_collapsed", next ? "1" : "0");
-  };
   useEffect(() => {
-    getVersion()
-      .then(setVersion)
-      .catch(() => {});
+    const query = window.matchMedia?.(NARROW_QUERY);
+    if (!query) return;
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
   }, []);
+  return narrow;
+}
 
-  // Show quick setup only if: no providers AND not manually hidden
-  const providers = useProviders((s) => s.items);
-  const providersLoading = useProviders((s) => s.loading);
-  const providersError = useProviders((s) => s.error);
-  const [quickSetupPrefVersion, setQuickSetupPrefVersion] = useState(0);
-  useEffect(() => {
-    // 只在挂载时拉一次。不能把 loading 放进依赖：请求结束 loading 变 false
-    // 会再次触发 effect，空列表（或失败）时变成无限 invoke 循环。
-    const store = useProviders.getState();
-    if (store.items.length === 0 && !store.loading && !store.error) {
-      store.fetch().catch(() => {});
-    }
-  }, []);
-  useEffect(() => {
-    const onPrefChanged = () => setQuickSetupPrefVersion((v) => v + 1);
-    window.addEventListener(
-      "agentgate:quick-setup-pref-changed",
-      onPrefChanged
-    );
-    return () =>
-      window.removeEventListener(
-        "agentgate:quick-setup-pref-changed",
-        onPrefChanged
-      );
-  }, []);
-  useEffect(() => {
-    if (providersError) {
-      setShowQuickSetup(false);
-      return;
-    }
-    if (localStorage.getItem("agentgate_hide_quick_setup") === "1") {
-      setShowQuickSetup(false);
-      return;
-    }
-    if (localStorage.getItem("agentgate_show_quick_setup") === "1") {
-      setShowQuickSetup(true);
-      return;
-    }
-    // 等首次 fetch 真正返回后再决定——loading 期间不闪 quick-setup banner。
-    if (providersLoading) return;
-    setShowQuickSetup(providers.length === 0);
-  }, [providers, providersLoading, providersError, quickSetupPrefVersion]);
+function itemClass(compact: boolean, isActive: boolean) {
+  return cn(
+    "relative flex h-8 w-full flex-none items-center gap-2.5 rounded-md px-2",
+    compact && "justify-center",
+    isActive
+      ? "bg-selected font-semibold text-text-primary"
+      : "text-text-secondary hover:bg-hover"
+  );
+}
+
+interface SidebarProps {
+  onOpenSearch: () => void;
+  /// 在等用户处理的会话数；0 不显示。
+  waiting?: number;
+}
+
+export function Sidebar({ onOpenSearch, waiting = 0 }: SidebarProps) {
+  const { t } = useI18n();
+  const narrow = useNarrowWindow();
+  // 没选过时按窗口宽度决定；选过就一直听用户的。
+  const [choice, setChoice] = useState<string | null>(() =>
+    localStorage.getItem(COLLAPSED_KEY)
+  );
+  const compact = choice === null ? narrow : choice === "1";
+  const toggle = () => {
+    const next = compact ? "0" : "1";
+    setChoice(next);
+    localStorage.setItem(COLLAPSED_KEY, next);
+  };
+
+  const link = ({ to, labelKey, icon: Icon }: NavEntry) => (
+    <NavLink
+      key={to}
+      to={to}
+      end={to === "/"}
+      title={compact ? t(labelKey) : undefined}
+      aria-label={t(labelKey)}
+      className={({ isActive }) => itemClass(compact, isActive)}
+    >
+      <Icon className="h-4 w-4 flex-none" />
+      {!compact && <span className="truncate">{t(labelKey)}</span>}
+      {to === "/sessions" && waiting > 0 && (
+        <span
+          aria-label={t("shell.waiting", { n: waiting })}
+          className={cn(
+            "min-w-[18px] rounded-full bg-info px-1 text-center text-xs font-semibold leading-[18px] text-on-accent",
+            compact ? "absolute -right-0.5 -top-1" : "ml-auto"
+          )}
+        >
+          {waiting}
+        </span>
+      )}
+    </NavLink>
+  );
 
   return (
     <aside
       className={cn(
-        "flex h-full min-h-0 shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-150",
-        collapsed ? "w-14" : "w-52"
+        "flex h-full min-h-0 flex-none flex-col border-r border-border bg-sidebar px-2 pb-2 pt-3",
+        compact ? "w-14" : "w-[184px]"
       )}
     >
-      {/* Logo + collapse toggle */}
       <div
         className={cn(
-          "flex h-14 items-center border-b border-border",
-          collapsed ? "justify-center px-2" : "justify-between px-5"
+          "flex items-center gap-2 pb-3",
+          compact ? "flex-col" : "pl-2"
         )}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <img
-            src={logo}
-            alt=""
-            className="h-10 w-10 shrink-0"
-            aria-hidden="true"
-          />
-          {!collapsed && (
-            <span className="text-sm font-semibold tracking-tight text-text-primary truncate">
-              MuxLayer
-            </span>
-          )}
-        </div>
-        {!collapsed && (
-          <button
-            type="button"
-            onClick={toggleCollapse}
-            title={t("nav.collapse")}
-            className="shrink-0 rounded p-1 text-text-muted hover:bg-hover hover:text-text-primary"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
+        <img src={logo} alt="" aria-hidden="true" className="h-6 w-6" />
+        {!compact && (
+          <span className="min-w-0 flex-1 truncate font-semibold">
+            MuxLayer
+          </span>
         )}
+        <IconButton
+          label={t(compact ? "shell.expand" : "shell.collapse")}
+          icon={compact ? PanelLeftOpen : PanelLeftClose}
+          onClick={toggle}
+        />
       </div>
-
-      {/* 折叠态：单独一个展开按钮放在 logo 下面，避免点 logo 误折叠 */}
-      {collapsed && (
+      <GatewayMenu compact={compact} />
+      <nav
+        aria-label={t("shell.nav")}
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto"
+      >
+        {PRIMARY_NAV.map(link)}
+        <span className="flex-1" />
         <button
           type="button"
-          onClick={toggleCollapse}
-          title={t("nav.expand")}
-          className="mt-2 mx-auto rounded p-1.5 text-text-muted hover:bg-hover hover:text-text-primary"
+          onClick={onOpenSearch}
+          aria-label={t("shell.search")}
+          title={compact ? t("shell.search") : undefined}
+          className={itemClass(compact, false)}
         >
-          <PanelLeftOpen className="h-4 w-4" />
+          <Search className="h-4 w-4 flex-none" />
+          {!compact && (
+            <>
+              <span>{t("shell.search")}</span>
+              <kbd className="ml-auto font-sans text-xs text-text-muted">
+                {IS_MAC ? "⌘K" : "Ctrl K"}
+              </kbd>
+            </>
+          )}
         </button>
-      )}
-
-      {/* Navigation */}
-      <nav
-        className={cn(
-          "flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain py-3",
-          collapsed ? "px-2" : "px-3"
-        )}
-      >
-        {showQuickSetup && (
-          <NavLink
-            to="/quick-setup"
-            title={collapsed ? t("nav.quick_setup") : undefined}
-            className={({ isActive }) =>
-              cn(
-                "group relative mb-1 flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",
-                collapsed ? "justify-center px-2 py-2" : "gap-3 px-3 py-2",
-                isActive
-                  ? "bg-accent-soft text-accent"
-                  : "text-accent hover:bg-accent-soft"
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" />
-                )}
-                <Rocket className="h-4 w-4 shrink-0" />
-                {!collapsed && t("nav.quick_setup")}
-              </>
-            )}
-          </NavLink>
-        )}
-        {navGroups.map((group, groupIndex) => (
-          <div
-            key={group.labelKey}
-            className={cn(groupIndex > 0 && (collapsed ? "mt-2" : "mt-3"))}
-          >
-            {!collapsed && (
-              <div className="mb-1 px-3 text-xs font-semibold uppercase tracking-wide text-text-muted">
-                {t(group.labelKey)}
-              </div>
-            )}
-            <div className="space-y-0.5">
-              {group.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === "/"}
-                  title={collapsed ? t(item.labelKey) : undefined}
-                  className={({ isActive }) =>
-                    cn(
-                      "group relative flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",
-                      collapsed
-                        ? "justify-center px-2 py-2"
-                        : "gap-3 px-3 py-2",
-                      isActive
-                        ? "bg-accent-soft text-accent"
-                        : "text-text-secondary hover:bg-hover hover:text-text-primary"
-                    )
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      {isActive && !collapsed && (
-                        <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" />
-                      )}
-                      <item.icon className="h-4 w-4 shrink-0" />
-                      {!collapsed && t(item.labelKey)}
-                    </>
-                  )}
-                </NavLink>
-              ))}
-            </div>
-          </div>
-        ))}
+        {link({
+          to: "/settings",
+          labelKey: "shell.settings",
+          icon: Settings,
+        })}
       </nav>
-
-      {/* Footer */}
-      {!collapsed && (
-        <div className="shrink-0 border-t border-border px-5 py-3.5">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-text-secondary">
-              MuxLayer
-            </span>
-            {version && (
-              <span className="rounded bg-hover px-1.5 py-0.5 font-mono text-xs text-text-muted">
-                v{version}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
     </aside>
   );
 }

@@ -3,19 +3,37 @@ import {
   useContext,
   useState,
   useCallback,
+  useEffect,
   type ReactNode,
 } from "react";
 import { en } from "./i18n/en";
 import { zh } from "./i18n/zh";
+import { pick } from "./i18n/define";
+import { shell } from "./i18n/messages/shell";
 
 export type Locale = "en" | "zh";
 
-const translations: Record<Locale, Record<string, string>> = { en, zh };
+const tables = [shell];
+
+const translations: Record<Locale, Record<string, string>> = {
+  en: { ...en, ...pick(tables, "en") },
+  zh: { ...zh, ...pick(tables, "zh") },
+};
+
+export type MessageVars = Record<string, string | number>;
+
+function fill(template: string, vars?: MessageVars): string {
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (raw, name: string) =>
+    name in vars ? String(vars[name]) : raw
+  );
+}
 
 interface I18nContextType {
   locale: Locale;
   setLocale: (l: Locale) => void;
-  t: (key: string, fallback?: string) => string;
+  /// 第二个参数是缺词时的兜底文案，或用来替换 {name} 的变量。
+  t: (key: string, fallbackOrVars?: string | MessageVars) => string;
 }
 
 const I18nContext = createContext<I18nContextType>({
@@ -37,13 +55,20 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const t = useCallback(
-    (key: string, fallback?: string) => {
+    (key: string, fallbackOrVars?: string | MessageVars) => {
       const table = translations[locale];
-      if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
-      return fallback ?? key;
+      const isVars = typeof fallbackOrVars === "object";
+      if (Object.prototype.hasOwnProperty.call(table, key)) {
+        return fill(table[key], isVars ? fallbackOrVars : undefined);
+      }
+      return isVars ? key : (fallbackOrVars ?? key);
     },
     [locale]
   );
+
+  useEffect(() => {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+  }, [locale]);
 
   return (
     <I18nContext.Provider value={{ locale, setLocale, t }}>

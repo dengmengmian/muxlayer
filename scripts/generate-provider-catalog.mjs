@@ -8,7 +8,13 @@ import prettier from "prettier";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const catalogDir = path.join(root, "provider-catalog", "providers");
 const tsOut = path.join(root, "src", "data", "generatedProviderCatalog.ts");
-const rustOut = path.join(root, "src-tauri", "src", "storage", "generated_provider_catalog.rs");
+const rustOut = path.join(
+  root,
+  "src-tauri",
+  "src",
+  "storage",
+  "generated_provider_catalog.rs"
+);
 const readmeOut = path.join(root, "README.md");
 const readmeZhOut = path.join(root, "README_ZH.md");
 const check = process.argv.includes("--check");
@@ -17,7 +23,11 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-const KNOWN_PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages"];
+const KNOWN_PROTOCOLS = [
+  "openai_chat_completions",
+  "openai_responses",
+  "anthropic_messages",
+];
 
 function assert(condition, message) {
   if (!condition) {
@@ -27,49 +37,99 @@ function assert(condition, message) {
 
 function validateProvider(provider, file) {
   assert(provider.schemaVersion === 1, `${file}: schemaVersion must be 1`);
-  assert(typeof provider.type === "string" && provider.type, `${file}: type is required`);
-  assert(typeof provider.displayName === "string" && provider.displayName, `${file}: displayName is required`);
-  assert(Array.isArray(provider.protocols) && provider.protocols.length > 0, `${file}: protocols are required`);
-  assert(typeof provider.defaultModel === "string", `${file}: defaultModel is required`);
-  assert(Array.isArray(provider.supportedModels), `${file}: supportedModels must be an array`);
+  assert(
+    typeof provider.type === "string" && provider.type,
+    `${file}: type is required`
+  );
+  assert(
+    typeof provider.displayName === "string" && provider.displayName,
+    `${file}: displayName is required`
+  );
+  assert(
+    Array.isArray(provider.protocols) && provider.protocols.length > 0,
+    `${file}: protocols are required`
+  );
+  assert(
+    typeof provider.defaultModel === "string",
+    `${file}: defaultModel is required`
+  );
+  assert(
+    Array.isArray(provider.supportedModels),
+    `${file}: supportedModels must be an array`
+  );
   assert(Array.isArray(provider.models), `${file}: models must be an array`);
   const ids = new Set(provider.models.map((model) => model.id));
-  if (provider.defaultModel && provider.models.length > 0 && ids.size > 0 && !ids.has("*")) {
+  if (
+    provider.defaultModel &&
+    provider.models.length > 0 &&
+    ids.size > 0 &&
+    !ids.has("*")
+  ) {
     assert(
-      ids.has(provider.defaultModel) || provider.supportedModels.includes(provider.defaultModel),
-      `${file}: defaultModel is not listed in models or supportedModels`,
+      ids.has(provider.defaultModel) ||
+        provider.supportedModels.includes(provider.defaultModel),
+      `${file}: defaultModel is not listed in models or supportedModels`
     );
   }
   if (provider.reasoningModel && ids.size > 0 && !ids.has("*")) {
-    assert(ids.has(provider.reasoningModel), `${file}: reasoningModel is not listed in models`);
+    assert(
+      ids.has(provider.reasoningModel),
+      `${file}: reasoningModel is not listed in models`
+    );
   }
   if (provider.recommendedMapping) {
-    for (const key of ["codexPrimaryTarget", "codexMiniTarget", "claudePrimaryTarget", "claudeSmallTarget"]) {
-      assert(["default", "reasoning"].includes(provider.recommendedMapping[key]), `${file}: recommendedMapping.${key} must be default or reasoning`);
+    for (const key of [
+      "codexPrimaryTarget",
+      "codexMiniTarget",
+      "claudePrimaryTarget",
+      "claudeSmallTarget",
+    ]) {
+      assert(
+        ["default", "reasoning"].includes(provider.recommendedMapping[key]),
+        `${file}: recommendedMapping.${key} must be default or reasoning`
+      );
     }
-    assert(typeof provider.recommendedMapping.repairLegacy1m === "boolean", `${file}: recommendedMapping.repairLegacy1m must be boolean`);
+    assert(
+      typeof provider.recommendedMapping.repairLegacy1m === "boolean",
+      `${file}: recommendedMapping.repairLegacy1m must be boolean`
+    );
   }
   if (provider.sync) {
-    assert(typeof provider.sync.modelsUrl === "string" && provider.sync.modelsUrl, `${file}: sync.modelsUrl is required`);
     assert(
-      typeof provider.sync.envVar === "string" || Array.isArray(provider.sync.envVar),
-      `${file}: sync.envVar must be a string or array`,
+      typeof provider.sync.modelsUrl === "string" && provider.sync.modelsUrl,
+      `${file}: sync.modelsUrl is required`
     );
     assert(
-      !provider.sync.authHeader || ["bearer", "x-api-key", "query:key", "none"].includes(provider.sync.authHeader) || provider.sync.authHeader.startsWith("header:"),
-      `${file}: sync.authHeader is unsupported`,
+      typeof provider.sync.envVar === "string" ||
+        Array.isArray(provider.sync.envVar),
+      `${file}: sync.envVar must be a string or array`
+    );
+    assert(
+      !provider.sync.authHeader ||
+        ["bearer", "x-api-key", "query:key", "none"].includes(
+          provider.sync.authHeader
+        ) ||
+        provider.sync.authHeader.startsWith("header:"),
+      `${file}: sync.authHeader is unsupported`
     );
   }
   for (const id of provider.supportedModels) {
-    assert(typeof id === "string", `${file}: supported model ids must be strings`);
+    assert(
+      typeof id === "string",
+      `${file}: supported model ids must be strings`
+    );
   }
   for (const protocol of provider.protocols) {
-    assert(KNOWN_PROTOCOLS.includes(protocol), `${file}: unknown protocol ${protocol}`);
+    assert(
+      KNOWN_PROTOCOLS.includes(protocol),
+      `${file}: unknown protocol ${protocol}`
+    );
   }
   if (provider.protocols.includes("openai_responses")) {
     assert(
-      typeof provider.endpoints?.responsesBaseUrl === "string" && provider.endpoints.responsesBaseUrl,
-      `${file}: openai_responses requires endpoints.responsesBaseUrl`,
+      typeof provider.endpoints?.responsesBaseUrl === "string" &&
+        provider.endpoints.responsesBaseUrl,
+      `${file}: openai_responses requires endpoints.responsesBaseUrl`
     );
   }
   // responsesModels / responsesCustomTools 声明的是「上游 Responses API 能吃下
@@ -78,32 +138,51 @@ function validateProvider(provider, file) {
   if (provider.responsesCustomTools !== undefined) {
     assert(
       Array.isArray(provider.responsesCustomTools),
-      `${file}: responsesCustomTools must be an array`,
+      `${file}: responsesCustomTools must be an array`
     );
   }
   if (provider.responsesModels !== undefined) {
     assert(
-      Array.isArray(provider.responsesModels) && provider.responsesModels.length > 0,
-      `${file}: responsesModels must be a non-empty array`,
+      Array.isArray(provider.responsesModels) &&
+        provider.responsesModels.length > 0,
+      `${file}: responsesModels must be a non-empty array`
     );
-    const known = new Set([...provider.supportedModels, ...provider.models.map((model) => model.id)]);
+    const known = new Set([
+      ...provider.supportedModels,
+      ...provider.models.map((model) => model.id),
+    ]);
     for (const id of provider.responsesModels) {
-      assert(known.has(id), `${file}: responsesModels entry ${id} is not a known model`);
+      assert(
+        known.has(id),
+        `${file}: responsesModels entry ${id} is not a known model`
+      );
     }
   }
   for (const model of provider.models) {
-    assert(typeof model.id === "string" && model.id, `${file}: model id is required`);
+    assert(
+      typeof model.id === "string" && model.id,
+      `${file}: model id is required`
+    );
     if (model.capabilities) {
-      assert(Array.isArray(model.capabilities), `${file}: ${model.id} capabilities must be an array`);
+      assert(
+        Array.isArray(model.capabilities),
+        `${file}: ${model.id} capabilities must be an array`
+      );
     }
     if (model.pricing) {
-      assert(typeof model.pricing.inputPerMillion === "number", `${file}: ${model.id} pricing.inputPerMillion must be a number`);
-      assert(typeof model.pricing.outputPerMillion === "number", `${file}: ${model.id} pricing.outputPerMillion must be a number`);
+      assert(
+        typeof model.pricing.inputPerMillion === "number",
+        `${file}: ${model.id} pricing.inputPerMillion must be a number`
+      );
+      assert(
+        typeof model.pricing.outputPerMillion === "number",
+        `${file}: ${model.id} pricing.outputPerMillion must be a number`
+      );
     }
     if (model.contextWindow !== undefined) {
       assert(
         Number.isInteger(model.contextWindow) && model.contextWindow > 0,
-        `${file}: ${model.id} contextWindow must be a positive integer`,
+        `${file}: ${model.id} contextWindow must be a positive integer`
       );
     }
   }
@@ -119,18 +198,26 @@ function validateProvider(provider, file) {
       model.pricing &&
         typeof model.pricing.inputPerMillion === "number" &&
         typeof model.pricing.outputPerMillion === "number",
-      `${file}: ${role} '${id}' is listed in models[] but has no pricing. Set pricing (use 0/0 if the model is actually free). Omitting pricing is not free.`,
+      `${file}: ${role} '${id}' is listed in models[] but has no pricing. Set pricing (use 0/0 if the model is actually free). Omitting pricing is not free.`
     );
   }
 }
 
 function loadCatalog() {
-  const files = fs.readdirSync(catalogDir).filter((file) => file.endsWith(".json")).sort();
-  return files.map((file) => {
-    const provider = readJson(path.join(catalogDir, file));
-    validateProvider(provider, file);
-    return provider;
-  }).sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999) || a.type.localeCompare(b.type));
+  const files = fs
+    .readdirSync(catalogDir)
+    .filter((file) => file.endsWith(".json"))
+    .sort();
+  return files
+    .map((file) => {
+      const provider = readJson(path.join(catalogDir, file));
+      validateProvider(provider, file);
+      return provider;
+    })
+    .sort(
+      (a, b) =>
+        (a.order ?? 9999) - (b.order ?? 9999) || a.type.localeCompare(b.type)
+    );
 }
 
 function tsString(value) {
@@ -138,21 +225,34 @@ function tsString(value) {
 }
 
 async function renderTs(providers) {
-  const byType = Object.fromEntries(providers.map((provider) => [provider.type, provider]));
-  const presets = Object.fromEntries(providers.map((provider) => [
-    provider.type,
-    {
-      baseUrl: defaultBaseUrl(provider),
-      protocols: provider.protocols,
-      defaultModel: provider.defaultModel,
-      ...(provider.reasoningModel ? { reasoningModel: provider.reasoningModel } : {}),
-      ...(defaultAnthropicBaseUrl(provider) ? { anthropicBaseUrl: defaultAnthropicBaseUrl(provider) } : {}),
-      ...(provider.endpoints.responsesBaseUrl ? { responsesBaseUrl: provider.endpoints.responsesBaseUrl } : {}),
-      ...(provider.extraHeaders ? { extraHeaders: provider.extraHeaders } : {}),
-    },
-  ]));
+  const byType = Object.fromEntries(
+    providers.map((provider) => [provider.type, provider])
+  );
+  const presets = Object.fromEntries(
+    providers.map((provider) => [
+      provider.type,
+      {
+        baseUrl: defaultBaseUrl(provider),
+        protocols: provider.protocols,
+        defaultModel: provider.defaultModel,
+        ...(provider.reasoningModel
+          ? { reasoningModel: provider.reasoningModel }
+          : {}),
+        ...(defaultAnthropicBaseUrl(provider)
+          ? { anthropicBaseUrl: defaultAnthropicBaseUrl(provider) }
+          : {}),
+        ...(provider.endpoints.responsesBaseUrl
+          ? { responsesBaseUrl: provider.endpoints.responsesBaseUrl }
+          : {}),
+        ...(provider.extraHeaders
+          ? { extraHeaders: provider.extraHeaders }
+          : {}),
+      },
+    ])
+  );
 
-  return prettier.format(`// Generated by scripts/generate-provider-catalog.mjs. Do not edit by hand.
+  return prettier.format(
+    `// Generated by scripts/generate-provider-catalog.mjs. Do not edit by hand.
 
 export const GENERATED_PROVIDER_CATALOG = ${tsString(byType)} as const;
 
@@ -161,7 +261,9 @@ export const GENERATED_PROVIDER_PRESETS = ${tsString(presets)} as const;
 export const GENERATED_MIMO_ENDPOINTS = ${tsString(byType.mimo.endpoints)} as const;
 
 export const GENERATED_DEEPSEEK_SUPPORTED_MODELS = ${tsString(byType.deepseek.supportedModels)} as const;
-`, { parser: "typescript" });
+`,
+    { parser: "typescript" }
+  );
 }
 
 function rustStr(value) {
@@ -182,11 +284,15 @@ function rustFloat(value) {
 }
 
 function defaultBaseUrl(provider) {
-  return provider.type === "mimo" ? provider.endpoints.payg.baseUrl : provider.endpoints.baseUrl;
+  return provider.type === "mimo"
+    ? provider.endpoints.payg.baseUrl
+    : provider.endpoints.baseUrl;
 }
 
 function defaultAnthropicBaseUrl(provider) {
-  return provider.type === "mimo" ? provider.endpoints.payg.anthropicBaseUrl : provider.endpoints.anthropicBaseUrl;
+  return provider.type === "mimo"
+    ? provider.endpoints.payg.anthropicBaseUrl
+    : provider.endpoints.anthropicBaseUrl;
 }
 
 function formatRust(source) {
@@ -197,61 +303,90 @@ function formatRust(source) {
       maxBuffer: 1024 * 1024,
     });
   } catch (error) {
-    throw new Error(`rustfmt failed while generating provider catalog: ${error.message}`);
+    throw new Error(
+      `rustfmt failed while generating provider catalog: ${error.message}`
+    );
   }
 }
 
 function renderRust(providers) {
-  const byType = Object.fromEntries(providers.map((provider) => [provider.type, provider]));
+  const byType = Object.fromEntries(
+    providers.map((provider) => [provider.type, provider])
+  );
   const mimoRegions = Object.entries(byType.mimo.endpoints.tokenPlanRegions);
   const defaultTokenPlan = byType.mimo.endpoints.tokenPlanRegions.cn;
   const regionNames = mimoRegions.map(([region]) => rustStr(region)).join(", ");
   const regionTuples = mimoRegions
-    .map(([region, urls]) => `    (
+    .map(
+      ([region, urls]) => `    (
         ${rustStr(region)},
         ${rustStr(urls.baseUrl)},
         ${rustStr(urls.anthropicBaseUrl)},
-    ),`)
+    ),`
+    )
     .join("\n");
   const responsesModelTuples = providers
     .filter((provider) => provider.responsesModels)
-    .map((provider) => `    (
+    .map(
+      (provider) => `    (
         ${rustStr(provider.type)},
         ${rustStringArrayMultiline(provider.responsesModels, "        ")},
-    ),`)
+    ),`
+    )
     .join("\n");
   const responsesCustomToolTuples = providers
     .filter((provider) => provider.responsesCustomTools)
-    .map((provider) => `    (
+    .map(
+      (provider) => `    (
         ${rustStr(provider.type)},
         ${rustStringArrayMultiline(provider.responsesCustomTools, "        ")},
-    ),`)
+    ),`
+    )
     .join("\n");
   const capabilityTuples = providers
-    .flatMap((provider) => provider.models
-      .filter((model) => model.capabilities)
-      .map((model) => ({ provider, model })))
-    .map(({ provider, model }) => `    (
+    .flatMap((provider) =>
+      provider.models
+        .filter((model) => model.capabilities)
+        .map((model) => ({ provider, model }))
+    )
+    .map(
+      ({ provider, model }) => `    (
         ${rustStr(provider.type)},
         ${rustStr(model.id)},
         ${rustStringArrayMultiline(model.capabilities, "        ")},
-    ),`)
+    ),`
+    )
     .join("\n");
   const pricingTuples = providers
-    .flatMap((provider) => provider.models
-      .filter((model) => model.pricing)
-      .map((model) => ({ provider, model })))
-    .map(({ provider, model }) => `    (${rustStr(provider.type)}, ${rustStr(model.id)}, ${rustFloat(model.pricing.inputPerMillion)}, ${rustFloat(model.pricing.outputPerMillion)}),`)
+    .flatMap((provider) =>
+      provider.models
+        .filter((model) => model.pricing)
+        .map((model) => ({ provider, model }))
+    )
+    .map(
+      ({ provider, model }) =>
+        `    (${rustStr(provider.type)}, ${rustStr(model.id)}, ${rustFloat(model.pricing.inputPerMillion)}, ${rustFloat(model.pricing.outputPerMillion)}),`
+    )
     .join("\n");
   const contextWindowTuples = providers
-    .flatMap((provider) => provider.models
-      .filter((model) => typeof model.contextWindow === "number")
-      .map((model) => ({ provider, model })))
-    .map(({ provider, model }) => `    (${rustStr(provider.type)}, ${rustStr(model.id)}, ${model.contextWindow}),`)
+    .flatMap((provider) =>
+      provider.models
+        .filter((model) => typeof model.contextWindow === "number")
+        .map((model) => ({ provider, model }))
+    )
+    .map(
+      ({ provider, model }) =>
+        `    (${rustStr(provider.type)}, ${rustStr(model.id)}, ${model.contextWindow}),`
+    )
     .join("\n");
   const deprecatedTuples = providers
-    .flatMap((provider) => (provider.deprecatedModels ?? []).map((model) => ({ provider, model })))
-    .map(({ provider, model }) => `    (${rustStr(provider.type)}, ${rustStr(model)}),`)
+    .flatMap((provider) =>
+      (provider.deprecatedModels ?? []).map((model) => ({ provider, model }))
+    )
+    .map(
+      ({ provider, model }) =>
+        `    (${rustStr(provider.type)}, ${rustStr(model)}),`
+    )
     .join("\n");
   const mappingTuples = providers
     .filter((provider) => provider.recommendedMapping)
@@ -332,12 +467,18 @@ function protocolLabel(protocols) {
 }
 
 function renderProviderTable(providers, lang) {
-  const header = lang === "zh"
-    ? "| Provider | 类型 | 原生协议 | 专属处理 |\n|---|---|---|---|"
-    : "| Provider | Type | Native Protocols | Provider-Specific Handling |\n|---|---|---|---|";
+  const header =
+    lang === "zh"
+      ? "| Provider | 类型 | 原生协议 | 专属处理 |\n|---|---|---|---|"
+      : "| Provider | Type | Native Protocols | Provider-Specific Handling |\n|---|---|---|---|";
   const rows = providers.map((provider) => {
-    const name = lang === "zh" ? (provider.displayNameZh ?? provider.displayName) : provider.displayName;
-    const handling = provider.docs?.[lang === "zh" ? "handlingZh" : "handlingEn"] ?? (lang === "zh" ? "通用" : "Generic");
+    const name =
+      lang === "zh"
+        ? (provider.displayNameZh ?? provider.displayName)
+        : provider.displayName;
+    const handling =
+      provider.docs?.[lang === "zh" ? "handlingZh" : "handlingEn"] ??
+      (lang === "zh" ? "通用" : "Generic");
     return `| ${name} | \`${provider.type}\` | ${protocolLabel(provider.protocols)} | ${handling} |`;
   });
   return [header, ...rows].join("\n");
@@ -348,7 +489,9 @@ function replaceBetweenMarkers(file, startMarker, endMarker, content) {
   const start = current.indexOf(startMarker);
   const end = current.indexOf(endMarker);
   if (start < 0 || end < 0 || end < start) {
-    throw new Error(`${path.relative(root, file)} is missing provider catalog markers`);
+    throw new Error(
+      `${path.relative(root, file)} is missing provider catalog markers`
+    );
   }
   const next = `${current.slice(0, start + startMarker.length)}\n${content}\n${current.slice(end)}`;
   writeOrCheck(file, next);
@@ -358,7 +501,9 @@ function writeOrCheck(file, content) {
   if (check) {
     const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
     if (normalizeLineEndings(current) !== normalizeLineEndings(content)) {
-      throw new Error(`${path.relative(root, file)} is out of date. Run pnpm provider:catalog:generate.`);
+      throw new Error(
+        `${path.relative(root, file)} is out of date. Run pnpm provider:catalog:generate.`
+      );
     }
     return;
   }
@@ -377,13 +522,13 @@ replaceBetweenMarkers(
   readmeOut,
   "<!-- PROVIDER_CATALOG_TABLE:START -->",
   "<!-- PROVIDER_CATALOG_TABLE:END -->",
-  renderProviderTable(providers, "en"),
+  renderProviderTable(providers, "en")
 );
 replaceBetweenMarkers(
   readmeZhOut,
   "<!-- PROVIDER_CATALOG_TABLE:START -->",
   "<!-- PROVIDER_CATALOG_TABLE:END -->",
-  renderProviderTable(providers, "zh"),
+  renderProviderTable(providers, "zh")
 );
 
 if (!check) {

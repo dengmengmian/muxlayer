@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeTheme } from "./theme";
+import { normalizeTheme, readStoredTheme } from "./theme";
 
 describe("normalizeTheme", () => {
   it.each([
@@ -13,8 +13,17 @@ describe("normalizeTheme", () => {
     ["mist", "light"],
     ["sakura", "light"],
     ["unknown", "light"],
-    [null, "light"],
+    ["system", "system"],
+    [null, "system"],
   ])("maps %s to %s", (stored, expected) => {
     expect(normalizeTheme(stored)).toBe(expected);
+  });
+
+  it("keeps an existing choice and does not write one for new users", () => {
+    localStorage.clear();
+    expect(readStoredTheme()).toBe("system");
+    expect(localStorage.getItem("agentgate_theme")).toBeNull();
+    localStorage.setItem("agentgate_theme", "light");
+    expect(readStoredTheme()).toBe("light");
   });
 });

@@ -360,7 +360,7 @@ describe("Dashboard", () => {
     expect(screen.queryByText("opencode")).toBeNull();
     expect(
       screen.getByText("dashboard.no_requests_ready_cta").closest("a")
-    ).toHaveAttribute("href", "/tools");
+    ).toHaveAttribute("href", "/?clients=1");
   });
   it("keeps the latest range's data when an older request resolves last", async () => {
     vi.mocked(api.listProviders).mockResolvedValue([

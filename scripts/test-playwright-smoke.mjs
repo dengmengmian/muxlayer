@@ -51,7 +51,10 @@ try {
   await context.addInitScript({ content: tauriMockScript() });
   // 用打包时同一份 CSP 跑页面:策略把界面拦坏时,违规会作为 console error 让冒烟失败。
   const csp = JSON.parse(
-    fs.readFileSync(new URL("src-tauri/tauri.conf.json", `file://${root}`), "utf8")
+    fs.readFileSync(
+      new URL("src-tauri/tauri.conf.json", `file://${root}`),
+      "utf8"
+    )
   ).app?.security?.csp;
   if (csp) {
     await context.route("**/*", async (route) => {
@@ -89,6 +92,18 @@ try {
     "/pet-chat",
     "/quick-setup",
     "/settings",
+    "/requests",
+    "/sessions",
+    "/agents",
+    "/extensions/mcp",
+    "/extensions/skills",
+    "/extensions/instructions",
+    "/settings/general",
+    "/settings/security",
+    "/settings/data",
+    "/settings/pet",
+    "/settings/about",
+    "/setup",
   ];
   for (const path of paths) {
     await page.goto(`${baseUrl}${path}`, { waitUntil: "networkidle" });
@@ -105,8 +120,8 @@ try {
   await assertLocatorWithinViewport(page, "main textarea", "/instructions");
 
   await expectLocator(page, 'a[href="/providers"]');
-  await expectLocator(page, 'a[href="/gateway"]');
-  await expectLocator(page, 'a[href="/logs"]');
+  await expectLocator(page, 'a[href="/settings"]');
+  await expectLocator(page, 'a[href="/requests"]');
 
   if (pageErrors.length > 0) {
     throw new Error(`Browser errors:\n${pageErrors.join("\n")}`);
@@ -351,6 +366,12 @@ function tauriMockScript() {
       ],
       providers: [{ name: "Mock Provider", count: 1 }],
     };
+    const scan = { status: "idle", previous_status: null, started_at: null, finished_at: null, sessions_seen: 0, source_errors: [], agents: [] };
+    const agentService = {
+      installed: false, cli_path: null, cli_version: null, data_dir: "/tmp/agents",
+      running: false, service_version: null, running_tasks: [], agents: [],
+      last_error: null, error: null, install_hint: "", download_url: "",
+    };
     const commandData = {
       list_providers: providers,
       get_provider: providers[0],
@@ -428,6 +449,27 @@ function tauriMockScript() {
         size_bytes: 0,
       },
       list_skills: [],
+      get_line_overview: { lines: [], budget: "normal", unassigned_active: [] },
+      list_requests: { items: [], total: 0 },
+      session_list: { device_id: "d", items: [], next_cursor: null, scan, source_errors: [] },
+      session_scan_status: scan,
+      session_refresh: scan,
+      session_projects: [],
+      session_leveler_probe: [],
+      get_agent_gateway_overview: {
+        cli: { installed: false, path: null, version: null, detection: "missing", error: null, install_hint: "", download_url: "" },
+        data_dir: "/tmp/agents",
+        agents: [],
+        clients: [],
+        service: agentService,
+      },
+      get_agent_gateway_service_status: agentService,
+      get_gateway_manager_status: {
+        model: gatewayStatus, model_error: null, model_start_error: null,
+        model_starting: false, model_auto_start: true,
+        agent: agentService, agent_start_error: null, agent_starting: false,
+        agent_auto_start: false, bundled_cli: null,
+      },
       run_full_self_test: [],
       run_health_check: [],
       run_database_check: [],

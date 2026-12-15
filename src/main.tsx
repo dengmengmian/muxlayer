@@ -2,7 +2,7 @@ import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { App } from "./app/App";
-import { applyStoredTheme } from "./lib/theme";
+import { applyStoredTheme, watchSystemTheme } from "./lib/theme";
 import "./index.css";
 
 // 宠物窗口和主窗口共用一个 bundle、按 window label 分流——懒加载让
@@ -14,6 +14,7 @@ const PetApp = lazy(() =>
 // Keep one brand palette with system-like light/dark appearance. Older named
 // palettes are migrated once so stale storage cannot resurrect retired colors.
 applyStoredTheme();
+watchSystemTheme();
 
 const label = getCurrentWindow().label;
 

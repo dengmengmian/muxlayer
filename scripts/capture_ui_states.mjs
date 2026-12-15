@@ -9,7 +9,10 @@ import { spawn } from "node:child_process";
 import { chromium } from "playwright";
 
 const root = process.cwd();
-const outDir = path.join(root, "docs/evidence/final-closure-20261215/screenshots");
+const outDir = path.join(
+  root,
+  "docs/evidence/final-closure-20261215/screenshots"
+);
 fs.mkdirSync(outDir, { recursive: true });
 
 if (!fs.existsSync(path.join(root, "dist/index.html"))) {
@@ -32,8 +35,19 @@ const port = Number(process.env.MUXLAYER_UI_STATES_PORT || (await freePort()));
 const baseUrl = `http://${host}:${port}`;
 const server = spawn(
   process.execPath,
-  [path.join(root, "node_modules/vite/bin/vite.js"), "preview", "--host", host, "--port", String(port)],
-  { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BROWSER: "none" } }
+  [
+    path.join(root, "node_modules/vite/bin/vite.js"),
+    "preview",
+    "--host",
+    host,
+    "--port",
+    String(port),
+  ],
+  {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, BROWSER: "none" },
+  }
 );
 let stdout = "";
 let stderr = "";
@@ -50,7 +64,9 @@ const provider = {
   default_model: "deepseek-flash",
   reasoning_model: null,
   supported_models: JSON.stringify(["deepseek-flash"]),
-  model_capabilities: JSON.stringify({ "deepseek-flash": ["text", "tools", "vision"] }),
+  model_capabilities: JSON.stringify({
+    "deepseek-flash": ["text", "tools", "vision"],
+  }),
   model_context_windows: JSON.stringify({ "deepseek-flash": 1000000 }),
   model_mapping: null,
   extra_headers: null,
@@ -133,8 +149,24 @@ const liveView = {
     { description: "Summarize findings", status: "pending" },
   ],
   messages: [
-    { key: "m1", role: "user", kind: "text", text: "Inspect gateway release", tool_name: "", tool_detail: "", streaming: false },
-    { key: "m2", role: "assistant", kind: "text", text: "Running release checks now...", tool_name: "", tool_detail: "", streaming: true },
+    {
+      key: "m1",
+      role: "user",
+      kind: "text",
+      text: "Inspect gateway release",
+      tool_name: "",
+      tool_detail: "",
+      streaming: false,
+    },
+    {
+      key: "m2",
+      role: "assistant",
+      kind: "text",
+      text: "Running release checks now...",
+      tool_name: "",
+      tool_detail: "",
+      streaming: true,
+    },
   ],
   approval: null,
   clarification: null,
@@ -212,15 +244,47 @@ try {
   await waitForHttp(baseUrl);
   browser = await launchBrowser();
   for (const state of [
-    { name: "normal", mode: "normal", path: "/providers", waitText: "DeepSeek Golden" },
-    { name: "loading", mode: "loading", path: "/providers", waitText: /Loading|加载/ },
-    { name: "error", mode: "error", path: "/providers", waitText: "Provider database unavailable" },
-    { name: "empty", mode: "empty", path: "/providers", waitText: "No providers" },
-    { name: "executing", mode: "executing", path: "/sessions", waitText: "Inspect gateway release", select: true },
+    {
+      name: "normal",
+      mode: "normal",
+      path: "/providers",
+      waitText: "DeepSeek Golden",
+    },
+    {
+      name: "loading",
+      mode: "loading",
+      path: "/providers",
+      waitText: /Loading|加载/,
+    },
+    {
+      name: "error",
+      mode: "error",
+      path: "/providers",
+      waitText: "Provider database unavailable",
+    },
+    {
+      name: "empty",
+      mode: "empty",
+      path: "/providers",
+      waitText: "No providers",
+    },
+    {
+      name: "executing",
+      mode: "executing",
+      path: "/sessions",
+      waitText: "Inspect gateway release",
+      select: true,
+    },
   ]) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    await context.addInitScript({ content: `try { localStorage.setItem("agentgate_locale", "en"); } catch {}` });
-    await context.addInitScript({ content: tauriMockScript + overrideScript(state.mode) });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    await context.addInitScript({
+      content: `try { localStorage.setItem("agentgate_locale", "en"); } catch {}`,
+    });
+    await context.addInitScript({
+      content: tauriMockScript + overrideScript(state.mode),
+    });
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -229,30 +293,48 @@ try {
     const waiter = page.getByText(state.waitText).first();
     await waiter.waitFor({ state: "visible", timeout: 10000 });
     if (state.select) {
-      await page.getByRole("button", { name: /Inspect gateway release/ }).first().click();
-      await page.getByText("Running release checks now...").first().waitFor({ state: "visible", timeout: 10000 });
+      await page
+        .getByRole("button", { name: /Inspect gateway release/ })
+        .first()
+        .click();
+      await page
+        .getByText("Running release checks now...")
+        .first()
+        .waitFor({ state: "visible", timeout: 10000 });
       await page.waitForTimeout(400);
     } else {
       await page.waitForTimeout(300);
     }
     const file = path.join(outDir, `ui-${state.name}.png`);
     await page.screenshot({ path: file, fullPage: false });
-    results.push({ state: state.name, path: state.path, file: path.relative(root, file), pageErrors: errors });
+    results.push({
+      state: state.name,
+      path: state.path,
+      file: path.relative(root, file),
+      pageErrors: errors,
+    });
     await context.close();
   }
   if (results.some((r) => r.pageErrors.length > 0)) failed = true;
   console.log(JSON.stringify({ results, failed }, null, 2));
 } catch (error) {
   failed = true;
-  console.error(error instanceof Error ? error.stack || error.message : String(error));
+  console.error(
+    error instanceof Error ? error.stack || error.message : String(error)
+  );
   console.error("preview stdout:", stdout.slice(-1000));
   console.error("preview stderr:", stderr.slice(-1000));
 } finally {
-  try { await browser?.close(); } catch {}
+  try {
+    await browser?.close();
+  } catch {}
   server.kill("SIGTERM");
   await new Promise((resolve) => {
     const timer = setTimeout(resolve, 1500);
-    server.once("exit", () => { clearTimeout(timer); resolve(); });
+    server.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
   process.exit(failed ? 1 : 0);
 }
@@ -277,7 +359,10 @@ async function waitForHttp(url) {
         resolve(res.statusCode && res.statusCode < 500);
       });
       req.on("error", () => resolve(false));
-      req.setTimeout(1000, () => { req.destroy(); resolve(false); });
+      req.setTimeout(1000, () => {
+        req.destroy();
+        resolve(false);
+      });
     });
     if (ok) return;
     await new Promise((r) => setTimeout(r, 250));
@@ -289,7 +374,9 @@ async function launchBrowser() {
   try {
     return await chromium.launch({ headless: true });
   } catch {
-    const fallback = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    const fallback =
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ||
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     if (!fs.existsSync(fallback)) throw new Error("no browser available");
     return await chromium.launch({ headless: true, executablePath: fallback });
   }

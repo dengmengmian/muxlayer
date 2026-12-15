@@ -9,30 +9,41 @@ const tag = process.env.GITHUB_REF_NAME;
 const releaseId = process.env.RELEASE_ID;
 
 if (!repo || !token || !tag) {
-  throw new Error("GITHUB_REPOSITORY, GITHUB_TOKEN and GITHUB_REF_NAME are required");
+  throw new Error(
+    "GITHUB_REPOSITORY, GITHUB_TOKEN and GITHUB_REF_NAME are required"
+  );
 }
 
 const version = tag.replace(/^v/, "");
 
 // 纵深防御:latest.json 的 version 取自 tag,若与 app 自身版本(tauri.conf.json)不一致,
 // 已安装的客户端会永远认为有新版本。preflight 已查过一次,这里发布前再硬校验。
-const appVersion = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+const appVersion = JSON.parse(
+  fs.readFileSync("src-tauri/tauri.conf.json", "utf8")
+).version;
 if (appVersion !== version) {
-  throw new Error(`Tag ${tag} (version ${version}) does not match src-tauri/tauri.conf.json version ${appVersion}`);
+  throw new Error(
+    `Tag ${tag} (version ${version}) does not match src-tauri/tauri.conf.json version ${appVersion}`
+  );
 }
 
 const apiBase = `${process.env.GITHUB_API_URL || "https://api.github.com"}/repos/${repo}`;
 const headers = {
-  "Accept": "application/vnd.github+json",
-  "Authorization": `Bearer ${token}`,
+  Accept: "application/vnd.github+json",
+  Authorization: `Bearer ${token}`,
   "X-GitHub-Api-Version": "2022-11-28",
 };
 
 async function gh(path, options = {}) {
-  const res = await fetch(`${apiBase}${path}`, { ...options, headers: { ...headers, ...(options.headers || {}) } });
+  const res = await fetch(`${apiBase}${path}`, {
+    ...options,
+    headers: { ...headers, ...(options.headers || {}) },
+  });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`${options.method || "GET"} ${path} failed: ${res.status} ${body}`);
+    throw new Error(
+      `${options.method || "GET"} ${path} failed: ${res.status} ${body}`
+    );
   }
   return res;
 }
@@ -47,15 +58,21 @@ function assetUrl(name) {
 }
 
 async function signatureFor(asset, assets) {
-  const sig = assets.find((candidate) => candidate.name === `${asset.name}.sig`);
+  const sig = assets.find(
+    (candidate) => candidate.name === `${asset.name}.sig`
+  );
   if (!sig) throw new Error(`Missing signature asset for ${asset.name}`);
   // 草稿 release 的 browser_download_url 匿名访问是 404,走带鉴权的 asset API 下载。
-  const res = await gh(`/releases/assets/${sig.id}`, { headers: { Accept: "application/octet-stream" } });
+  const res = await gh(`/releases/assets/${sig.id}`, {
+    headers: { Accept: "application/octet-stream" },
+  });
   return (await res.text()).trim();
 }
 
 function findAsset(assets, patterns) {
-  return assets.find((asset) => patterns.every((pattern) => pattern.test(asset.name)));
+  return assets.find((asset) =>
+    patterns.every((pattern) => pattern.test(asset.name))
+  );
 }
 
 async function platformEntry(assets, asset) {
@@ -71,8 +88,15 @@ function releaseNotes(version) {
   const lines = changelog.split(/\r?\n/);
   const start = lines.findIndex((line) => line.startsWith(`## [${version}]`));
   if (start < 0) return `Release ${tag}`;
-  const end = lines.findIndex((line, index) => index > start && line.startsWith("## ["));
-  return lines.slice(start + 1, end < 0 ? undefined : end).join("\n").trim() || `Release ${tag}`;
+  const end = lines.findIndex(
+    (line, index) => index > start && line.startsWith("## [")
+  );
+  return (
+    lines
+      .slice(start + 1, end < 0 ? undefined : end)
+      .join("\n")
+      .trim() || `Release ${tag}`
+  );
 }
 
 // 草稿 release 不会出现在 /releases/tags/{tag},只能按 id 取,或翻列表按 tag_name 匹配。
@@ -80,7 +104,9 @@ async function findRelease() {
   if (releaseId) {
     const release = await getJson(`/releases/${encodeURIComponent(releaseId)}`);
     if (release.tag_name !== tag) {
-      throw new Error(`Release ${releaseId} has tag ${release.tag_name}, expected ${tag}`);
+      throw new Error(
+        `Release ${releaseId} has tag ${release.tag_name}, expected ${tag}`
+      );
     }
     return release;
   }
@@ -91,7 +117,9 @@ async function findRelease() {
     if (releases.length < 100) break;
   }
   if (matches.length !== 1) {
-    throw new Error(`Expected exactly one release for ${tag}, found ${matches.length}`);
+    throw new Error(
+      `Expected exactly one release for ${tag}, found ${matches.length}`
+    );
   }
   return matches[0];
 }
@@ -99,9 +127,15 @@ async function findRelease() {
 const release = await findRelease();
 const assets = release.assets;
 
-const macArchives = assets.filter((asset) => /\.app\.tar\.gz$/.test(asset.name));
-const macArm = macArchives.find((asset) => /(aarch64|arm64)/i.test(asset.name)) || (macArchives.length === 1 ? macArchives[0] : null);
-const macX64 = macArchives.find((asset) => /(x64|x86_64)/i.test(asset.name)) || (macArchives.length === 1 ? macArchives[0] : null);
+const macArchives = assets.filter((asset) =>
+  /\.app\.tar\.gz$/.test(asset.name)
+);
+const macArm =
+  macArchives.find((asset) => /(aarch64|arm64)/i.test(asset.name)) ||
+  (macArchives.length === 1 ? macArchives[0] : null);
+const macX64 =
+  macArchives.find((asset) => /(x64|x86_64)/i.test(asset.name)) ||
+  (macArchives.length === 1 ? macArchives[0] : null);
 const linuxAppImage = findAsset(assets, [/\.AppImage$/]);
 const linuxDeb = findAsset(assets, [/\.deb$/]);
 const windowsMsi = findAsset(assets, [/\.msi$/]);
@@ -154,7 +188,9 @@ const upload = await fetch(`${uploadUrl}?name=${tempName}`, {
 });
 
 if (!upload.ok) {
-  throw new Error(`Upload ${tempName} failed: ${upload.status} ${await upload.text()}`);
+  throw new Error(
+    `Upload ${tempName} failed: ${upload.status} ${await upload.text()}`
+  );
 }
 const uploaded = await upload.json();
 
