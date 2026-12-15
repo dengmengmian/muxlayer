@@ -97,7 +97,7 @@ describe("Settings", () => {
   it("renders and loads settings", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
 
@@ -107,18 +107,23 @@ describe("Settings", () => {
       expect(api.getPetSettings).toHaveBeenCalled();
     });
 
-    expect(screen.getByText("settings.tab.general")).toBeInTheDocument();
+    expect(
+      await screen.findByText("settings.auto_start_gateway")
+    ).toBeInTheDocument();
   });
 
-  it("offers only the light and dark brand themes", async () => {
+  it("offers following the system, light and dark", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
 
-    expect(await screen.findByRole("button", { name: /Dark/i })).toBeVisible();
-    expect(screen.getByRole("button", { name: /Light/i })).toBeVisible();
+    expect(
+      await screen.findByRole("button", { name: "theme.system" })
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "theme.dark" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "theme.light" })).toBeVisible();
     expect(screen.queryByText("Slate Steel")).not.toBeInTheDocument();
     expect(screen.queryByText("Forest Pine")).not.toBeInTheDocument();
     expect(screen.queryByText("Midnight Violet")).not.toBeInTheDocument();
@@ -132,11 +137,11 @@ describe("Settings", () => {
 
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
 
-    const dark = await screen.findByRole("button", { name: /Dark/i });
+    const dark = await screen.findByRole("button", { name: "theme.dark" });
     expect(dark).toHaveAttribute("aria-pressed", "true");
     expect(localStorage.getItem("agentgate_theme")).toBe("dark");
   });
@@ -144,7 +149,7 @@ describe("Settings", () => {
   it("toggles auto start gateway", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
 
@@ -168,7 +173,7 @@ describe("Settings", () => {
   it("updates the wake master switch", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
 
@@ -184,15 +189,12 @@ describe("Settings", () => {
     );
   });
 
-  it("switches tabs and regenerates the local token after confirmation", async () => {
+  it("regenerates the local token after confirmation", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="security" />
       </MemoryRouter>
     );
-
-    await screen.findByText("settings.tab.security");
-    await act(async () => screen.getByText("settings.tab.security").click());
 
     expect(
       await screen.findByText("settings.gateway_security")
@@ -221,12 +223,9 @@ describe("Settings", () => {
 
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="data" />
       </MemoryRouter>
     );
-
-    await screen.findByText("settings.tab.data");
-    await act(async () => screen.getByText("settings.tab.data").click());
 
     const exportButton = await screen.findByText("settings.export_config");
     await act(async () => exportButton.click());
@@ -267,7 +266,7 @@ describe("Settings wake status polling", () => {
   it("refreshes wake status every 5s while the general tab is shown", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="general" />
       </MemoryRouter>
     );
     await advance(0);
@@ -283,11 +282,10 @@ describe("Settings wake status polling", () => {
   it("does not poll wake status while another tab is active", async () => {
     render(
       <MemoryRouter>
-        <Settings />
+        <Settings section="security" />
       </MemoryRouter>
     );
     await advance(0);
-    await act(async () => screen.getByText("settings.tab.security").click());
     vi.mocked(api.getWakeStatus).mockClear();
 
     await advance(15000);
@@ -295,16 +293,11 @@ describe("Settings wake status polling", () => {
   });
 
   it("refreshes wake status immediately when switching back to the general tab", async () => {
-    render(
-      <MemoryRouter>
-        <Settings />
-      </MemoryRouter>
-    );
+    const { rerender } = render(<Settings section="security" />);
     await advance(0);
-    await act(async () => screen.getByText("settings.tab.security").click());
     vi.mocked(api.getWakeStatus).mockClear();
 
-    await act(async () => screen.getByText("settings.tab.general").click());
+    rerender(<Settings section="general" />);
     await advance(0);
     expect(api.getWakeStatus).toHaveBeenCalledTimes(1);
   });

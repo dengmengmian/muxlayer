@@ -40,7 +40,9 @@ const bilingualBody = body
   .replace(/^### 重命名$/gm, "### Renamed / 重命名");
 
 process.stdout.write(`## MuxLayer ${version}\n\n`);
-process.stdout.write("> English section headings are generated automatically. Detailed notes follow the bilingual changelog source.\n\n");
+process.stdout.write(
+  "> English section headings are generated automatically. Detailed notes follow the bilingual changelog source.\n\n"
+);
 process.stdout.write(`${bilingualBody}\n`);
 
 function escapeRegExp(value) {

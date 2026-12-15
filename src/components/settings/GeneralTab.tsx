@@ -5,15 +5,15 @@ import type { Locale } from "@/lib/i18n";
 import type { GatewaySettings as GatewaySettingsType } from "@/types/gateway";
 import { toast } from "@/components/common/Toast";
 import type { WakeStatus } from "@/lib/bindings";
-import type { AppTheme } from "@/lib/theme";
+import type { ThemePreference } from "@/lib/theme";
 import { WakeSettings } from "./WakeSettings";
 
 interface Props {
   settings: GatewaySettingsType;
   locale: Locale;
   setLocale: (l: Locale) => void;
-  theme: AppTheme;
-  setTheme: (t: AppTheme) => void;
+  theme: ThemePreference;
+  setTheme: (t: ThemePreference) => void;
   handleUpdateAutoStart: (val: boolean) => Promise<void>;
   handleUpdateRefinerGlobal: (
     key:
@@ -51,8 +51,8 @@ interface Props {
     label: string;
   }>;
   ThemePicker: React.ComponentType<{
-    value: AppTheme;
-    onChange: (id: AppTheme) => void;
+    value: ThemePreference;
+    onChange: (id: ThemePreference) => void;
   }>;
 }
 

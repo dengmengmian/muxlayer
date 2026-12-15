@@ -273,6 +273,11 @@ export const setAgentGatewayAutoStart = (enabled: boolean) =>
 
 // ── Logs ───────────────────────────────────────────────────────
 
+export const getLineOverview = () => unwrap(bindings.getLineOverview());
+export const listRequests = (query: BindingsInput<Bindings.RequestQuery>) =>
+  unwrap(bindings.listRequests(toBindingsInput<Bindings.RequestQuery>(query)));
+export const getRequestTrace = (requestId: string) =>
+  unwrap(bindings.getRequestTrace(requestId));
 export const listRequestLogs = (
   filter: import("@/types/request-log").RequestLogFilter
 ) =>

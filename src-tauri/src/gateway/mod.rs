@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod anthropic_model_suffix;
 pub mod auto_compact;
 pub mod body_decode;
@@ -5,6 +6,7 @@ pub mod budget;
 pub mod circuit_breaker;
 pub mod failover;
 pub mod http_client;
+pub mod line_status;
 pub mod metrics;
 pub mod pass_through;
 pub mod probe_latency;

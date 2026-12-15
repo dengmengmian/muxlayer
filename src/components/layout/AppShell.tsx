@@ -1,8 +1,12 @@
-import { useState, useEffect, Suspense, lazy } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
-import { Sidebar } from "./Sidebar";
-import { Topbar } from "./Topbar";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { Loading } from "@/components/ui";
+import { events } from "@/lib/bindings";
+import { usePolling } from "@/lib/usePolling";
+import { useGatewaySettings, useGatewayStatus } from "@/store/global";
+import { useLines } from "@/store/lines";
+import { Sidebar } from "./Sidebar";
 
 const CommandPalette = lazy(() =>
   import("@/components/common/CommandPalette").then((m) => ({
@@ -10,41 +14,57 @@ const CommandPalette = lazy(() =>
   }))
 );
 
+const POLL_INTERVAL = 10_000;
+
+/// 常驻外壳：侧栏、命令面板，以及全应用共用的网关状态刷新。
 export function AppShell() {
-  // Cmd+K（mac）/ Ctrl+K（其它平台）全局快捷键打开命令面板。
-  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
+
+  const refresh = useCallback(() => {
+    void useGatewayStatus.getState().fetch();
+    void useLines.getState().refresh();
+  }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCmdkOpen((o) => !o);
-      }
+    refresh();
+    void useGatewaySettings.getState().fetch();
+    const activity = events.gatewayActivityChanged.listen(
+      () => void useLines.getState().refresh()
+    );
+    const state = events.petGatewayStateChanged.listen(refresh);
+    return () => {
+      void activity.then((stop) => stop());
+      void state.then((stop) => stop());
+    };
+  }, [refresh]);
+  usePolling(refresh, POLL_INTERVAL);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setSearchOpen((open) => !open);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // 同一入口下切换子项（选中另一家供应商）不重建页面，只有换入口才重建。
+  const section = pathname.split("/")[1];
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg">
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Topbar onOpenCmdK={() => setCmdkOpen(true)} />
-        <main className="min-w-0 flex-1 overflow-y-auto scroll-smooth p-5">
-          <div className="h-full min-w-0 animate-fade-in">
-            {/* 懒加载页面 chunk 时只替换内容区，侧边栏 / 顶栏保持不动。
-                本地磁盘加载 chunk 是毫秒级，骨架几乎不可见，仅防白屏。 */}
-            <ErrorBoundary key={pathname}>
-              <Suspense fallback={<div className="skeleton h-40 w-full" />}>
-                <Outlet />
-              </Suspense>
-            </ErrorBoundary>
-          </div>
-        </main>
-      </div>
-      {cmdkOpen && (
+      <Sidebar onOpenSearch={() => setSearchOpen(true)} />
+      <main className="app-main flex min-w-0 flex-1 flex-col overflow-hidden">
+        <ErrorBoundary key={section}>
+          <Suspense fallback={<Loading />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
+      </main>
+      {searchOpen && (
         <Suspense fallback={null}>
-          <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} />
+          <CommandPalette onClose={() => setSearchOpen(false)} />
         </Suspense>
       )}
     </div>

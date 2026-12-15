@@ -11,6 +11,7 @@ use std::future::Future;
 use serde_json::json;
 
 use crate::errors::{codes, AppError};
+use crate::gateway::activity;
 use crate::gateway::provider_selector::{ProviderCandidate, ProviderSelection};
 use crate::models::provider::Provider;
 use crate::storage::db::DbPool;
@@ -68,11 +69,22 @@ pub fn classify_error<T>(err: AppError) -> Attempt<T> {
     }
 }
 
+/// 尝试循环归属的逻辑请求:登记实际供应商、给被跳过的候选补日志都要用。
+#[derive(Clone, Copy)]
+pub struct AttemptScope<'a> {
+    pub request_id: &'a str,
+    pub client: &'a str,
+    pub route: &'static str,
+    pub raw_request: &'a str,
+    pub start: std::time::Instant,
+}
+
 /// 所有协议入口共用的 failover 驱动:按 `attempt_order` 逐个尝试,成功记
 /// `mark_success`,provider 侧失败记 `mark_failure`(熔断的唯一数据来源,均为后台写),
 /// 并按候选的 failover 状态码 / 关键字决定是否继续。
 pub async fn run_attempts<T, F, Fut>(
     db: &DbPool,
+    scope: &AttemptScope<'_>,
     attempt_order: &[&ProviderCandidate],
     is_failover: bool,
     mut attempt: F,
@@ -88,6 +100,7 @@ where
     let mut attempts_trace: Vec<serde_json::Value> = Vec::new();
 
     for (idx, candidate) in attempt_order.iter().enumerate() {
+        activity::attempt_started(scope.request_id, idx as i64 + 1, candidate);
         match attempt(idx, (*candidate).clone()).await {
             Attempt::Success(value) => {
                 // 熔断标记后台写:不能让首字节等 DB 连接池(日志写入可能占满连接)。
@@ -99,6 +112,18 @@ where
             }
             Attempt::Abort(err) => return Err(err),
             Attempt::Skip(err) => {
+                // 候选不可用(缺密钥、已删除)也是这次请求的一环,统一在这里留痕。
+                crate::gateway::routes::shared::log_request_error(
+                    db,
+                    scope.client,
+                    scope.route,
+                    scope.request_id,
+                    scope.raw_request,
+                    None,
+                    &err,
+                    scope.start.elapsed().as_millis() as i64,
+                );
+                activity::attempt_abandoned(scope.request_id, &err.code, None, true);
                 attempts_trace.push(json!({
                     "provider": &candidate.provider_name, "attempt": idx + 1,
                     "error": &err.message, "skipped": true,
@@ -107,6 +132,12 @@ where
             }
             Attempt::ProviderFailed(err) => {
                 let status = upstream_status_of(&err);
+                activity::attempt_abandoned(
+                    scope.request_id,
+                    &err.code,
+                    status.map(i64::from),
+                    false,
+                );
                 attempts_trace.push(json!({
                     "provider": &candidate.provider_name, "attempt": idx + 1,
                     "error": &err.message, "status": status,
@@ -302,6 +333,16 @@ pub fn build_attempt_order<'a>(
 mod tests {
     use super::*;
 
+    fn scope() -> AttemptScope<'static> {
+        AttemptScope {
+            request_id: "failover-test",
+            client: "test",
+            route: "/v1/responses",
+            raw_request: "",
+            start: std::time::Instant::now(),
+        }
+    }
+
     fn cand(id: &str, in_cooldown: bool, vision: Option<bool>) -> ProviderCandidate {
         ProviderCandidate {
             provider_id: id.to_string(),
@@ -398,7 +439,7 @@ mod tests {
         let cands = [failover_cand("a"), failover_cand("b")];
         let order: Vec<&ProviderCandidate> = cands.iter().collect();
         let mut calls = Vec::new();
-        let result = run_attempts(&pool, &order, true, |_, c| {
+        let result = run_attempts(&pool, &scope(), &order, true, |_, c| {
             calls.push(c.provider_id.clone());
             async move {
                 if c.provider_id == "a" {
@@ -423,7 +464,7 @@ mod tests {
 
         // 400 不在 failover 状态码里:只打一次,错误原样返回;请求侧 4xx 不记熔断
         let mut n = 0;
-        let err = run_attempts(&pool, &order, true, |_, _| {
+        let err = run_attempts(&pool, &scope(), &order, true, |_, _| {
             n += 1;
             async { Attempt::<()>::ProviderFailed(upstream(400)) }
         })
@@ -435,7 +476,7 @@ mod tests {
 
         // 流已开始(Success)后绝不再尝试下一个
         let mut n = 0;
-        run_attempts(&pool, &order, true, |_, _| {
+        run_attempts(&pool, &scope(), &order, true, |_, _| {
             n += 1;
             async { Attempt::Success(()) }
         })
@@ -451,7 +492,7 @@ mod tests {
         let pool = test_pool();
         let cands = [failover_cand("a"), failover_cand("b")];
         let order: Vec<&ProviderCandidate> = cands.iter().collect();
-        let err = run_attempts(&pool, &order, true, |_, c| async move {
+        let err = run_attempts(&pool, &scope(), &order, true, |_, c| async move {
             if c.provider_id == "a" {
                 Attempt::<()>::ProviderFailed(upstream(503))
             } else {
@@ -469,7 +510,7 @@ mod tests {
         let cands = [failover_cand("a"), failover_cand("b")];
         let order: Vec<&ProviderCandidate> = cands.iter().collect();
 
-        let result = run_attempts(&pool, &order, true, |_, c| async move {
+        let result = run_attempts(&pool, &scope(), &order, true, |_, c| async move {
             if c.provider_id == "a" {
                 Attempt::Skip(AppError::internal("no config"))
             } else {
@@ -481,7 +522,7 @@ mod tests {
         assert_eq!(failures(&pool, "a", 0).await, 0);
 
         let mut n = 0;
-        let err = run_attempts(&pool, &order, true, |_, _| {
+        let err = run_attempts(&pool, &scope(), &order, true, |_, _| {
             n += 1;
             async { Attempt::<()>::Abort(AppError::new(codes::TRANSFORM_ERROR, "bad")) }
         })
@@ -519,7 +560,7 @@ mod tests {
         for (id, err, expected) in cases {
             let c = [failover_cand(id)];
             let order: Vec<&ProviderCandidate> = c.iter().collect();
-            let _ = run_attempts(&pool, &order, false, |_, _| {
+            let _ = run_attempts(&pool, &scope(), &order, false, |_, _| {
                 let err = err.clone();
                 async move { Attempt::<()>::ProviderFailed(err) }
             })
@@ -532,7 +573,7 @@ mod tests {
         kw.failover_on_error_keywords = vec!["model_not_available".to_string()];
         let c = [kw];
         let order: Vec<&ProviderCandidate> = c.iter().collect();
-        let _ = run_attempts(&pool, &order, false, |_, _| async {
+        let _ = run_attempts(&pool, &scope(), &order, false, |_, _| async {
             Attempt::<()>::ProviderFailed(
                 AppError::new(
                     codes::UPSTREAM_NON_STREAM_ERROR,
@@ -558,7 +599,7 @@ mod tests {
         .unwrap();
         let c = [failover_cand("a")];
         let order: Vec<&ProviderCandidate> = c.iter().collect();
-        let _ = run_attempts(&pool, &order, false, |_, _| async {
+        let _ = run_attempts(&pool, &scope(), &order, false, |_, _| async {
             Attempt::<()>::ProviderFailed(upstream(404))
         })
         .await;
@@ -582,7 +623,9 @@ mod tests {
         let held = pool.get().unwrap();
         let ok = tokio::time::timeout(
             std::time::Duration::from_millis(500),
-            run_attempts(&pool, &order, false, |_, _| async { Attempt::Success(()) }),
+            run_attempts(&pool, &scope(), &order, false, |_, _| async {
+                Attempt::Success(())
+            }),
         )
         .await;
         assert!(
@@ -592,7 +635,7 @@ mod tests {
 
         let failed = tokio::time::timeout(
             std::time::Duration::from_millis(500),
-            run_attempts(&pool, &order, false, |_, _| async {
+            run_attempts(&pool, &scope(), &order, false, |_, _| async {
                 Attempt::<()>::ProviderFailed(upstream(503))
             }),
         )

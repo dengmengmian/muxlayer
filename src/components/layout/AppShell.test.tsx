@@ -1,117 +1,74 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, act } from "@testing-library/react";
-import { Routes, Route } from "react-router-dom";
-import { AppShell } from "./AppShell";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/components/test-utils";
-import {
-  useProviders,
-  useGatewayStatus,
-  __resetGlobalStoresForTest,
-} from "@/store/global";
-import type { ProviderView } from "@/types/provider";
-import type { GatewayStatus } from "@/types/gateway";
+import { __resetGlobalStoresForTest } from "@/store/global";
+import { AppShell } from "./AppShell";
 
-vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: vi.fn().mockResolvedValue("1.4.4"),
-}));
-
-vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+vi.mock("@/lib/bindings", () => {
+  const event = { listen: vi.fn().mockResolvedValue(() => {}) };
   return {
-    ...actual,
-    listProviders: vi.fn().mockResolvedValue([]),
-    getGatewayStatus: vi.fn().mockResolvedValue({
-      running: true,
-      host: "127.0.0.1",
-      port: 8080,
-    } as GatewayStatus),
+    events: { gatewayActivityChanged: event, petGatewayStateChanged: event },
+    commands: {},
   };
 });
 
-function LayoutWithPage() {
-  return (
-    <Routes>
-      <Route path="/" element={<AppShell />}>
-        <Route index element={<div data-testid="page">Hello World</div>} />
-      </Route>
-    </Routes>
-  );
-}
-
-describe("AppShell", () => {
-  beforeEach(() => {
-    __resetGlobalStoresForTest();
-    vi.clearAllMocks();
-    useProviders.setState({
-      items: [{ id: "p1", name: "DeepSeek" } as ProviderView],
-      loading: false,
-      error: null,
-    });
-    useGatewayStatus.setState({
-      value: { running: true, host: "127.0.0.1", port: 8080 } as GatewayStatus,
-      loading: false,
-      error: null,
-    });
-  });
-
-  it("renders sidebar, topbar and outlet content", async () => {
-    await act(async () => {
-      renderWithProviders(<LayoutWithPage />, { route: "/" });
-    });
-
-    expect(screen.getByTestId("page")).toHaveTextContent("Hello World");
-    expect(
-      screen.getByRole("heading", { name: "Overview" })
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
-    expect(
-      await screen.findByText("Model Gateway running")
-    ).toBeInTheDocument();
-  });
-
-  it("keeps command palette closed by default", async () => {
-    await act(async () => {
-      renderWithProviders(<LayoutWithPage />, { route: "/" });
-    });
-
-    expect(
-      screen.queryByPlaceholderText(/Jump to page, run action/i)
-    ).not.toBeInTheDocument();
-  });
-});
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  listProviders: vi.fn().mockResolvedValue([]),
+  getGatewaySettings: vi.fn().mockResolvedValue({ port: 8080 }),
+  getLineOverview: vi
+    .fn()
+    .mockResolvedValue({ lines: [], budget: "normal", unassigned_active: [] }),
+  getGatewayStatus: vi
+    .fn()
+    .mockResolvedValue({ running: true, host: "127.0.0.1", port: 8080 }),
+}));
 
 function Boom(): never {
   throw new Error("page crashed");
 }
 
-describe("AppShell error boundary", () => {
+async function renderShell(route: string) {
+  await act(async () => {
+    renderWithProviders(
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route path="/" element={<div>Hello World</div>} />
+          <Route path="/boom" element={<Boom />} />
+        </Route>
+      </Routes>,
+      { route }
+    );
+  });
+}
+
+describe("AppShell", () => {
   beforeEach(() => {
+    localStorage.clear();
     __resetGlobalStoresForTest();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    useProviders.setState({ items: [], loading: false, error: null });
-    useGatewayStatus.setState({
-      value: { running: true, host: "127.0.0.1", port: 8080 } as GatewayStatus,
-      loading: false,
-      error: null,
-    });
   });
 
-  it("keeps sidebar and topbar when a routed page throws", async () => {
-    await act(async () => {
-      renderWithProviders(
-        <Routes>
-          <Route path="/" element={<AppShell />}>
-            <Route path="/tools" element={<Boom />} />
-          </Route>
-        </Routes>,
-        { route: "/tools" }
-      );
-    });
+  it("shows the page, the navigation and the live gateway state", async () => {
+    await renderShell("/");
+    expect(screen.getByText("Hello World")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Lines" })).toBeInTheDocument();
+    expect(await screen.findByText("Gateway running")).toBeInTheDocument();
+  });
 
+  it("opens and closes search with the shortcut", async () => {
+    await renderShell("/");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(await screen.findByRole("combobox")).toHaveFocus();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps the navigation usable when a page crashes", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await renderShell("/boom");
     expect(screen.getByText("page crashed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Back to overview" })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Lines" })).toBeInTheDocument();
   });
 });

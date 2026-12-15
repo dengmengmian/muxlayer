@@ -251,6 +251,40 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
     // 2.0.5 读 model_pricing 用显式列名,多出这两列不影响降级后打开。
     add_column_if_missing(conn, "model_pricing", "cache_read_price", "REAL")?;
     add_column_if_missing(conn, "model_pricing", "cache_write_price", "REAL")?;
+    // 一条逻辑请求可能经过多次上游尝试,每次尝试一行,同一个 request_id。
+    // 旧行这些列为 NULL,查询按写入顺序推断最后一次尝试,不回填。
+    for (column, kind) in [
+        ("attempt_index", "INTEGER"),
+        ("attempt_latency_ms", "INTEGER"),
+        ("provider_id", "TEXT"),
+        ("error_code", "TEXT"),
+        ("parent_request_id", "TEXT"),
+        ("cost_basis", "TEXT"),
+    ] {
+        add_column_if_missing(conn, "request_logs", column, kind)?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_request_logs_request_id
+            ON request_logs(request_id, attempt_index);
+         CREATE INDEX IF NOT EXISTS idx_request_logs_parent
+            ON request_logs(parent_request_id) WHERE parent_request_id IS NOT NULL;
+         -- 线路状态在网关繁忙时会频繁刷新,每一项都必须能直接定位到最近一行。
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_time
+            ON request_logs(route_profile_id, timestamp) WHERE route_profile_id != '';
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_failed
+            ON request_logs(route_profile_id, timestamp) WHERE status_code >= 400;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_profile_switched
+            ON request_logs(route_profile_id, timestamp) WHERE attempt_index > 1;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id_time
+            ON request_logs(provider_id, timestamp) WHERE provider_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id_failed
+            ON request_logs(provider_id, timestamp)
+            WHERE provider_id IS NOT NULL AND status_code >= 400;
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_time
+            ON request_logs(provider, timestamp);
+         CREATE INDEX IF NOT EXISTS idx_request_logs_provider_failed
+            ON request_logs(provider, timestamp) WHERE status_code >= 400;",
+    )?;
     Ok(())
 }
 
@@ -1804,6 +1838,9 @@ mod tests {
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_session_id;
              DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_enabled;
              ALTER TABLE gateway_settings DROP COLUMN outbound_proxy_url;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;",
@@ -1890,6 +1927,9 @@ mod tests {
         run_migrations(&conn).unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_request_logs_route_profile_id;
+             DROP INDEX IF EXISTS idx_request_logs_profile_time;
+             DROP INDEX IF EXISTS idx_request_logs_profile_failed;
+             DROP INDEX IF EXISTS idx_request_logs_profile_switched;
              ALTER TABLE request_logs DROP COLUMN route_profile_id;
              INSERT INTO request_logs (id, request_id, timestamp, trace_json)
                VALUES ('bad', 'bad', '2026-01-01T00:00:00+00:00', '{\"route_decision\":{\"profile_id\":\"rp');

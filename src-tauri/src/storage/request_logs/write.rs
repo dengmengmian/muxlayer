@@ -73,6 +73,20 @@ pub fn delete_by_session(conn: &Connection, session_id: &str) -> Result<usize, A
     Ok(n)
 }
 
+/// 一次上游尝试的附加信息。测试与旧调用方不传时全部为空。
+#[derive(Debug, Clone, Default)]
+pub struct LogMeta {
+    pub attempt_index: Option<i64>,
+    pub attempt_latency_ms: Option<i64>,
+    pub provider_id: Option<String>,
+    pub route_profile_id: Option<String>,
+    pub error_code: Option<String>,
+    /// 网关为完成某条请求而额外发出的调用(如历史压缩摘要)归属的原请求。
+    pub parent_request_id: Option<String>,
+    /// 计价依据(JSON):写入时用的单价与来源,改价后仍能还原。
+    pub cost_basis: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn insert(
     conn: &Connection,
@@ -100,6 +114,63 @@ pub fn insert(
     session_id: Option<&str>,
     external_id: Option<&str>,
 ) -> Result<(), AppError> {
+    insert_with_meta(
+        conn,
+        request_id,
+        client,
+        provider,
+        model,
+        route,
+        status_code,
+        latency_ms,
+        raw_request,
+        converted_request,
+        raw_response,
+        converted_response,
+        sse_events,
+        tool_calls,
+        error_message,
+        trace_json,
+        input_tokens,
+        output_tokens,
+        cost,
+        cache_write_tokens,
+        cache_read_tokens,
+        source,
+        session_id,
+        external_id,
+        &LogMeta::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_with_meta(
+    conn: &Connection,
+    request_id: &str,
+    client: &str,
+    provider: &str,
+    model: &str,
+    route: &str,
+    status_code: i64,
+    latency_ms: i64,
+    raw_request: Option<&str>,
+    converted_request: Option<&str>,
+    raw_response: Option<&str>,
+    converted_response: Option<&str>,
+    sse_events: Option<&str>,
+    tool_calls: Option<&str>,
+    error_message: Option<&str>,
+    trace_json: Option<&str>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    cost: Option<f64>,
+    cache_write_tokens: Option<i64>,
+    cache_read_tokens: Option<i64>,
+    source: Option<&str>,
+    session_id: Option<&str>,
+    external_id: Option<&str>,
+    meta: &LogMeta,
+) -> Result<(), AppError> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     // 缺省视为 'gateway' —— 旧调用方迁移期间还没传，保持以前的语义。
@@ -112,15 +183,19 @@ pub fn insert(
     let converted_response = truncate_log_field(converted_response);
     let sse_events = truncate_log_field(sse_events);
     let trace_json = truncate_log_field(trace_json);
-    let route_profile_id = extract_route_profile_id(trace_json.as_deref());
+    let route_profile_id = meta
+        .route_profile_id
+        .clone()
+        .or_else(|| extract_route_profile_id(trace_json.as_deref()));
 
     conn.execute(
         "INSERT INTO request_logs (id, request_id, timestamp, client, provider, model, route,
                 status_code, latency_ms, raw_request, converted_request, raw_response,
                 converted_response, sse_events, tool_calls, error_message, trace_json,
                 input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
-                source, session_id, external_id, route_profile_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                source, session_id, external_id, route_profile_id,
+                attempt_index, attempt_latency_ms, provider_id, error_code, parent_request_id, cost_basis)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
         rusqlite::params![
             &id, request_id, &now, client, provider, model, route,
             status_code, latency_ms, raw_request.as_deref(), converted_request.as_deref(),
@@ -128,9 +203,12 @@ pub fn insert(
             tool_calls.as_deref(), error_message.as_deref(), trace_json.as_deref(),
             input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
             source, session_id, external_id, route_profile_id.as_deref(),
+            meta.attempt_index, meta.attempt_latency_ms, meta.provider_id, meta.error_code,
+            meta.parent_request_id, meta.cost_basis,
         ],
     )?;
-    super::stats::record_inserted_cost(&now, cost);
+    super::stats::record_inserted_cost(&now, source, cost);
+    crate::gateway::activity::notify_changed();
     Ok(())
 }
 
@@ -186,7 +264,7 @@ pub fn insert_session_log(
             cost,
         },
     )?;
-    super::stats::record_inserted_cost(&timestamp, cost);
+    super::stats::record_inserted_cost(&timestamp, source, cost);
     Ok(())
 }
 
@@ -450,7 +528,13 @@ mod tests {
                 source TEXT,
                 session_id TEXT,
                 external_id TEXT,
-                route_profile_id TEXT
+                route_profile_id TEXT,
+                attempt_index INTEGER,
+                attempt_latency_ms INTEGER,
+                provider_id TEXT,
+                error_code TEXT,
+                parent_request_id TEXT,
+                cost_basis TEXT
             );",
         )
         .unwrap();

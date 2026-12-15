@@ -1,17 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
 import { events } from "@/lib/bindings";
 import {
-  Shield,
   FolderOpen,
   RefreshCcw,
   Download,
   Plus,
   Trash2,
-  Settings2,
-  Database,
-  Info,
-  PawPrint,
   ChevronDown,
   ChevronRight,
   Share2,
@@ -20,6 +14,7 @@ import {
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
+import { Segmented } from "@/components/ui";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { toast } from "@/components/common/Toast";
 import { GeneralTab } from "@/components/settings/GeneralTab";
@@ -28,7 +23,11 @@ import { DataTab } from "@/components/settings/DataTab";
 import { PetTab } from "@/components/settings/PetTab";
 import { AboutTab } from "@/components/settings/AboutTab";
 import { useI18n } from "@/lib/i18n";
-import { readStoredTheme, type AppTheme } from "@/lib/theme";
+import {
+  readStoredTheme,
+  setThemePreference,
+  type ThemePreference,
+} from "@/lib/theme";
 import { usePolling } from "@/lib/usePolling";
 import * as api from "@/lib/api";
 import {
@@ -55,52 +54,10 @@ import { OxPet } from "@/pet/pets/OxPet";
 import { SuperSoldierPet } from "@/pet/pets/SuperSoldierPet";
 import { CoderPet } from "@/pet/pets/CoderPet";
 
-type Tab = "general" | "security" | "data" | "pet" | "about";
+export type SettingsSection = "general" | "security" | "data" | "pet" | "about";
 
-// Gateway 标签曾经在这里，但与顶级"服务"页面（src/pages/Gateway.tsx）
-// 语义重叠（都是 host/port/protocol 配置），且这里是只读、那边可改——
-// 用户混淆。删掉这里的 tab，统一去顶级"服务"页编辑。
-const TABS: { id: Tab; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: "general", icon: Settings2 },
-  { id: "security", icon: Shield },
-  { id: "data", icon: Database },
-  { id: "pet", icon: PawPrint },
-  { id: "about", icon: Info },
-];
-
-const VALID_TABS: readonly Tab[] = [
-  "general",
-  "security",
-  "data",
-  "pet",
-  "about",
-];
-
-export function Settings() {
+export function Settings({ section: tab }: { section: SettingsSection }) {
   const { t, locale, setLocale } = useI18n();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (() => {
-    const q = searchParams.get("tab") as Tab | null;
-    return q && VALID_TABS.includes(q) ? q : "general";
-  })();
-  const [tab, setTabState] = useState<Tab>(initialTab);
-  // 同一个 Settings 页面已经挂载时,从宠物菜单跳进来 query 变了但组件不重挂——
-  // 监听 query 主动切 tab。
-  useEffect(() => {
-    const q = searchParams.get("tab") as Tab | null;
-    if (q && VALID_TABS.includes(q)) setTabState(q);
-  }, [searchParams]);
-  const setTab = useCallback(
-    (next: Tab) => {
-      setTabState(next);
-      if (searchParams.get("tab")) {
-        const sp = new URLSearchParams(searchParams);
-        sp.delete("tab");
-        setSearchParams(sp, { replace: true });
-      }
-    },
-    [searchParams, setSearchParams]
-  );
   const [theme, setThemeState] = useState(() => readStoredTheme());
   const [loadError, setLoadError] = useState<string | null>(null);
   // gateway settings / pricing 走全局 store——跨页只读,Gateway 页改 host:port
@@ -358,11 +315,7 @@ export function Settings() {
     }
   };
 
-  const setTheme = (t: AppTheme) => {
-    setThemeState(t);
-    document.documentElement.setAttribute("data-theme", t);
-    localStorage.setItem("agentgate_theme", t);
-  };
+  const setTheme = setThemePreference;
 
   if (!settings) {
     const message = loadError ?? settingsError;
@@ -396,26 +349,6 @@ export function Settings() {
 
   return (
     <div className="desktop-page mx-auto min-h-0 w-full max-w-[1100px]">
-      {/* Tab Navigation */}
-      <nav className="desktop-page-header surface-scroll sticky top-0 z-10 !p-1">
-        <div className="inline-flex rounded-lg border border-border bg-card-secondary p-1">
-          {TABS.map(({ id, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors ${
-                tab === id
-                  ? "bg-accent-soft text-accent font-medium"
-                  : "text-text-secondary hover:bg-hover hover:text-text-primary"
-              }`}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {t(`settings.tab.${id}`)}
-            </button>
-          ))}
-        </div>
-      </nav>
-
       {/* Content */}
       <div className="min-w-0 space-y-6">
         {tab === "general" && (
@@ -1084,101 +1017,22 @@ export function PricingAddForm({
 // user can pick by sight, not by name guessing. The check overlay marks
 // the active theme.
 
-interface ThemeSwatch {
-  id: AppTheme; // localStorage value + data-theme attribute
-  labelEn: string;
-  labelZh: string;
-  bg: string;
-  card: string;
-  accent: string;
-  textPrimary: string;
-  border: string;
-}
-
-const THEME_SWATCHES: ThemeSwatch[] = [
-  {
-    id: "dark",
-    labelEn: "Dark",
-    labelZh: "深色",
-    bg: "#0B1516",
-    card: "#132122",
-    accent: "#2DD4BF",
-    textPrimary: "#E6F1F0",
-    border: "#2B4142",
-  },
-  {
-    id: "light",
-    labelEn: "Light",
-    labelZh: "浅色",
-    bg: "#F3F7F6",
-    card: "#FFFFFF",
-    accent: "#0F766E",
-    textPrimary: "#142322",
-    border: "#CCDAD8",
-  },
-];
+const THEME_OPTIONS = ["system", "light", "dark"] as const;
 
 function ThemePicker({
   value,
   onChange,
 }: {
-  value: AppTheme;
-  onChange: (id: AppTheme) => void;
+  value: ThemePreference;
+  onChange: (id: ThemePreference) => void;
 }) {
+  const { t } = useI18n();
   return (
-    <div className="grid max-w-md grid-cols-2 gap-3">
-      {THEME_SWATCHES.map((s) => {
-        const selected = value === s.id;
-        return (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => onChange(s.id)}
-            className={`group rounded-lg border p-2 text-left transition-all ${
-              selected
-                ? "border-accent ring-2 ring-accent/40"
-                : "border-border hover:border-text-muted"
-            }`}
-            style={{ backgroundColor: s.bg }}
-            aria-pressed={selected}
-          >
-            {/* Mini preview: a faux card with accent dot + text bars */}
-            <div
-              className="mb-1.5 flex items-center gap-2 rounded-md border px-2 py-1.5"
-              style={{ backgroundColor: s.card, borderColor: s.border }}
-            >
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: s.accent }}
-              />
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span
-                  className="h-1 w-3/4 rounded-full"
-                  style={{ backgroundColor: s.textPrimary, opacity: 0.85 }}
-                />
-                <span
-                  className="h-1 w-1/2 rounded-full"
-                  style={{ backgroundColor: s.textPrimary, opacity: 0.45 }}
-                />
-              </div>
-            </div>
-            <div className="flex items-baseline justify-between gap-2">
-              <span
-                className="text-xs font-medium"
-                style={{ color: s.textPrimary }}
-              >
-                {s.labelZh}
-              </span>
-              <span
-                className="text-xs"
-                style={{ color: s.textPrimary, opacity: 0.6 }}
-              >
-                {s.labelEn}
-              </span>
-            </div>
-          </button>
-        );
-      })}
-    </div>
+    <Segmented
+      label={t("settings.theme")}
+      value={value}
+      options={THEME_OPTIONS.map((id) => [id, t(`theme.${id}`)] as const)}
+      onChange={onChange}
+    />
   );
 }

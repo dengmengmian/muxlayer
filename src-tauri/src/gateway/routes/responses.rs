@@ -19,12 +19,14 @@ use crate::transform::{responses_to_anthropic, responses_to_chat, responses_to_g
 
 use super::shared::{
     check_budget, detect_client_from_ua, log_request_error, log_request_error_full,
-    log_request_success, native_model_override_for_images, refine_struct_body, refine_value_body,
-    request_body_or_gateway_error, request_contains_images, sanitize_body, select_providers,
-    stream_error_status, stream_task_error, trace_with_degradation_events, truncate_str,
-    GatewayError,
+    log_request_error_with_usage, log_request_success, native_model_override_for_images,
+    new_request_id, refine_struct_body, refine_value_body, request_body_or_gateway_error,
+    request_contains_images, sanitize_body, select_providers, stream_error_status,
+    stream_task_error, trace_with_degradation_events, truncate_str, GatewayError,
 };
 use super::GatewayState;
+use crate::gateway::activity;
+use crate::gateway::failover::AttemptScope;
 
 mod anthropic;
 mod chat;
@@ -132,20 +134,38 @@ fn native_pass_through_model<'a>(
 
 // ── POST /v1/responses ─────────────────────────────────────────
 
+const ROUTE: &str = "/v1/responses";
+
 pub async fn handle_responses(
     headers: HeaderMap,
     AxumState(state): AxumState<GatewayState>,
     body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, GatewayError> {
+    let request_id = new_request_id();
+    let client_type = detect_client_from_ua(&headers, "Codex");
+    activity::begin(&state.db, &request_id, &client_type, ROUTE)
+        .track(respond_responses(
+            headers,
+            state,
+            body,
+            request_id.clone(),
+            client_type.clone(),
+        ))
+        .await
+}
+
+async fn respond_responses(
+    headers: HeaderMap,
+    state: GatewayState,
+    body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
+    request_id: String,
+    client_type: String,
+) -> Result<Response, GatewayError> {
     // 鉴权 + Host/Origin 边界校验在 server.rs 的中间件里、读 body 之前完成。
     let body = request_body_or_gateway_error(body)?;
-    let force_cheapest = check_budget(&state.db).await?;
+    // Daily budget hard gate: block new requests or force cheapest (streams mid-flight not cut).
+    let force_cheapest = check_budget(&state.db, &client_type, ROUTE, &request_id).await?;
     let start = Instant::now();
-    let request_id = format!(
-        "req_{}",
-        &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]
-    );
-    let client_type = detect_client_from_ua(&headers, "Codex");
 
     // Decompress if needed — Codex.app with `requires_openai_auth = true`
     // gzip-compresses the request body to match the production OpenAI flow.
@@ -154,7 +174,7 @@ pub async fn handle_responses(
             log_request_error(
                 &state.db,
                 &client_type,
-                "/v1/responses",
+                ROUTE,
                 &request_id,
                 "",
                 None,
@@ -174,7 +194,7 @@ pub async fn handle_responses(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1/responses",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -210,7 +230,7 @@ pub async fn handle_responses(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1/responses",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -222,6 +242,8 @@ pub async fn handle_responses(
 
     let is_failover = selection.mode == "failover" && selection.candidates.len() > 1;
     let raw_body = sanitize_body(&body);
+    activity::set_raw_request(&request_id, &raw_body);
+    activity::set_selection(&request_id, &selection);
 
     // Derive a stable session-affinity key. Used at two points: candidate
     // reordering (prefer the provider that hit the upstream prompt cache last
@@ -249,7 +271,7 @@ pub async fn handle_responses(
         .await
         .map_err(GatewayError)?;
 
-    let compact_scope = crate::gateway::auto_compact::CompactScope::default();
+    let compact_scope = crate::gateway::auto_compact::CompactScope::for_request(&request_id);
     let ctx = ResponsesAttemptCtx {
         state: &state,
         headers: &headers,
@@ -264,8 +286,16 @@ pub async fn handle_responses(
         compact_scope: &compact_scope,
     };
     let providers = &providers;
+    let scope = AttemptScope {
+        request_id: &request_id,
+        client: &client_type,
+        route: ROUTE,
+        raw_request: &raw_body,
+        start,
+    };
     crate::gateway::failover::run_attempts(
         &state.db,
+        &scope,
         &attempt_order,
         is_failover,
         |_, candidate| async move {
@@ -310,6 +340,21 @@ where
     tokio::task::spawn_blocking(move || convert(&owned))
         .await
         .map_err(|e| AppError::internal(format!("request conversion task failed: {e}")))?
+}
+
+/// 请求无法转换成上游协议:换供应商也没用,记一条日志后结束。
+fn abort_conversion(ctx: ResponsesAttemptCtx<'_>, err: AppError) -> Attempt<Response> {
+    log_request_error(
+        &ctx.state.db,
+        ctx.client_type,
+        ROUTE,
+        ctx.request_id,
+        ctx.raw_body,
+        None,
+        &err,
+        ctx.start.elapsed().as_millis() as i64,
+    );
+    Attempt::Abort(err)
 }
 
 /// 对单个候选发起一次 Responses 请求(直通 / Anthropic / Gemini / Chat 转换)。
@@ -385,7 +430,7 @@ async fn attempt_responses_provider(
             &state.db,
             &config,
             &target_url,
-            "/v1/responses",
+            ROUTE,
             "openai_responses",
             native_body,
             model_override.as_deref(),
@@ -409,7 +454,7 @@ async fn attempt_responses_provider(
         .await
         {
             Ok(b) => b,
-            Err(e) => return Attempt::Abort(e),
+            Err(e) => return abort_conversion(ctx, e),
         };
         let _refiner_log = refine_value_body(&state.db, provider, &mut anthropic_body);
         let converted_json = serde_json::to_string(&anthropic_body).unwrap_or_default();
@@ -454,7 +499,7 @@ async fn attempt_responses_provider(
         .await
         {
             Ok(b) => b,
-            Err(e) => return Attempt::Abort(e),
+            Err(e) => return abort_conversion(ctx, e),
         };
         let _refiner_log = refine_value_body(&state.db, provider, &mut gemini_body);
         let converted_json = serde_json::to_string(&gemini_body).unwrap_or_default();
@@ -514,7 +559,7 @@ async fn attempt_responses_provider(
         .await
         {
             Ok(r) => r,
-            Err(e) => return Attempt::Abort(e),
+            Err(e) => return abort_conversion(ctx, e),
         };
         // 长历史自压缩（默认关闭，用户显式启用时的兼容能力）：超阈值时摘要中段历史，
         // 落回上游窗口内。阈值按模型上下文窗口 × usage% 自适应（详见 auto_compact）。

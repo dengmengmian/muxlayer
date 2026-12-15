@@ -1,83 +1,91 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
-import { Outlet } from "react-router-dom";
+import { act, render, screen } from "@testing-library/react";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryRouter,
+  useLocation,
+} from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { appRoutes } from "./App";
+import { LEGACY_ROUTES } from "./routes";
 
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
-  return {
-    ...(actual as object),
-    BrowserRouter: (actual as { MemoryRouter: typeof Outlet }).MemoryRouter,
-  };
-});
-
-const eventListeners: Record<string, (payload?: unknown) => void> = {};
+const listeners: Record<string, () => void> = {};
 
 vi.mock("@/lib/bindings", () => ({
   events: Object.fromEntries(
     ["petOpenSettings", "petOpenGateway", "petOpenLogs"].map((key) => [
       key,
       {
-        listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
-          eventListeners[key] = (payload?: unknown) => cb({ payload });
+        listen: (callback: () => void) => {
+          listeners[key] = callback;
           return Promise.resolve(() => {});
-        }),
+        },
       },
     ])
   ),
 }));
 
 vi.mock("@/components/layout/AppShell", () => ({
-  AppShell: () => (
-    <div data-testid="app-shell">
-      <Outlet />
-    </div>
-  ),
+  AppShell: function Shell() {
+    const { pathname, search } = useLocation();
+    return (
+      <>
+        <output role="status">{pathname + search}</output>
+        <Outlet />
+      </>
+    );
+  },
 }));
-
-vi.mock("@/components/common/Toast", () => ({
-  ToastContainer: () => <div data-testid="toast-container" />,
-}));
-
 vi.mock("@/components/common/UpdateChecker", () => ({
-  UpdateChecker: () => <div data-testid="update-checker" />,
+  UpdateChecker: () => null,
 }));
+vi.mock("@/pages/Dashboard", () => ({ Dashboard: () => null }));
+vi.mock("@/pages/Logs", () => ({ Logs: () => null }));
+vi.mock("@/pages/AgentGateway", () => ({ AgentGateway: () => null }));
+vi.mock("@/pages/QuickSetup", () => ({ QuickSetup: () => null }));
+vi.mock("@/pages/Extensions", () => ({ Extensions: () => null }));
+vi.mock("@/pages/SettingsHome", () => ({ SettingsHome: () => null }));
 
-vi.mock("@/pages/Dashboard", () => ({
-  Dashboard: () => <div>Dashboard Page</div>,
-}));
+async function open(path: string) {
+  const router = createMemoryRouter(appRoutes, { initialEntries: [path] });
+  await act(async () => {
+    render(<RouterProvider router={router} />);
+  });
+}
 
-vi.mock("@/pages/Settings", () => ({
-  Settings: () => <div>Settings Page</div>,
-}));
+const address = () => screen.getByRole("status").textContent;
 
-vi.mock("@/pages/Gateway", () => ({
-  Gateway: () => <div>Gateway Page</div>,
-}));
+describe("App routes", () => {
+  it.each(Object.entries(LEGACY_ROUTES))(
+    "redirects %s to %s",
+    async (from, to) => {
+      await open(from);
+      expect(address()).toBe(to);
+    }
+  );
 
-import { App } from "./App";
-
-describe("App", () => {
-  it("renders the app shell and default dashboard route", () => {
-    render(<App />);
-    expect(screen.getByTestId("app-shell")).toBeInTheDocument();
-    expect(screen.getByText("Dashboard Page")).toBeInTheDocument();
-    expect(screen.getByTestId("toast-container")).toBeInTheDocument();
-    expect(screen.getByTestId("update-checker")).toBeInTheDocument();
+  it("keeps deep-link parameters and the old settings tabs", async () => {
+    await open("/logs?source=gateway");
+    expect(address()).toBe("/requests?source=gateway");
   });
 
-  it("navigates to settings when petOpenSettings event fires", async () => {
-    render(<App />);
-    act(() => eventListeners.petOpenSettings?.());
-    await waitFor(() => {
-      expect(screen.getByText("Settings Page")).toBeInTheDocument();
-    });
+  it("maps the old settings tab parameter", async () => {
+    await open("/settings?tab=pet");
+    expect(address()).toBe("/settings/pet");
   });
 
-  it("navigates to gateway when petOpenGateway event fires", async () => {
-    render(<App />);
-    act(() => eventListeners.petOpenGateway?.());
-    await waitFor(() => {
-      expect(screen.getByText("Gateway Page")).toBeInTheDocument();
-    });
+  it("sends unknown addresses home", async () => {
+    await open("/nope");
+    expect(address()).toBe("/");
+  });
+
+  it("follows the pet menu", async () => {
+    await open("/");
+    await act(async () => listeners.petOpenGateway());
+    expect(address()).toBe("/settings/gateway");
+    await act(async () => listeners.petOpenLogs());
+    expect(address()).toBe("/requests?source=gateway");
+    await act(async () => listeners.petOpenSettings());
+    expect(address()).toBe("/settings/pet");
   });
 });

@@ -36,7 +36,13 @@ fn empty_logs_db() -> Connection {
             source TEXT,
             session_id TEXT,
             external_id TEXT,
-            route_profile_id TEXT
+            route_profile_id TEXT,
+            attempt_index INTEGER,
+            attempt_latency_ms INTEGER,
+            provider_id TEXT,
+            error_code TEXT,
+            parent_request_id TEXT,
+            cost_basis TEXT
         );
         CREATE TABLE route_profiles (
             id TEXT PRIMARY KEY,

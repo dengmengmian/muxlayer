@@ -94,7 +94,7 @@ function CostList({ title, rows }: { title: string; rows: CostBreakdown[] }) {
                 </span>
               ) : (
                 <Link
-                  to="/settings?tab=data"
+                  to="/settings/data"
                   className="w-16 shrink-0 text-right text-xs text-accent hover:underline"
                   title={t("stats.no_price_tip")}
                   onClick={(e) => e.stopPropagation()}
@@ -478,7 +478,7 @@ export function Dashboard() {
           desc={t("dashboard.empty_desc")}
           action={
             <Link
-              to="/quick-setup"
+              to="/setup"
               className="inline-flex items-center gap-1.5 text-sm font-medium text-accent transition-all hover:gap-2"
             >
               {t("dashboard.empty_cta")}
@@ -516,7 +516,7 @@ export function Dashboard() {
             desc={t("dashboard.no_requests_config_desc")}
             action={
               <Link
-                to="/tools"
+                to="/?clients=1"
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-accent transition-all hover:gap-2"
               >
                 {t("dashboard.no_requests_config_cta")}
@@ -559,14 +559,14 @@ export function Dashboard() {
                 )}
                 <div className="flex flex-wrap items-center gap-3">
                   <Link
-                    to="/tools"
+                    to="/?clients=1"
                     className="inline-flex items-center gap-1.5 text-sm font-medium text-accent transition-all hover:gap-2"
                   >
                     {t("dashboard.no_requests_ready_cta")}
                     <ArrowRight className="h-4 w-4" />
                   </Link>
                   <Link
-                    to="/logs"
+                    to="/requests"
                     className="text-xs text-text-muted hover:text-text-primary"
                   >
                     {t("dashboard.no_requests_ready_logs")}

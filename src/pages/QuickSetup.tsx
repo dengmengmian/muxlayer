@@ -487,10 +487,10 @@ export function QuickSetup() {
         navigate("/providers");
         break;
       case "clients":
-        navigate("/tools");
+        navigate("/?clients=1");
         break;
       case "logs":
-        navigate("/logs");
+        navigate("/requests");
         break;
       case "retry":
         void handleSetup();
@@ -864,7 +864,7 @@ export function QuickSetup() {
                       {t("onboarding.back_to_overview")}
                     </button>
                     <button
-                      onClick={() => navigate("/tools")}
+                      onClick={() => navigate("/?clients=1")}
                       className="btn-primary"
                     >
                       {t("onboarding.go_to_clients")}

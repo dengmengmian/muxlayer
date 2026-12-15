@@ -17,36 +17,56 @@ use crate::providers::adapter::{self, ProviderConfig};
 use super::shared::native_model_override;
 use super::shared::{
     check_budget, client_disconnected_error, detect_client_from_ua, log_request_error,
-    log_request_error_full, log_request_success, native_model_override_for_images,
-    refine_value_body, request_body_or_gateway_error, sanitize_body, select_providers,
-    stream_error_status, trace_with_degradation_events, truncate_str, GatewayError,
+    log_request_error_full, log_request_error_with_usage, log_request_success,
+    native_model_override_for_images, new_request_id, refine_value_body,
+    request_body_or_gateway_error, sanitize_body, select_providers, stream_error_status,
+    trace_with_degradation_events, truncate_str, GatewayError,
 };
 use super::GatewayState;
+use crate::gateway::activity;
+use crate::gateway::failover::AttemptScope;
 
 // ── POST /v1/chat/completions ──────────────────────────────────
+
+const ROUTE: &str = "/v1/chat/completions";
 
 pub async fn handle_chat_completions(
     headers: HeaderMap,
     AxumState(state): AxumState<GatewayState>,
     body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, GatewayError> {
+    let request_id = new_request_id();
+    let client_type = detect_client_from_ua(&headers, "Generic");
+    activity::begin(&state.db, &request_id, &client_type, ROUTE)
+        .track(respond_chat_completions(
+            headers,
+            state,
+            body,
+            request_id.clone(),
+            client_type.clone(),
+        ))
+        .await
+}
+
+async fn respond_chat_completions(
+    headers: HeaderMap,
+    state: GatewayState,
+    body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
+    request_id: String,
+    client_type: String,
+) -> Result<Response, GatewayError> {
     // 鉴权 + Host/Origin 边界校验在 server.rs 的中间件里、读 body 之前完成。
     let body = request_body_or_gateway_error(body)?;
     // Daily budget hard gate: block new requests or force cheapest (streams mid-flight not cut).
-    let force_cheapest = check_budget(&state.db).await?;
+    let force_cheapest = check_budget(&state.db, &client_type, ROUTE, &request_id).await?;
     let start = Instant::now();
-    let request_id = format!(
-        "req_{}",
-        &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]
-    );
-    let client_type = detect_client_from_ua(&headers, "Generic");
 
     let body = crate::gateway::body_decode::decode(&headers, body, state.request_body_limit)
         .map_err(|e| {
             log_request_error(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 "",
                 None,
@@ -79,7 +99,7 @@ pub async fn handle_chat_completions(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1/chat/completions",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -91,6 +111,8 @@ pub async fn handle_chat_completions(
 
     let is_failover = selection.mode == "failover" && selection.candidates.len() > 1;
     let raw_body = sanitize_body(&body);
+    activity::set_raw_request(&request_id, &raw_body);
+    activity::set_selection(&request_id, &selection);
 
     // 会话亲和：与 /v1/responses 对齐，cache-hit 后粘住同一上游以保 prompt cache。
     // force_cheapest 时禁用亲和重排——否则会把贵上游提到队首，抵消预算闸。
@@ -127,8 +149,16 @@ pub async fn handle_chat_completions(
         session_id: session_id.as_deref(),
     };
     let providers = &providers;
+    let scope = AttemptScope {
+        request_id: &request_id,
+        client: &client_type,
+        route: ROUTE,
+        raw_request: &raw_body,
+        start,
+    };
     crate::gateway::failover::run_attempts(
         &state.db,
+        &scope,
         &attempt_order,
         is_failover,
         |_, candidate| async move {
@@ -208,14 +238,11 @@ async fn attempt_chat_provider(
         };
     }
 
-    let decision = match crate::gateway::route_decision::decide(
-        "/v1/chat/completions",
-        &provider.protocol,
-        &config.base_url,
-    ) {
-        Ok(d) => d,
-        Err(e) => return Attempt::Skip(e),
-    };
+    let decision =
+        match crate::gateway::route_decision::decide(ROUTE, &provider.protocol, &config.base_url) {
+            Ok(d) => d,
+            Err(e) => return Attempt::Skip(e),
+        };
 
     if decision.mode != crate::gateway::route_decision::RouteMode::PassThrough {
         return Attempt::Skip(AppError::new(
@@ -235,7 +262,7 @@ async fn attempt_chat_provider(
         &ctx.state.db,
         &config,
         &decision.target_url,
-        "/v1/chat/completions",
+        ROUTE,
         "openai_chat_completions",
         ctx.body,
         model_override.as_deref(),
@@ -286,7 +313,7 @@ async fn client_chat_to_anthropic_handle(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1/chat/completions",
+            ROUTE,
             &request_id,
             &raw_request,
             None,
@@ -306,7 +333,7 @@ async fn client_chat_to_anthropic_handle(
             log_request_error(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 None,
@@ -371,7 +398,7 @@ async fn client_chat_to_anthropic_handle(
             log_request_success(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -398,7 +425,7 @@ async fn client_chat_to_anthropic_handle(
             log_request_error_full(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -437,7 +464,7 @@ async fn client_chat_to_anthropic_stream(
             log_request_error_full(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -458,7 +485,7 @@ async fn client_chat_to_anthropic_stream(
             log_request_error_full(
                 &state.db,
                 &client_type,
-                "/v1/chat/completions",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -639,7 +666,7 @@ async fn client_chat_to_anthropic_stream(
                 log_request_success(
                     &db,
                     &client_type_owned,
-                    "/v1/chat/completions",
+                    ROUTE,
                     &req_id,
                     &raw_req,
                     &conv_req,
@@ -661,10 +688,10 @@ async fn client_chat_to_anthropic_stream(
                 );
             }
             Some(err) => {
-                log_request_error_full(
+                log_request_error_with_usage(
                     &db,
                     &client_type_owned,
-                    "/v1/chat/completions",
+                    ROUTE,
                     &req_id,
                     &raw_req,
                     &conv_req,
@@ -673,6 +700,11 @@ async fn client_chat_to_anthropic_stream(
                     &err,
                     stream_error_status(&err),
                     latency,
+                    crate::gateway::usage::TokenUsage::from_optional(
+                        final_usage_json.as_ref(),
+                        crate::gateway::usage::InputCacheSemantics::ExcludesCache,
+                    ),
+                    None,
                 );
             }
         }

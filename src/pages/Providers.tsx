@@ -120,7 +120,7 @@ export function Providers() {
           {
             action: {
               label: t("providers.go_routing"),
-              onClick: () => navigate("/routes"),
+              onClick: () => navigate("/"),
             },
           }
         );

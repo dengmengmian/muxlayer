@@ -126,6 +126,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
 
     Builder::<tauri::Wry>::new()
         .events(collect_events![
+            GatewayActivityChanged,
             PetBubble,
             PetGatewayStateChanged,
             PetSettingsChanged,
@@ -164,6 +165,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_gateway_manager_status,
             commands::set_agent_gateway_auto_start,
             // Logs
+            commands::get_line_overview,
+            commands::list_requests,
+            commands::get_request_trace,
             commands::list_request_logs,
             commands::list_log_models,
             commands::get_session_conversation,
@@ -459,6 +463,23 @@ mod specta_export_tests {
     }
 }
 
+/// 把网关活动变化推给界面。高并发时变化很密,合并成最多每 200ms 推一次;
+/// 界面收到后重新读后端状态,事件本身不带数据,漏掉中间几次不影响正确性。
+#[cfg(feature = "desktop")]
+fn forward_gateway_activity(handle: tauri::AppHandle) {
+    use tauri_specta::Event;
+    tauri::async_runtime::spawn(async move {
+        let mut changes = gateway::activity::subscribe();
+        while changes.changed().await.is_ok() {
+            let revision = *changes.borrow_and_update();
+            if let Err(e) = app::events::GatewayActivityChanged(revision as u32).emit(&handle) {
+                tracing::warn!(error = %e, "push gateway activity to UI failed");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg(feature = "desktop")]
 pub fn run() {
@@ -597,6 +618,7 @@ pub fn run() {
             // 注册 tauri-specta 事件 registry。Event::emit 全依赖这一步,
             // 漏掉会运行时 panic "EventRegistry not found in Tauri state"。
             specta_builder.mount_events(app);
+            forward_gateway_activity(app.handle().clone());
 
             // CC Notification hook 的本地接收端,收到后同步桌宠并按状态发系统通知。
             crate::app::cc_notify::spawn(app.handle().clone());

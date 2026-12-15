@@ -111,6 +111,7 @@ async fn real_codex_read_only_audit_continue_cancel() {
             cwd: repo.path().into(),
             permission: PermissionMode::ReadOnly,
             prompt: "Read evidence.txt with a shell command and return its exact SOURCE_NONCE. Explain what the fixture says. Do not modify files.".into(),
+            timeout_secs: None,
         })
         .unwrap();
     let first_task = terminal(&service, &first.task_id).await;
@@ -128,6 +129,7 @@ async fn real_codex_read_only_audit_continue_cancel() {
         .continue_session(ContinueRequest {
             session_id: first.session_id.clone(),
             prompt: "Continue the previous analysis. Without reading files again, return the exact SOURCE_NONCE you read in the previous turn.".into(),
+            timeout_secs: None,
         })
         .unwrap();
     let second_task = terminal(&service, &second.task_id).await;
@@ -142,6 +144,7 @@ async fn real_codex_read_only_audit_continue_cancel() {
             cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
             permission: PermissionMode::ReadOnly,
             prompt: "只读审计当前项目权限架构，实际读取 src-tauri/src/security/cli_exposure.rs、src-tauri/src/security/local_token.rs、src-tauri/src/cli/serve.rs 的相关代码。找出一个最值得关注的权限边界，给出文件路径、代码行号证据和修复建议；若没有确认漏洞，明确区分疑问和漏洞。回答控制在1000字内。不要读取用户家目录、凭据或运行测试，不要委派子代理。".into(),
+            timeout_secs: None,
         })
         .unwrap();
     let audit_task = terminal(&service, &audit.task_id).await;
@@ -151,6 +154,7 @@ async fn real_codex_read_only_audit_continue_cancel() {
         .continue_session(ContinueRequest {
             session_id: audit.session_id.clone(),
             prompt: "继续刚才的分析，深入调查第一个问题。用源码证据说明触发条件和最小修复方向，500字内；不要修改文件，不要读取用户凭据，不要委派子代理。".into(),
+            timeout_secs: None,
         })
         .unwrap();
     let followup_task = terminal(&service, &followup.task_id).await;
@@ -161,6 +165,7 @@ async fn real_codex_read_only_audit_continue_cancel() {
         .continue_session(ContinueRequest {
             session_id: first.session_id.clone(),
             prompt: "Run shell sleep 120 before replying. This is a cancellation verification. Do not return early.".into(),
+            timeout_secs: None,
         })
         .unwrap();
     tokio::time::timeout(Duration::from_secs(45), async {
