@@ -293,6 +293,14 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
     // 最近一次测试连接的时间与错误码。旧版本只写 status,不认识这两列也不受影响。
     add_column_if_missing(conn, "providers", "last_verified_at", "TEXT")?;
     add_column_if_missing(conn, "providers", "last_verify_error_code", "TEXT")?;
+    // 会话日志里已经对上网关记录的条目,再次同步时跳过。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_log_matches (
+            source TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            PRIMARY KEY (source, external_id)
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 

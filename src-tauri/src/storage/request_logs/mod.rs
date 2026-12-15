@@ -3,6 +3,7 @@
 
 mod logical;
 mod query;
+mod session_dedupe;
 mod stats;
 mod write;
 
@@ -11,6 +12,7 @@ mod tests;
 
 pub use logical::{get_request_trace, latest_for_profile, list_requests, provider_last_results};
 pub use query::{count, distinct_models, get_detail, list};
+pub use session_dedupe::merge_gateway_duplicates;
 pub use stats::{
     aggregate_by_session, aggregate_cost_by_client, aggregate_cost_by_model,
     aggregate_cost_by_provider, aggregate_provider_detail_stats, aggregate_route_profile_stats,

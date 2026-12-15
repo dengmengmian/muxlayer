@@ -216,14 +216,18 @@ pub async fn session_resume_command(
     super::run_blocking(move || Ok(resume_command_for_log(&session_id, &source))).await
 }
 
-/// 「mixed」说明同一会话既走过网关又有本地日志，但没说是哪个客户端，看本地日志在谁那里。
+/// 「mixed」和「gateway」的会话走过网关，但没说是哪个客户端，看本地日志在谁那里。
 fn resume_command_for_log(session_id: &str, source: &str) -> Option<String> {
     let has_messages = |read: Result<Vec<_>, AppError>| read.is_ok_and(|items| !items.is_empty());
     let client = match source {
-        "mixed" if has_messages(crate::session_sync::claude::read_conversation(session_id)) => {
+        "mixed" | "gateway"
+            if has_messages(crate::session_sync::claude::read_conversation(session_id)) =>
+        {
             "claude_session"
         }
-        "mixed" if has_messages(crate::session_sync::codex::read_conversation(session_id)) => {
+        "mixed" | "gateway"
+            if has_messages(crate::session_sync::codex::read_conversation(session_id)) =>
+        {
             "codex_session"
         }
         other => other,

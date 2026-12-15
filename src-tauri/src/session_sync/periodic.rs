@@ -33,6 +33,15 @@ fn sync_all_now(db: &crate::storage::db::DbPool) -> SyncResult {
     if let Ok(r) = super::gemini::sync(db) {
         total.merge(r);
     }
+    // 旧版本重复记下的、以及这次比网关先写进来的,归到网关那条上。
+    let merged = db.get().map_err(|e| e.to_string()).and_then(|conn| {
+        crate::storage::request_logs::merge_gateway_duplicates(&conn).map_err(|e| e.message)
+    });
+    match merged {
+        Ok(0) => {}
+        Ok(n) => eprintln!("[session-sync] merged {n} rows the gateway had already logged"),
+        Err(e) => total.errors.push(format!("merge duplicates: {e}")),
+    }
     total
 }
 

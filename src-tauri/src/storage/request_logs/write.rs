@@ -61,10 +61,15 @@ fn should_vacuum_after_cleanup(
     freelist_count as f64 / page_count as f64 > CLEANUP_VACUUM_FREE_RATIO
 }
 
-/// 删除某个会话在 request_logs 里的全部行，返回删除行数。
+/// 删除从客户端日志导入的某个会话，返回删除行数。网关记下的请求是真实花费，
+/// 只解除和会话的关联，不删：否则删个会话，今天的花费和预算就变了。
 pub fn delete_by_session(conn: &Connection, session_id: &str) -> Result<usize, AppError> {
     let n = conn.execute(
-        "DELETE FROM request_logs WHERE session_id = ?1",
+        "DELETE FROM request_logs WHERE session_id = ?1 AND COALESCE(source, '') != 'gateway'",
+        [session_id],
+    )?;
+    conn.execute(
+        "UPDATE request_logs SET session_id = NULL WHERE session_id = ?1",
         [session_id],
     )?;
     if n > 0 {
@@ -335,6 +340,9 @@ pub fn external_ids_for_source(
             .join(",");
         let sql = format!(
             "SELECT external_id FROM request_logs
+             WHERE source = ?1 AND external_id IN ({placeholders})
+             UNION
+             SELECT external_id FROM session_log_matches
              WHERE source = ?1 AND external_id IN ({placeholders})"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -469,6 +477,8 @@ pub struct SessionLogRow {
 #[derive(Debug, Default)]
 pub struct SessionLogBatchOutcome {
     pub imported: u32,
+    /// 网关已经记过、归到那条上的行数。
+    pub matched: u32,
     pub errors: Vec<(String, AppError)>,
     /// 实际提交的事务数(每 SESSION_LOG_BATCH_SIZE 行一个)。
     pub transactions: usize,
@@ -484,8 +494,15 @@ pub fn insert_session_logs(
     for chunk in rows.chunks(SESSION_LOG_BATCH_SIZE) {
         let tx = crate::storage::db::begin_write(conn)?;
         for r in chunk {
-            match insert_session_log_row(&tx, r) {
-                Ok(_) => out.imported += 1,
+            let written = super::session_dedupe::attach_to_gateway(&tx, r).and_then(|matched| {
+                if !matched {
+                    insert_session_log_row(&tx, r)?;
+                }
+                Ok(matched)
+            });
+            match written {
+                Ok(true) => out.matched += 1,
+                Ok(false) => out.imported += 1,
                 Err(e) => out.errors.push((r.external_id.clone(), e)),
             }
         }
@@ -501,7 +518,7 @@ pub fn insert_session_logs(
 mod tests {
     use super::*;
     use crate::models::request_log::RequestLogFilter;
-    use crate::storage::request_logs::query;
+    use crate::storage::request_logs::{merge_gateway_duplicates, query};
     use rusqlite::Connection;
 
     fn empty_db() -> Connection {
@@ -540,6 +557,10 @@ mod tests {
                 error_code TEXT,
                 parent_request_id TEXT,
                 cost_basis TEXT
+            );
+            CREATE TABLE session_log_matches (
+                source TEXT NOT NULL, external_id TEXT NOT NULL,
+                PRIMARY KEY (source, external_id)
             );",
         )
         .unwrap();
@@ -736,7 +757,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some("codex_session"),
             Some("s1"),
             None,
         )
@@ -763,7 +784,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some("codex_session"),
             Some("s2"),
             None,
         )
@@ -1132,6 +1153,94 @@ mod tests {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+    }
+
+    fn gateway_row(conn: &Connection, id: &str, ended: &str, latency_ms: i64, input: i64) {
+        conn.execute(
+            "INSERT INTO request_logs (id, request_id, timestamp, client, source, status_code,
+                latency_ms, input_tokens, output_tokens, cache_read_tokens, cost)
+             VALUES (?1, ?1, ?2, 'codex_exec/1', 'gateway', 200, ?3, ?4, 1, 2, 0.5)",
+            rusqlite::params![id, ended, latency_ms, input],
+        )
+        .unwrap();
+    }
+
+    fn rows_by_source(conn: &Connection) -> Vec<(String, Option<String>)> {
+        conn.prepare("SELECT source, session_id FROM request_logs ORDER BY source, session_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn at(timestamp: &str, input: i64, external_id: &str) -> SessionLogRow {
+        SessionLogRow {
+            timestamp: timestamp.into(),
+            input_tokens: Some(input),
+            external_id: external_id.into(),
+            session_id: "s-live".into(),
+            ..session_row(0)
+        }
+    }
+
+    #[test]
+    fn a_request_the_gateway_already_logged_is_not_counted_twice() {
+        let conn = empty_db();
+        gateway_row(&conn, "g1", "2026-06-01T12:02:00.350+00:00", 60_000, 100);
+        let rows = [
+            at("2026-06-01T12:01:10Z", 100, "same-request"),
+            at("2026-06-01T12:01:10Z", 101, "other-tokens"),
+            at("2026-06-01T12:00:30Z", 100, "before-it-started"),
+            at("2026-06-01T12:02:30Z", 100, "after-it-ended"),
+        ];
+        let outcome = insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!((outcome.matched, outcome.imported), (1, 3));
+        let gateway = ("gateway".to_string(), Some("s-live".to_string()));
+        assert!(rows_by_source(&conn).contains(&gateway));
+
+        // 清空记录后日志文件还在,不能又当成直连官方的用量导进来。
+        clear(&conn).unwrap();
+        let known =
+            external_ids_for_source(&conn, "claude_session", &["same-request".into()]).unwrap();
+        assert!(known.contains("same-request"));
+    }
+
+    #[test]
+    fn cache_tokens_do_not_hide_a_duplicate() {
+        let conn = empty_db();
+        // 网关按 OpenAI 口径记了 102(含缓存 2),Claude 的日志记 100 + 缓存 2。
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 1000, 102);
+        let outcome = insert_session_logs(&conn, &[at("2026-06-01T12:00:00Z", 100, "x")]).unwrap();
+        assert_eq!(outcome.matched, 1);
+    }
+
+    #[test]
+    fn duplicates_left_by_older_versions_are_merged_once() {
+        let conn = empty_db();
+        let rows = [
+            at("2026-06-01T12:00:00Z", 100, "dup"),
+            at("2026-06-01T13:30:00Z", 100, "direct"),
+        ];
+        insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 0);
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 2000, 100);
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 1);
+        assert_eq!(merge_gateway_duplicates(&conn).unwrap(), 0);
+        assert_eq!(rows_by_source(&conn).len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_session_keeps_what_the_gateway_spent() {
+        let conn = empty_db();
+        gateway_row(&conn, "g1", "2026-06-01T12:00:01Z", 2000, 100);
+        let rows = [
+            at("2026-06-01T12:00:00Z", 100, "dup"),
+            at("2026-06-01T13:30:00Z", 100, "direct"),
+        ];
+        insert_session_logs(&conn, &rows).unwrap();
+        assert_eq!(delete_by_session(&conn, "s-live").unwrap(), 1);
+        assert_eq!(rows_by_source(&conn), vec![("gateway".to_string(), None)]);
     }
 
     #[test]

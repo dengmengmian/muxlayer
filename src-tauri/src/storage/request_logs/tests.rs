@@ -436,7 +436,7 @@ fn delete_by_session_removes_only_that_session() {
             Some(0.0),
             None,
             None,
-            Some("gateway"),
+            Some("codex_session"),
             Some(sess),
             None,
         )
