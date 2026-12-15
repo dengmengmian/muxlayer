@@ -225,6 +225,10 @@ describe("首次引导", () => {
     await screen.findByRole("heading", { name: "接通了" });
     expect(screen.getByText("claude")).toBeInTheDocument();
     expect(api.executeClientChange).toHaveBeenCalledTimes(3);
+    // 工具已经指向网关，下次打开应用时网关不起来，工具就连不上。
+    expect(api.updateGatewaySettings).toHaveBeenCalledWith({
+      auto_start: true,
+    });
     expect(
       vi.mocked(api.runClientConnectionTest).mock.calls.map(([id]) => id)
     ).toEqual(["codex", "claude_code"]);
@@ -262,6 +266,7 @@ describe("首次引导", () => {
     await connect("Codex");
     expect(await screen.findByText("网关没有运行起来")).toBeInTheDocument();
     expect(api.startGateway).toHaveBeenCalled();
+    expect(api.updateGatewaySettings).not.toHaveBeenCalled();
     expect(api.executeClientChange).not.toHaveBeenCalled();
   });
 

@@ -64,7 +64,10 @@ export const setup = {
   "setup.done": ["接通了", "Connected"],
   "setup.step.provider": ["保存供应商", "Save provider"],
   "setup.step.models": ["读取模型列表", "Read model list"],
-  "setup.step.gateway": ["启动网关", "Start gateway"],
+  "setup.step.gateway": [
+    "启动网关，以后打开 MuxLayer 时自动启动",
+    "Start the gateway now and whenever MuxLayer opens",
+  ],
   "setup.step.clients": ["写入工具配置", "Write tool configs"],
   "setup.step.verify": ["发一个真实请求验证", "Verify with a real request"],
   "setup.step_skipped": ["已跳过", "Skipped"],

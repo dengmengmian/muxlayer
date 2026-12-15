@@ -108,11 +108,13 @@ export async function readModels(id: string, type: string): Promise<void> {
 }
 
 /// 已经在运行时启动会报错，以真实状态为准。
+/// 工具接到网关后就离不开它，所以起来之后一并打开「打开 MuxLayer 时启动网关」。
 export async function ensureGateway(): Promise<void> {
   const before = await api.getGatewayStatus();
   if (!before.running) await api.startGateway();
   const after = await api.getGatewayStatus();
   if (!after.running) throw new SetupFailure("", "setup.not_running");
+  await api.updateGatewaySettings({ auto_start: true });
 }
 
 export async function writeClients(targets: SetupTarget[]): Promise<void> {
