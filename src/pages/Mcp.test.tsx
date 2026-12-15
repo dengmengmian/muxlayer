@@ -154,6 +154,21 @@ describe("Mcp", () => {
     expect(screen.getByRole("button", { name: "filesystem" })).toBeVisible();
   });
 
+  it("粘贴别处的配置时直接说清楚，不送去后端", async () => {
+    open();
+    await screen.findByText("github");
+    click("导入…");
+    type(
+      "粘贴导出的内容，或选一个文件",
+      '{"mcpServers":{"a":{"command":"x"}}}'
+    );
+    click("看看会改什么");
+    expect(
+      within(screen.getByRole("dialog")).getByRole("alert")
+    ).toHaveTextContent("这不是 MuxLayer 导出的内容");
+    expect(api.previewMcpChange).not.toHaveBeenCalled();
+  });
+
   it("详情里并排列出差异、网址和打码的请求头", async () => {
     open("/mcp?server=github");
     const detail = await screen.findByRole("complementary", { name: "github" });

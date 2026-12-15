@@ -60,6 +60,7 @@ fn write_export(dir: &Path, file_name: &str, content: &[u8]) -> Result<PathBuf, 
     if !is_plain_file_name(file_name) {
         return Err(write_failed(format!("invalid file name: {file_name}")));
     }
+    std::fs::create_dir_all(dir).map_err(|e| write_failed(format!("{}: {e}", dir.display())))?;
     let (stem, extension) = file_name.rsplit_once('.').unwrap_or((file_name, ""));
     for number in 1..=MAX_SAME_NAME {
         let candidate = match (number, extension) {
@@ -115,6 +116,13 @@ mod tests {
         assert_eq!(second, dir.path().join("muxlayer-config-2.json"));
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
+    }
+
+    #[test]
+    fn export_creates_a_missing_downloads_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write_export(&home.path().join("Downloads"), "a.json", b"x").unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"x");
     }
 
     #[test]

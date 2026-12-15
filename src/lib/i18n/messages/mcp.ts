@@ -198,7 +198,10 @@ export const mcp = {
     "已有的同名服务器会更新，它现有的密钥会保留。",
     "Servers with the same name are updated and keep their current secrets.",
   ],
-  "mcp.import_bad": ["这不是有效的导出内容", "This is not a valid export"],
+  "mcp.import_bad": [
+    "这不是 MuxLayer 导出的内容。别处的配置请用「添加服务器」一个个加。",
+    "This was not exported from MuxLayer. Use “Add server” for other formats.",
+  ],
 
   "mcp.export_title": ["导出 MCP 服务器", "Export MCP servers"],
   "mcp.export_secrets": ["包含密钥", "Include secrets"],

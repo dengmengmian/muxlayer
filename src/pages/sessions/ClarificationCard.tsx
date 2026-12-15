@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -25,7 +25,8 @@ export function ClarificationCard({
   const [missing, setMissing] = useState<number[]>([]);
   const rootRef = useRef<HTMLFormElement>(null);
 
-  useEffect(() => {
+  // 和红字同一帧跳过去，不让用户先看到红字、光标还在别处。
+  useLayoutEffect(() => {
     if (missing.length === 0) return;
     rootRef.current
       ?.querySelector<HTMLElement>(

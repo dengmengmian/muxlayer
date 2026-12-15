@@ -9,10 +9,17 @@ import { userPlaces } from "./model";
 import { PlacePicker } from "./PlacePicker";
 import type { McpChange } from "./McpChangeDialog";
 
-function isJsonObject(text: string): boolean {
+/// 只认「导出」写出来的样子；工具自己的配置格式不同，交给后端只会得到一句英文报错。
+function isMcpExport(text: string): boolean {
   try {
     const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null;
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      "version" in value &&
+      "servers" in value &&
+      Array.isArray(value.servers)
+    );
   } catch {
     return false;
   }
@@ -33,7 +40,7 @@ export function ImportDialog({
   const [selected, setSelected] = useState<string[]>([]);
   const [isChecked, setChecked] = useState(false);
   const places = userPlaces(matrix);
-  const isValid = isJsonObject(payload);
+  const isValid = isMcpExport(payload);
   const isMissingTarget = where === "chosen" && selected.length === 0;
 
   const submit = () => {
