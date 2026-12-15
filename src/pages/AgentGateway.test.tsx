@@ -285,6 +285,21 @@ describe("AgentGateway", () => {
     expect(screen.queryByText("codex-cli 0.162.1")).not.toBeInTheDocument();
   });
 
+  it("says the service has a problem in plain words, not the raw message", async () => {
+    vi.mocked(api.getGatewayManagerStatus).mockResolvedValue(
+      manager({
+        agent: { ...overview().service, running: false },
+        agent_start_error: "Agent Gateway CLI is not installed",
+      })
+    );
+    renderPage();
+    const card = await tool("Task service");
+    expect(await within(card).findByText(/Open details/)).toBeInTheDocument();
+    expect(
+      screen.queryByText("Agent Gateway CLI is not installed")
+    ).not.toBeInTheDocument();
+  });
+
   it("shows first-use guidance when no Agent is installed", async () => {
     const missing = {
       installed: false,

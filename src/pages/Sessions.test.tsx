@@ -167,6 +167,32 @@ describe("Sessions", () => {
     expect(screen.getByText("please fix")).toBeInTheDocument();
   });
 
+  it("folds long system instructions so the conversation stays readable", async () => {
+    vi.mocked(api.sessionList).mockResolvedValue(page([item()]));
+    vi.mocked(api.sessionRead).mockResolvedValue(
+      read({
+        messages: [
+          message({
+            id: "sys",
+            role: "system",
+            text: "You are Codex\nlong rules",
+            auxiliary: true,
+          }),
+          message({ id: "u", text: "reply OK" }),
+        ],
+      })
+    );
+    renderWithProviders(<Sessions />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Fix the parser/ })
+    );
+    const body = await screen.findByText(/long rules/);
+    const fold = body.closest("details");
+    expect(fold).not.toBeNull();
+    expect(fold).not.toHaveAttribute("open");
+    expect(screen.getByText("reply OK").closest("details")).toBeNull();
+  });
+
   it("does not present a recorded running status as a live process", async () => {
     vi.mocked(api.sessionList).mockResolvedValue(
       page([

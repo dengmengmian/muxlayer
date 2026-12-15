@@ -57,6 +57,7 @@ function isSame(previous: { row: Row }, next: { row: Row }): boolean {
 export const MessageRow = memo(function MessageRow({ row }: { row: Row }) {
   const { t } = useI18n();
   const isUser = row.role === "user";
+  const isSystem = row.role === "system";
   const role = t(`sess.role.${ROLES.has(row.role) ? row.role : "unknown"}`);
   const note =
     row.kind === "pending_input" || row.kind === "cancelled_input"
@@ -67,16 +68,19 @@ export const MessageRow = memo(function MessageRow({ row }: { row: Row }) {
       aria-label={role}
       className={cn(
         "min-w-0 [overflow-wrap:anywhere]",
-        isUser && "rounded-lg bg-hover px-3 py-2",
-        row.role === "system" && "text-text-muted"
+        isUser && "rounded-lg bg-hover px-3 py-2"
       )}
     >
-      {(isUser || row.role === "system" || !ROLES.has(row.role)) && (
+      {(isUser || !ROLES.has(row.role)) && (
         <p className="text-xs text-text-muted">
           {note ? `${role}${t("ui.comma")}${note}` : role}
         </p>
       )}
-      {row.text &&
+      {isSystem && row.text && (
+        <Fold label={t("sess.system_note")} text={row.text} />
+      )}
+      {!isSystem &&
+        row.text &&
         (row.role === "assistant" ? (
           <MarkdownContent content={row.text} />
         ) : (
@@ -97,7 +101,25 @@ export const MessageRow = memo(function MessageRow({ row }: { row: Row }) {
 
 function ToolDetails({ row }: { row: Row }) {
   const { t } = useI18n();
-  const firstLine = row.toolDetail.split("\n", 1)[0];
+  return (
+    <Fold
+      label={row.toolName || t("sess.tool_call")}
+      text={row.toolDetail}
+      note={row.isDetailTruncated ? t("sess.truncated") : undefined}
+    />
+  );
+}
+
+/// 工具调用和系统说明往往很长，先收成一行。
+function Fold({
+  label,
+  text,
+  note,
+}: {
+  label: string;
+  text: string;
+  note?: string;
+}) {
   return (
     <details className="group min-w-0 rounded-md border border-border">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-text-secondary">
@@ -105,21 +127,17 @@ function ToolDetails({ row }: { row: Row }) {
           aria-hidden="true"
           className="h-3.5 w-3.5 flex-none transition-transform group-open:rotate-90"
         />
-        <span className="flex-none">{row.toolName || t("sess.tool_call")}</span>
+        <span className="flex-none">{label}</span>
         <code className="min-w-0 truncate font-mono text-xs text-text-muted">
-          {firstLine}
+          {text.split("\n", 1)[0]}
         </code>
       </summary>
-      {row.toolDetail && (
+      {text && (
         <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-border px-3 py-2 font-mono text-xs text-text-secondary [overflow-wrap:anywhere]">
-          {row.toolDetail}
+          {text}
         </pre>
       )}
-      {row.isDetailTruncated && (
-        <p className="px-3 pb-2 text-xs text-text-muted">
-          {t("sess.truncated")}
-        </p>
-      )}
+      {note && <p className="px-3 pb-2 text-xs text-text-muted">{note}</p>}
     </details>
   );
 }

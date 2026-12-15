@@ -228,6 +228,10 @@ export const agents = {
   "agents.service.unreadable": ["读不到状态", "Status unavailable"],
   "agents.service.tasks": ["正在跑 {n} 个任务", "{n} tasks running"],
   "agents.service.idle": ["没有在跑的任务", "No tasks running"],
+  "agents.service.problem": [
+    "服务没能启动或连不上。打开「看详情」可以看到原因。",
+    "The service could not start or be reached. Open details to see why.",
+  ],
   "agents.service.stopped_hint": [
     "已接入的工具派任务时会自动启动它，也可以现在启动。",
     "It starts by itself when a connected tool hands out a task. You can also start it now.",

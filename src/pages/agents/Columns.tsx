@@ -227,7 +227,7 @@ export function ServiceTool({
       ? t(taskCount > 0 ? "agents.service.tasks" : "agents.service.idle", {
           n: taskCount,
         })
-      : (problem ?? t("agents.service.stopped_hint"));
+      : t(problem ? "agents.service.problem" : "agents.service.stopped_hint");
   return (
     <>
       <Tool

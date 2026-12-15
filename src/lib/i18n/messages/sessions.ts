@@ -174,6 +174,7 @@ export const sessions = {
   "sess.role.assistant": ["助手", "Assistant"],
   "sess.role.tool": ["工具", "Tool"],
   "sess.role.system": ["系统", "System"],
+  "sess.system_note": ["系统说明", "System instructions"],
   "sess.role.unknown": ["其他", "Other"],
   "sess.tool_call": ["调用工具", "Tool call"],
   "sess.truncated": [
