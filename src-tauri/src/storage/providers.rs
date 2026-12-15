@@ -403,8 +403,11 @@ pub fn view(conn: &Connection, provider: &Provider) -> Result<ProviderView, AppE
     Ok(provider.to_view(verification_of(conn, &provider.id)?))
 }
 
+/// 多把密钥里只有一部分不通。
+pub const SOME_KEYS_FAILED: &str = "some_keys_failed";
+
 /// 网关里真实的请求走通了,就不再说「没验证」。请求开始之后改过配置的不算:
-/// 走通的是旧配置。已经验证过的不重复写。
+/// 走通的是旧配置。已经验证过的不重复写。测出有一把密钥不通的也不算:走通的是别的那把。
 pub fn record_gateway_success(
     conn: &Connection,
     id: &str,
@@ -414,8 +417,14 @@ pub fn record_gateway_success(
         "UPDATE providers SET status = 'connected', last_verified_at = ?1,
                 last_verify_error_code = NULL
          WHERE id = ?2 AND status NOT IN ('connected', 'ok')
-           AND julianday(updated_at) <= julianday(?3)",
-        params![chrono::Utc::now().to_rfc3339(), id, started_at.to_rfc3339()],
+           AND julianday(updated_at) <= julianday(?3)
+           AND last_verify_error_code IS NOT ?4",
+        params![
+            chrono::Utc::now().to_rfc3339(),
+            id,
+            started_at.to_rfc3339(),
+            SOME_KEYS_FAILED
+        ],
     )?;
     Ok(changed > 0)
 }
@@ -1175,6 +1184,10 @@ mod tests {
         assert_eq!(v.last_verify_error_code, None);
         assert!(v.last_verified_at.is_some());
         // 已经验证过就不再写库。
+        assert!(!record_gateway_success(&conn, &p.id, later).unwrap());
+
+        // 有一把密钥不通时,另一把走通说明不了它好了。
+        assert!(record_verification(&conn, &p, Some(SOME_KEYS_FAILED)).unwrap());
         assert!(!record_gateway_success(&conn, &p.id, later).unwrap());
     }
 

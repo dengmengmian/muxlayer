@@ -273,6 +273,8 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
         ("error_code", "TEXT"),
         ("parent_request_id", "TEXT"),
         ("cost_basis", "TEXT"),
+        // 输入 token 是否不含缓存(1 = 不含,Anthropic 口径),补算费用要用。NULL = 旧记录,不知道。
+        ("input_excludes_cache", "INTEGER"),
     ] {
         add_column_if_missing(conn, "request_logs", column, kind)?;
     }

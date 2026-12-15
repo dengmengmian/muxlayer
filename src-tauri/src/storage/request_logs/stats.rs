@@ -7,6 +7,11 @@ use crate::models::request_log::RequestLogFilter;
 
 use super::query::apply_log_filter;
 
+/// 应该有花费却算不出金额:用了 token 没有价格,或请求成功但供应商没报告用量。
+const UNPRICED: &str =
+    "cost IS NULL AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0
+    OR (source = 'gateway' AND status_code BETWEEN 200 AND 299))";
+
 /// 按 session_id 聚合用量：Logs 页「按会话分组」视图用。
 /// 同一个 session_id 跨 gateway + client_session 多来源时，source 字段返回 'mixed'。
 pub fn aggregate_by_session(
@@ -119,8 +124,8 @@ fn aggregate_cost_grouped(
         FROM request_logs
         WHERE {col} IS NOT NULL AND {col} != ''{time_clause}
           -- 过滤无 token 用量的噪音条目（失败请求 / synthetic 错误兜底 / 上游未返回
-          -- usage 的直通请求），它们对成本统计零贡献。
-          AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) > 0
+          -- usage 的直通请求），它们对成本统计零贡献。按次计价的没有用量也有花费，要留下。
+          AND (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0 OR cost > 0)
         GROUP BY {col}
         ORDER BY cost DESC, request_count DESC
         LIMIT ?{limit_idx}",
@@ -201,7 +206,7 @@ pub fn aggregate_route_profile_stats(
     conn: &Connection,
     since: Option<&str>,
 ) -> Result<Vec<crate::models::route_profile::RouteProfileStats>, AppError> {
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT
             COALESCE(request_logs.route_profile_id, legacy_profile.id) AS profile_id,
             COUNT(*) AS request_count,
@@ -209,7 +214,7 @@ pub fn aggregate_route_profile_stats(
             SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
             COALESCE(SUM(cost), 0.0) AS cost,
-            COALESCE(SUM(cost IS NULL AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0), 0)
+            COALESCE(SUM({UNPRICED}), 0)
          FROM request_logs
          LEFT JOIN route_profiles legacy_profile
            ON request_logs.route_profile_id IS NULL
@@ -273,7 +278,7 @@ pub fn aggregate_provider_detail_stats(
 ) -> Result<crate::models::request_log::ProviderDetailStats, AppError> {
     let limit = limit.clamp(1, 200);
 
-    let mut model_sql = String::from(
+    let mut model_sql = format!(
         "SELECT
             model,
             COUNT(*) AS request_count,
@@ -281,7 +286,7 @@ pub fn aggregate_provider_detail_stats(
             COALESCE(SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END), 0) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
             COALESCE(SUM(cost), 0.0) AS cost,
-            COALESCE(SUM(cost IS NULL AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0), 0)
+            COALESCE(SUM({UNPRICED}), 0)
          FROM request_logs
          WHERE source = 'gateway'
            AND provider = ?1
@@ -477,14 +482,15 @@ pub fn today_cost_at<Tz: chrono::TimeZone>(
     .map_err(AppError::from)
 }
 
-/// 今天用了 Token 却没算出费用的请求数。界面要说出来,不能让花费看起来是全部。
+/// 今天花了钱却算不出多少的请求数。界面要说出来,不能让花费看起来是全部。
 pub fn today_unpriced(conn: &Connection) -> Result<i64, AppError> {
     let today = chrono::Local::now().date_naive();
     let (start, end) = local_day_range(today, &chrono::Local);
     conn.query_row(
-        "SELECT COUNT(*) FROM request_logs
-         WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2 AND cost IS NULL
-           AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0",
+        &format!(
+            "SELECT COUNT(*) FROM request_logs
+         WHERE source = 'gateway' AND timestamp >= ?1 AND timestamp < ?2 AND {UNPRICED}"
+        ),
         [&start, &end],
         |r| r.get(0),
     )

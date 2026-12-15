@@ -985,8 +985,14 @@ pub(crate) fn log_request_success_for(
     let mut meta = log_meta(&request_id, None);
     meta.parent_request_id = parent_request_id.map(str::to_string);
     crate::runtime::db_blocking_detached(db, "log_request_success", move |conn| {
-        let cost =
-            crate::gateway::usage::charge_request(conn, &provider, &model, &usage, &mut meta);
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
         let trace_json = enrich_trace_with_route_decision(
             conn,
             &route,
@@ -1123,8 +1129,14 @@ pub(crate) fn log_request_error_with_usage(
     let provider = provider.to_string();
     let model = model.to_string();
     crate::runtime::db_blocking_detached(db, "log_request_error", move |conn| {
-        let cost =
-            crate::gateway::usage::charge_request(conn, &provider, &model, &usage, &mut meta);
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
         crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,

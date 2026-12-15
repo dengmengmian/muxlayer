@@ -201,6 +201,8 @@ pub struct PriceRow {
     provider: String,
     model_pattern: String,
     is_custom: bool,
+    /// 旧自定义价,填的供应商文字对不上任何供应商。沿用旧版规则:按模型名对所有供应商生效。
+    applies_to_any_provider: bool,
     unit: PriceUnit,
     price: ModelPrice,
     request_price: f64,
@@ -217,6 +219,7 @@ impl PriceRow {
             provider: provider.to_string(),
             model_pattern: model.to_string(),
             is_custom,
+            applies_to_any_provider: false,
             unit: PriceUnit::UsdPer1mTokens,
             price: ModelPrice {
                 input,
@@ -315,7 +318,7 @@ impl PriceTable {
         usage: &TokenUsage,
     ) -> Option<(f64, CostBasis)> {
         let found = self.resolve(owner, model, Utc::now(), false)?;
-        Some(found.charge(model, usage, CostRecordedBy::Realtime))
+        found.charge(model, usage, CostRecordedBy::Realtime)
     }
 
     fn resolve(
@@ -328,6 +331,11 @@ impl PriceTable {
         let find = |instance: &Instance| {
             self.find_custom(model, at, allow_later_price, |row| {
                 row.provider_id.as_deref() == Some(&instance.id)
+            })
+            .or_else(|| {
+                self.find_custom(model, at, allow_later_price, |row| {
+                    row.applies_to_any_provider
+                })
             })
             .or_else(|| self.find_builtin(&instance.provider_type, model, at))
         };
@@ -346,6 +354,35 @@ impl PriceTable {
                 agreed(matches)
             }
         }
+    }
+
+    /// 给已经记下的请求找价格。记了供应商编号就认编号:改名、重名都不会串价。
+    fn resolve_logged(
+        &self,
+        provider_id: Option<&str>,
+        label: &str,
+        model: &str,
+        at: DateTime<Utc>,
+    ) -> Option<PriceMatch<'_>> {
+        let Some(id) = provider_id else {
+            return self.resolve(PriceOwner::Label(label), model, at, true);
+        };
+        if self.instances.iter().any(|i| i.id == id) {
+            return self.resolve(PriceOwner::Instance(id), model, at, true);
+        }
+        // 供应商已经删掉:先用它自己留下的价格。名字现在归别人时不再按名字猜。
+        self.find_custom(model, at, true, |row| {
+            row.provider_id.as_deref() == Some(id)
+        })
+        .or_else(|| {
+            let is_reused = self
+                .instances
+                .iter()
+                .any(|i| i.name.eq_ignore_ascii_case(label));
+            (!is_reused)
+                .then(|| self.resolve_unconfigured(label, model, at, true))
+                .flatten()
+        })
     }
 
     /// 名字对不上任何现有供应商:已删除的供应商、客户端日志同步的标签。
@@ -485,9 +522,12 @@ impl PriceMatch<'_> {
         model: &str,
         usage: &TokenUsage,
         recorded_by: CostRecordedBy,
-    ) -> (f64, CostBasis) {
+    ) -> Option<(f64, CostBasis)> {
         let row = self.row;
         let per_token = row.unit == PriceUnit::UsdPer1mTokens;
+        if per_token && usage.input.is_none() && usage.output.is_none() {
+            return None;
+        }
         let cost = if per_token {
             usage.cost(&row.price)
         } else {
@@ -520,7 +560,7 @@ impl PriceMatch<'_> {
             retroactive: self.retroactive,
             calculated_at: Utc::now().to_rfc3339(),
         };
-        (cost, basis)
+        Some((cost, basis))
     }
 }
 
@@ -557,7 +597,9 @@ pub fn effective_prices(
         return Err(AppError::not_found("Provider", provider_id));
     }
     // 两个缓存单价只有在 input 不含缓存的口径下才都会列出来。
+    // 只取单价:用量按 0 算,不能留空,留空表示「没报告用量」,按 token 计价时没有结果。
     let usage = TokenUsage {
+        input: Some(0),
         input_semantics: InputCacheSemantics::ExcludesCache,
         ..Default::default()
     };
@@ -610,6 +652,7 @@ pub fn load_price_table(conn: &Connection) -> Result<PriceTable, AppError> {
                 provider: r.get(0)?,
                 model_pattern: r.get(1)?,
                 is_custom: r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                applies_to_any_provider: false,
                 unit: PriceUnit::UsdPer1mTokens,
                 price: ModelPrice {
                     input: r.get(2)?,
@@ -624,7 +667,23 @@ pub fn load_price_table(conn: &Connection) -> Result<PriceTable, AppError> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
     if has_records {
-        rows.extend(list_records(conn, None, None)?.into_iter().map(Into::into));
+        // 同一条旧价格没有分给任何供应商,说明当时就对不上。
+        let unclaimed: std::collections::HashSet<String> = conn
+            .prepare(
+                "SELECT id FROM model_price_records r
+                 WHERE provider_id IS NULL AND legacy_key IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM model_price_records o
+                    WHERE o.legacy_key = r.legacy_key AND o.provider_id IS NOT NULL)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        rows.extend(list_records(conn, None, None)?.into_iter().map(|record| {
+            let applies_to_any_provider = unclaimed.contains(&record.id);
+            PriceRow {
+                applies_to_any_provider,
+                ..record.into()
+            }
+        }));
     }
     let instances = if can_select(conn, "id, name, provider_type", "providers") {
         conn.prepare("SELECT id, name, provider_type FROM providers")?
@@ -650,6 +709,7 @@ impl From<PriceRecord> for PriceRow {
             provider: r.provider_name,
             model_pattern: r.model_pattern,
             is_custom: true,
+            applies_to_any_provider: false,
             unit: r.unit,
             price: ModelPrice {
                 input: r.input_price.unwrap_or(0.0),
@@ -762,10 +822,10 @@ pub fn calculate_cost_for_request_with_cache(
 /// 回填每批提交的行数:单个写事务不宜过大,避免长时间持有写锁挡住网关写日志。
 const BACKFILL_BATCH_SIZE: usize = 500;
 
-/// Backfill cost for existing request_logs that have tokens but no cost.
-/// 只处理 cost 为 NULL 且能匹配到价格的行,已有 cost 的行不动,重复执行无副作用。
+/// 给有花费却没算出金额的旧请求补算。只处理 cost 为 NULL 且能匹配到价格的行,
+/// 已有 cost 的行不动,重复执行无副作用。
 /// 用请求发生时的价目,计价依据标明是事后估算(`recorded_by = backfill`)。
-/// 缓存 token 只对 Anthropic 口径的 claude_session 行计入(网关行无法区分上游协议口径)。
+/// 缓存 token 的口径和实时计费一致;旧的网关行没记口径、又用了缓存的,算不准就留空。
 ///
 /// 实现:一次扫描收集需要回填的行,再按主键分批(每批一个事务)UPDATE。
 /// 中途失败时已提交批次保留,连接回到 autocommit,下次启动续跑。
@@ -774,44 +834,56 @@ const BACKFILL_BATCH_SIZE: usize = 500;
 pub fn backfill_costs(conn: &Connection) -> Result<u64, AppError> {
     let table = load_price_table(conn)?;
     let has_basis = can_select(conn, "cost_basis", "request_logs");
-    let timestamp = if can_select(conn, "timestamp", "request_logs") {
-        "timestamp"
-    } else {
-        "NULL"
+    let column = |name: &'static str| {
+        if can_select(conn, name, "request_logs") {
+            name
+        } else {
+            "NULL"
+        }
     };
+    let (timestamp, provider_id) = (column("timestamp"), column("provider_id"));
+    let (excludes_cache, status_code) = (column("input_excludes_cache"), column("status_code"));
     let mut pending: Vec<(String, f64, String)> = Vec::new();
     {
         let mut stmt = conn.prepare(&format!(
             "SELECT id, provider, model, source, input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, {timestamp}
+                    cache_read_tokens, cache_write_tokens, {timestamp}, {provider_id},
+                    {excludes_cache}
              FROM request_logs
-             WHERE cost IS NULL AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
-               AND provider IS NOT NULL AND model IS NOT NULL"
+             WHERE cost IS NULL AND provider IS NOT NULL AND model IS NOT NULL
+               AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL
+                    OR {status_code} BETWEEN 200 AND 299)"
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             let provider: String = r.get(1)?;
             let model: String = r.get(2)?;
             let requested_at = parse_time(r.get::<_, Option<String>>(8)?.as_deref());
-            let Some(found) = table.resolve(
-                PriceOwner::Label(&provider),
+            let Some(found) = table.resolve_logged(
+                r.get::<_, Option<String>>(9)?.as_deref(),
+                &provider,
                 &model,
                 requested_at.unwrap_or_else(Utc::now),
-                true,
             ) else {
                 continue;
             };
-            let mut usage = TokenUsage {
-                input: r.get(4)?,
-                output: r.get(5)?,
-                ..Default::default()
+            let source: Option<String> = r.get(3)?;
+            let Some(usage) = logged_usage(
+                source.as_deref(),
+                r.get(10)?,
+                TokenUsage {
+                    input: r.get(4)?,
+                    output: r.get(5)?,
+                    cache_read: r.get(6)?,
+                    cache_write: r.get(7)?,
+                    ..Default::default()
+                },
+            ) else {
+                continue;
             };
-            if r.get::<_, Option<String>>(3)?.as_deref() == Some("claude_session") {
-                usage.cache_read = r.get(6)?;
-                usage.cache_write = r.get(7)?;
-                usage.input_semantics = InputCacheSemantics::ExcludesCache;
-            }
-            let (cost, basis) = found.charge(&model, &usage, CostRecordedBy::Backfill);
+            let Some((cost, basis)) = found.charge(&model, &usage, CostRecordedBy::Backfill) else {
+                continue;
+            };
             pending.push((r.get(0)?, cost, basis_json(&basis)?));
         }
     }
@@ -836,6 +908,30 @@ pub fn backfill_costs(conn: &Connection) -> Result<u64, AppError> {
         crate::storage::request_logs::invalidate_cost_caches();
     }
     Ok(updated)
+}
+
+/// 还原一条记录的用量口径。分不清输入含不含缓存、又确实用了缓存的返回 None。
+fn logged_usage(
+    source: Option<&str>,
+    excludes_cache: Option<bool>,
+    usage: TokenUsage,
+) -> Option<TokenUsage> {
+    let is_gateway = matches!(source, None | Some("gateway"));
+    let has_cache = usage.cache_read.unwrap_or(0) > 0 || usage.cache_write.unwrap_or(0) > 0;
+    match (excludes_cache, source) {
+        (Some(true), _) | (None, Some("claude_session")) => Some(TokenUsage {
+            input_semantics: InputCacheSemantics::ExcludesCache,
+            ..usage
+        }),
+        (Some(false), _) => Some(usage),
+        (None, _) if is_gateway && has_cache => None,
+        // 其他客户端日志同步时就不单算缓存。
+        (None, _) => Some(TokenUsage {
+            cache_read: None,
+            cache_write: None,
+            ..usage
+        }),
+    }
 }
 
 /// 内置默认价 + 各供应商当前生效的自定义价(按 token 计)。
@@ -1643,6 +1739,115 @@ mod tests {
         assert_eq!(read("second").0, 3.0);
     }
 
+    fn log_row(conn: &Connection, id: &str, provider: &str, provider_id: Option<&str>) {
+        insert_log(conn, id, provider, "2026-02-15T00:00:00Z", None);
+        conn.execute(
+            "UPDATE request_logs SET provider_id = ?1, status_code = 200 WHERE id = ?2",
+            params![provider_id, id],
+        )
+        .unwrap();
+    }
+
+    fn cost_of(conn: &Connection, id: &str) -> Option<f64> {
+        conn.query_row("SELECT cost FROM request_logs WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn backfill_charges_the_provider_that_served_the_request_not_its_namesake() {
+        let conn = full_db();
+        let old = provider(&conn, "Relay", "custom_openai_compatible");
+        log_row(&conn, "old", "Relay", Some(&old));
+        conn.execute(
+            "UPDATE providers SET name = 'Renamed' WHERE id = ?1",
+            [&old],
+        )
+        .unwrap();
+        let namesake = provider(&conn, "Relay", "custom_openai_compatible");
+        save_price(&conn, token_price(&namesake, "own-model", 9.0, 9.0)).unwrap();
+        assert_eq!(cost_of(&conn, "old"), None, "不能用同名新供应商的价格");
+        save_price(&conn, token_price(&old, "own-model", 1.0, 1.0)).unwrap();
+        assert_eq!(cost_of(&conn, "old"), Some(1.0));
+        // 供应商删掉以后,它自己的旧请求仍按它的价格算。
+        log_row(&conn, "after-delete", "Relay", Some(&old));
+        crate::storage::providers::delete(&conn, &old).unwrap();
+        backfill_costs(&conn).unwrap();
+        assert_eq!(cost_of(&conn, "after-delete"), Some(1.0));
+    }
+
+    #[test]
+    fn backfill_counts_cached_tokens_like_realtime_billing_or_leaves_it_unknown() {
+        let conn = full_db();
+        let a = provider(&conn, "A", "custom_openai_compatible");
+        for (id, excludes) in [("anthropic", Some(1)), ("openai", Some(0)), ("old", None)] {
+            log_row(&conn, id, "A", Some(&a));
+            conn.execute(
+                "UPDATE request_logs SET cache_read_tokens = 1000000, input_excludes_cache = ?1
+                 WHERE id = ?2",
+                params![excludes, id],
+            )
+            .unwrap();
+        }
+        let mut price = token_price(&a, "own-model", 10.0, 10.0);
+        price.cache_read_price = Some(2.0);
+        save_price(&conn, price).unwrap();
+        assert_eq!(cost_of(&conn, "anthropic"), Some(12.0), "缓存另外收费");
+        assert_eq!(cost_of(&conn, "openai"), Some(2.0), "输入全是缓存命中");
+        assert_eq!(
+            cost_of(&conn, "old"),
+            None,
+            "旧记录分不清口径,不写一个偏低的数"
+        );
+    }
+
+    #[test]
+    fn per_request_price_applies_even_without_reported_usage() {
+        let conn = full_db();
+        let a = provider(&conn, "A", "custom_openai_compatible");
+        log_row(&conn, "ok", "A", Some(&a));
+        log_row(&conn, "failed", "A", Some(&a));
+        conn.execute_batch(
+            "UPDATE request_logs SET input_tokens = NULL, output_tokens = NULL;
+             UPDATE request_logs SET status_code = 502 WHERE id = 'failed';",
+        )
+        .unwrap();
+        save_price(
+            &conn,
+            SetModelPriceInput {
+                unit: PriceUnit::UsdPerRequest,
+                input_price: None,
+                output_price: None,
+                request_price: Some(0.5),
+                ..token_price(&a, "own-model", 0.0, 0.0)
+            },
+        )
+        .unwrap();
+        assert_eq!(cost_of(&conn, "ok"), Some(0.5));
+        assert_eq!(cost_of(&conn, "failed"), None);
+    }
+
+    #[test]
+    fn legacy_price_with_an_unknown_provider_label_still_matches_by_model() {
+        let conn = full_db();
+        let relay = provider(&conn, "MyRelay", "custom_openai_compatible");
+        conn.execute_batch(
+            "INSERT INTO model_pricing (id, provider, model_pattern, input_price, output_price, is_custom, updated_at)
+             VALUES ('custom_vendorx_foo', 'vendorx', 'foo', 3.0, 3.0, 1, '2026-01-01T00:00:00+00:00');",
+        )
+        .unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        assert_eq!(
+            quote(&conn, &relay, "foo").0,
+            3.0,
+            "升级前就是按模型名匹配的"
+        );
+        // 给这个供应商单独设价后,用它自己的。
+        set_price(&conn, token_price(&relay, "foo", 7.0, 7.0)).unwrap();
+        assert_eq!(quote(&conn, &relay, "foo").0, 7.0);
+    }
+
     #[test]
     fn deleted_provider_keeps_its_price_for_its_own_old_requests() {
         let conn = full_db();
@@ -1952,7 +2157,18 @@ mod tests {
         current.execute_batch(seed).unwrap();
         migrate_legacy_custom_prices(&current).unwrap();
         let updated = backfill_costs(&current).unwrap();
-        assert_eq!(updated, 5);
+        assert_eq!(updated, 4);
+        // 有意和旧实现不同:g1 用了缓存,又没记下输入含不含缓存。旧实现会漏算缓存费用,现在留空。
+        let g1: Option<f64> = current
+            .query_row("SELECT cost FROM request_logs WHERE id = 'g1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(g1, None);
+        for db in [&legacy, &current] {
+            db.execute("DELETE FROM request_logs WHERE id = 'g1'", [])
+                .unwrap();
+        }
 
         let dump = |c: &Connection| -> Vec<(String, Option<f64>)> {
             c.prepare("SELECT id, cost FROM request_logs ORDER BY id")

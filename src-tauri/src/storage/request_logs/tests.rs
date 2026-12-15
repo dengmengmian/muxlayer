@@ -42,7 +42,8 @@ fn empty_logs_db() -> Connection {
             provider_id TEXT,
             error_code TEXT,
             parent_request_id TEXT,
-            cost_basis TEXT
+            cost_basis TEXT,
+            input_excludes_cache INTEGER
         );
         CREATE TABLE route_profiles (
             id TEXT PRIMARY KEY,

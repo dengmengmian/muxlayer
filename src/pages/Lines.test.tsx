@@ -365,7 +365,7 @@ describe("线路首页", () => {
     const router = await open();
     expect(await screen.findByText("花费 $1.50")).toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: "另有 2 次没有价格，没算进去" })
+      screen.getByRole("button", { name: "另有 2 次算不出花费，没算进去" })
     );
     expect(router.state.location.search).toBe("?view=usage");
   });

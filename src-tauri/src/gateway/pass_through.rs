@@ -609,6 +609,7 @@ async fn handle_stream(
                 &provider_name,
                 &model_clone,
                 &usage,
+                status,
                 &mut meta,
             );
             crate::storage::request_logs::insert_with_meta(
@@ -876,8 +877,14 @@ fn log_to_db(
     crate::runtime::db_blocking_detached(db, "pass_through_log", move |conn| {
         let enriched =
             with_route_decision(conn, &route, &provider, &model, &raw_request, &trace_json);
-        let cost =
-            crate::gateway::usage::charge_request(conn, &provider, &model, &usage, &mut meta);
+        let cost = crate::gateway::usage::charge_request(
+            conn,
+            &provider,
+            &model,
+            &usage,
+            status_code,
+            &mut meta,
+        );
         crate::storage::request_logs::insert_with_meta(
             conn,
             &request_id,
@@ -1192,6 +1199,7 @@ pub async fn handle_anthropic(
                         &provider_name,
                         &model,
                         &usage,
+                        status,
                         &mut meta,
                     );
                     crate::storage::request_logs::insert_with_meta(

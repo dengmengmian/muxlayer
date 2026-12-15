@@ -9,6 +9,7 @@ use crate::models::provider::{
 };
 use crate::models::route_profile::{ProviderDeleteImpact, RoutePrimaryReplacement};
 use crate::storage;
+use crate::storage::providers::SOME_KEYS_FAILED;
 
 // ── Provider Commands ──────────────────────────────────────────
 
@@ -672,9 +673,6 @@ pub async fn test_provider(
         config_changed_during_test: !recorded,
     })
 }
-
-/// 多把密钥里只有一部分不通。
-const SOME_KEYS_FAILED: &str = "some_keys_failed";
 
 fn missing_key_result() -> ProviderTestResult {
     let raw = "API key is not set. Please configure your API key first.";

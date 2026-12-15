@@ -322,12 +322,12 @@ export const requests = {
   "req.unpriced": ["{n} 次没算", "{n} not counted"],
   "req.not_sent": ["没发给供应商", "Not sent to a provider"],
   "req.unpriced_today": [
-    "另有 {n} 次没有价格，没算进去",
-    "{n} more had no price and are not counted",
+    "另有 {n} 次算不出花费，没算进去",
+    "{n} more have an unknown cost and are not counted",
   ],
   "req.unpriced_note": [
-    "没有价格的模型不在花费里，可以到供应商页补上价格。",
-    "Models without a price are left out of the cost. Add a price on the provider page.",
+    "没有价格、或供应商没报告用量的请求算不出花费。没有价格的可以到供应商页补上。",
+    "The cost is unknown when a model has no price or the provider did not report usage. Missing prices can be added on the provider page.",
   ],
   "req.line_deleted": ["查不到名字的线路 {id}", "Unnamed line {id}"],
   "req.daily": ["每天的花费", "Daily cost"],

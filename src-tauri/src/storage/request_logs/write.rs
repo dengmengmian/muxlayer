@@ -90,6 +90,8 @@ pub struct LogMeta {
     pub parent_request_id: Option<String>,
     /// 计价依据(JSON):写入时用的单价与来源,改价后仍能还原。
     pub cost_basis: Option<String>,
+    /// 输入 token 是否不含缓存,没有用量时为空。以后补算费用靠它。
+    pub input_excludes_cache: Option<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -199,8 +201,9 @@ pub fn insert_with_meta(
                 converted_response, sse_events, tool_calls, error_message, trace_json,
                 input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
                 source, session_id, external_id, route_profile_id,
-                attempt_index, attempt_latency_ms, provider_id, error_code, parent_request_id, cost_basis)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                attempt_index, attempt_latency_ms, provider_id, error_code, parent_request_id, cost_basis,
+                input_excludes_cache)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
         rusqlite::params![
             &id, request_id, &now, client, provider, model, route,
             status_code, latency_ms, raw_request.as_deref(), converted_request.as_deref(),
@@ -209,7 +212,7 @@ pub fn insert_with_meta(
             input_tokens, output_tokens, cost, cache_write_tokens, cache_read_tokens,
             source, session_id, external_id, route_profile_id.as_deref(),
             meta.attempt_index, meta.attempt_latency_ms, meta.provider_id, meta.error_code,
-            meta.parent_request_id, meta.cost_basis,
+            meta.parent_request_id, meta.cost_basis, meta.input_excludes_cache,
         ],
     )?;
     super::stats::record_inserted_cost(&now, source, cost);
@@ -556,7 +559,8 @@ mod tests {
                 provider_id TEXT,
                 error_code TEXT,
                 parent_request_id TEXT,
-                cost_basis TEXT
+                cost_basis TEXT,
+                input_excludes_cache INTEGER
             );
             CREATE TABLE session_log_matches (
                 source TEXT NOT NULL, external_id TEXT NOT NULL,

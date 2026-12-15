@@ -92,20 +92,24 @@ impl TokenUsage {
 
 /// 算出这次请求的成本,并把计价依据写进日志附加信息。
 ///
-/// 知道供应商实例就按实例计价(同名供应商不会串价),否则按名称。没有 token 用量或
-/// 没有可用价格时返回 None,界面显示「未定价」,不当成 0。
+/// 知道供应商实例就按实例计价(同名供应商不会串价),否则按名称。没有可用价格,或按 token
+/// 计价却没有用量时返回 None,界面显示「未定价」,不当成 0。按次计价的只要成功就收费。
 pub fn charge_request(
     conn: &rusqlite::Connection,
     provider_name: &str,
     model: &str,
     usage: &TokenUsage,
+    status_code: i64,
     meta: &mut crate::storage::request_logs::LogMeta,
 ) -> Option<f64> {
     use crate::storage::pricing::{basis_json, load_price_table, PriceOwner};
 
-    if usage.input.is_none() && usage.output.is_none() {
+    let has_usage = usage.input.is_some() || usage.output.is_some();
+    if !has_usage && !(200..300).contains(&status_code) {
         return None;
     }
+    meta.input_excludes_cache =
+        has_usage.then_some(usage.input_semantics == InputCacheSemantics::ExcludesCache);
     let owner = match meta.provider_id.as_deref() {
         Some(id) => PriceOwner::Instance(id),
         None => PriceOwner::Label(provider_name),
