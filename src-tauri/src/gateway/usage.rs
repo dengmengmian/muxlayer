@@ -153,16 +153,25 @@ pub fn extract_anthropic(upstream: &Value) -> (Option<i64>, Option<i64>) {
     (input, output)
 }
 
-/// Gemini 形态:`usageMetadata.promptTokenCount` / `usageMetadata.candidatesTokenCount`。
-pub fn extract_gemini(upstream: &Value) -> (Option<i64>, Option<i64>) {
-    let usage = upstream.get("usageMetadata");
-    let input = read_first(usage, &["promptTokenCount"]);
-    let output = read_first(usage, &["candidatesTokenCount"]);
-    (input, output)
+/// Gemini 形态的 `usageMetadata`。思考部分(`thoughtsTokenCount`)不在
+/// `candidatesTokenCount` 里但同样按输出计费,要加上。
+pub fn from_gemini(metadata: Option<&Value>) -> TokenUsage {
+    let candidates = read_first(metadata, &["candidatesTokenCount"]);
+    let thoughts = read_first(metadata, &["thoughtsTokenCount"]);
+    TokenUsage {
+        input: read_first(metadata, &["promptTokenCount"]),
+        output: match (candidates, thoughts) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        },
+        cache_write: None,
+        cache_read: metadata.and_then(|m| crate::storage::request_logs::extract_cache_tokens(m).1),
+        input_semantics: InputCacheSemantics::IncludesCacheRead,
+    }
 }
 
 /// Gemini 流式 SSE 里最后一个带 `usageMetadata` 的 JSON chunk（通常在末尾）。
-pub fn extract_gemini_stream_usage(sse_text: &str) -> (Option<i64>, Option<i64>) {
+pub fn extract_gemini_stream_usage(sse_text: &str) -> TokenUsage {
     let mut last: Option<Value> = None;
     for line in sse_text.lines() {
         let trimmed = line.trim();
@@ -179,7 +188,7 @@ pub fn extract_gemini_stream_usage(sse_text: &str) -> (Option<i64>, Option<i64>)
             }
         }
     }
-    last.map(|v| extract_gemini(&v)).unwrap_or((None, None))
+    from_gemini(last.as_ref().and_then(|v| v.get("usageMetadata")))
 }
 
 #[cfg(test)]
@@ -211,14 +220,19 @@ mod tests {
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
             "data: {\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5}}\n\n"
         );
-        assert_eq!(extract_gemini_stream_usage(sse), (Some(12), Some(5)));
-        assert_eq!(extract_gemini_stream_usage("data: {}\n\n"), (None, None));
+        let usage = extract_gemini_stream_usage(sse);
+        assert_eq!((usage.input, usage.output), (Some(12), Some(5)));
+        let none = extract_gemini_stream_usage("data: {}\n\n");
+        assert_eq!((none.input, none.output), (None, None));
     }
 
     #[test]
     fn gemini_reads_usage_metadata() {
-        let v = json!({"usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 11}});
-        assert_eq!(extract_gemini(&v), (Some(9), Some(11)));
+        let v = json!({"promptTokenCount": 9, "candidatesTokenCount": 11,
+            "thoughtsTokenCount": 4, "cachedContentTokenCount": 6});
+        let usage = from_gemini(Some(&v));
+        assert_eq!((usage.input, usage.output), (Some(9), Some(15)));
+        assert_eq!(usage.cache_read, Some(6));
     }
 
     fn price(cache_read: Option<f64>, cache_write: Option<f64>) -> ModelPrice {
@@ -297,6 +311,7 @@ mod tests {
         let v = json!({});
         assert_eq!(extract_chat(&v), (None, None));
         assert_eq!(extract_anthropic(&v), (None, None));
-        assert_eq!(extract_gemini(&v), (None, None));
+        let gemini = from_gemini(v.get("usageMetadata"));
+        assert_eq!((gemini.input, gemini.output), (None, None));
     }
 }

@@ -350,8 +350,7 @@ async fn attempt_gemini_provider(
                 let trace =
                     json!({"mode": "native_pass_through", "protocol": "gemini", "stream": true})
                         .to_string();
-                let (in_tok, out_tok) =
-                    crate::gateway::usage::extract_gemini_stream_usage(&usage_tail);
+                let usage = crate::gateway::usage::extract_gemini_stream_usage(&usage_tail);
                 if let Some(err) = stream_err {
                     log_request_error_with_usage(
                         &db,
@@ -365,11 +364,7 @@ async fn attempt_gemini_provider(
                         &err,
                         stream_error_status(&err),
                         latency,
-                        crate::gateway::usage::TokenUsage {
-                            input: in_tok,
-                            output: out_tok,
-                            ..Default::default()
-                        },
+                        usage,
                         None,
                     );
                 } else {
@@ -388,14 +383,7 @@ async fn attempt_gemini_provider(
                         200,
                         latency,
                         Some(&trace),
-                        crate::gateway::usage::TokenUsage {
-                            input: in_tok,
-                            output: out_tok,
-                            cache_write: None,
-                            cache_read: None,
-                            input_semantics:
-                                crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                        },
+                        usage,
                     );
                 }
             });
@@ -422,7 +410,8 @@ async fn attempt_gemini_provider(
             match result {
                 Ok(upstream_json) => {
                     let latency = start.elapsed().as_millis() as i64;
-                    let (in_tok, out_tok) = crate::gateway::usage::extract_gemini(&upstream_json);
+                    let usage =
+                        crate::gateway::usage::from_gemini(upstream_json.get("usageMetadata"));
                     let trace = json!({"mode": "native_pass_through", "protocol": "gemini", "stream": false}).to_string();
                     log_request_success(
                         &state.db,
@@ -439,14 +428,7 @@ async fn attempt_gemini_provider(
                         200,
                         latency,
                         Some(&trace),
-                        crate::gateway::usage::TokenUsage {
-                            input: in_tok,
-                            output: out_tok,
-                            cache_write: None,
-                            cache_read: None,
-                            input_semantics:
-                                crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                        },
+                        usage,
                     );
                     return Attempt::Success(Json(upstream_json).into_response());
                 }
@@ -707,7 +689,10 @@ async fn attempt_gemini_provider(
                 let gemini_resp =
                     gemini_to_chat::response_to_gemini(&upstream_json, &resolved_model);
                 let latency = start.elapsed().as_millis() as i64;
-                let (in_tok, out_tok) = crate::gateway::usage::extract_chat(&upstream_json);
+                let usage = crate::gateway::usage::TokenUsage::from_optional(
+                    upstream_json.get("usage"),
+                    crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                );
                 let trace = trace_with_degradation_events(
                     json!({"protocol": "gemini_input"}),
                     &chat_req.diagnostic_events,
@@ -727,14 +712,7 @@ async fn attempt_gemini_provider(
                     200,
                     latency,
                     Some(&trace),
-                    crate::gateway::usage::TokenUsage {
-                        input: in_tok,
-                        output: out_tok,
-                        cache_write: None,
-                        cache_read: None,
-                        input_semantics:
-                            crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                    },
+                    usage,
                 );
                 Attempt::Success(Json(gemini_resp).into_response())
             }

@@ -513,7 +513,7 @@ pub fn mask_api_key(raw: &str) -> String {
             if valid.len() == 1 {
                 return first;
             }
-            return format!("{first} (+{} more)", valid.len() - 1);
+            return format!("{first} +{}", valid.len() - 1);
         }
     }
     mask_single_key(trimmed)

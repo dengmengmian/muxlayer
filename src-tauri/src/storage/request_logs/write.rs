@@ -384,7 +384,12 @@ pub fn extract_cache_tokens(usage: &serde_json::Value) -> (Option<i64>, Option<i
                 .get("prompt_cache_hit_tokens")
                 .and_then(|v| v.as_i64())
         })
-        .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_i64()));
+        .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_i64()))
+        .or_else(|| {
+            usage
+                .get("cachedContentTokenCount")
+                .and_then(|v| v.as_i64())
+        });
     (write, read)
 }
 

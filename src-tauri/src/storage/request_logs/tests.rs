@@ -1039,6 +1039,12 @@ fn extract_cache_tokens_deepseek_prompt_cache_hit() {
 }
 
 #[test]
+fn extract_cache_tokens_gemini() {
+    let usage = serde_json::json!({"promptTokenCount": 100, "cachedContentTokenCount": 80});
+    assert_eq!(extract_cache_tokens(&usage), (None, Some(80)));
+}
+
+#[test]
 fn extract_cache_tokens_bare_field() {
     let usage = serde_json::json!({"cached_tokens": 7});
     let (w, r) = extract_cache_tokens(&usage);

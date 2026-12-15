@@ -92,7 +92,7 @@ pub(super) async fn handle_gemini_non_stream_response(
                 "output": output
             });
             let latency = start.elapsed().as_millis() as i64;
-            let (in_tok, out_tok) = crate::gateway::usage::extract_gemini(&upstream_json);
+            let usage = crate::gateway::usage::from_gemini(upstream_json.get("usageMetadata"));
             if let Some(ref sid) = session_id {
                 if let Some(usage) = upstream_json.get("usageMetadata") {
                     crate::gateway::session_affinity::record_if_cache_hit(sid, &provider_id, usage);
@@ -115,13 +115,7 @@ pub(super) async fn handle_gemini_non_stream_response(
                 200,
                 latency,
                 Some(&trace),
-                crate::gateway::usage::TokenUsage {
-                    input: in_tok,
-                    output: out_tok,
-                    cache_write: None,
-                    cache_read: None,
-                    input_semantics: crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                },
+                usage,
             );
             Ok(Json(responses_resp).into_response())
         }
@@ -199,16 +193,10 @@ pub(super) async fn handle_gemini_stream_response(
                             "response_id": &acc.response_id, "stream": true, "protocol": "gemini",
                             "text_len": acc.full_text.len(), "tool_calls_count": acc.tool_calls.len(),
                         }).to_string();
-                        let (in_tok, out_tok) = acc
-                            .usage
-                            .as_ref()
-                            .map(|u| {
-                                (
-                                    u.get("input_tokens").and_then(|v| v.as_i64()),
-                                    u.get("output_tokens").and_then(|v| v.as_i64()),
-                                )
-                            })
-                            .unwrap_or((None, None));
+                        let usage = crate::gateway::usage::TokenUsage::from_optional(
+                            acc.usage.as_ref(),
+                            crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                        );
                         log_request_success(
                             &db,
                             &client_type,
@@ -224,14 +212,7 @@ pub(super) async fn handle_gemini_stream_response(
                             200,
                             latency,
                             Some(&trace),
-                            crate::gateway::usage::TokenUsage {
-                                input: in_tok,
-                                output: out_tok,
-                                cache_write: None,
-                                cache_read: None,
-                                input_semantics:
-                                    crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
-                            },
+                            usage,
                         );
                     }
                     Err(err_msg) => {

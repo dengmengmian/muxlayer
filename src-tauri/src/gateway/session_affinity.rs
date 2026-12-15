@@ -128,34 +128,8 @@ fn evict_oldest(g: &mut HashMap<String, AffinityEntry>) {
 /// - Anthropic Messages API:  `cache_read_input_tokens`
 /// - Bare field (some Chinese providers): `cached_tokens`
 fn extract_cached_tokens(usage: &Value) -> i64 {
-    if let Some(v) = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .and_then(|v| v.as_i64())
-    {
-        return v;
-    }
-    if let Some(v) = usage
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(|v| v.as_i64())
-    {
-        return v;
-    }
-    if let Some(v) = usage
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_i64())
-    {
-        return v;
-    }
-    if let Some(v) = usage
-        .get("prompt_cache_hit_tokens")
-        .and_then(|v| v.as_i64())
-    {
-        return v;
-    }
-    if let Some(v) = usage.get("cached_tokens").and_then(|v| v.as_i64()) {
-        return v;
-    }
-    0
+    let (_, cache_read) = crate::storage::request_logs::extract_cache_tokens(usage);
+    cache_read.unwrap_or(0)
 }
 
 /// Derive a stable session-affinity key from a Responses API request. Uses
