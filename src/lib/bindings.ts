@@ -683,6 +683,9 @@ async listModelPricing() : Promise<Result<ModelPricing[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 旧界面用:按供应商名字或类型改价。新界面用 `set_model_price`。
+ */
 async upsertModelPricing(provider: string, modelPattern: string, inputPrice: number, outputPrice: number) : Promise<Result<ModelPricing, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("upsert_model_pricing", { provider, modelPattern, inputPrice, outputPrice }) };
@@ -691,6 +694,31 @@ async upsertModelPricing(provider: string, modelPattern: string, inputPrice: num
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+ */
+async setModelPrice(input: SetModelPriceInput) : Promise<Result<PriceRecord, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_model_price", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 自定义价格的全部记录(含历史),新的在前。参数缺省表示不筛选。
+ */
+async listPriceHistory(providerId: string | null, modelPattern: string | null) : Promise<Result<PriceRecord[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_price_history", { providerId, modelPattern }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 停用一条自定义价,之后恢复使用内置默认价。历史保留。
+ */
 async deleteModelPricing(id: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model_pricing", { id }) };
@@ -2048,6 +2076,27 @@ export type ControlOutcome = { outcome: string; command_id: string; message: str
  */
 export type ConversationMessage = { role: string; text: string; timestamp: string | null }
 /**
+ * 一条请求成本的计价依据,序列化后存进 `request_logs.cost_basis`。
+ * 记录后不随改价变化。
+ */
+export type CostBasis = { recorded_by: CostRecordedBy; source: PriceSource; price_id: string; 
+/**
+ * 价格归属的供应商名字(自定义价)或类型(内置价)。
+ */
+price_provider: string; model: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 实际用于计算的单价。
+ */
+input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; 
+/**
+ * 这条价格的生效时间;内置价为本机开始使用它的时间。
+ */
+effective_from: string | null; 
+/**
+ * 请求发生时还没有任何可用价格,用的是之后才有的价格。
+ */
+retroactive: boolean; calculated_at: string }
+/**
  * 成本仪表盘用：按某维度（模型 / 客户端）聚合的成本与用量。
  */
 export type CostBreakdown = { 
@@ -2064,6 +2113,15 @@ provider: string | null; request_count: number; input_tokens: number; output_tok
  * "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
  */
 has_price: boolean }
+export type CostRecordedBy = 
+/**
+ * 请求发生时计算。
+ */
+"realtime" | 
+/**
+ * 事后按当时的价目估算。
+ */
+"backfill"
 export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null; 
 /**
  * false = 不需要密钥(本地模型服务)。缺省按需要密钥处理。
@@ -2270,7 +2328,19 @@ env: McpEnvVar[]; enabled_clients: string[]; sources: McpServerSource[]; validat
 export type McpServerSource = { client: string; source: string; config_path: string; raw_name: string }
 export type McpValidationIssue = { code: string; message: string; field?: string | null }
 export type McpValidationState = { status: string; issues: McpValidationIssue[] }
-export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
+/**
+ * 价格列表的一行:内置默认价,或某个供应商当前生效的自定义价(按 token 计)。
+ * 按次计价和历史记录见 [`PriceRecord`]。
+ */
+export type ModelPricing = { id: string; 
+/**
+ * 内置价是供应商类型;自定义价是供应商名字。
+ */
+provider: string; 
+/**
+ * 自定义价所属的供应商;内置价为 null。
+ */
+provider_id: string | null; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 /**
@@ -2329,6 +2399,43 @@ provider_id: string | null; provider_type: string; base_url: string;
  * 单个密钥或 JSON 数组。
  */
 api_key: string | null; extra_headers: string | null; timeout_seconds: number | null; requires_api_key: boolean | null }
+/**
+ * 一条自定义价格记录。改价会新增一条并结束上一条,从不改写旧记录。
+ */
+export type PriceRecord = { id: string; 
+/**
+ * null = 没有对应的已配置供应商(例如从客户端日志同步来的官方账号用量)。
+ */
+provider_id: string | null; 
+/**
+ * 定价时供应商的名字。
+ */
+provider_name: string; 
+/**
+ * 模型 ID,或 `*` 表示该供应商的所有模型。
+ */
+model_pattern: string; unit: PriceUnit; input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; effective_from: string; 
+/**
+ * null = 仍在生效。
+ */
+effective_until: string | null }
+export type PriceSource = 
+/**
+ * 用户为这个供应商设的价格。
+ */
+"custom" | 
+/**
+ * 内置默认价,供应商类型一致。
+ */
+"builtin" | 
+/**
+ * 内置默认价,来自其他类型的同名模型(例如中转站转卖)。
+ */
+"builtin_other_provider"
+/**
+ * 计价单位。一个供应商的一个模型同一时间只有一种计价方式。
+ */
+export type PriceUnit = "usd_per_1m_tokens" | "usd_per_request"
 export type ProfileDetection = { path: string; exists: boolean; has_anthropic_vars: boolean; var_count: number }
 /**
  * 供应商可用性的唯一结论,由后端给出。按声明顺序判定:已停用 > 缺凭证 > 验证状态。
@@ -2572,6 +2679,23 @@ source: string; provider: string | null;
  * 该会话用过的全部 provider（去重，按出现顺序近似）。
  */
 providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number }
+export type SetModelPriceInput = { provider_id: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 按 token 计价时必填。
+ */
+input_price: number | null; output_price: number | null; 
+/**
+ * 缺省时按默认倍率推算。
+ */
+cache_read_price: number | null; cache_write_price: number | null; 
+/**
+ * 按次计价时必填。
+ */
+request_price: number | null; 
+/**
+ * RFC 3339。缺省为现在;不能晚于现在,也不能早于上一条记录的生效时间。
+ */
+effective_from: string | null }
 /**
  * 一个本地 skill（归一后的展示形态）。
  */

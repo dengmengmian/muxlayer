@@ -328,14 +328,14 @@ async fn request_models(
     client: &reqwest::Client,
     target: &ModelListTarget,
     key: Option<&str>,
-) -> Result<Vec<String>, ModelListFailure> {
+) -> Result<Vec<String>, Box<ModelListFailure>> {
     use crate::diagnostics::test_failure::diagnose;
 
     let redact = |text: &str| match key {
         Some(k) if k.len() > 4 => text.replace(k, "***REDACTED***"),
         _ => text.to_string(),
     };
-    let mut failure: Option<ModelListFailure> = None;
+    let mut failure: Option<Box<ModelListFailure>> = None;
     for url in model_list_urls(&target.base_url) {
         let response = model_list_request(client, target, &url, key).send().await;
         let current = match response {
@@ -388,7 +388,7 @@ async fn request_models(
             .as_ref()
             .is_some_and(|f| matches!(f.status, Some(401 | 403)));
         if !keep_previous {
-            failure = Some(current);
+            failure = Some(Box::new(current));
         }
     }
     Err(failure.expect("model_list_urls always yields at least one URL"))

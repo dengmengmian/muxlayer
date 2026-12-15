@@ -668,6 +668,10 @@ export const getProviderHealth = (provider: string) =>
 // ── Pricing ───────────────────────────────────────────────────
 
 export const listModelPricing = () => unwrap(bindings.listModelPricing());
+export const setModelPrice = (input: Bindings.SetModelPriceInput) =>
+  unwrap(bindings.setModelPrice(input));
+export const listPriceHistory = (providerId?: string, modelPattern?: string) =>
+  unwrap(bindings.listPriceHistory(providerId ?? null, modelPattern ?? null));
 export const upsertModelPricing = (
   provider: string,
   model_pattern: string,

@@ -56,6 +56,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
     // 历史 NULL cost 的回填不在这里做:大库全表扫描会拖慢启动,改由启动后的后台任务
     // 调 `pricing::backfill_costs`(此时所有列已就绪,每次启动重试直到补完)。
     crate::storage::pricing::ensure_defaults(&tx)?;
+    crate::storage::pricing::migrate_legacy_custom_prices(&tx)?;
     rename_retired_deepseek_models(&tx)?;
     enable_deepseek_native_responses(&tx)?;
     tx.commit()?;
@@ -112,6 +113,7 @@ fn add_column_if_missing(
 /// **不要**给新增表 bump user_version:2.0.5 及更早版本看到更高的 user_version 会拒绝
 /// 启动,而空的新表对旧版本完全无害。所以这里只做 `CREATE TABLE IF NOT EXISTS`。
 fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
+    crate::storage::pricing::create_price_records_table(conn)?;
     // Agent Gateway 的 Task / Session 持久化(第二阶段)。与 Model Gateway 的 session
     // 缓存完全独立,旧版本读到这两张空表不会有任何行为变化。
     conn.execute_batch(
@@ -249,6 +251,8 @@ fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {
     // 最近一次测试连接的时间与错误码。旧版本只写 status,不认识这两列也不受影响。
     add_column_if_missing(conn, "providers", "last_verified_at", "TEXT")?;
     add_column_if_missing(conn, "providers", "last_verify_error_code", "TEXT")?;
+    // 计价依据(JSON,见 pricing::CostBasis)。NULL = 升级前记录的成本,没有留下依据。
+    add_column_if_missing(conn, "request_logs", "cost_basis", "TEXT")?;
     Ok(())
 }
 

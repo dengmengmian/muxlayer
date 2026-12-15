@@ -137,6 +137,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             PetOpenGateway,
             PetOpenLogs,
         ])
+        .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
             // Providers
             commands::list_providers,
@@ -221,6 +222,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             // Pricing
             commands::list_model_pricing,
             commands::upsert_model_pricing,
+            commands::set_model_price,
+            commands::list_price_history,
             commands::delete_model_pricing,
             // AtomCode
             commands::detect_atomcode_config,

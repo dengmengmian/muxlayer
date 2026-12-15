@@ -17,6 +17,36 @@ pub fn list_model_pricing(
     crate::storage::pricing::list_all(&conn)
 }
 
+/// 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+#[tauri::command]
+#[specta::specta]
+pub fn set_model_price(
+    state: State<'_, AppState>,
+    input: crate::storage::pricing::SetModelPriceInput,
+) -> Result<crate::storage::pricing::PriceRecord, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    crate::storage::pricing::set_price(&conn, input)
+}
+
+/// 自定义价格的全部记录(含历史),新的在前。参数缺省表示不筛选。
+#[tauri::command]
+#[specta::specta]
+pub fn list_price_history(
+    state: State<'_, AppState>,
+    provider_id: Option<String>,
+    model_pattern: Option<String>,
+) -> Result<Vec<crate::storage::pricing::PriceRecord>, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    crate::storage::pricing::list_records(&conn, provider_id.as_deref(), model_pattern.as_deref())
+}
+
+/// 旧界面用:按供应商名字或类型改价。新界面用 `set_model_price`。
 #[tauri::command]
 #[specta::specta]
 pub fn upsert_model_pricing(
@@ -39,6 +69,7 @@ pub fn upsert_model_pricing(
     )
 }
 
+/// 停用一条自定义价,之后恢复使用内置默认价。历史保留。
 #[tauri::command]
 #[specta::specta]
 pub fn delete_model_pricing(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {

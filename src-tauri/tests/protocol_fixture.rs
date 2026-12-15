@@ -1118,18 +1118,19 @@ fn insert_custom_price(
     cache_write: Option<f64>,
 ) {
     let conn = harness.db.get().expect("borrow conn");
-    conn.execute(
-        "INSERT INTO model_pricing (id, provider, model_pattern, input_price, output_price,
-             is_custom, updated_at, cache_read_price, cache_write_price)
-         VALUES (?1, 'mock', ?2, ?3, ?4, 1, '2026-01-01T00:00:00Z', ?5, ?6)",
-        rusqlite::params![
-            uuid::Uuid::new_v4().to_string(),
-            model,
-            input,
-            output,
-            cache_read,
-            cache_write
-        ],
+    agentgate_lib::storage::pricing::set_price(
+        &conn,
+        agentgate_lib::storage::pricing::SetModelPriceInput {
+            provider_id: harness.provider_id.clone(),
+            model_pattern: model.to_string(),
+            unit: agentgate_lib::storage::pricing::PriceUnit::UsdPer1mTokens,
+            input_price: Some(input),
+            output_price: Some(output),
+            cache_read_price: cache_read,
+            cache_write_price: cache_write,
+            request_price: None,
+            effective_from: None,
+        },
     )
     .expect("insert custom price");
 }

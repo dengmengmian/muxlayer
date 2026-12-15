@@ -49,9 +49,9 @@ impl ProviderConfig {
         if api_keys.is_empty() {
             return Err(AppError::new(
                 crate::errors::codes::PROVIDER_API_KEY_MISSING,
-                "No valid API keys configured",
+                "Active provider has no API key configured",
             )
-            .with_suggestion("Set at least one API key in the Providers page"));
+            .with_suggestion("Set an API key in the Providers page"));
         }
 
         let extra_headers = p
