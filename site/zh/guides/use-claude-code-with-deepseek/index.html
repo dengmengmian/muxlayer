@@ -117,19 +117,26 @@
 <tbody><tr>
 <td>Anthropic Messages API</td>
 <td><code>/v1/messages</code> 本地网关路由</td>
-<td>DeepSeek 的 Anthropic 兼容或 Chat 兼容上游</td>
+<td>DeepSeek Anthropic API（<code>https://api.deepseek.com/anthropic</code>，原生直通）</td>
 </tr>
 <tr>
 <td>Claude 模型名</td>
 <td>Model Mapping 或 <code>muxlayer</code> 虚拟模型（仍兼容 <code>agentgate</code>）</td>
-<td>DeepSeek 模型 ID</td>
+<td>DeepSeek 模型 ID，默认推荐映射到 <code>deepseek-flash</code></td>
 </tr>
 <tr>
 <td>工具调用和流式输出</td>
 <td>协议感知路由和追踪</td>
-<td>DeepSeek 专属处理</td>
+<td>DeepSeek 原生处理</td>
 </tr>
 </tbody></table>
+<h2>DeepSeek 原生能力</h2>
+<ul>
+<li>Claude Code 通过 DeepSeek 的 Anthropic 兼容端点直通，Web Search（<code>web_search_20250305</code>）由 DeepSeek 服务端原生执行。</li>
+<li>推荐映射默认把 Claude 模型映射到 <code>deepseek-flash</code>，与 DeepSeek 官方 Claude Code 接入文档一致。</li>
+<li>当前激活 Provider 是 DeepSeek 时，应用配置会额外写入 <code>CLAUDE_CODE_EFFORT_LEVEL=max</code> 和 <code>CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432</code>，启用 1M 上下文并避免过早自动压缩；切回官方配置时会还原。</li>
+<li><code>deepseek-flash</code> 支持图片输入；<code>deepseek-v4-pro</code> 不处理图片。网关会在转发前去掉模型名里的 <code>[1m]</code> 限定后缀（如 <code>deepseek-flash[1m]</code>）。</li>
+</ul>
 <h2>给 claude-code-router 用户的说明</h2>
 <p>MuxLayer 不是 claude-code-router 的 drop-in 复刻。它是一个桌面控制台，同时支持 Codex、Gemini CLI、OpenCode，覆盖 Provider 故障转移、成本看板、诊断、请求追踪、一键还原客户端配置。</p>
 <p>如果你只需要一个小巧的 Claude Code 路由工具，claude-code-router 就够了。如果你想要一个本地模型入口同时服务多个 AI agent 客户端，用 MuxLayer。</p>

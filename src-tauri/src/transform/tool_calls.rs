@@ -58,6 +58,19 @@ fn namespace_children(tool: &Value) -> &[Value] {
         .unwrap_or(&EMPTY)
 }
 
+/// 请求里是否带有指定 type 的工具（含 namespace 嵌套）。
+pub fn contains_tool_type(tools: &[Value], kind: &str) -> bool {
+    tools.iter().any(
+        |tool| match tool.get("type").and_then(Value::as_str).unwrap_or("") {
+            ty if ty == kind => true,
+            "namespace" => namespace_children(tool)
+                .iter()
+                .any(|child| contains_tool_type(std::slice::from_ref(child), kind)),
+            _ => false,
+        },
+    )
+}
+
 /// 请求里是否带有上游 Responses API 不接受的 custom 工具（含 namespace 嵌套）。
 pub fn contains_disallowed_custom_tool(tools: &[Value], allowed: &[&str]) -> bool {
     tools
@@ -196,6 +209,8 @@ pub fn convert_tools_with_matrix(
 
     // Strip [1m]/[...] qualifier before looking up in matrix (matrix keys use base id).
     let model_base = model_base(model);
+    let is_deepseek = provider_type == "deepseek";
+    let deepseek_emit_web_search = is_deepseek && model_base == "deepseek-flash";
     // Whether to emit web_search for MiMo: only suppress when matrix has an
     // explicit entry that excludes web_search. Empty matrix → emit (back-compat).
     let mimo_emit_web_search = matrix
@@ -308,6 +323,10 @@ pub fn convert_tools_with_matrix(
                         }
                     }
                     result.push(ws);
+                } else if deepseek_emit_web_search {
+                    // DeepSeek's server-side web search server tool (recommended
+                    // for deepseek-flash in Chat Completions).
+                    result.push(json!({ "type": "deepseek_web_search" }));
                 }
                 // Other providers: skip (not supported by Chat Completions)
             }
@@ -1316,6 +1335,45 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0]["type"], "builtin_function");
         assert_eq!(result[0]["function"]["name"], "$web_search");
+    }
+
+    #[test]
+    fn convert_tools_deepseek_flash_web_search_uses_native_server_tool() {
+        let tools = vec![
+            json!({"type": "web_search"}),
+            json!({"type": "function", "name": "shell", "parameters": {"type": "object"}}),
+        ];
+        let result = convert_tools_with_matrix(
+            &tools,
+            true,
+            "deepseek",
+            "deepseek-flash",
+            &Default::default(),
+        );
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0], json!({"type": "deepseek_web_search"}));
+        assert_eq!(result[1]["function"]["name"], "shell");
+
+        let preview = convert_tools_with_matrix(
+            &[json!({"type": "web_search_preview"})],
+            false,
+            "deepseek",
+            "deepseek-flash[1m]",
+            &Default::default(),
+        );
+        assert_eq!(preview, vec![json!({"type": "deepseek_web_search"})]);
+    }
+
+    #[test]
+    fn convert_tools_deepseek_v4_pro_does_not_emit_flash_web_search_tool() {
+        let result = convert_tools_with_matrix(
+            &[json!({"type": "web_search"})],
+            false,
+            "deepseek",
+            "deepseek-v4-pro",
+            &Default::default(),
+        );
+        assert!(result.is_empty());
     }
 
     #[test]

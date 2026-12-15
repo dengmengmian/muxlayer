@@ -83,12 +83,14 @@ describe("MiMo provider endpoints", () => {
     expect(preset?.defaultModel).toBe("kimi-k3");
   });
 
-  it("enables Claude Code native protocol for DeepSeek", () => {
+  it("enables Claude Code and Codex native protocols for DeepSeek", () => {
     const preset = resolveProviderPresetForKey("deepseek", "deepseek-xxxxx");
     expect(preset?.protocols).toContain("anthropic_messages");
+    expect(preset?.protocols).toContain("openai_responses");
     expect(preset?.defaultModel).toBe("deepseek-flash");
     expect(preset?.reasoningModel).toBe("deepseek-v4-pro");
     expect(preset?.anthropicBaseUrl).toBe("https://api.deepseek.com/anthropic");
+    expect(preset?.responsesBaseUrl).toBe("https://api.deepseek.com");
   });
 
   it("exposes all catalog providers as quick setup presets", () => {

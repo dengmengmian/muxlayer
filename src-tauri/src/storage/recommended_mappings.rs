@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_routes_mini_to_flash_and_primary_to_reasoning_for_claude() {
+    fn deepseek_routes_codex_and_claude_primary_to_flash() {
         let mapping = merge_mapping(
             None,
             "deepseek",
@@ -288,9 +288,9 @@ mod tests {
             Some("deepseek-v4-pro"),
             MappingProfile::All,
         );
-        assert_eq!(mapping.get("gpt-5.5").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("gpt-5.5").unwrap(), "deepseek-flash");
         assert_eq!(mapping.get("gpt-5.4-mini").unwrap(), "deepseek-flash");
-        assert_eq!(mapping.get("claude-opus-4-6").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("claude-opus-4-6").unwrap(), "deepseek-flash");
         assert_eq!(
             mapping.get("claude-haiku-4-5-20251001").unwrap(),
             "deepseek-flash"
@@ -306,9 +306,9 @@ mod tests {
             Some("deepseek-v4-pro"),
             MappingProfile::Codex,
         );
-        assert_eq!(mapping.get("gpt-5.6").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("gpt-5.6-sol").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("gpt-5.6-terra").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("gpt-5.6").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("gpt-5.6-sol").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("gpt-5.6-terra").unwrap(), "deepseek-flash");
         assert_eq!(mapping.get("gpt-5.6-luna").unwrap(), "deepseek-flash");
     }
 
@@ -321,13 +321,30 @@ mod tests {
             Some("deepseek-v4-pro"),
             MappingProfile::All,
         );
-        assert_eq!(mapping.get("gpt-6.1-sol").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("gpt-6-sol").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("gpt-6-astra").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("gpt-6.1-sol").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("gpt-6-sol").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("gpt-6-astra").unwrap(), "deepseek-flash");
         assert_eq!(mapping.get("gpt-6-luna").unwrap(), "deepseek-flash");
-        assert_eq!(mapping.get("claude-opus-5-5").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("claude-sonnet-5-5").unwrap(), "deepseek-v4-pro");
-        assert_eq!(mapping.get("claude-fable-5-1").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("claude-opus-5-5").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("claude-sonnet-5-5").unwrap(), "deepseek-flash");
+        assert_eq!(mapping.get("claude-fable-5-1").unwrap(), "deepseek-flash");
+    }
+
+    #[test]
+    fn deepseek_preserves_explicit_1m_mapping() {
+        // DeepSeek's Claude Code guide now recommends deepseek-flash[1m];
+        // don't rewrite a user's explicit [1m] mapping back to the bare id.
+        let mapping = merge_mapping(
+            Some(r#"{"claude-sonnet-4-6":"deepseek-flash[1m]"}"#),
+            "deepseek",
+            "deepseek-flash",
+            Some("deepseek-v4-pro"),
+            MappingProfile::ClaudeCode,
+        );
+        assert_eq!(
+            mapping.get("claude-sonnet-4-6").unwrap(),
+            "deepseek-flash[1m]"
+        );
     }
 
     #[test]
@@ -341,7 +358,7 @@ mod tests {
             MappingProfile::Codex,
         );
         assert_eq!(mapping.get("gpt-5.5").unwrap(), "custom-model");
-        assert_eq!(mapping.get("gpt-5.4").unwrap(), "deepseek-v4-pro");
+        assert_eq!(mapping.get("gpt-5.4").unwrap(), "deepseek-flash");
     }
 
     #[test]

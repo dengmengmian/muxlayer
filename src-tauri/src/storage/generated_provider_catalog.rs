@@ -25,6 +25,7 @@ pub const MIMO_TOKEN_PLAN_ENDPOINTS: &[(&str, &str, &str)] = &[
 ];
 
 pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
+pub const DEEPSEEK_RESPONSES_URL: &str = "https://api.deepseek.com";
 pub const DEEPSEEK_ANTHROPIC_URL: &str = "https://api.deepseek.com/anthropic";
 pub const DEEPSEEK_REASONING_MODEL: &str = "deepseek-v4-pro";
 pub const DEEPSEEK_SUPPORTED_MODELS_JSON: &str = "[\"deepseek-flash\",\"deepseek-v4-pro\"]";
@@ -32,7 +33,8 @@ pub const DEEPSEEK_SUPPORTED_MODELS_JSON: &str = "[\"deepseek-flash\",\"deepseek
 /// Models that can be passed through natively to the provider's Responses API.
 /// A provider listed here is restricted to these models; providers absent from
 /// this table have no restriction.
-pub const RESPONSES_NATIVE_MODELS: &[(&str, &[&str])] = &[("deepseek", &["deepseek-flash"])];
+pub const RESPONSES_NATIVE_MODELS: &[(&str, &[&str])] =
+    &[("deepseek", &["deepseek-flash", "deepseek-v4-pro"])];
 
 /// Custom tools (`{"type":"custom"}`) the provider's Responses API accepts.
 /// A request carrying any other custom tool is rejected upstream, so it must
@@ -81,12 +83,12 @@ pub const MODEL_CAPABILITIES: &[(&str, &str, &[&str])] = &[
     (
         "deepseek",
         "deepseek-flash",
-        &["text", "vision", "reasoning", "tools"],
+        &["text", "vision", "reasoning", "tools", "web_search"],
     ),
     (
         "deepseek",
         "deepseek-v4-pro",
-        &["text", "reasoning", "tools"],
+        &["text", "reasoning", "tools", "web_search"],
     ),
     (
         "kimi",
@@ -217,8 +219,8 @@ pub const MODEL_CONTEXT_WINDOW: &[(&str, &str, u32)] = &[
     ("mimo", "mimo-v2.5", 128000),
     ("mimo", "mimo-v2-omni", 128000),
     ("mimo", "mimo-v2-flash", 128000),
-    ("deepseek", "deepseek-flash", 128000),
-    ("deepseek", "deepseek-v4-pro", 128000),
+    ("deepseek", "deepseek-flash", 1048576),
+    ("deepseek", "deepseek-v4-pro", 1048576),
     ("kimi", "kimi-k3", 1048576),
     ("kimi", "k3", 1048576),
     ("kimi", "kimi-k2.7-code", 262144),
@@ -240,12 +242,7 @@ pub const DEPRECATED_MODELS: &[(&str, &str)] = &[
 pub const RECOMMENDED_MAPPING_PROFILES: &[(&str, &str, &str, &str, &str, bool)] = &[
     ("mimo", "default", "default", "reasoning", "default", true),
     (
-        "deepseek",
-        "reasoning",
-        "default",
-        "reasoning",
-        "default",
-        true,
+        "deepseek", "default", "default", "default", "default", false,
     ),
     ("kimi", "reasoning", "default", "reasoning", "default", true),
 ];

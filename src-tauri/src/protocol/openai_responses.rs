@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Loosely-typed Responses API request — accepts unknown fields via flatten.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -65,6 +65,28 @@ pub fn hoist_additional_tools_in_body(body: &mut Value) {
         }
     };
     merge_tools(tools, hoisted);
+}
+
+/// DeepSeek's Responses API only honors `web_search` on deepseek-v4-pro;
+/// deepseek-flash ignores it and uses the `deepseek_web_search` server tool.
+/// Rewrite Codex/OpenAI web_search declarations before native pass-through.
+/// Returns whether the body was changed.
+pub fn rewrite_deepseek_native_tools(body: &mut Value, model: &str) -> bool {
+    if crate::providers::model_id::strip_qualifier(model) != "deepseek-flash" {
+        return false;
+    }
+    let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for tool in tools.iter_mut() {
+        let ty = tool.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(ty, "web_search" | "web_search_preview") {
+            *tool = json!({ "type": "deepseek_web_search" });
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// 摘出 input 数组里 `additional_tools` 项携带的工具，并把这些项从 input 移除。
@@ -243,6 +265,31 @@ mod tests {
         let mut body = json!({"input": [{"type": "message", "role": "user", "content": "hi"}]});
         let before = body.clone();
         hoist_additional_tools_in_body(&mut body);
+        assert_eq!(body, before);
+    }
+
+    #[test]
+    fn rewrite_deepseek_native_tools_maps_web_search_for_flash() {
+        let mut body = json!({
+            "model": "deepseek-flash",
+            "tools": [
+                {"type": "web_search", "search_context_size": "medium"},
+                {"type": "function", "name": "shell"}
+            ]
+        });
+        rewrite_deepseek_native_tools(&mut body, "deepseek-flash");
+        assert_eq!(body["tools"][0], json!({"type": "deepseek_web_search"}));
+        assert_eq!(body["tools"][1]["name"], "shell");
+    }
+
+    #[test]
+    fn rewrite_deepseek_native_tools_keeps_web_search_for_v4_pro() {
+        let mut body = json!({
+            "model": "deepseek-v4-pro",
+            "tools": [{"type": "web_search"}]
+        });
+        let before = body.clone();
+        rewrite_deepseek_native_tools(&mut body, "deepseek-v4-pro");
         assert_eq!(body, before);
     }
 

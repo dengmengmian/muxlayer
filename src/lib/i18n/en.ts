@@ -1044,6 +1044,14 @@ export const en = {
   "onboarding.provider_select_placeholder": "Select provider...",
   "onboarding.provider_hint":
     "Auto-detection is only a starting point. Change this if your key belongs to another OpenAI-compatible provider.",
+  "onboarding.custom_base_url": "Base URL",
+  "onboarding.custom_base_url_placeholder":
+    "https://api.example.com/v2 or full /chat/completions URL",
+  "onboarding.custom_base_url_hint":
+    "Any OpenAI-compatible endpoint works: /v1, /v2, or the full /chat/completions URL.",
+  "onboarding.custom_model": "Model ID",
+  "onboarding.custom_model_placeholder":
+    "model-name, e.g. deepseek-flash",
   "onboarding.next": "Next",
   "onboarding.back": "Back",
   "onboarding.select_tools": "Select Tools",

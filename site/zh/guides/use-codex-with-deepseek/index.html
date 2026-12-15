@@ -91,7 +91,7 @@
 <p>如果你想：</p>
 <ul>
 <li>让 Codex 调用 DeepSeek 模型，同时保留一键回退到官方配置的能力。</li>
-<li>让 Codex 的 OpenAI Responses API 请求被转换成 DeepSeek 兼容的 Chat Completions，或 Anthropic 兼容 endpoint。</li>
+<li>让 Codex 的 OpenAI Responses API 请求走 DeepSeek 原生 Responses API 直连，必要时自动回落到 Chat Completions 转换。</li>
 <li>在官方 Codex 配置和 MuxLayer 配置之间一键切换。</li>
 <li>用一个本地网关，以后随时把 Codex 从 DeepSeek 切到 MiMo、OpenAI、Kimi、GLM、DashScope 或其他 Provider。</li>
 </ul>
@@ -117,7 +117,7 @@
 <tbody><tr>
 <td>OpenAI Responses API</td>
 <td><code>/v1/responses</code> 本地网关路由</td>
-<td>DeepSeek Chat Completions 或 Anthropic 兼容 endpoint</td>
+<td>DeepSeek Responses API 原生直连，必要时自动回落到 Chat Completions 转换</td>
 </tr>
 <tr>
 <td>Codex 模型名</td>
@@ -136,32 +136,21 @@
 <pre><code class="language-text">Codex -&gt; http://127.0.0.1:9090/v1/responses -&gt; MuxLayer -&gt; DeepSeek
 </code></pre>
 <p>你不需要长期手改 Codex 配置文件，也不需要在 DeepSeek、MiMo、OpenAI 等 Provider 之间来回改模型名。MuxLayer 会通过 Provider、Route Profile、Model Mapping 和 <code>muxlayer</code> 虚拟模型（仍兼容 <code>agentgate</code>）处理这些差异。</p>
-<h2>为什么默认不直连 DeepSeek 的 Responses API</h2>
-<p><code>deepseek-flash</code> 已经正式支持 Responses API，也支持通过 Responses 传入图片。但对普通 Coding 模型来说，直连的 Agent 实际效果仍然更差，因此 MuxLayer 默认继续走协议转换，只对明确支持的模型和工具组合开放原生直连。</p>
-<p>原因有四条，都可复现：</p>
-<p><strong>1. 工具会整批丢失，模型转而&quot;编造&quot;工具调用。</strong>
-Codex gpt-5.6+ 把工具定义放在请求 <code>input</code> 数组的 <code>additional_tools</code> 项里，而不是顶层 <code>tools</code>。DeepSeek 只读顶层 <code>tools</code>，直连时它一个工具都看不到。模型知道自己应该调用工具，却拿不到可用的工具定义，于是在正文里输出裸的 DSML 标记当作调用：</p>
-<pre><code class="language-text">&lt;|DSML|tool_calls&gt;
-&lt;|DSML|invoke name=&quot;exec_command&quot;&gt;
-&lt;|DSML|parameter name=&quot;cmd&quot; string=&quot;true&quot;&gt;cat README.md&lt;/|DSML|parameter&gt;
-</code></pre>
-<p>Codex 解析不了这种正文内容，表现就是模型&quot;开始胡说八道&quot;。</p>
-<p><strong>2. Codex 的 <code>exec</code> 工具会被上游直接拒绝。</strong>
-DeepSeek 的 Responses API 只接受一个自定义工具 <code>apply_patch</code>，其余一律返回 400：</p>
-<pre><code class="language-text">Unsupported custom tool: &#39;exec&#39;. Only &#39;apply_patch&#39; is supported.
-</code></pre>
-<p>Codex 必发 <code>exec</code>，因此即使工具没丢，直连也会被拒。</p>
-<p><strong>3. 跨轮思维链断掉，而且不报错。</strong>
-Codex 每轮都会带 <code>include: [&quot;reasoning.encrypted_content&quot;]</code>，用于把上一轮的推理链带回下一轮。DeepSeek 明确不支持 <code>include</code> 与 <code>encrypted_content</code>，且是<strong>静默忽略</strong>——不报错，只是每轮推理都从零开始。转换路径里 MuxLayer 会做 DeepSeek V4 thinking 历史回填来补偿，直连没有这层补偿。</p>
-<p><strong>4. 直连绕过全部 DeepSeek 专属处理。</strong>
-对纯文本的 <code>deepseek-v4-pro</code>，图片剥离并注入可解释提示；schema 清洗、消息重排、V4 thinking 历史 reasoning 回填都发生在转换路径上。<code>deepseek-flash</code> 会保留图片输入；原生直连则会跳过转换层修复。</p>
-<h3>如果你仍然想直连</h3>
-<p>在 Provider 里手动填 Responses 端点即可，网关会尝试直连。为避免上述问题把请求打废，网关内置两道判定，命中任意一条就自动回落到协议转换：</p>
+<h2>DeepSeek 原生直通与自动回落</h2>
+<p>DeepSeek 官方已原生支持 Responses API，<code>deepseek-flash</code> 和 <code>deepseek-v4-pro</code> 都可用。MuxLayer 为官方 DeepSeek Provider 自动填入 Responses 端点 <code>https://api.deepseek.com</code>（网关实际请求 <code>https://api.deepseek.com/responses</code>）并启用 <code>openai_responses</code> 协议，默认直接原生直连，不再强制走协议转换。</p>
 <ul>
-<li>目标模型不在上游 Responses API 的支持列表内（DeepSeek 只支持 <code>deepseek-flash</code>）。</li>
-<li>请求里带了上游不接受的自定义工具（DeepSeek 仅接受 <code>apply_patch</code>）。</li>
+<li><strong>顶层工具提升：</strong>Codex 放在 <code>additional_tools</code> 里的工具会在直通前提升到顶层 <code>tools</code>。</li>
+<li><strong>图片回落：</strong><code>deepseek-flash</code> 原生支持图片输入；纯文本的 <code>deepseek-v4-pro</code> 收到带图请求时自动回落到转换路径，剥离图片并注入提示。</li>
+<li><strong>工具翻译：</strong><code>deepseek-flash</code> 的 <code>web_search</code> 会改写为 DeepSeek 服务端工具 <code>deepseek_web_search</code>；<code>deepseek-v4-pro</code> 保留 <code>web_search</code>。</li>
 </ul>
-<p>也就是说，Codex 即使配了直连端点，实际仍会走转换路径。这是有意为之，不做进一步处理。</p>
+<p>遇到模型不在支持列表、请求带了 <code>apply_patch</code> 之外的自定义工具（例如 Codex 放在 <code>functions</code> 命名空间里的 <code>exec</code>）、<code>deepseek-v4-pro</code> 带 <code>tool_search</code>，或 <code>deepseek-flash</code> 同时带 <code>tool_search</code> 和 <code>web_search</code> 时，网关会自动回落到协议转换。转换路径仍保留图片剥离提示、thinking 历史 reasoning 回填、schema 清洗和消息重排等 DeepSeek 专属处理。两个模型都支持 1M 上下文和 low / high / max 推理强度。</p>
+<h2>第三方部署的 DeepSeek 兼容模型</h2>
+<p>如果 DeepSeek 由第三方 MaaS 或自建服务提供，协议是 OpenAI Chat Completions（例如 <code>/v2/chat/completions</code>），且模型 ID 不是 <code>deepseek-flash</code>（例如 <code>xopdeepseek41flash1017</code>）：</p>
+<ol>
+<li>添加供应商时类型选 <strong>自定义（Custom OpenAI Compatible）</strong>，不要选 DeepSeek 官方预设。</li>
+<li>Base URL 填端点地址（支持 <code>/v1</code>、<code>/v2</code> 或完整 <code>/chat/completions</code> 地址），默认模型填实际模型 ID。</li>
+<li>协议保持 OpenAI Chat Completions。Codex 的 Responses 请求会由网关转换到 Chat Completions；OpenAI 兼容客户端则直接透传。</li>
+</ol>
 <h2>排查</h2>
 <table>
 <thead>

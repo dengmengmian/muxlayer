@@ -57,6 +57,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
     // 调 `pricing::backfill_costs`(此时所有列已就绪,每次启动重试直到补完)。
     crate::storage::pricing::ensure_defaults(&tx)?;
     rename_retired_deepseek_models(&tx)?;
+    enable_deepseek_native_responses(&tx)?;
     tx.commit()?;
 
     // 防御性自检:跑完所有迁移后,user_version 必须等于 CURRENT_SCHEMA_VERSION。
@@ -253,6 +254,51 @@ const DEEPSEEK_FLASH: &str = "deepseek-flash";
 
 fn to_json(v: &impl serde::Serialize) -> Result<String, AppError> {
     serde_json::to_string(v).map_err(|e| AppError::internal(e.to_string()))
+}
+
+/// 官方 DeepSeek 端点原生支持 Responses API（deepseek-flash / deepseek-v4-pro）。
+/// 给存量 DeepSeek provider 补齐 responses_base_url 与 openai_responses 协议；
+/// 只处理官方 base_url，自定义代理不注入官方端点（避免绕过代理直连）。
+fn enable_deepseek_native_responses(conn: &Connection) -> Result<(), AppError> {
+    type Row = (String, String, Option<String>, String);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT id, base_url, responses_base_url, protocol
+             FROM providers WHERE provider_type = 'deepseek'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+
+    for (id, base_url, responses_base_url, protocol) in rows {
+        let is_official = base_url.trim().trim_end_matches('/')
+            == crate::storage::generated_provider_catalog::DEEPSEEK_BASE_URL;
+        if !is_official {
+            continue;
+        }
+        let mut protocols: Vec<String> =
+            serde_json::from_str(&protocol).unwrap_or_else(|_| vec![protocol.clone()]);
+        let has_responses_proto = protocols.iter().any(|p| p == "openai_responses");
+        let needs_responses_url = responses_base_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty());
+        if has_responses_proto && !needs_responses_url {
+            continue;
+        }
+        if !has_responses_proto {
+            protocols.push("openai_responses".to_string());
+        }
+        let protocol_json = to_json(&protocols)?;
+        let responses_url = if needs_responses_url {
+            Some(crate::storage::generated_provider_catalog::DEEPSEEK_RESPONSES_URL.to_string())
+        } else {
+            responses_base_url
+        };
+        conn.execute(
+            "UPDATE providers SET responses_base_url = ?1, protocol = ?2 WHERE id = ?3",
+            rusqlite::params![responses_url, protocol_json, &id],
+        )?;
+    }
+    Ok(())
 }
 
 /// 把存量 DeepSeek provider 里对旧 flash ID 的引用改成 `deepseek-flash`,并给它补 vision 能力。
@@ -1053,8 +1099,8 @@ fn seed_default_providers(conn: &Connection) -> Result<(), AppError> {
     let now = chrono::Utc::now().to_rfc3339();
 
     conn.execute(
-        "INSERT INTO providers (id, name, provider_type, base_url, default_model, reasoning_model, supported_models, anthropic_base_url, protocol, timeout_seconds, status, enabled, is_active, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 1, ?12, ?12)",
+        "INSERT INTO providers (id, name, provider_type, base_url, default_model, reasoning_model, supported_models, anthropic_base_url, responses_base_url, protocol, timeout_seconds, status, enabled, is_active, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, 1, ?13, ?13)",
         rusqlite::params![
             uuid::Uuid::new_v4().to_string(),
             "DeepSeek",
@@ -1064,7 +1110,8 @@ fn seed_default_providers(conn: &Connection) -> Result<(), AppError> {
             "deepseek-v4-pro",
             r#"["deepseek-flash","deepseek-v4-pro"]"#,
             "https://api.deepseek.com/anthropic",
-            r#"["openai_chat_completions","anthropic_messages"]"#,
+            "https://api.deepseek.com",
+            r#"["openai_chat_completions","openai_responses","anthropic_messages"]"#,
             120,
             "not_tested",
             &now,
@@ -1450,7 +1497,8 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
             .unwrap();
         assert_eq!(provider_count, 1, "首次初始化只应创建一个默认供应商");
-        let (default_model, reasoning_model, supported_models, anthropic_base_url, protocol): (
+        let (default_model, reasoning_model, supported_models, anthropic_base_url, responses_base_url, protocol): (
+            String,
             String,
             String,
             String,
@@ -1458,16 +1506,80 @@ mod tests {
             String,
         ) = conn
             .query_row(
-                "SELECT default_model, reasoning_model, supported_models, anthropic_base_url, protocol FROM providers WHERE provider_type='deepseek'",
+                "SELECT default_model, reasoning_model, supported_models, anthropic_base_url, responses_base_url, protocol FROM providers WHERE provider_type='deepseek'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .unwrap();
         assert_eq!(default_model, "deepseek-flash");
         assert_eq!(reasoning_model, "deepseek-v4-pro");
         assert_eq!(supported_models, r#"["deepseek-flash","deepseek-v4-pro"]"#);
         assert_eq!(anthropic_base_url, "https://api.deepseek.com/anthropic");
+        assert_eq!(responses_base_url, "https://api.deepseek.com");
         assert!(protocol.contains("anthropic_messages"));
+        assert!(protocol.contains("openai_responses"));
+    }
+
+    #[test]
+    fn startup_backfills_native_responses_endpoint_for_official_deepseek() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let id: String = conn
+            .query_row(
+                "SELECT id FROM providers WHERE provider_type='deepseek'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE providers SET responses_base_url = NULL,
+                protocol = ?1 WHERE id = ?2",
+            rusqlite::params![r#"["openai_chat_completions","anthropic_messages"]"#, &id],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let (responses_base_url, protocol): (String, String) = conn
+            .query_row(
+                "SELECT responses_base_url, protocol FROM providers WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(responses_base_url, "https://api.deepseek.com");
+        assert!(protocol.contains("openai_responses"));
+    }
+
+    #[test]
+    fn startup_does_not_inject_native_responses_for_custom_deepseek_proxy() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let id: String = conn
+            .query_row(
+                "SELECT id FROM providers WHERE provider_type='deepseek'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE providers SET base_url = 'https://proxy.example.com/v1',
+                responses_base_url = NULL,
+                protocol = ?1 WHERE id = ?2",
+            rusqlite::params![r#"["openai_chat_completions","anthropic_messages"]"#, &id],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let responses_base_url: Option<String> = conn
+            .query_row(
+                "SELECT responses_base_url FROM providers WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(responses_base_url, None);
     }
 
     #[test]

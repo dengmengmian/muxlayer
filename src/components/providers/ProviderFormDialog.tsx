@@ -398,7 +398,21 @@ export function ProviderFormDialog({
                   </label>
                   <select
                     value={detectedType ?? ""}
-                    onChange={(e) => setDetectedType(e.target.value || null)}
+                    onChange={(e) => {
+                      const next = e.target.value || null;
+                      if (next === "custom_openai_compatible") {
+                        // Custom needs Base URL + Model ID; open the manual
+                        // form prefilled with the key instead of submitting
+                        // empty preset values.
+                        setProviderType(next);
+                        applyPreset(next);
+                        setApiKeys([quickKey.trim()]);
+                        setVisibleApiKeys([false]);
+                        setQuickMode(false);
+                        return;
+                      }
+                      setDetectedType(next);
+                    }}
                     className="form-input text-sm"
                   >
                     <option value="">

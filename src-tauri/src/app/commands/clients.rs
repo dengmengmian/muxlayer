@@ -54,6 +54,16 @@ fn gateway_host_port_with_mappings(
     Ok((settings.host, settings.port))
 }
 
+/// 当前 active provider 的 provider_type(没有 active provider 时 None)。
+fn active_provider_type(db: &DbPool) -> Option<String> {
+    let conn = db_conn(db).ok()?;
+    let settings = storage::gateway_settings::get(&conn).ok()?;
+    let provider_id = settings.active_provider_id?;
+    storage::providers::get_by_id(&conn, &provider_id)
+        .ok()
+        .map(|p| p.provider_type)
+}
+
 /// 读网关地址 + 当前 provider 的默认模型(没有 active provider 时用 `fallback`)。
 fn gateway_host_port_model(db: &DbPool, fallback: &str) -> Result<(String, i64, String), AppError> {
     let conn = db_conn(db)?;
@@ -307,6 +317,7 @@ pub async fn apply_claude_code_config(
             &db,
             storage::recommended_mappings::MappingProfile::ClaudeCode,
         )?;
+        let provider_type = active_provider_type(&db);
         record_pre_apply(
             &db,
             "claude_code",
@@ -314,7 +325,12 @@ pub async fn apply_claude_code_config(
             crate::tools::claude_code::snapshot_paths(),
             "apply",
         );
-        crate::tools::claude_code::apply_config(&host, port, "claude-sonnet-4-7")
+        crate::tools::claude_code::apply_config_for_provider(
+            &host,
+            port,
+            "claude-sonnet-4-7",
+            provider_type.as_deref(),
+        )
     })
     .await
 }
@@ -330,6 +346,7 @@ pub async fn toggle_claude_code_provider(
             &db,
             storage::recommended_mappings::MappingProfile::ClaudeCode,
         )?;
+        let provider_type = active_provider_type(&db);
         record_pre_apply(
             &db,
             "claude_code",
@@ -337,7 +354,12 @@ pub async fn toggle_claude_code_provider(
             crate::tools::claude_code::snapshot_paths(),
             "toggle",
         );
-        crate::tools::claude_code::toggle_provider(&host, port, "claude-sonnet-4-7")
+        crate::tools::claude_code::toggle_provider_for_provider(
+            &host,
+            port,
+            "claude-sonnet-4-7",
+            provider_type.as_deref(),
+        )
     })
     .await
 }
@@ -353,11 +375,15 @@ pub fn open_claude_code_config() -> Result<bool, AppError> {
 #[specta::specta]
 pub fn generate_claude_code_env(state: State<'_, AppState>) -> Result<String, AppError> {
     let (host, port) = gateway_host_port(&state.db)?;
-    Ok(crate::tools::claude_code::generate_env_snippet(
-        &host,
-        port,
-        "claude-sonnet-4-7",
-    ))
+    let provider_type = active_provider_type(&state.db);
+    Ok(
+        crate::tools::claude_code::generate_env_snippet_for_provider(
+            &host,
+            port,
+            "claude-sonnet-4-7",
+            provider_type.as_deref(),
+        ),
+    )
 }
 
 // ── OpenCode Commands ─────────────────────────────────────────

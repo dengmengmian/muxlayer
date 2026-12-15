@@ -62,6 +62,8 @@ export function QuickSetup() {
     type: string;
     name: string;
   } | null>(null);
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customModel, setCustomModel] = useState("");
   const [tools, setTools] = useState<ToolDetection[]>([]);
   const [setupLog, setSetupLog] = useState<SetupLogEntry[]>([]);
   const [appliedClientIds, setAppliedClientIds] = useState<string[]>([]);
@@ -238,11 +240,23 @@ export function QuickSetup() {
     const hadClientTarget = checkedTools.length > 0;
     setAppliedClientIds([]);
 
-    const preset = resolveProviderPresetForKey(
-      detectedProvider!.type,
-      apiKey.trim()
-    );
-    if (!preset) return;
+    const isCustom =
+      detectedProvider!.type === "custom_openai_compatible";
+    const preset = isCustom
+      ? {
+          baseUrl: customBaseUrl.trim(),
+          protocols: ["openai_chat_completions"],
+          defaultModel: customModel.trim(),
+        }
+      : resolveProviderPresetForKey(detectedProvider!.type, apiKey.trim());
+    if (!preset || !preset.baseUrl || !preset.defaultModel) return;
+
+    let customCapabilities: Partial<Record<string, string[]>> | null = null;
+    if (isCustom) {
+      customCapabilities = await api
+        .seedModelCapabilities(detectedProvider!.type, [preset.defaultModel])
+        .catch(() => null);
+    }
 
     // 1. Create provider
     addLog(t("onboarding.creating_provider"), "running");
@@ -254,6 +268,12 @@ export function QuickSetup() {
         api_key: apiKey.trim(),
         default_model: preset.defaultModel,
         reasoning_model: preset.reasoningModel ?? undefined,
+        supported_models: isCustom
+          ? JSON.stringify([preset.defaultModel])
+          : undefined,
+        model_capabilities: customCapabilities
+          ? JSON.stringify(customCapabilities)
+          : undefined,
         protocol: JSON.stringify(preset.protocols),
         timeout_seconds: 120,
         enabled: true,
@@ -266,22 +286,32 @@ export function QuickSetup() {
       addLog(t("onboarding.creating_provider"), "ok");
 
       addLog(t("onboarding.detecting_capabilities"), "running");
-      try {
-        const { models } = await fetchDetectAndPersistProviderModels(
-          provider.id,
-          detectedProvider!.type
-        );
-        const detail = models.length
-          ? `${models.length} ${t("providers.toast_models_and_caps")}`
-          : t("providers.test.autofill_none");
-        addLog(t("onboarding.detecting_capabilities"), "ok", detail);
-      } catch (err) {
-        // Capability detect is best-effort; provider is already created.
+      if (isCustom) {
+        // Custom endpoints often use non-standard model IDs or no /models
+        // endpoint; the configured model + seeded capabilities are saved.
         addLog(
           t("onboarding.detecting_capabilities"),
-          "error",
-          err instanceof Error ? err.message : String(err)
+          "ok",
+          preset.defaultModel
         );
+      } else {
+        try {
+          const { models } = await fetchDetectAndPersistProviderModels(
+            provider.id,
+            detectedProvider!.type
+          );
+          const detail = models.length
+            ? `${models.length} ${t("providers.toast_models_and_caps")}`
+            : t("providers.test.autofill_none");
+          addLog(t("onboarding.detecting_capabilities"), "ok", detail);
+        } catch (err) {
+          // Capability detect is best-effort; provider is already created.
+          addLog(
+            t("onboarding.detecting_capabilities"),
+            "error",
+            err instanceof Error ? err.message : String(err)
+          );
+        }
       }
     } catch {
       addLog(t("onboarding.creating_provider"), "error");
@@ -581,10 +611,46 @@ export function QuickSetup() {
             </div>
           )}
 
+          {detectedProvider?.type === "custom_openai_compatible" && (
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-secondary">
+                  {t("onboarding.custom_base_url")}
+                </label>
+                <input
+                  value={customBaseUrl}
+                  onChange={(e) => setCustomBaseUrl(e.target.value)}
+                  placeholder={t("onboarding.custom_base_url_placeholder")}
+                  className="form-input text-sm"
+                  autoComplete="off"
+                />
+                <p className="mt-1 text-xs text-text-muted">
+                  {t("onboarding.custom_base_url_hint")}
+                </p>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-text-secondary">
+                  {t("onboarding.custom_model")}
+                </label>
+                <input
+                  value={customModel}
+                  onChange={(e) => setCustomModel(e.target.value)}
+                  placeholder={t("onboarding.custom_model_placeholder")}
+                  className="form-input text-sm"
+                  autoComplete="off"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end">
             <button
               onClick={handleGoToTools}
-              disabled={!detectedProvider}
+              disabled={
+                !detectedProvider ||
+                (detectedProvider.type === "custom_openai_compatible" &&
+                  (!customBaseUrl.trim() || !customModel.trim()))
+              }
               className="btn-primary disabled:opacity-40"
             >
               {t("onboarding.next")} <ArrowRight className="h-3 w-3" />

@@ -120,10 +120,11 @@ impl super::ProviderTransform for DeepSeekProvider {
 
     fn map_reasoning_effort(&self, effort: &str) -> Option<String> {
         match effort.trim().to_ascii_lowercase().as_str() {
-            // DeepSeek documents `high` and `max`; map lower OpenAI/Codex
-            // buckets to the lowest accepted thinking effort instead of
+            // DeepSeek documents low / high / max (default high). Map OpenAI /
+            // Codex buckets onto those three accepted values instead of
             // passing unsupported values through.
-            "minimal" | "low" | "medium" | "high" => Some("high".to_string()),
+            "minimal" | "low" => Some("low".to_string()),
+            "medium" | "high" => Some("high".to_string()),
             "xhigh" | "max" | "highest" => Some("max".to_string()),
             "none" | "off" | "auto" | "" => None,
             _ => None,
@@ -347,12 +348,21 @@ mod tests {
 
     #[test]
     fn deepseek_maps_reasoning_effort_to_supported_values() {
+        // DeepSeek documents low / high / max (default high).
+        assert_eq!(
+            DeepSeekProvider.map_reasoning_effort("minimal"),
+            Some("low".into())
+        );
         assert_eq!(
             DeepSeekProvider.map_reasoning_effort("low"),
-            Some("high".into())
+            Some("low".into())
         );
         assert_eq!(
             DeepSeekProvider.map_reasoning_effort("medium"),
+            Some("high".into())
+        );
+        assert_eq!(
+            DeepSeekProvider.map_reasoning_effort("high"),
             Some("high".into())
         );
         assert_eq!(

@@ -100,7 +100,7 @@ MuxLayer 的事就一句话：**让官方客户端的入口在本地可控**—�
 
 | 目标 | MuxLayer 做的事 |
 |---|---|
-| Codex 用 DeepSeek | 把 Codex 的 OpenAI Responses API 请求转成 DeepSeek 兼容的 Chat Completions 或 Anthropic 兼容 endpoint。 |
+| Codex 用 DeepSeek | 优先走 DeepSeek 原生 Responses API 直连，工具/模型不兼容时自动回落到 Chat Completions 转换，带模型映射、故障转移和请求追踪。 |
 | Codex 用小米 MiMo | 把 Codex 的 Responses 入口变成本地的 MuxLayer 入口，再路由到 MiMo 模型，带 Model Mapping、推理能力和能力检查。 |
 | 用 GitHub Copilot 订阅跑 Claude Code | 自动用你的 GitHub token 换 Copilot 凭据，并把工具续聊 / 历史压缩打上 agent 流量标签，不消耗 premium request 配额。看 [专门那一节](#可选用-github-copilot-订阅跑-claude-code--codex)。 |
 | 在小上下文模型上跑长会话 | 历史超过模型上下文窗口时，网关会自动对话的中间段做总结（系统消息和最近几轮原样保留）——一个 128K 窗口的模型也能撑过 300K+ token 的会话。 |
@@ -192,7 +192,7 @@ MuxLayer 的事就一句话：**让官方客户端的入口在本地可控**—�
   - **聚合**：OpenRouter、OrcaRouter
   - **自定义**：任何 OpenAI 兼容的 endpoint（vLLM / Ollama / LiteLLM / 本地代理）
 - MiMo 一等公民支持：5 个 chat 模型（`mimo-v2.5-pro` / `mimo-v2-pro` / `mimo-v2.5` / `mimo-v2-omni` / `mimo-v2-flash`）、多轮 `reasoning_content` 往返、`sk-*` / `tp-*` Key 自动路由到 Open API 或 Token Plan host、按区域的 Token Plan URL（`cn` / `sgp` / `ams`）、付费插件不可用时自动降级 `web_search`
-- Claude Code 经 MiMo / DeepSeek 的 pass-through 默认用普通 Provider 模型 ID；MuxLayer 不再自动配置 `[1m]` 后缀的模型。
+- Claude Code 经 MiMo / DeepSeek 的 pass-through 默认用普通 Provider 模型 ID；MuxLayer 不自动追加 `[1m]` 后缀。DeepSeek 官方示例里的 `deepseek-flash[1m]` 会在转发前去掉后缀。
 - Route Profile 支持多 Provider 优先级链，按协议自动匹配
 - 手动切换或自动 故障转移
 - Provider 冷却和运行状态追踪
@@ -429,10 +429,22 @@ docker build -t agentgate . && docker run -p 9090:9090 \
 | 默认模型 | `deepseek-flash` |
 | 推理模型 | `deepseek-v4-pro` |
 | 视觉模型 | `deepseek-flash`（默认模型原生支持图片） |
-| Model Mapping | `gpt-5.5` → `deepseek-flash`，`o3` → `deepseek-v4-pro` |
+| Model Mapping | 推荐映射默认到 `deepseek-flash`；可在 Provider 里手动改成 `deepseek-v4-pro` |
+| Responses Endpoint | `https://api.deepseek.com`（原生 Responses API 直通，实际请求 `/responses`） |
 | Anthropic Endpoint | `https://api.deepseek.com/anthropic`（支持 Claude Code pass-through） |
 
 </details>
+
+**第三方部署 / 自定义模型名**
+
+第三方 MaaS 或自建服务提供的模型（即使底层是 DeepSeek，模型 ID 也可能叫 `xopdeepseek41flash1017` 之类）按 OpenAI 兼容 Provider 接入即可：
+
+1. 在 **供应商** 页点添加，类型选 **自定义（Custom OpenAI Compatible）**，不要在不确定端点支持情况时选 DeepSeek 官方预设。
+2. **Base URL** 填接口地址，支持 `https://host/v1`、`https://host/v2`，或直接填完整端点 `https://host/v2/chat/completions`。
+3. **默认模型** 填上游实际模型 ID，例如 `xopdeepseek41flash1017`；不需要和官方模型名一致，也不一定需要手动配 Model Mapping（未命中映射时会回落到默认模型）。
+4. 协议保持 **OpenAI Chat Completions**。OpenAI 兼容客户端直接透传；Codex（Responses）和 Claude Code（Messages）请求会自动转换到 Chat Completions。若该部署还提供 Anthropic / Responses 兼容端点，可在高级设置里勾选对应协议并填写 URL 走原生直通。
+
+选 DeepSeek 预设类型时，只有官方 `https://api.deepseek.com` 才会自动补官方 Anthropic / Responses 端点和模型默认值；自定义 Base URL 不会注入这些官方配置。
 
 <details>
 <summary>KimiCoding（Moonshot）</summary>
@@ -709,7 +721,7 @@ Codex 发了一条带图请求
 | Provider | 类型 | 原生协议 | Provider 专属处理 |
 |---|---|---|---|
 | 小米 MiMo | `mimo` | Chat + Anthropic | 多轮 `reasoning_content` 往返、区域感知 `tp-*` host 自动路由、thinking 模式剥 temperature、tool_choice 非 auto 时剥、omni `web_search` 剥、`web_search` 内建按矩阵门控、Web Search 插件自动降级 / 重试 |
-| DeepSeek | `deepseek` | Chat + Anthropic | `deepseek-flash` 保留图片输入；`deepseek-v4-pro` 剥图并注入显式通知；DeepSeek V4 thinking 历史 reasoning 回填、schema 清洗、消息重排 |
+| DeepSeek | `deepseek` | Chat + Responses + Anthropic | 原生 Responses / Anthropic 直通；`deepseek-flash` 保留图片输入，`deepseek-v4-pro` 剥图并注入显式通知；low/high/max 推理强度；转换路径下 `deepseek-flash` 的 `web_search` 转为 `deepseek_web_search`；thinking 历史 reasoning 回填、schema 清洗、消息重排 |
 | Anthropic (Claude) | `anthropic` | Anthropic | `tool_use`/`tool_result`、`input_schema`、thinking budget、原生 cache_control |
 | GitHub Copilot | `copilot` | Chat + Anthropic | GitHub token → Copilot bearer 交换、`x-initiator` 计费分类、Claude 模型短横线→点 归一化 |
 | OpenAI | `openai` | Chat + Responses | 无（Responses pass-through 或 Chat 转换） |
@@ -876,7 +888,7 @@ Claude Code 发 Messages API 请求
   → ① 鉴权通过
   → ② 匹配 Claude Code Default Route Profile
   → ③ DeepSeek 配了 anthropic_base_url → 原生 pass-through
-  → Model Mapping：claude-sonnet-4-6 → deepseek-v4-pro
+  → Model Mapping：claude-sonnet-4-6 → deepseek-flash
   → URL 换成 api.deepseek.com/anthropic + 注入 API Key
   → 请求体原样转发 → SSE 响应流原样回
   → ④ 记日志

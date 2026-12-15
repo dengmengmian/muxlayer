@@ -117,19 +117,26 @@
 <tbody><tr>
 <td>Anthropic Messages API</td>
 <td><code>/v1/messages</code> local gateway route</td>
-<td>DeepSeek Anthropic-compatible or Chat-compatible upstream</td>
+<td>DeepSeek Anthropic API (<code>https://api.deepseek.com/anthropic</code>, native pass-through)</td>
 </tr>
 <tr>
 <td>Claude model names</td>
 <td>Model Mapping or <code>muxlayer</code> virtual model (<code>agentgate</code> still works)</td>
-<td>DeepSeek model IDs</td>
+<td>DeepSeek model IDs, recommended mapping defaults to <code>deepseek-flash</code></td>
 </tr>
 <tr>
 <td>Tool calls and streaming</td>
 <td>Protocol-aware routing and tracing</td>
-<td>Provider-specific DeepSeek handling</td>
+<td>Native DeepSeek handling</td>
 </tr>
 </tbody></table>
+<h2>DeepSeek native capabilities</h2>
+<ul>
+<li>Claude Code passes through to DeepSeek&#39;s Anthropic-compatible endpoint; Web Search (<code>web_search_20250305</code>) is executed natively by DeepSeek.</li>
+<li>Recommended mapping defaults Claude models to <code>deepseek-flash</code>, matching DeepSeek&#39;s official Claude Code integration guide.</li>
+<li>When the active provider is DeepSeek, Apply Config also writes <code>CLAUDE_CODE_EFFORT_LEVEL=max</code> and <code>CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432</code> to use the 1M context window without compacting too early; switching back to the official config restores them.</li>
+<li><code>deepseek-flash</code> accepts images while <code>deepseek-v4-pro</code> does not process them. The gateway strips a <code>[1m]</code> model suffix (such as <code>deepseek-flash[1m]</code>) before forwarding to DeepSeek.</li>
+</ul>
 <h2>Notes for claude-code-router users</h2>
 <p>MuxLayer is not a drop-in clone of claude-code-router. It is a desktop gateway that also supports Codex, Gemini CLI, OpenCode, provider failover, cost dashboards, diagnostics, request tracing, and one-click client config restore. If you only need a small Claude Code router, claude-code-router may be enough. If you want one local model entry for multiple AI agent clients, use MuxLayer.</p>
 <h2>Troubleshooting</h2>

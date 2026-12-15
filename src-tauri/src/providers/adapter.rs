@@ -158,6 +158,15 @@ impl ProviderConfig {
     /// If the URL already ends with `/responses`, use it as-is.
     pub fn responses_url(&self) -> String {
         let raw = self.responses_base_url.as_deref().unwrap_or(&self.base_url);
+        // DeepSeek documents POST https://api.deepseek.com/responses (root
+        // path, no /v1), unlike OpenAI's /v1/responses.
+        if self.provider_type.trim().eq_ignore_ascii_case("deepseek") {
+            let base = raw.trim_end_matches('/');
+            if base.ends_with("/responses") {
+                return base.to_string();
+            }
+            return format!("{base}/responses");
+        }
         smart_append_path(raw, "/responses")
     }
 
@@ -1063,8 +1072,13 @@ pub fn smart_append_path(url: &str, suffix: &str) -> String {
     if base.ends_with(suffix) {
         return base.to_string();
     }
-    // Has /v1 prefix
-    if base.ends_with("/v1") {
+    // Has a version segment (/v1, /v2, /v1beta, …) — append directly instead
+    // of assuming /v1. Third-party OpenAI-compatible endpoints often use /v2.
+    let last_segment = base.rsplit('/').next().unwrap_or("");
+    let mut chars = last_segment.chars();
+    let has_version_segment =
+        matches!(chars.next(), Some('v')) && chars.next().is_some_and(|c| c.is_ascii_digit());
+    if has_version_segment {
         return format!("{base}{suffix}");
     }
     // Default: append /v1/suffix
@@ -1269,6 +1283,56 @@ mod tests {
         assert_eq!(
             config.chat_completions_url(),
             "https://api.openai.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn chat_completions_url_supports_non_v1_version_prefix_and_full_endpoint() {
+        let mut p = test_provider();
+        p.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2".to_string();
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(
+            config.chat_completions_url(),
+            "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions"
+        );
+
+        p.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions".to_string();
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(
+            config.chat_completions_url(),
+            "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions"
+        );
+
+        p.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2/".to_string();
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(
+            config.chat_completions_url(),
+            "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions"
+        );
+    }
+
+    #[test]
+    fn deepseek_responses_url_uses_root_responses_path() {
+        let mut p = test_provider();
+        p.provider_type = "deepseek".to_string();
+        p.base_url = "https://api.deepseek.com".to_string();
+        p.responses_base_url = Some("https://api.deepseek.com".to_string());
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        // DeepSeek documents POST https://api.deepseek.com/responses (no /v1).
+        assert_eq!(config.responses_url(), "https://api.deepseek.com/responses");
+
+        p.responses_base_url = Some("https://api.deepseek.com/v1".to_string());
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(
+            config.responses_url(),
+            "https://api.deepseek.com/v1/responses"
+        );
+
+        p.responses_base_url = Some("https://proxy.example.com/responses".to_string());
+        let config = ProviderConfig::from_provider(&p).unwrap();
+        assert_eq!(
+            config.responses_url(),
+            "https://proxy.example.com/responses"
         );
     }
 

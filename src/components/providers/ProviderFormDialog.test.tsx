@@ -109,6 +109,57 @@ describe("ProviderFormDialog", () => {
     expect(submitted.base_url).toBe("https://api.deepseek.com");
   });
 
+  it("switches to manual setup with a custom provider when chosen in quick mode", async () => {
+    const onSubmit = vi.fn();
+    const onClose = vi.fn();
+
+    renderWithProviders(
+      <ProviderFormDialog open onSubmit={onSubmit} onClose={onClose} />
+    );
+
+    const keyInput = screen.getByPlaceholderText(/sk-xxx/);
+    await act(async () => {
+      fireEvent.change(keyInput, { target: { value: "ak-test-third-party" } });
+    });
+
+    const select = (await screen.findAllByRole("combobox")).find(
+      (el) => (el as HTMLSelectElement).value === ""
+    )!;
+    await act(async () => {
+      fireEvent.change(select, {
+        target: { value: "custom_openai_compatible" },
+      });
+    });
+
+    const baseUrlInput = await screen.findByPlaceholderText(
+      "https://api.example.com"
+    );
+    const modelInput = screen.getByPlaceholderText("model-name");
+    await act(async () => {
+      fireEvent.change(baseUrlInput, {
+        target: { value: "https://maas-api.cn-huabei-1.xf-yun.com/v2" },
+      });
+      fireEvent.change(modelInput, {
+        target: { value: "xopdeepseek41flash1017" },
+      });
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: /Create Provider/i })
+      );
+    });
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const submitted = onSubmit.mock.calls[0][0];
+    expect(submitted.provider_type).toBe("custom_openai_compatible");
+    expect(submitted.base_url).toBe(
+      "https://maas-api.cn-huabei-1.xf-yun.com/v2"
+    );
+    expect(submitted.default_model).toBe("xopdeepseek41flash1017");
+    expect(submitted.api_key).toBe("ak-test-third-party");
+  });
+
   it("prefills edit mode and submits an update", async () => {
     const onSubmit = vi.fn();
     const onClose = vi.fn();

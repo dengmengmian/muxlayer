@@ -133,6 +133,15 @@ impl MockUpstream {
             .await;
     }
 
+    /// Stub `POST /responses` returning a minimal Responses API object.
+    pub async fn stub_responses_ok(&self, model: &str, content: &str) {
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(responses_body(model, content)))
+            .mount(&self.server)
+            .await;
+    }
+
     /// Stub `POST /v1/messages` returning a minimal Anthropic message.
     pub async fn stub_anthropic_messages_ok(&self, model: &str, content: &str) {
         let body = anthropic_message_body(model, content);
@@ -322,5 +331,23 @@ fn anthropic_message_body(model: &str, content: &str) -> Value {
         "stop_reason": "end_turn",
         "stop_sequence": null,
         "usage": { "input_tokens": 4, "output_tokens": 2 }
+    })
+}
+
+fn responses_body(model: &str, content: &str) -> Value {
+    json!({
+        "id": "resp_mock_001",
+        "object": "response",
+        "created_at": 1_700_000_000,
+        "status": "completed",
+        "model": model,
+        "output": [{
+            "id": "msg_mock_001",
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": content, "annotations": [] }]
+        }],
+        "usage": { "input_tokens": 4, "output_tokens": 2, "total_tokens": 6 }
     })
 }

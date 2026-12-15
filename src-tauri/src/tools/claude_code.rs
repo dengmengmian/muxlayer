@@ -17,7 +17,21 @@ const OWNED_ENV_KEYS: &[&str] = &[
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
+
+/// DeepSeek's official Claude Code integration recommends max reasoning effort
+/// and a 768K auto-compact window (75% of its 1M context).
+const DEEPSEEK_ENV_VARS: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_EFFORT_LEVEL", "max"),
+    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "786432"),
+];
+
+fn is_deepseek_provider(provider_type: Option<&str>) -> bool {
+    provider_type.is_some_and(|pt| pt.trim().eq_ignore_ascii_case("deepseek"))
+}
+
 /// apply 为避免冲突而删除的 key。restore 时只在当前不存在时从快照补回,
 /// 用户 apply 之后自己加回来的值不动。
 const REMOVED_ENV_KEYS: &[&str] = &["ANTHROPIC_AUTH_TOKEN"];
@@ -137,6 +151,8 @@ const ENV_VARS: &[&str] = &[
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
 const SHELL_PROFILES: &[&str] = &[".zshrc", ".bashrc", ".bash_profile", ".profile"];
@@ -418,7 +434,26 @@ pub fn detect_env() -> ClaudeCodeEnvStatus {
     }
 }
 
+pub fn apply_config_for_provider(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> Result<ApplyConfigResult, AppError> {
+    apply_config_inner(host, port, model, provider_type)
+}
+
+#[cfg(test)]
 pub fn apply_config(host: &str, port: i64, model: &str) -> Result<ApplyConfigResult, AppError> {
+    apply_config_inner(host, port, model, None)
+}
+
+fn apply_config_inner(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> Result<ApplyConfigResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
     let token = local_token::ensure_token()?;
@@ -467,6 +502,20 @@ pub fn apply_config(host: &str, port: i64, model: &str) -> Result<ApplyConfigRes
         serde_json::json!(model),
     );
 
+    if is_deepseek_provider(provider_type) {
+        for (key, value) in DEEPSEEK_ENV_VARS {
+            env.insert((*key).to_string(), serde_json::json!(value));
+        }
+    } else {
+        // Don't leave settings written for a previous DeepSeek apply behind
+        // when the active provider changed. Only remove values we authored.
+        for (key, value) in DEEPSEEK_ENV_VARS {
+            if env.get(*key).and_then(|v| v.as_str()) == Some(*value) {
+                env.remove(*key);
+            }
+        }
+    }
+
     if env.remove("ANTHROPIC_AUTH_TOKEN").is_some() {
         warnings.push(
             "Removed ANTHROPIC_AUTH_TOKEN to avoid conflict with ANTHROPIC_API_KEY".to_string(),
@@ -507,8 +556,27 @@ pub fn apply_config(host: &str, port: i64, model: &str) -> Result<ApplyConfigRes
     })
 }
 
+pub fn toggle_provider_for_provider(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> Result<ToggleResult, AppError> {
+    toggle_provider_inner(host, port, model, provider_type)
+}
+
 /// Toggle between AgentGate and official config.
+#[cfg(test)]
 pub fn toggle_provider(host: &str, port: i64, model: &str) -> Result<ToggleResult, AppError> {
+    toggle_provider_inner(host, port, model, None)
+}
+
+fn toggle_provider_inner(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> Result<ToggleResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
     let status = detect_env();
@@ -524,7 +592,7 @@ pub fn toggle_provider(host: &str, port: i64, model: &str) -> Result<ToggleResul
         })
     } else {
         // Switching TO agentgate: save current, apply agentgate
-        apply_config(host, port, model)?;
+        apply_config_inner(host, port, model, provider_type)?;
         Ok(ToggleResult {
             success: true,
             new_provider: "agentgate".to_string(),
@@ -557,17 +625,33 @@ pub fn open_config() -> Result<(), AppError> {
     })
 }
 
-pub fn generate_env_snippet(host: &str, port: i64, model: &str) -> String {
+pub fn generate_env_snippet_for_provider(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> String {
     let masked = cf::masked_token_for_snippet();
-    format!(
+    let mut snippet = format!(
         r#"export ANTHROPIC_BASE_URL="http://{host}:{port}"
 export ANTHROPIC_API_KEY="{masked}"
 export ANTHROPIC_MODEL="{model}"
 export ANTHROPIC_DEFAULT_SONNET_MODEL="{model}"
 export ANTHROPIC_DEFAULT_OPUS_MODEL="{model}"
-export ANTHROPIC_DEFAULT_HAIKU_MODEL="{model}"
-unset ANTHROPIC_AUTH_TOKEN"#
-    )
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="{model}"#
+    );
+    if is_deepseek_provider(provider_type) {
+        for (key, value) in DEEPSEEK_ENV_VARS {
+            snippet.push_str(&format!("\nexport {key}=\"{value}\""));
+        }
+    }
+    snippet.push_str("\nunset ANTHROPIC_AUTH_TOKEN");
+    snippet
+}
+
+#[cfg(test)]
+pub fn generate_env_snippet(host: &str, port: i64, model: &str) -> String {
+    generate_env_snippet_for_provider(host, port, model, None)
 }
 
 pub(crate) fn mask_value(val: &str) -> String {
@@ -815,6 +899,57 @@ mod tests {
         let content = std::fs::read_to_string(settings_path().unwrap()).unwrap();
         assert!(content.contains("ag_local_"));
         cleanup(&temp);
+    }
+
+    #[test]
+    fn deepseek_apply_sets_native_effort_and_compact_window_env() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        apply_config_for_provider("127.0.0.1", 9090, "claude-sonnet-4-7", Some("deepseek"))
+            .unwrap();
+        let doc = read_json(&sp());
+        assert_eq!(doc["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        assert_eq!(doc["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "786432");
+
+        // Toggle back to official config must remove the envs we added.
+        let result =
+            toggle_provider_for_provider("127.0.0.1", 9090, "claude-sonnet-4-7", Some("deepseek"))
+                .unwrap();
+        assert_eq!(result.new_provider, "official");
+        let doc = read_json(&sp());
+        assert!(doc["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+        assert!(doc["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
+        cleanup(&temp);
+    }
+
+    #[test]
+    fn non_deepseek_apply_does_not_set_deepseek_env() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        apply_config_for_provider("127.0.0.1", 9090, "claude-sonnet-4-7", Some("openai")).unwrap();
+        let doc = read_json(&sp());
+        assert!(doc["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+        assert!(doc["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
+        cleanup(&temp);
+    }
+
+    #[test]
+    fn deepseek_env_snippet_includes_native_settings() {
+        let snippet = generate_env_snippet_for_provider(
+            "127.0.0.1",
+            9090,
+            "claude-sonnet-4-7",
+            Some("deepseek"),
+        );
+        assert!(snippet.contains("CLAUDE_CODE_EFFORT_LEVEL=\"max\""));
+        assert!(snippet.contains("CLAUDE_CODE_AUTO_COMPACT_WINDOW=\"786432\""));
+        let generic = generate_env_snippet_for_provider(
+            "127.0.0.1",
+            9090,
+            "claude-sonnet-4-7",
+            Some("openai"),
+        );
+        assert!(!generic.contains("CLAUDE_CODE_EFFORT_LEVEL"));
     }
 
     #[test]

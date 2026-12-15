@@ -1008,6 +1008,14 @@ export const zh: Record<TranslationKey, string> = {
   "onboarding.provider_select_placeholder": "选择供应商...",
   "onboarding.provider_hint":
     "自动识别只是初始建议。如果你的 Key 属于其它 OpenAI 兼容供应商，请在这里改选。",
+  "onboarding.custom_base_url": "接口地址（Base URL）",
+  "onboarding.custom_base_url_placeholder":
+    "https://api.example.com/v2 或完整 /chat/completions 地址",
+  "onboarding.custom_base_url_hint":
+    "支持任意 OpenAI 兼容端点，例如 /v1、/v2 或直接填完整的 /chat/completions 地址。",
+  "onboarding.custom_model": "模型 ID",
+  "onboarding.custom_model_placeholder":
+    "model-name，如 deepseek-flash",
   "onboarding.next": "下一步",
   "onboarding.back": "返回",
   "onboarding.select_tools": "选择工具",

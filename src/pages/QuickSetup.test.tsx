@@ -66,6 +66,9 @@ describe("QuickSetup", () => {
     vi.mocked(api.detectAtomCodeConfig).mockResolvedValue({
       exists: false,
     } as any);
+    vi.mocked(api.seedModelCapabilities).mockResolvedValue({
+      model: ["text", "tools"],
+    } as any);
     vi.mocked(api.createProvider).mockResolvedValue({
       id: "p1",
       name: "OpenAI",
@@ -161,6 +164,51 @@ describe("QuickSetup", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "providers.hide_key" }));
     expect(input).toHaveAttribute("type", "password");
+  });
+
+  it("lets an unknown third-party key use a custom OpenAI-compatible endpoint", async () => {
+    render(
+      <MemoryRouter>
+        <QuickSetup />
+      </MemoryRouter>
+    );
+
+    const input = await screen.findByPlaceholderText(/sk-xxx/);
+    fireEvent.change(input, { target: { value: "ak-test-third-party" } });
+
+    const select = await screen.findByRole("combobox");
+    fireEvent.change(select, {
+      target: { value: "custom_openai_compatible" },
+    });
+
+    const baseUrlInput = await screen.findByPlaceholderText(
+      "onboarding.custom_base_url_placeholder"
+    );
+    const modelInput = await screen.findByPlaceholderText(
+      "onboarding.custom_model_placeholder"
+    );
+    fireEvent.change(baseUrlInput, {
+      target: { value: "https://maas-api.cn-huabei-1.xf-yun.com/v2" },
+    });
+    fireEvent.change(modelInput, {
+      target: { value: "xopdeepseek41flash1017" },
+    });
+
+    const next = screen.getByText("onboarding.next");
+    await act(async () => next.click());
+    expect(
+      await screen.findByRole("heading", { name: "onboarding.select_tools" })
+    ).toBeInTheDocument();
+
+    const setup = screen.getAllByText("onboarding.start_setup").pop()!;
+    await act(async () => setup.click());
+
+    await waitFor(() => expect(api.createProvider).toHaveBeenCalled());
+    const created = vi.mocked(api.createProvider).mock.calls[0][0];
+    expect(created.provider_type).toBe("custom_openai_compatible");
+    expect(created.base_url).toBe("https://maas-api.cn-huabei-1.xf-yun.com/v2");
+    expect(created.default_model).toBe("xopdeepseek41flash1017");
+    expect(created.api_key).toBe("ak-test-third-party");
   });
 
   it("completes only when provider+gateway+client+probe ok and shows first-request command", async () => {

@@ -71,8 +71,9 @@ fn native_responses_allowed(
     if !models.contains(&model) {
         return false;
     }
+    let tools_slice = tools.unwrap_or(&[]);
+    let model_base = crate::transform::tool_calls::model_base(model);
     if has_images {
-        let model_base = crate::transform::tool_calls::model_base(model);
         let supports_vision = catalog::MODEL_CAPABILITIES.iter().any(|(ty, id, caps)| {
             *ty == provider_type
                 && *id == model_base
@@ -82,13 +83,32 @@ fn native_responses_allowed(
             return false;
         }
     }
+    if provider_type == "deepseek" {
+        // Deferred tool loading (tool_search) is only honored on deepseek-flash.
+        if model_base == "deepseek-v4-pro"
+            && crate::transform::tool_calls::contains_tool_type(tools_slice, "tool_search")
+        {
+            return false;
+        }
+        // DeepSeek forbids combining deepseek_web_search with deferred loading.
+        if model_base == "deepseek-flash"
+            && crate::transform::tool_calls::contains_tool_type(tools_slice, "tool_search")
+            && (crate::transform::tool_calls::contains_tool_type(tools_slice, "web_search")
+                || crate::transform::tool_calls::contains_tool_type(
+                    tools_slice,
+                    "web_search_preview",
+                ))
+        {
+            return false;
+        }
+    }
     let Some((_, allowed)) = catalog::RESPONSES_NATIVE_CUSTOM_TOOLS
         .iter()
         .find(|(ty, _)| *ty == provider_type)
     else {
         return true;
     };
-    !crate::transform::tool_calls::contains_disallowed_custom_tool(tools.unwrap_or(&[]), allowed)
+    !crate::transform::tool_calls::contains_disallowed_custom_tool(tools_slice, allowed)
 }
 
 /// The model that `pass_through::handle` will actually send upstream:
@@ -326,6 +346,18 @@ async fn attempt_responses_provider(
     let result = if native_responses {
         // Pass-through: provider has explicit Responses API endpoint
         let target_url = config.responses_url();
+        let mut native_body_storage: Option<String> = None;
+        if provider.provider_type.eq_ignore_ascii_case("deepseek") {
+            if let Ok(mut body_json) = serde_json::from_str::<Value>(ctx.body) {
+                if crate::protocol::openai_responses::rewrite_deepseek_native_tools(
+                    &mut body_json,
+                    native_model,
+                ) {
+                    native_body_storage = Some(body_json.to_string());
+                }
+            }
+        }
+        let native_body = native_body_storage.as_deref().unwrap_or(ctx.body);
         crate::gateway::pass_through::handle(
             &state.http_client,
             &state.db,
@@ -333,7 +365,7 @@ async fn attempt_responses_provider(
             &target_url,
             "/v1/responses",
             "openai_responses",
-            ctx.body,
+            native_body,
             model_override.as_deref(),
             &request_id,
             start,
@@ -547,13 +579,24 @@ mod tests {
     }
 
     #[test]
-    fn native_responses_blocked_for_unlisted_model_of_restricted_provider() {
-        // deepseek-v4-pro has no Responses API support yet → must fall back
-        // to the Responses→Chat conversion path instead of passing through.
-        assert!(!native_responses_allowed(
+    fn native_responses_allows_deepseek_v4_pro_text_requests() {
+        // DeepSeek's Responses API supports both deepseek-flash and deepseek-v4-pro.
+        assert!(native_responses_allowed(
             "deepseek",
             "deepseek-v4-pro",
             false,
+            None
+        ));
+    }
+
+    #[test]
+    fn native_responses_blocks_images_for_deepseek_v4_pro() {
+        // v4-pro has no vision capability → image requests fall back to the
+        // conversion path, which strips images with an explicit notice.
+        assert!(!native_responses_allowed(
+            "deepseek",
+            "deepseek-v4-pro",
+            true,
             None
         ));
     }
@@ -565,6 +608,39 @@ mod tests {
             "deepseek-flash",
             true,
             None
+        ));
+    }
+
+    #[test]
+    fn native_responses_blocks_tool_search_for_deepseek_v4_pro() {
+        // Deferred tool loading (tool_search) is only supported on deepseek-flash.
+        let tools = vec![json!({"type": "tool_search", "execution": "client"})];
+        assert!(!native_responses_allowed(
+            "deepseek",
+            "deepseek-v4-pro",
+            false,
+            Some(&tools)
+        ));
+        assert!(native_responses_allowed(
+            "deepseek",
+            "deepseek-flash",
+            false,
+            Some(&tools)
+        ));
+    }
+
+    #[test]
+    fn native_responses_blocks_flash_web_search_with_tool_search() {
+        // DeepSeek forbids combining deepseek_web_search with deferred loading.
+        let tools = vec![
+            json!({"type": "tool_search", "execution": "client"}),
+            json!({"type": "web_search"}),
+        ];
+        assert!(!native_responses_allowed(
+            "deepseek",
+            "deepseek-flash",
+            false,
+            Some(&tools)
         ));
     }
 

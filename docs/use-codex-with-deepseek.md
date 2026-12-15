@@ -9,7 +9,7 @@ MuxLayer turns Codex's official Responses API entry into a local model entry you
 Use this guide if you want:
 
 - Codex to call DeepSeek models while keeping a one-click path back to the official config.
-- OpenAI Responses API requests from Codex converted to DeepSeek-compatible Chat Completions or Anthropic-compatible endpoints.
+- OpenAI Responses API requests from Codex passed through to DeepSeek's native Responses API, with automatic fallback to Chat Completions conversion.
 - One-click switching between official Codex config and MuxLayer config.
 - A local gateway that can later switch Codex from DeepSeek to MiMo, OpenAI, Kimi, GLM, DashScope, or another provider.
 
@@ -28,7 +28,7 @@ MuxLayer keeps the official Codex configuration restorable, so you can switch ba
 
 | Codex side | MuxLayer side | DeepSeek side |
 |---|---|---|
-| OpenAI Responses API | `/v1/responses` local gateway route | DeepSeek Chat Completions or Anthropic-compatible endpoint |
+| OpenAI Responses API | `/v1/responses` local gateway route | DeepSeek Responses API native pass-through, falling back to Chat Completions conversion when needed |
 | Codex model names | Model Mapping or `muxlayer` virtual model (`agentgate` still works) | DeepSeek model IDs such as `deepseek-flash` or `deepseek-v4-pro` |
 | Codex tools and streaming | Protocol conversion and request tracing | Provider-specific DeepSeek handling |
 
@@ -44,46 +44,32 @@ Codex -> http://127.0.0.1:9090/v1/responses -> MuxLayer -> DeepSeek
 
 你不需要长期手改 Codex 配置文件，也不需要在 DeepSeek、MiMo、OpenAI 等 Provider 之间来回改模型名。MuxLayer 会通过 Provider、Route Profile、Model Mapping 和 `muxlayer` 虚拟模型（仍兼容 `agentgate`）处理这些差异。
 
-## Why MuxLayer does not pass through to DeepSeek's Responses API
+## DeepSeek native pass-through and automatic fallback
 
-`deepseek-flash` officially supports the Responses API, including image input. In practice direct pass-through still produces worse agent behavior for the regular coding models, so MuxLayer keeps the default route on protocol conversion and only allows native pass-through for explicitly supported model/tool combinations.
+DeepSeek officially supports the Responses API for both `deepseek-flash` and `deepseek-v4-pro`. When MuxLayer creates or updates an official DeepSeek provider it fills in the Responses endpoint `https://api.deepseek.com` (the gateway calls `https://api.deepseek.com/responses`) and enables the `openai_responses` protocol, so requests go native by default instead of being forced through protocol conversion.
 
-Four reasons, all reproducible:
+Before passing through, the gateway applies a few required adjustments:
 
-**1. Every tool is dropped, and the model starts fabricating tool calls.**
-Codex gpt-5.6+ puts tool definitions in an `additional_tools` item inside the `input` array rather than in top-level `tools`. DeepSeek only reads top-level `tools`, so on a direct connection it sees no tools at all. The model knows it is supposed to call one, has no usable definition, and emits raw DSML markup into its answer instead:
+- **Top-level tool hoisting**: newer Codex versions put tool definitions in an `additional_tools` item inside `input`; the gateway hoists them to top-level `tools` so the upstream sees them.
+- **Vision-aware fallback**: `deepseek-flash` accepts image input natively. `deepseek-v4-pro` is text-only, so image requests fall back to conversion, which strips the image with an explicit notice.
+- **Tool translation**: for `deepseek-flash`, `web_search` is rewritten to DeepSeek's server-side `deepseek_web_search` tool; `deepseek-v4-pro` keeps `web_search` as-is.
 
-```text
-<|DSML|tool_calls>
-<|DSML|invoke name="exec_command">
-<|DSML|parameter name="cmd" string="true">cat README.md</|DSML|parameter>
-```
+The gateway automatically falls back to protocol conversion (instead of failing the request) when:
 
-Codex cannot parse that, so the model appears to be talking nonsense.
+- the target model is not on the upstream Responses API's supported list;
+- the request carries a custom tool DeepSeek does not accept (`apply_patch` only), including Codex's `exec` nested inside a `functions` namespace;
+- a `deepseek-v4-pro` request includes `tool_search` (deferred loading is only supported on `deepseek-flash`);
+- a `deepseek-flash` request combines `tool_search` and `web_search` (DeepSeek does not allow both).
 
-**2. Codex's `exec` tool is rejected outright.**
-DeepSeek's Responses API accepts exactly one custom tool, `apply_patch`. Anything else returns 400:
+The conversion path keeps DeepSeek-specific handling: stripping images with a notice for `deepseek-v4-pro`, thinking-history reasoning backfill, schema cleaning, and message reordering, while `deepseek-flash` preserves images. Both models support a 1M context window and low / high / max reasoning effort.
 
-```text
-Unsupported custom tool: 'exec'. Only 'apply_patch' is supported.
-```
+## Third-party hosted DeepSeek-compatible models
 
-Codex always sends `exec`, so even with the tools intact a direct connection fails.
+If DeepSeek is served by a third-party MaaS or self-hosted endpoint using OpenAI Chat Completions (for example `/v2/chat/completions`) with a different model ID such as `xopdeepseek41flash1017`:
 
-**3. Reasoning continuity breaks silently across turns.**
-Codex sends `include: ["reasoning.encrypted_content"]` on every turn to carry the previous reasoning chain forward. DeepSeek does not support `include` or `encrypted_content` and **ignores them silently** — no error, every turn simply starts from scratch. The conversion path compensates with DeepSeek V4 thinking-history backfill; pass-through has no such compensation.
-
-**4. Pass-through skips all DeepSeek-specific handling.**
-For the text-only `deepseek-v4-pro`, images are stripped with an explicit notice; schema cleaning, message reordering, and V4 thinking-history reasoning backfill all live on the conversion path. `deepseek-flash` preserves image input; native pass-through skips the conversion-layer fixes.
-
-### If you still want to pass through
-
-Fill in a Responses endpoint on the provider and the gateway will try. To keep the problems above from wasting requests, two gates are built in — hitting either one falls back to protocol conversion:
-
-- The target model is not on the upstream Responses API's supported list (DeepSeek: `deepseek-flash` only).
-- The request carries a custom tool the upstream does not accept (DeepSeek: `apply_patch` only), including Codex 0.152+ `exec` nested inside a `functions` namespace.
-
-In other words, Codex falls back to conversion even with a pass-through endpoint configured. That is deliberate and no further handling is planned.
+1. Add a provider of type **Custom OpenAI Compatible** rather than the official DeepSeek preset.
+2. Set Base URL to the endpoint address (`/v1`, `/v2`, or the full `/chat/completions` URL) and Default Model to the actual model ID.
+3. Keep the protocol on OpenAI Chat Completions. Codex's Responses requests are converted to Chat Completions by the gateway, while OpenAI-compatible clients pass through directly.
 
 ## Troubleshooting
 

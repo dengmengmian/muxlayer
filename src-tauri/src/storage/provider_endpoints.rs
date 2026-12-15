@@ -9,6 +9,7 @@ const MIMO_TOKEN_PLAN_BASE_URL: &str = catalog::MIMO_TOKEN_PLAN_DEFAULT_BASE_URL
 const MIMO_TOKEN_PLAN_ANTHROPIC_URL: &str = catalog::MIMO_TOKEN_PLAN_DEFAULT_ANTHROPIC_URL;
 const DEEPSEEK_BASE_URL: &str = catalog::DEEPSEEK_BASE_URL;
 const DEEPSEEK_ANTHROPIC_URL: &str = catalog::DEEPSEEK_ANTHROPIC_URL;
+const DEEPSEEK_RESPONSES_URL: &str = catalog::DEEPSEEK_RESPONSES_URL;
 const DEEPSEEK_SUPPORTED_MODELS: &str = catalog::DEEPSEEK_SUPPORTED_MODELS_JSON;
 const DEEPSEEK_REASONING_MODEL: &str = catalog::DEEPSEEK_REASONING_MODEL;
 
@@ -37,31 +38,47 @@ pub fn apply_to_create_input(input: &mut CreateProviderInput) {
         }
         input.protocol = ensure_protocol(&input.protocol, "anthropic_messages");
     } else if is_deepseek_provider_type(&input.provider_type) {
-        if should_replace_deepseek_url(&input.base_url) {
+        let official_base = should_replace_deepseek_url(&input.base_url);
+        if official_base {
             input.base_url = DEEPSEEK_BASE_URL.to_string();
         }
-        if input
-            .anthropic_base_url
-            .as_deref()
-            .is_none_or(should_replace_deepseek_url)
+        if official_base
+            && input
+                .anthropic_base_url
+                .as_deref()
+                .is_none_or(should_replace_deepseek_url)
         {
             input.anthropic_base_url = Some(DEEPSEEK_ANTHROPIC_URL.to_string());
         }
-        if input
-            .reasoning_model
-            .as_deref()
-            .is_none_or(|model| model.trim().is_empty())
+        if official_base
+            && input
+                .responses_base_url
+                .as_deref()
+                .is_none_or(should_replace_deepseek_url)
+        {
+            input.responses_base_url = Some(DEEPSEEK_RESPONSES_URL.to_string());
+        }
+        let has_responses_endpoint = input.responses_base_url.is_some();
+        if official_base
+            && input
+                .reasoning_model
+                .as_deref()
+                .is_none_or(|model| model.trim().is_empty())
         {
             input.reasoning_model = Some(DEEPSEEK_REASONING_MODEL.to_string());
         }
-        if input
-            .supported_models
-            .as_deref()
-            .is_none_or(|models| models.trim().is_empty())
+        if official_base
+            && input
+                .supported_models
+                .as_deref()
+                .is_none_or(|models| models.trim().is_empty())
         {
             input.supported_models = Some(DEEPSEEK_SUPPORTED_MODELS.to_string());
         }
         input.protocol = ensure_protocol(&input.protocol, "anthropic_messages");
+        if has_responses_endpoint {
+            input.protocol = ensure_protocol(&input.protocol, "openai_responses");
+        }
     }
 }
 
@@ -71,6 +88,7 @@ pub fn apply_to_update_input(
     current_base_url: &str,
     current_anthropic_base_url: Option<&str>,
     current_protocol: &str,
+    current_responses_base_url: Option<&str>,
     input: &mut UpdateProviderInput,
 ) {
     let base_candidate = input.base_url.as_deref().unwrap_or(current_base_url);
@@ -94,18 +112,38 @@ pub fn apply_to_update_input(
         input.protocol = Some(ensure_protocol(protocol, "anthropic_messages"));
     } else if is_deepseek_provider_type(provider_type) {
         let base_candidate = input.base_url.as_deref().unwrap_or(current_base_url);
-        if should_replace_deepseek_url(base_candidate) {
+        let replace_base = should_replace_deepseek_url(base_candidate);
+        let replace_responses = replace_base
+            && input
+                .responses_base_url
+                .as_deref()
+                .or(current_responses_base_url)
+                .is_none_or(should_replace_deepseek_url);
+        if replace_base {
             input.base_url = Some(DEEPSEEK_BASE_URL.to_string());
         }
         let anthropic_candidate = input
             .anthropic_base_url
             .as_deref()
             .or(current_anthropic_base_url);
-        if anthropic_candidate.is_none_or(should_replace_deepseek_url) {
+        if replace_base && anthropic_candidate.is_none_or(should_replace_deepseek_url) {
             input.anthropic_base_url = Some(DEEPSEEK_ANTHROPIC_URL.to_string());
         }
+        if replace_responses {
+            input.responses_base_url = Some(DEEPSEEK_RESPONSES_URL.to_string());
+        }
+        let has_responses_endpoint = input
+            .responses_base_url
+            .as_deref()
+            .or(current_responses_base_url)
+            .is_some_and(|url| !url.trim().is_empty());
         let protocol = input.protocol.as_deref().unwrap_or(current_protocol);
-        input.protocol = Some(ensure_protocol(protocol, "anthropic_messages"));
+        let protocol = ensure_protocol(protocol, "anthropic_messages");
+        input.protocol = Some(if has_responses_endpoint {
+            ensure_protocol(&protocol, "openai_responses")
+        } else {
+            protocol
+        });
     }
 }
 
@@ -351,6 +389,7 @@ mod tests {
             "https://proxy.example.com/v1",
             Some("https://proxy.example.com/anthropic"),
             r#"["openai_chat_completions"]"#,
+            None,
             &mut input,
         );
         assert_eq!(input.base_url, None);
@@ -393,6 +432,7 @@ mod tests {
             MIMO_PAYG_BASE_URL,
             Some(MIMO_PAYG_ANTHROPIC_URL),
             r#"["openai_chat_completions"]"#,
+            None,
             &mut input,
         );
         assert_eq!(
@@ -439,8 +479,9 @@ mod tests {
         );
         assert_eq!(
             input.protocol,
-            r#"["openai_chat_completions","anthropic_messages"]"#
+            r#"["openai_chat_completions","anthropic_messages","openai_responses"]"#
         );
+        assert_eq!(input.responses_base_url.as_deref(), Some(DEEPSEEK_BASE_URL));
     }
 
     #[test]
@@ -511,14 +552,27 @@ mod tests {
         }
     }
 
-    // Responses 直通不是默认能力:catalog 不给 DeepSeek 配 responsesBaseUrl,
-    // 这里也不许偷偷补 —— 想直通得用户自己在 provider 里填。
+    // DeepSeek 的官方端点原生支持 Responses API；创建时自动补齐，用户无需手填。
     #[test]
-    fn deepseek_create_does_not_add_responses_endpoint() {
+    fn deepseek_custom_base_url_does_not_inject_official_endpoints_or_models() {
+        let mut input = deepseek_create_input();
+        input.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2".into();
+        input.default_model = "xopdeepseek41flash1017".into();
+        apply_to_create_input(&mut input);
+        assert_eq!(input.base_url, "https://maas-api.cn-huabei-1.xf-yun.com/v2");
+        assert_eq!(input.anthropic_base_url, None);
+        assert_eq!(input.responses_base_url, None);
+        assert_eq!(input.reasoning_model, None);
+        assert_eq!(input.supported_models, None);
+        assert!(!input.protocol.contains("openai_responses"));
+    }
+
+    #[test]
+    fn deepseek_create_adds_native_responses_endpoint() {
         let mut input = deepseek_create_input();
         apply_to_create_input(&mut input);
-        assert_eq!(input.responses_base_url.as_deref(), None);
-        assert!(!input.protocol.contains("openai_responses"));
+        assert_eq!(input.responses_base_url.as_deref(), Some(DEEPSEEK_BASE_URL));
+        assert!(input.protocol.contains("openai_responses"));
     }
 
     #[test]
@@ -533,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_update_does_not_add_responses_endpoint() {
+    fn deepseek_update_adds_native_responses_endpoint() {
         let mut input = UpdateProviderInput::default();
         apply_to_update_input(
             "deepseek",
@@ -541,12 +595,34 @@ mod tests {
             DEEPSEEK_BASE_URL,
             Some(DEEPSEEK_ANTHROPIC_URL),
             r#"["openai_chat_completions","anthropic_messages"]"#,
+            None,
             &mut input,
         );
-        assert_eq!(input.responses_base_url.as_deref(), None);
+        assert_eq!(input.responses_base_url.as_deref(), Some(DEEPSEEK_BASE_URL));
         assert_eq!(
             input.protocol.as_deref(),
-            Some(r#"["openai_chat_completions","anthropic_messages"]"#)
+            Some(r#"["openai_chat_completions","anthropic_messages","openai_responses"]"#)
+        );
+    }
+
+    #[test]
+    fn deepseek_update_preserves_custom_responses_endpoint() {
+        let mut input = UpdateProviderInput {
+            responses_base_url: Some("https://proxy.example.com/responses".into()),
+            ..Default::default()
+        };
+        apply_to_update_input(
+            "deepseek",
+            Some("sk-test"),
+            DEEPSEEK_BASE_URL,
+            Some(DEEPSEEK_ANTHROPIC_URL),
+            r#"["openai_chat_completions","anthropic_messages"]"#,
+            None,
+            &mut input,
+        );
+        assert_eq!(
+            input.responses_base_url.as_deref(),
+            Some("https://proxy.example.com/responses")
         );
     }
 }

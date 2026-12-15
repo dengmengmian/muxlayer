@@ -131,6 +131,7 @@ pub fn update(
         &existing.base_url,
         existing.anthropic_base_url.as_deref(),
         &existing.protocol,
+        existing.responses_base_url.as_deref(),
         &mut input,
     );
 
@@ -501,9 +502,14 @@ mod tests {
             p.anthropic_base_url.as_deref(),
             Some("https://api.deepseek.com/anthropic")
         );
+        assert_eq!(
+            p.responses_base_url.as_deref(),
+            Some("https://api.deepseek.com")
+        );
+        assert!(p.protocol.contains("openai_responses"));
         let mapping: serde_json::Value =
             serde_json::from_str(p.model_mapping.as_deref().unwrap()).unwrap();
-        assert_eq!(mapping["gpt-5.5"], "deepseek-v4-pro");
+        assert_eq!(mapping["gpt-5.5"], "deepseek-flash");
         assert_eq!(mapping["gpt-5.4-mini"], "deepseek-flash");
     }
 

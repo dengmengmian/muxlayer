@@ -10,6 +10,23 @@ use crate::storage;
 
 // ── Provider Commands ──────────────────────────────────────────
 
+/// Candidate `/models` URLs for a provider base URL.
+/// Handles bare hosts, `/v1` / `/v2` version prefixes, and full
+/// `/chat/completions` URLs (e.g. third-party MaaS endpoints).
+fn model_list_urls(base_url: &str) -> Vec<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    let mut urls = vec![format!("{base}/models")];
+    let last_segment = base.rsplit('/').next().unwrap_or("");
+    let mut chars = last_segment.chars();
+    let has_version_segment =
+        matches!(chars.next(), Some('v')) && chars.next().is_some_and(|c| c.is_ascii_digit());
+    if !has_version_segment {
+        urls.push(format!("{base}/v1/models"));
+    }
+    urls
+}
+
 /// Discover local Ollama / LM Studio / common OpenAI-compatible ports.
 /// 探测是阻塞 TCP + 阻塞 HTTP(最长约 2.4s),放到 blocking 线程,不占主线程。
 #[tauri::command]
@@ -306,9 +323,8 @@ pub async fn fetch_provider_models(
     .build()
     .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
 
-    // Try /models then /v1/models
-    let base = base_url.trim_end_matches('/');
-    let urls = vec![format!("{base}/models"), format!("{base}/v1/models")];
+    // Try /models then /v1/models (handles versioned/full endpoint base URLs).
+    let urls = model_list_urls(&base_url);
 
     for url in &urls {
         let resp = client
@@ -466,10 +482,7 @@ pub async fn test_provider(
     .build()
     .map_err(|e| AppError::internal(format!("Failed to create HTTP client: {e}")))?;
 
-    let urls = vec![
-        format!("{}/models", base_url.trim_end_matches('/')),
-        format!("{}/v1/models", base_url.trim_end_matches('/')),
-    ];
+    let urls = model_list_urls(&base_url);
 
     let start = Instant::now();
     let mut last_error = String::new();
@@ -750,6 +763,29 @@ mod tests {
             timeout_seconds: Some(120),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn model_list_urls_handle_versioned_and_full_chat_endpoints() {
+        assert_eq!(
+            model_list_urls("https://api.openai.com"),
+            vec![
+                "https://api.openai.com/models".to_string(),
+                "https://api.openai.com/v1/models".to_string()
+            ]
+        );
+        assert_eq!(
+            model_list_urls("https://maas-api.cn-huabei-1.xf-yun.com/v2"),
+            vec!["https://maas-api.cn-huabei-1.xf-yun.com/v2/models".to_string()]
+        );
+        assert_eq!(
+            model_list_urls("https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions"),
+            vec!["https://maas-api.cn-huabei-1.xf-yun.com/v2/models".to_string()]
+        );
+        assert_eq!(
+            model_list_urls("https://api.deepseek.com/v1"),
+            vec!["https://api.deepseek.com/v1/models".to_string()]
+        );
     }
 
     #[test]

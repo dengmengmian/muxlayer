@@ -281,6 +281,7 @@ ${regionTuples}
 ];
 
 pub const DEEPSEEK_BASE_URL: &str = ${rustStr(byType.deepseek.endpoints.baseUrl)};
+pub const DEEPSEEK_RESPONSES_URL: &str = ${rustStr(byType.deepseek.endpoints.responsesBaseUrl ?? byType.deepseek.endpoints.baseUrl)};
 pub const DEEPSEEK_ANTHROPIC_URL: &str = ${rustStr(byType.deepseek.endpoints.anthropicBaseUrl)};
 pub const DEEPSEEK_REASONING_MODEL: &str = ${rustStr(byType.deepseek.reasoningModel)};
 pub const DEEPSEEK_SUPPORTED_MODELS_JSON: &str = ${rustStr(JSON.stringify(byType.deepseek.supportedModels))};

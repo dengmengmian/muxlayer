@@ -218,3 +218,124 @@ async fn deepseek_strips_legacy_1m_suffix_on_anthropic_passthrough() {
 
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn deepseek_uses_native_responses_api_for_both_models() {
+    for model in ["deepseek-flash", "deepseek-v4-pro"] {
+        let mock = MockUpstream::start().await;
+        mock.stub_responses_ok(model, "ok").await;
+
+        let spec = ProviderSpec::chat_only("deepseek", model).with_responses(mock.url());
+
+        let harness = GatewayHarness::start(spec, &mock).await;
+        let client = harness.client();
+
+        let res = client
+            .post(harness.url("/v1/responses"))
+            .bearer_auth(&harness.token)
+            .json(&json!({
+                "model": model,
+                "input": "ping",
+                "stream": false,
+                "max_output_tokens": 16,
+            }))
+            .send()
+            .await
+            .expect("send /v1/responses");
+        assert!(
+            res.status().is_success(),
+            "{model}: gateway returned {}",
+            res.status()
+        );
+
+        let received = mock.received().await;
+        assert_eq!(received.len(), 1, "{model}: one upstream call");
+        assert_eq!(
+            received[0].path, "/responses",
+            "{model}: native Responses path"
+        );
+        assert_eq!(received[0].body["model"], model);
+
+        harness.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn deepseek_flash_native_responses_rewrites_web_search_tool() {
+    let mock = MockUpstream::start().await;
+    mock.stub_responses_ok("deepseek-flash", "ok").await;
+
+    let spec = ProviderSpec::chat_only("deepseek", "deepseek-flash").with_responses(mock.url());
+
+    let harness = GatewayHarness::start(spec, &mock).await;
+    let client = harness.client();
+
+    let res = client
+        .post(harness.url("/v1/responses"))
+        .bearer_auth(&harness.token)
+        .json(&json!({
+            "model": "deepseek-flash",
+            "input": "ping",
+            "tools": [{"type": "web_search"}],
+            "stream": false,
+            "max_output_tokens": 16,
+        }))
+        .send()
+        .await
+        .expect("send /v1/responses");
+    assert!(
+        res.status().is_success(),
+        "gateway returned {}",
+        res.status()
+    );
+
+    let received = mock.received().await;
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].path, "/responses");
+    assert_eq!(
+        received[0].body["tools"][0],
+        json!({"type": "deepseek_web_search"})
+    );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn deepseek_flash_converted_chat_uses_native_web_search_tool() {
+    let mock = MockUpstream::start().await;
+    mock.stub_chat_completions_ok("deepseek-flash", "ok").await;
+
+    let spec = ProviderSpec::chat_only("deepseek", "deepseek-flash");
+
+    let harness = GatewayHarness::start(spec, &mock).await;
+    let client = harness.client();
+
+    let res = client
+        .post(harness.url("/v1/responses"))
+        .bearer_auth(&harness.token)
+        .json(&json!({
+            "model": "deepseek-flash",
+            "input": "ping",
+            "tools": [{"type": "web_search"}],
+            "stream": false,
+            "max_output_tokens": 16,
+        }))
+        .send()
+        .await
+        .expect("send /v1/responses");
+    assert!(
+        res.status().is_success(),
+        "gateway returned {}",
+        res.status()
+    );
+
+    let received = mock.received().await;
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].path, "/v1/chat/completions");
+    assert_eq!(
+        received[0].body["tools"][0],
+        json!({"type": "deepseek_web_search"})
+    );
+
+    harness.shutdown().await;
+}

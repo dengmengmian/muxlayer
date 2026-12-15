@@ -363,26 +363,32 @@ mod tests {
     // ── DeepSeek ──
 
     #[test]
-    fn deepseek_v4_pro_has_reasoning_no_vision() {
+    fn deepseek_v4_pro_has_reasoning_web_search_no_vision() {
         let c = caps_for("deepseek", "deepseek-v4-pro");
         assert!(contains(&c, CAP_REASONING));
-        assert!(
-            !contains(&c, CAP_WEB_SEARCH),
-            "DeepSeek has no native web_search builtin"
-        );
+        assert!(contains(&c, CAP_WEB_SEARCH));
         assert!(!contains(&c, CAP_VISION));
     }
 
     #[test]
-    fn deepseek_flash_has_vision_reasoning_no_web_search() {
+    fn deepseek_flash_has_vision_reasoning_and_web_search() {
         let c = caps_for("deepseek", "deepseek-flash");
         assert!(contains(&c, CAP_TEXT));
         assert!(contains(&c, CAP_TOOLS));
         assert!(contains(&c, CAP_REASONING));
         assert!(contains(&c, CAP_VISION));
-        assert!(
-            !contains(&c, CAP_WEB_SEARCH),
-            "DeepSeek has no native web_search builtin"
+        assert!(contains(&c, CAP_WEB_SEARCH));
+    }
+
+    #[test]
+    fn deepseek_models_have_1m_context() {
+        assert_eq!(
+            context_window_for("deepseek", "deepseek-flash"),
+            Some(1_048_576)
+        );
+        assert_eq!(
+            context_window_for("deepseek", "deepseek-v4-pro"),
+            Some(1_048_576)
         );
     }
 

@@ -27,13 +27,24 @@ Use this guide if you want:
 
 | Claude Code side | MuxLayer side | DeepSeek side |
 |---|---|---|
-| Anthropic Messages API | `/v1/messages` local gateway route | DeepSeek Anthropic-compatible or Chat-compatible upstream |
-| Claude model names | Model Mapping or `muxlayer` virtual model (`agentgate` still works) | DeepSeek model IDs |
-| Tool calls and streaming | Protocol-aware routing and tracing | Provider-specific DeepSeek handling |
+| Anthropic Messages API | `/v1/messages` local gateway route | DeepSeek Anthropic API (`https://api.deepseek.com/anthropic`, native pass-through) |
+| Claude model names | Model Mapping or `muxlayer` virtual model (`agentgate` still works) | DeepSeek model IDs, recommended mapping defaults to `deepseek-flash` |
+| Tool calls, Web Search and streaming | Protocol-aware routing and tracing | Native DeepSeek handling |
+
+## DeepSeek native capabilities
+
+- Claude Code passes through to DeepSeek's Anthropic-compatible endpoint; Web Search (`web_search_20250305`) is executed natively by DeepSeek.
+- Recommended mapping defaults Claude models to `deepseek-flash`, matching DeepSeek's official Claude Code integration guide.
+- When the active provider is DeepSeek, Apply Config also writes `CLAUDE_CODE_EFFORT_LEVEL=max` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432` to use the 1M context window without compacting too early; switching back to the official config restores them.
+- `deepseek-flash` accepts images while `deepseek-v4-pro` does not process them. The gateway strips a `[1m]` model suffix (such as `deepseek-flash[1m]`) before forwarding to DeepSeek.
 
 ## Notes for claude-code-router users
 
 MuxLayer is not a drop-in clone of claude-code-router. It is a desktop gateway that also supports Codex, Gemini CLI, OpenCode, provider failover, cost dashboards, diagnostics, request tracing, and one-click client config restore. If you only need a small Claude Code router, claude-code-router may be enough. If you want one local model entry for multiple AI agent clients, use MuxLayer.
+
+## Third-party hosted DeepSeek-compatible models
+
+If DeepSeek is served by a third-party MaaS or self-hosted endpoint with a different model ID such as `xopdeepseek41flash1017`, add it as an OpenAI-compatible provider: choose **Custom OpenAI Compatible**, set Base URL to the endpoint address (`/v1`, `/v2`, or the full `/chat/completions` URL), and set Default Model to the actual model ID. If the deployment also exposes an Anthropic-compatible endpoint, enable Anthropic Messages in Advanced settings and fill in its URL for native pass-through; otherwise Claude Code's Messages requests are converted to Chat Completions automatically.
 
 ## Troubleshooting
 

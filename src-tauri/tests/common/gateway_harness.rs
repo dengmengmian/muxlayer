@@ -32,6 +32,7 @@ pub struct ProviderSpec {
     /// JSON array string, e.g. `r#"["openai_chat_completions"]"#`.
     pub protocol: String,
     pub anthropic_base_url: Option<String>,
+    pub responses_base_url: Option<String>,
     pub model_mapping: Option<String>,
     pub model_capabilities: Option<String>,
     pub api_key: Option<String>,
@@ -44,10 +45,22 @@ impl ProviderSpec {
             default_model: default_model.to_string(),
             protocol: r#"["openai_chat_completions"]"#.to_string(),
             anthropic_base_url: None,
+            responses_base_url: None,
             model_mapping: None,
             model_capabilities: None,
             api_key: Some("sk-test-key".to_string()),
         }
+    }
+
+    pub fn with_responses(mut self, responses_url: String) -> Self {
+        self.responses_base_url = Some(responses_url);
+        let mut protocols: Vec<String> =
+            serde_json::from_str(&self.protocol).unwrap_or_else(|_| vec![self.protocol.clone()]);
+        if !protocols.iter().any(|p| p == "openai_responses") {
+            protocols.push("openai_responses".to_string());
+        }
+        self.protocol = serde_json::to_string(&protocols).expect("encode protocols");
+        self
     }
 
     pub fn with_anthropic(mut self, anthropic_url: String) -> Self {
@@ -116,6 +129,7 @@ impl GatewayHarness {
         // asked for — defaulting to base_url here would silently flip the
         // Messages-fallback path off.
         let anthropic_base_url = spec.anthropic_base_url.clone();
+        let responses_base_url = spec.responses_base_url.clone();
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO providers (
@@ -126,7 +140,7 @@ impl GatewayHarness {
              ) VALUES (
                 ?1, 'mock', ?2, ?3, ?4, ?5, NULL,
                 NULL, ?6, NULL, ?7,
-                NULL, ?8, 30, 'ok', 0,
+                ?11, ?8, 30, 'ok', 0,
                 ?9, 1, 0, ?10, ?10
              )",
             params![
@@ -140,6 +154,7 @@ impl GatewayHarness {
                 &spec.protocol,
                 &spec.model_capabilities,
                 &now,
+                &responses_base_url,
             ],
         )
         .expect("insert mock provider");

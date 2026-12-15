@@ -98,7 +98,7 @@ Guides: [Codex Desktop plugins](./use-codex-desktop-with-third-party-api-and-plu
 
 | Goal | What MuxLayer does |
 |---|---|
-| Use Codex with DeepSeek | Converts Codex's OpenAI Responses API requests to DeepSeek-compatible Chat Completions or Anthropic-compatible endpoints. |
+| Use Codex with DeepSeek | Uses DeepSeek's native Responses API when possible, automatically falls back to Chat Completions conversion, with model mapping, failover, and tracing. |
 | Use Codex with Xiaomi MiMo | Turns Codex's Responses entry into a local MuxLayer entry, then routes to MiMo models with model mapping, reasoning support, and capability checks. |
 | Run Claude Code on a GitHub Copilot subscription | Exchanges your GitHub token for Copilot credentials automatically and tags tool continuations / compaction as agent traffic so they don't consume premium requests. See [the dedicated section](#run-claude-code--codex-on-your-github-copilot-subscription). |
 | Long sessions on small-context models | When history exceeds the model's context window, the gateway auto-summarizes the middle of the conversation (keeping system + recent turns verbatim) — a 128K-window model survives 300K+ token sessions. |
@@ -190,7 +190,7 @@ Rule of thumb: **protocol match decides pass-through vs conversion; Model Mappin
   - **Aggregators**: OpenRouter, OrcaRouter
   - **Custom**: any OpenAI-compatible endpoint (vLLM / Ollama / LiteLLM / local proxies)
 - MiMo first-class support: 5 chat models (`mimo-v2.5-pro` / `mimo-v2-pro` / `mimo-v2.5` / `mimo-v2-omni` / `mimo-v2-flash`), multi-turn `reasoning_content` round-trip, `sk-*` / `tp-*` keys auto-route to the correct Open API or Token Plan host, region-aware Token Plan URLs (`cn` / `sgp` / `ams`), and automatic `web_search` degradation when the paid plugin is unavailable
-- Claude Code passthrough for MiMo / DeepSeek uses ordinary provider model IDs by default; MuxLayer no longer auto-configures `[1m]` suffixed models.
+- Claude Code passthrough for MiMo / DeepSeek uses ordinary provider model IDs by default; MuxLayer does not append a `[1m]` suffix. DeepSeek's official `deepseek-flash[1m]` example is normalized by stripping the suffix before forwarding.
 - Route Profiles with multi-provider priority chains, auto-matched by protocol
 - Manual switching or automatic failover
 - Provider cooldown and runtime status tracking
@@ -427,10 +427,22 @@ Launch MuxLayer → **Providers** → **Add Provider**
 | Default Model | `deepseek-flash` |
 | Reasoning Model | `deepseek-v4-pro` |
 | Vision Model | `deepseek-flash` (the default model accepts images natively) |
-| Model Mapping | `gpt-5.5` → `deepseek-flash`, `o3` → `deepseek-v4-pro` |
+| Model Mapping | Recommended mapping defaults to `deepseek-flash`; you can change it to `deepseek-v4-pro` per provider |
+| Responses Endpoint | `https://api.deepseek.com` (native Responses API pass-through, requests go to `/responses`) |
 | Anthropic Endpoint | `https://api.deepseek.com/anthropic` (supports Claude Code pass-through) |
 
 </details>
+
+**Third-party hosted / custom model IDs**
+
+Third-party MaaS or self-hosted models — even DeepSeek-backed ones whose model ID is something like `xopdeepseek41flash1017` — can be added as an OpenAI-compatible provider:
+
+1. On the **Providers** page click Add and choose **Custom OpenAI Compatible**; don't select the official DeepSeek preset unless you are sure about the endpoint's capabilities.
+2. Set **Base URL** to the endpoint address: `https://host/v1`, `https://host/v2`, or the full `https://host/v2/chat/completions`.
+3. Set **Default Model** to the upstream model ID, e.g. `xopdeepseek41flash1017`. It does not need to match an official model name, and manual Model Mapping is usually unnecessary because unmatched requests fall back to the default model.
+4. Keep the protocol on **OpenAI Chat Completions**. OpenAI-compatible clients pass through directly; Codex (Responses) and Claude Code (Messages) requests are converted to Chat Completions automatically. If the deployment also exposes Anthropic / Responses compatible endpoints, enable those protocols in Advanced settings and fill in their URLs for native pass-through.
+
+When the DeepSeek preset type is selected, only the official `https://api.deepseek.com` base URL auto-fills the official Anthropic / Responses endpoints and model defaults; custom base URLs are left untouched.
 
 <details>
 <summary>KimiCoding (Moonshot)</summary>
@@ -707,7 +719,7 @@ Providers marked **Provider-specific handling** have dedicated transform code in
 | Provider | Type | Native Protocols | Provider-Specific Handling |
 |---|---|---|---|
 | Xiaomi MiMo | `mimo` | Chat + Anthropic | Multi-turn `reasoning_content` round-trip, region-aware `tp-*` host auto-routing, temperature strip in thinking mode, tool_choice non-auto strip, omni web_search strip, web_search builtin gated by matrix, Web Search Plugin auto-degrade / retry |
-| DeepSeek | `deepseek` | Chat + Anthropic | `deepseek-flash` preserves image inputs; `deepseek-v4-pro` strips images with an explicit notice; DeepSeek V4 thinking history reasoning backfill, schema cleaning, message reordering |
+| DeepSeek | `deepseek` | Chat + Responses + Anthropic | Native Responses / Anthropic pass-through; `deepseek-flash` preserves image inputs while `deepseek-v4-pro` strips them with a notice; low/high/max reasoning effort; `web_search` converts to `deepseek_web_search` on `deepseek-flash` in the conversion path; thinking-history reasoning backfill, schema cleaning, message reordering |
 | Anthropic (Claude) | `anthropic` | Anthropic | `tool_use`/`tool_result`, `input_schema`, thinking budget, native cache_control |
 | GitHub Copilot | `copilot` | Chat + Anthropic | GitHub token → Copilot bearer exchange, `x-initiator` billing classification, Claude model dash→dot normalization |
 | OpenAI | `openai` | Chat + Responses | None (Responses passthrough or Chat conversion) |
@@ -874,7 +886,7 @@ Claude Code sends Messages API request
   → ① Auth passes
   → ② Matches Claude Code Default Route Profile
   → ③ DeepSeek has anthropic_base_url → native passthrough
-  → Model Mapping: claude-sonnet-4-6 → deepseek-v4-pro
+  → Model Mapping: claude-sonnet-4-6 → deepseek-flash
   → Replace URL with api.deepseek.com/anthropic + inject API key
   → Request body proxied as-is → SSE response stream proxied as-is
   → ④ Log request

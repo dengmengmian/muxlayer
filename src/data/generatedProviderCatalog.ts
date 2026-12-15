@@ -152,21 +152,26 @@ export const GENERATED_PROVIDER_CATALOG = {
     displayName: "DeepSeek",
     displayNameZh: "DeepSeek",
     aliases: ["deepseek"],
-    protocols: ["openai_chat_completions", "anthropic_messages"],
+    protocols: [
+      "openai_chat_completions",
+      "openai_responses",
+      "anthropic_messages",
+    ],
     endpoints: {
       baseUrl: "https://api.deepseek.com",
+      responsesBaseUrl: "https://api.deepseek.com",
       anthropicBaseUrl: "https://api.deepseek.com/anthropic",
     },
-    responsesModels: ["deepseek-flash"],
+    responsesModels: ["deepseek-flash", "deepseek-v4-pro"],
     responsesCustomTools: ["apply_patch"],
     defaultModel: "deepseek-flash",
     reasoningModel: "deepseek-v4-pro",
     recommendedMapping: {
-      codexPrimaryTarget: "reasoning",
+      codexPrimaryTarget: "default",
       codexMiniTarget: "default",
-      claudePrimaryTarget: "reasoning",
+      claudePrimaryTarget: "default",
       claudeSmallTarget: "default",
-      repairLegacy1m: true,
+      repairLegacy1m: false,
     },
     supportedModels: ["deepseek-flash", "deepseek-v4-pro"],
     deprecatedModels: [
@@ -178,28 +183,28 @@ export const GENERATED_PROVIDER_CATALOG = {
     models: [
       {
         id: "deepseek-flash",
-        capabilities: ["text", "vision", "reasoning", "tools"],
+        capabilities: ["text", "vision", "reasoning", "tools", "web_search"],
         pricing: {
           inputPerMillion: 0.5,
           outputPerMillion: 2,
         },
-        contextWindow: 128000,
+        contextWindow: 1048576,
       },
       {
         id: "deepseek-v4-pro",
-        capabilities: ["text", "reasoning", "tools"],
+        capabilities: ["text", "reasoning", "tools", "web_search"],
         pricing: {
           inputPerMillion: 2,
           outputPerMillion: 8,
         },
-        contextWindow: 128000,
+        contextWindow: 1048576,
       },
     ],
     docs: {
       handlingEn:
-        "deepseek-flash preserves image inputs; deepseek-v4-pro strips images with an explicit notice; DeepSeek V4 thinking history reasoning backfill, schema cleaning, message reordering",
+        "Native Responses + Anthropic pass-through; deepseek-flash preserves image inputs while deepseek-v4-pro strips them with a notice; low/high/max reasoning effort; web_search converts to deepseek_web_search on deepseek-flash; thinking-history reasoning backfill, schema cleaning, message reordering",
       handlingZh:
-        "deepseek-flash 保留图片输入；deepseek-v4-pro 剥离图片并注入可解释提示；DeepSeek V4 thinking 历史 reasoning 回填、schema 清洗、消息重排",
+        "原生 Responses / Anthropic 直通；deepseek-flash 保留图片输入，deepseek-v4-pro 剥离图片并注入可解释提示；low/high/max 推理强度；转换路径下 deepseek-flash 的 web_search 转为 deepseek_web_search；thinking 历史 reasoning 回填、schema 清洗、消息重排",
     },
     sync: {
       envVar: "DEEPSEEK_API_KEY",
@@ -1170,10 +1175,15 @@ export const GENERATED_PROVIDER_PRESETS = {
   },
   deepseek: {
     baseUrl: "https://api.deepseek.com",
-    protocols: ["openai_chat_completions", "anthropic_messages"],
+    protocols: [
+      "openai_chat_completions",
+      "openai_responses",
+      "anthropic_messages",
+    ],
     defaultModel: "deepseek-flash",
     reasoningModel: "deepseek-v4-pro",
     anthropicBaseUrl: "https://api.deepseek.com/anthropic",
+    responsesBaseUrl: "https://api.deepseek.com",
   },
   anthropic: {
     baseUrl: "https://api.anthropic.com",
