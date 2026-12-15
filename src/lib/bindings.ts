@@ -810,6 +810,7 @@ async upsertModelPricing(provider: string, modelPattern: string, inputPrice: num
 },
 /**
  * 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+ * 之前因为没有价格而算不出花费的请求马上补算,不等下次启动才突然变。
  */
 async setModelPrice(input: SetModelPriceInput) : Promise<Result<PriceRecord, AppError>> {
     try {

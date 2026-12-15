@@ -18,17 +18,17 @@ pub fn list_model_pricing(
 }
 
 /// 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+/// 之前因为没有价格而算不出花费的请求马上补算,不等下次启动才突然变。
 #[tauri::command]
 #[specta::specta]
-pub fn set_model_price(
+pub async fn set_model_price(
     state: State<'_, AppState>,
     input: crate::storage::pricing::SetModelPriceInput,
 ) -> Result<crate::storage::pricing::PriceRecord, AppError> {
-    let conn = state
-        .db
-        .get()
-        .map_err(|_| AppError::internal("DB lock failed"))?;
-    crate::storage::pricing::set_price(&conn, input)
+    super::logs::run_blocking_db(&state, move |conn| {
+        crate::storage::pricing::save_price(conn, input)
+    })
+    .await
 }
 
 /// 自定义价格的全部记录(含历史),新的在前。参数缺省表示不筛选。

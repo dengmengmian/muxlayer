@@ -384,23 +384,35 @@ async fn cost_keeps_its_basis_after_the_price_changes() {
             "input_price": input_price, "output_price": 0.0
         }))
         .unwrap();
-        pricing::set_price(&conn, input).unwrap();
+        pricing::save_price(&conn, input).unwrap();
     };
-    set(1000.0);
-    let resp = h
-        .client()
-        .post(h.url("/v1/responses"))
-        .bearer_auth(&h.token)
-        .json(&responses_body(false))
-        .send()
-        .await
-        .unwrap();
-    let _ = resp.bytes().await;
+    let send = || async {
+        let resp = h
+            .client()
+            .post(h.url("/v1/responses"))
+            .bearer_auth(&h.token)
+            .json(&responses_body(false))
+            .send()
+            .await
+            .unwrap();
+        let _ = resp.bytes().await;
+    };
+    send().await;
     wait_rows(&h, 1).await;
+    set(1000.0);
+    send().await;
+    wait_rows(&h, 2).await;
     set(5.0);
 
     let conn = h.db.get().unwrap();
     let page = storage::request_logs::list_requests(&conn, &Default::default()).unwrap();
+    let unpriced = &page.items[1];
+    assert!(
+        (unpriced.cost.expect("有了价格要马上补算,不等重启")
+            - unpriced.input_tokens.unwrap() as f64 * 1000.0 / 1e6)
+            .abs()
+            < 1e-9
+    );
     let trace = storage::request_logs::get_request_trace(&conn, &page.items[0].request_id).unwrap();
     let attempt = &trace.attempts[0];
     let basis: serde_json::Value =

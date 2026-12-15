@@ -324,8 +324,8 @@ export const providers = {
     "There is no price, so its requests have no cost.",
   ],
   "prov.price_note": [
-    "改价只影响以后的请求，已经记下的花费不变。",
-    " Changes apply to future requests. Recorded costs stay the same.",
+    "改价只影响以后的请求，已经记下的花费不变。以前没价格、算不出花费的请求，会按这个价补算。",
+    " Changes apply to future requests. Recorded costs stay the same. Past requests that had no price are filled in with this one.",
   ],
   "prov.price_scope": ["适用范围", "Applies to"],
   "prov.price_scope_one": ["只这个模型", "This model"],

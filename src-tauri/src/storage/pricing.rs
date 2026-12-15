@@ -947,6 +947,15 @@ pub fn list_records(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// 设价并补算之前没有价格的请求。价格已经存下,补算失败不算保存失败:下次启动会再补。
+pub fn save_price(conn: &Connection, input: SetModelPriceInput) -> Result<PriceRecord, AppError> {
+    let record = set_price(conn, input)?;
+    if let Err(e) = backfill_costs(conn) {
+        eprintln!("[cost-backfill] backfill after price change failed: {e}");
+    }
+    Ok(record)
+}
+
 /// 为一个供应商的一个模型设价。已记录的请求成本不受影响。
 pub fn set_price(conn: &Connection, input: SetModelPriceInput) -> Result<PriceRecord, AppError> {
     let model_pattern = input.model_pattern.trim().to_string();

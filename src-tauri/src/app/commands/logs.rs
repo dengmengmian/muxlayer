@@ -12,7 +12,7 @@ use crate::storage;
 // 这里的命令都是 async,DB 与文件 IO 放进阻塞线程池执行。
 
 /// 在阻塞线程池里借一个连接执行 `f`。
-async fn run_blocking_db<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, AppError>
+pub(super) async fn run_blocking_db<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
