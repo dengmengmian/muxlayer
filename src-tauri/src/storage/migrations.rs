@@ -234,6 +234,8 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
             sessions_seen INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    // Session Host 的操作台账：应用重启后仍能说清每条命令有没有结果。
+    conn.execute_batch(crate::session_host::OPERATIONS_DDL)?;
     Ok(())
 }
 

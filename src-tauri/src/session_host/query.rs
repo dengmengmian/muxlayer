@@ -7,9 +7,9 @@ use serde_json::Value;
 use super::identity;
 use super::jsonl;
 use super::model::{
-    clamp_limit, HistoryMessage, ScanReport, SessionCapabilities, SessionListItem, SessionListPage,
-    SessionListQuery, SessionReadPage, SessionReadQuery, SourceError, LIST_DEFAULT, LIST_MAX,
-    READ_DEFAULT, READ_MAX, RUNTIME_UNKNOWN,
+    clamp_limit, resume_command, HistoryMessage, ScanReport, SessionCapabilities, SessionListItem,
+    SessionListPage, SessionListQuery, SessionReadPage, SessionReadQuery, SessionSort, SourceError,
+    LIST_DEFAULT, LIST_MAX, READ_DEFAULT, READ_MAX, RUNTIME_UNKNOWN,
 };
 use super::parse::{self, history_from_record};
 use super::registry::{self, Locator};
@@ -101,11 +101,16 @@ pub fn list_page(
     } else {
         None
     };
-    super::leveler_control::shared().stamp_list(&mut items);
+    let controller = super::leveler_control::shared();
+    controller.stamp_list(&mut items);
+    let attention = controller.attention();
     Ok(SessionListPage {
         device_id,
         items,
         next_cursor,
+        sort: SessionSort::UpdatedAtDesc,
+        attention_total: attention.len() as u32,
+        attention,
         scan: scan::read_scan_row(conn)?,
         source_errors: source_errors(conn)?,
     })
@@ -512,10 +517,13 @@ fn map_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionListItem> {
     let source_path = serde_json::from_str::<Locator>(&locator_json)
         .map(|locator| locator.path)
         .unwrap_or_default();
+    let native_session_id: String = row.get(2)?;
     Ok(SessionListItem {
         device_id: row.get(0)?,
         agent: agent.clone(),
-        native_session_id: row.get(2)?,
+        resume_command: resume_command(&agent, &native_session_id),
+        attention: Vec::new(),
+        native_session_id,
         namespace: row.get(3)?,
         title: row.get(4)?,
         title_source: row.get(5)?,

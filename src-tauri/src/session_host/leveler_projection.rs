@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::Value;
 use specta::Type;
 
+const CONNECTED: &str = "synced";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 pub struct LiveMessage {
     pub key: String,
@@ -20,6 +22,66 @@ pub struct LiveMessage {
     pub streaming: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    ApproveOnce,
+    ApproveSession,
+    ApproveProject,
+    ApproveAlways,
+    Deny,
+}
+
+/// 一次审批决定影响多久。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalScope {
+    /// 只影响这一次请求。
+    Single,
+    /// 会话结束前有效。
+    Session,
+    /// 写进授权记录，以后不再询问。必须显式确认。
+    Persistent,
+}
+
+impl ApprovalDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ApproveOnce => "approve_once",
+            Self::ApproveSession => "approve_session",
+            Self::ApproveProject => "approve_project",
+            Self::ApproveAlways => "approve_always",
+            Self::Deny => "deny",
+        }
+    }
+
+    pub fn scope(self) -> ApprovalScope {
+        match self {
+            Self::ApproveOnce | Self::Deny => ApprovalScope::Single,
+            Self::ApproveSession => ApprovalScope::Session,
+            Self::ApproveProject | Self::ApproveAlways => ApprovalScope::Persistent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct ApprovalChoice {
+    pub decision: ApprovalDecision,
+    pub scope: ApprovalScope,
+    /// 为真时必须带上 `confirm_persistent` 才会提交。
+    pub requires_confirmation: bool,
+}
+
+impl From<ApprovalDecision> for ApprovalChoice {
+    fn from(decision: ApprovalDecision) -> Self {
+        Self {
+            decision,
+            scope: decision.scope(),
+            requires_confirmation: decision.scope() == ApprovalScope::Persistent,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 pub struct LiveApproval {
     pub request_id: String,
@@ -28,6 +90,7 @@ pub struct LiveApproval {
     pub command: String,
     pub risks: Vec<String>,
     pub options: Vec<String>,
+    pub choices: Vec<ApprovalChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -63,6 +126,10 @@ pub struct LiveBackgroundTask {
 #[derive(Debug, Clone)]
 pub struct Projection {
     pub connection: String,
+    /// 正在进行第几次自动重连，没有在重连时为 0。
+    pub reconnect_attempt: u32,
+    /// 最近一次断开的原因码，连上后清空。
+    pub connection_error: String,
     pub runtime_id: String,
     pub pid: u32,
     pub last_sequence: Option<i64>,
@@ -87,6 +154,8 @@ impl Default for Projection {
     fn default() -> Self {
         Self {
             connection: "unknown".into(),
+            reconnect_attempt: 0,
+            connection_error: String::new(),
             runtime_id: String::new(),
             pid: 0,
             last_sequence: None,
@@ -140,9 +209,24 @@ impl Projection {
         self.connection = connection.to_string();
     }
 
+    /// 只有事件流接着的时候才算连上。重连中和离线都不能操作。
+    pub fn connected(&self) -> bool {
+        self.connection == CONNECTED
+    }
+
     /// 订阅缺口或断线。不改任务终态。
-    pub fn mark_gap(&mut self) {
+    pub fn mark_reconnecting(&mut self, attempt: u32, error: &str) {
         self.mark_connection("reconnecting");
+        self.reconnect_attempt = attempt;
+        self.connection_error = error.to_string();
+        self.missed_deltas = true;
+    }
+
+    /// 自动重连已经停止，需要用户手动重连。
+    pub fn mark_offline(&mut self, error: &str) {
+        self.mark_connection("offline");
+        self.reconnect_attempt = 0;
+        self.connection_error = error.to_string();
         self.missed_deltas = true;
     }
 
@@ -156,7 +240,9 @@ impl Projection {
         self.snapshot_rows = snapshot_rows(snapshot);
         self.live_rows.clear();
         self.recent_events.clear();
-        self.connection = "synced".into();
+        self.connection = CONNECTED.into();
+        self.reconnect_attempt = 0;
+        self.connection_error.clear();
         if let Some(sequence) = snapshot.get("last_sequence").and_then(Value::as_i64) {
             self.last_sequence = Some(sequence);
         }
@@ -579,14 +665,14 @@ fn approval_from(request: &Value) -> Option<LiveApproval> {
             .pointer("/grant/bindings")
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
-    let mut options = vec!["approve_once".to_string(), "deny".to_string()];
+    let mut offered = vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny];
     if !human {
-        options.insert(1, "approve_session".into());
+        offered.insert(1, ApprovalDecision::ApproveSession);
         if project {
-            options.insert(2, "approve_project".into());
+            offered.insert(2, ApprovalDecision::ApproveProject);
         }
         if always {
-            options.push("approve_always".into());
+            offered.push(ApprovalDecision::ApproveAlways);
         }
     }
     Some(LiveApproval {
@@ -605,7 +691,11 @@ fn approval_from(request: &Value) -> Option<LiveApproval> {
                     .collect()
             })
             .unwrap_or_default(),
-        options,
+        options: offered
+            .iter()
+            .map(|decision| decision.as_str().to_string())
+            .collect(),
+        choices: offered.into_iter().map(ApprovalChoice::from).collect(),
     })
 }
 
@@ -766,7 +856,7 @@ mod tests {
         projection.replace_snapshot(&json!({"status": "running", "messages": []}));
         assert!(projection.turn_running);
         let terminal = projection.task_terminal.clone();
-        projection.mark_gap();
+        projection.mark_reconnecting(1, "stream_closed");
         assert_eq!(projection.connection, "reconnecting");
         assert!(projection.missed_deltas);
         assert!(projection.turn_running);

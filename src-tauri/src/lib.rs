@@ -355,6 +355,11 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::session_leveler_probe,
             commands::session_leveler_view,
             commands::session_leveler_attach,
+            commands::session_leveler_reconnect,
+            commands::session_leveler_cancel_reconnect,
+            commands::session_leveler_operations,
+            commands::session_leveler_acknowledge_operation,
+            commands::session_resume_command,
             commands::session_leveler_create,
             commands::session_leveler_open,
             commands::session_leveler_resume,
@@ -632,6 +637,9 @@ pub fn run() {
             let cleanup_db = state.db.clone();
             let session_sync_db = state.db.clone();
             let session_host_db = state.db.clone();
+            if let Err(e) = session_host::leveler_shared().use_ledger(state.db.clone()) {
+                eprintln!("[session-host] operation ledger is unavailable: {e}");
+            }
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
             app.manage(state);

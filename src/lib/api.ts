@@ -137,6 +137,7 @@ export type {
   ImportSummary as ConfigImportSummary,
   SyncResult,
   SessionListItem,
+  ApprovalDecision,
   SessionListPage,
   SessionListQuery,
   SessionReadPage,
@@ -664,10 +665,25 @@ export const sessionLevelerCreate = (
   );
 export const sessionLevelerOpen = (session: Bindings.SessionRef) =>
   unwrap(bindings.sessionLevelerOpen(session));
+export const sessionLevelerReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerReconnect(session));
+export const sessionLevelerCancelReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerCancelReconnect(session));
+export const sessionLevelerOperations = (
+  session: Bindings.SessionRef,
+  limit: number | null = null
+) => unwrap(bindings.sessionLevelerOperations(session, limit));
+export const sessionLevelerAcknowledgeOperation = (
+  session: Bindings.SessionRef,
+  operationId: string
+) => unwrap(bindings.sessionLevelerAcknowledgeOperation(session, operationId));
+export const sessionResumeCommand = (sessionId: string, source: string) =>
+  unwrap(bindings.sessionResumeCommand(sessionId, source));
 export const sessionLevelerResume = (
   session: Bindings.SessionRef,
-  content: string
-) => unwrap(bindings.sessionLevelerResume(session, content));
+  content: string,
+  operationId: string | null = null
+) => unwrap(bindings.sessionLevelerResume(session, content, operationId));
 export const sessionLevelerSend = (
   session: Bindings.SessionRef,
   content: string,
@@ -678,8 +694,17 @@ export const sessionLevelerInterrupt = (session: Bindings.SessionRef) =>
 export const sessionLevelerApproval = (
   session: Bindings.SessionRef,
   requestId: string,
-  decision: string
-) => unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
+  decision: Bindings.ApprovalDecision,
+  confirmPersistent = false
+) =>
+  unwrap(
+    bindings.sessionLevelerApproval(
+      session,
+      requestId,
+      decision,
+      confirmPersistent
+    )
+  );
 export const sessionLevelerClarification = (
   session: Bindings.SessionRef,
   requestId: string,

@@ -1765,6 +1765,61 @@ async sessionLevelerAttach(session: SessionRef) : Promise<Result<LiveSessionView
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 手动重连：只恢复订阅，不启动 Runtime，不执行任务。
+ */
+async sessionLevelerReconnect(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_reconnect", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 停止自动重连，停在离线状态。
+ */
+async sessionLevelerCancelReconnect(session: SessionRef) : Promise<Result<LiveSessionView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_cancel_reconnect", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 这个会话最近的操作记录，新的在前。
+ */
+async sessionLevelerOperations(session: SessionRef, limit: number | null) : Promise<Result<SessionOperation[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_operations", { session, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 用户确认知道某条命令结果未知。不重发，也不改变结果。
+ */
+async sessionLevelerAcknowledgeOperation(session: SessionRef, operationId: string) : Promise<Result<SessionOperation, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_acknowledge_operation", { session, operationId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 按日志里的会话来源给出终端恢复命令。没有可靠恢复方式时返回空。
+ */
+async sessionResumeCommand(sessionId: string, source: string) : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_resume_command", { sessionId, source }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sessionLevelerCreate(workspace: string, instruction: string, collaboration: string, requestId: string) : Promise<Result<LiveSessionView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("session_leveler_create", { workspace, instruction, collaboration, requestId }) };
@@ -1781,9 +1836,9 @@ async sessionLevelerOpen(session: SessionRef) : Promise<Result<LiveSessionView, 
     else return { status: "error", error: e  as any };
 }
 },
-async sessionLevelerResume(session: SessionRef, content: string) : Promise<Result<ControlOutcome, AppError>> {
+async sessionLevelerResume(session: SessionRef, content: string, operationId: string | null) : Promise<Result<ControlOutcome, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("session_leveler_resume", { session, content }) };
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_resume", { session, content, operationId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1805,9 +1860,9 @@ async sessionLevelerInterrupt(session: SessionRef) : Promise<Result<ControlOutco
     else return { status: "error", error: e  as any };
 }
 },
-async sessionLevelerApproval(session: SessionRef, requestId: string, decision: string) : Promise<Result<ControlOutcome, AppError>> {
+async sessionLevelerApproval(session: SessionRef, requestId: string, decision: ApprovalDecision, confirmPersistent: boolean | null) : Promise<Result<ControlOutcome, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("session_leveler_approval", { session, requestId, decision }) };
+    return { status: "ok", data: await TAURI_INVOKE("session_leveler_approval", { session, requestId, decision, confirmPersistent }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1877,9 +1932,35 @@ export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string |
 export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; duration_ms: number; started_service: boolean }
 export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
 export type AppError = { code: string; message: string; detail: string | null; suggestion: string | null }
+export type ApprovalChoice = { decision: ApprovalDecision; scope: ApprovalScope; 
+/**
+ * 为真时必须带上 `confirm_persistent` 才会提交。
+ */
+requires_confirmation: boolean }
+export type ApprovalDecision = "approve_once" | "approve_session" | "approve_project" | "approve_always" | "deny"
+/**
+ * 一次审批决定影响多久。
+ */
+export type ApprovalScope = 
+/**
+ * 只影响这一次请求。
+ */
+"single" | 
+/**
+ * 会话结束前有效。
+ */
+"session" | 
+/**
+ * 写进授权记录，以后不再询问。必须显式确认。
+ */
+"persistent"
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
 export type AtomCodeToggleResult = { success: boolean; new_provider: string; config_path: string }
+/**
+ * 会话为什么需要用户处理。
+ */
+export type AttentionReason = "approval" | "clarification" | "outcome_unknown"
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
@@ -1946,7 +2027,11 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
-export type ControlOutcome = { outcome: string; command_id: string; message: string; view: LiveSessionView }
+export type ControlOutcome = { 
+/**
+ * `accepted` 或 `reconciled`。
+ */
+outcome: string; command_id: string; message: string; view: LiveSessionView }
 /**
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
  */
@@ -2124,13 +2209,41 @@ scopes: string[]; content: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
-export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
+export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[]; choices: ApprovalChoice[] }
 export type LiveBackgroundTask = { task_id: string; label: string; state: string }
 export type LiveClarification = { request_id: string; question: string; options: string[]; questions: LiveQuestion[] }
 export type LiveMessage = { key: string; role: string; kind: string; text: string; tool_name: string; tool_detail: string; streaming: boolean }
 export type LivePlanStep = { description: string; status: string }
 export type LiveQuestion = { header: string; question: string; kind: string; options: string[]; allow_other: boolean }
-export type LiveSessionView = { agent: string; native_session_id: string; namespace: string; project: string; socket: string; connection: string; runtime_online: boolean; runtime_id: string; runtime_pid: number; turn_running: boolean; native_status: string; task_terminal: string; goal: string; plan_steps: LivePlanStep[]; messages: LiveMessage[]; approval: LiveApproval | null; clarification: LiveClarification | null; background: LiveBackgroundTask[]; omitted_turns: number; missed_deltas: boolean; restarted: boolean; resumable_task: boolean; last_sequence: number; has_sequence: boolean }
+export type LiveSessionView = { agent: string; native_session_id: string; namespace: string; project: string; socket: string; 
+/**
+ * 连接代次。每次重新接入加一，随命令带回可以防止旧页面误操作。
+ */
+generation: number; 
+/**
+ * `synced` / `reconnecting` / `offline` / `unknown`。
+ */
+connection: string; 
+/**
+ * 正在进行第几次自动重连，0 表示没有在重连。
+ */
+reconnect_attempt: number; reconnect_limit: number; 
+/**
+ * 最近一次断开的原因码，连着时为空。
+ */
+connection_error: string; runtime_online: boolean; 
+/**
+ * Runtime 自己报告还接不接新任务。
+ */
+accepting_work: boolean; runtime_id: string; runtime_pid: number; 
+/**
+ * Runtime 在协议信封里声明的能力名，原样给出。
+ */
+runtime_capabilities: string[]; turn_running: boolean; native_status: string; task_terminal: string; goal: string; plan_steps: LivePlanStep[]; messages: LiveMessage[]; approval: LiveApproval | null; clarification: LiveClarification | null; background: LiveBackgroundTask[]; omitted_turns: number; missed_deltas: boolean; restarted: boolean; resumable_task: boolean; last_sequence: number; has_sequence: boolean; capabilities: SessionCapabilities; 
+/**
+ * 结果未知、用户还没确认过的命令。
+ */
+unresolved_operations: SessionOperation[] }
 export type LocalEndpoint = { 
 /**
  * Display name, e.g. "Ollama".
@@ -2164,6 +2277,24 @@ export type McpValidationState = { status: string; issues: McpValidationIssue[] 
 export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type OperationKind = "create_session" | "open_session" | "send" | "resume_task" | "interrupt" | "approval" | "clarification"
+export type OperationState = 
+/**
+ * 已发出，还没有结果。
+ */
+"submitted" | 
+/**
+ * Runtime 确认收到，或由权威快照对账确认。
+ */
+"confirmed" | 
+/**
+ * 明确没有执行：没连上，或被 Runtime 拒绝。
+ */
+"failed" | 
+/**
+ * 可能执行了也可能没有。不会自动重发。
+ */
+"unknown"
 /**
  * 宠物窗口顶部气泡——Gateway 启停、错误、统计提示等都走这条。
  * `r#type` 字面值:`"info" | "success" | "error" | "chat"`,前端窄类型在 src/types。
@@ -2291,13 +2422,50 @@ uptime_seconds: number; gateway_running: boolean; gateway_port: number;
 total_requests: number; total_tokens: number; total_cost: number; success_rate_lifetime: number }
 export type RuntimeProbe = { socket: string; workspace: string; online: boolean; runtime_id: string; pid: number; version: string; config_fingerprint: string; accepting_work: boolean; active_turns: number; error: string }
 export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
-export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; muxlayer_resume: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean; muxlayer_clarification: boolean }
-export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities }
-export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; scan: ScanReport; source_errors: SourceError[] }
+export type SessionAttention = { agent: string; native_session_id: string; namespace: string; reasons: AttentionReason[] }
+export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; 
+/**
+ * 接着执行一条停下的任务。
+ */
+muxlayer_resume: boolean; 
+/**
+ * 只恢复和 Runtime 的连接，不启动进程，不执行任务。
+ */
+muxlayer_reconnect: boolean; 
+/**
+ * 在 Runtime 里重新打开会话，必要时启动 Runtime，不执行任务。
+ */
+muxlayer_open: boolean; muxlayer_attach: boolean; muxlayer_submit: boolean; muxlayer_steer: boolean; muxlayer_interrupt: boolean; muxlayer_approval: boolean; muxlayer_clarification: boolean }
+export type SessionListItem = { device_id: string; agent: string; native_session_id: string; namespace: string; title: string; title_source: string; project: string; cwd: string; created_at: string | null; updated_at: string | null; last_message_summary: string | null; read_status: string; source_availability: string; last_error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean; conflict: boolean; source_path: string; message_count: number; bad_line_count: number; capabilities: SessionCapabilities; attention: AttentionReason[]; resume_command: string | null }
+export type SessionListPage = { device_id: string; items: SessionListItem[]; next_cursor: string | null; sort: SessionSort; 
+/**
+ * 本机所有需要用户处理的会话，不受筛选和分页影响。
+ */
+attention: SessionAttention[]; attention_total: number; scan: ScanReport; source_errors: SourceError[] }
 export type SessionListQuery = { agent: string | null; project: string | null; search: string | null; cursor: string | null; limit: number | null }
+/**
+ * 给界面看的一条操作记录。
+ */
+export type SessionOperation = { operation_id: string; kind: OperationKind; state: OperationState; generation: number; error_code: string | null; 
+/**
+ * 用户已经知道这条结果未知，不再计入待处理。
+ */
+acknowledged: boolean; submitted_at: string; updated_at: string }
 export type SessionReadPage = { device_id: string; agent: string; native_session_id: string; namespace: string; messages: HistoryMessage[]; older_cursor: string | null; read_status: string; source_availability: string; error: string | null; native_history_status: string; native_status_source: string; runtime_status: string; runtime_verified: boolean }
 export type SessionReadQuery = { device_id: string | null; agent: string; native_session_id: string; namespace: string; cursor: string | null; limit: number | null }
-export type SessionRef = { agent: string; native_session_id: string; namespace: string; project: string }
+export type SessionRef = { agent: string; native_session_id: string; namespace: string; project: string; 
+/**
+ * 调用方看到的那一代连接。填了就会校验，连接已经换代时命令被拒绝。
+ */
+generation?: number | null }
+/**
+ * 列表按什么排的。
+ */
+export type SessionSort = 
+/**
+ * 会话最近更新时间倒序，没有时间的排在最后。
+ */
+"updated_at_desc"
 /**
  * 按 session 维度聚合的用量摘要。Logs 页「按会话分组」视图用。
  */

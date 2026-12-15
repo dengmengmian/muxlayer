@@ -179,7 +179,7 @@ kill -KILL 0
                     "process owner initialization failed: {error}"
                 )));
             }
-            if ready != [b'R'] {
+            if ready != *b"R" {
                 return Err(std::io::Error::other("invalid process owner handshake"));
             }
             guard.set_read_timeout(None)?;

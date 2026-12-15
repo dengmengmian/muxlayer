@@ -296,19 +296,7 @@ export function Sessions() {
                           : "unknown",
                     native_history_status:
                       view.native_status || item.native_history_status,
-                    capabilities: {
-                      ...item.capabilities,
-                      muxlayer_resume:
-                        view.runtime_online && !view.turn_running,
-                      muxlayer_attach: view.runtime_online,
-                      muxlayer_submit:
-                        view.runtime_online && !view.turn_running,
-                      muxlayer_steer: view.runtime_online && view.turn_running,
-                      muxlayer_interrupt:
-                        view.runtime_online && view.turn_running,
-                      muxlayer_approval: Boolean(view.approval),
-                      muxlayer_clarification: Boolean(view.clarification),
-                    },
+                    capabilities: view.capabilities,
                   }
                 : item
             )
@@ -414,7 +402,10 @@ export function Sessions() {
     }
   };
 
-  const resolveApproval = async (requestId: string, decision: string) => {
+  const resolveApproval = async (
+    requestId: string,
+    decision: api.ApprovalDecision
+  ) => {
     if (!selected) return;
     try {
       rememberLive(
@@ -484,18 +475,9 @@ export function Sessions() {
         source_path: "",
         message_count: view.messages.length,
         bad_line_count: 0,
-        capabilities: {
-          discover: true,
-          read_history: true,
-          native_resume_supported: true,
-          muxlayer_resume: !view.turn_running,
-          muxlayer_attach: true,
-          muxlayer_submit: !view.turn_running,
-          muxlayer_steer: view.turn_running,
-          muxlayer_interrupt: view.turn_running,
-          muxlayer_approval: Boolean(view.approval),
-          muxlayer_clarification: Boolean(view.clarification),
-        },
+        capabilities: view.capabilities,
+        attention: [],
+        resume_command: null,
       });
       setShowCreate(false);
       setReload((value) => value + 1);
@@ -885,7 +867,7 @@ function SessionDetail({
   onInterrupt: () => void;
   onOpen: () => void;
   onContinue: () => void;
-  onApproval: (requestId: string, decision: string) => void;
+  onApproval: (requestId: string, decision: api.ApprovalDecision) => void;
   onClarify: (requestId: string, answers: string[]) => void;
 }) {
   const { t } = useI18n();
@@ -1055,16 +1037,16 @@ function SessionDetail({
             </p>
           ) : null}
           <div className="mt-2 flex flex-wrap gap-1">
-            {live.approval.options.map((option) => (
+            {live.approval.choices.map(({ decision }) => (
               <button
-                key={option}
+                key={decision}
                 type="button"
                 onClick={() =>
-                  onApproval(live.approval?.request_id || "", option)
+                  onApproval(live.approval?.request_id || "", decision)
                 }
                 className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary hover:text-text-primary"
               >
-                {option}
+                {decision}
               </button>
             ))}
           </div>
