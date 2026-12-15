@@ -176,6 +176,8 @@ fn reads_three_agent_histories_without_changing_bytes() {
         &rollout,
         &[
             r#"{"timestamp":"2026-01-02T00:00:00Z","type":"session_meta","payload":{"id":"thread-1","cwd":"/work/codex","timestamp":"2026-01-02T00:00:00Z"}}"#.into(),
+            r##"{"timestamp": "2026-01-02T00:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /work/codex\n\nrules"}]}}"##.into(),
+            r##"{"timestamp": "2026-01-02T00:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/codex</cwd>"}]}}"##.into(),
             r#"{"timestamp":"2026-01-02T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","id":"msg_user","content":[{"type":"input_text","text":"ship it"}]}}"#.into(),
             r#"{"timestamp":"2026-01-02T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"ulid-user","content":"ship it"}}}"#.into(),
             r#"{"timestamp":"2026-01-02T00:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"msg_asst","content":[{"type":"output_text","text":"done"}]}}"#.into(),
@@ -264,6 +266,23 @@ fn reads_three_agent_histories_without_changing_bytes() {
         .unwrap();
     assert_eq!(codex_item.native_session_id, "thread-1");
     assert_eq!(codex_item.title, "ship it");
+    // 旧版本把 Codex 塞进对话的环境信息当成标题存了下来。升级后重建,不留着。
+    conn.execute(
+        "UPDATE session_host_sessions SET title = '<environment_context> <cwd>/work'
+         WHERE agent = 'codex'",
+        [],
+    )
+    .unwrap();
+    crate::storage::migrations::run_migrations(&conn).unwrap();
+    scan_at(&conn, &data, Some(&leveler), Some(&claude), Some(&codex));
+    let rebuilt: String = conn
+        .query_row(
+            "SELECT title FROM session_host_sessions WHERE agent = 'codex'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rebuilt, "ship it");
     assert_eq!(codex_item.native_history_status, "completed");
     assert_eq!(codex_item.runtime_status, "unknown");
     assert!(!codex_item.namespace.contains("rollout"));

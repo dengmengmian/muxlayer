@@ -238,6 +238,16 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
     )?;
     // Session Host 的操作台账：应用重启后仍能说清每条命令有没有结果。
     conn.execute_batch(crate::session_host::OPERATIONS_DDL)?;
+    // 会话索引可以随时从原始文件重建。旧版本把 Codex 的环境信息当成了标题,删掉这些行,
+    // 下次扫描会重新读出用户真正说的第一句。
+    const INJECTED_TITLE: &str = "agent = 'codex' AND source_availability = 'available'
+        AND (title LIKE '<environment_context>%' OR title LIKE '<user_instructions>%'
+             OR title LIKE '# AGENTS.md instructions for %' OR title LIKE '<turn_aborted>%')";
+    conn.execute_batch(&format!(
+        "DELETE FROM session_host_messages WHERE agent = 'codex' AND native_session_id IN
+            (SELECT native_session_id FROM session_host_sessions WHERE {INJECTED_TITLE});
+         DELETE FROM session_host_sessions WHERE {INJECTED_TITLE};"
+    ))?;
     // 宠物主动调用模型的开关。旧行为空,读取时按原来的行为(开)处理。
     add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
     // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
