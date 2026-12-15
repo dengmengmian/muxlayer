@@ -132,6 +132,8 @@ fn flatten(format: ConfigFormat, content: &str) -> Option<BTreeMap<String, Leaf>
             }
         }
     }
+    // 整份是空的({} 或 null)时只有一个没有名字的键,那不是一项配置。
+    out.remove("");
     Some(out)
 }
 
@@ -248,6 +250,19 @@ fn toml_value_to_json(value: &toml_edit::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_root_is_not_a_change() {
+        for empty in ["null", "{}"] {
+            let changes = key_changes(
+                ConfigFormat::Json,
+                Some(empty),
+                Some(r#"{"docs":{"command":"npx"}}"#),
+            );
+            let keys: Vec<_> = changes.unwrap().into_iter().map(|c| c.key).collect();
+            assert_eq!(keys, ["docs.command"]);
+        }
+    }
 
     #[test]
     fn lists_key_level_changes_with_masked_secrets() {
