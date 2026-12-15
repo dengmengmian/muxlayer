@@ -17,6 +17,9 @@ import { I18nProvider } from "@/lib/i18n";
 import { LinesPage } from "@/pages/Lines";
 import { LEGACY_ROUTES, legacyTarget, settingsTabTarget } from "./routes";
 
+const SetupPage = lazy(() =>
+  import("@/pages/Setup").then((m) => ({ default: m.SetupPage }))
+);
 const Providers = lazy(() =>
   import("@/pages/Providers").then((m) => ({ default: m.Providers }))
 );
@@ -37,9 +40,6 @@ const Extensions = lazy(() =>
 );
 const SettingsHome = lazy(() =>
   import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
-);
-const QuickSetup = lazy(() =>
-  import("@/pages/QuickSetup").then((m) => ({ default: m.QuickSetup }))
 );
 
 /// 桌宠右键菜单发来的跳转。
@@ -96,6 +96,7 @@ export const appRoutes: RouteObject[] = [
         element: <AppShell />,
         children: [
           { path: "/", element: <LinesPage /> },
+          { path: "/setup", element: <SetupPage /> },
           {
             element: <Padded />,
             children: [
@@ -104,7 +105,6 @@ export const appRoutes: RouteObject[] = [
               { path: "/requests", element: <Logs /> },
               { path: "/sessions", element: <Sessions /> },
               { path: "/agents", element: <AgentGateway /> },
-              { path: "/setup", element: <QuickSetup /> },
             ],
           },
           {

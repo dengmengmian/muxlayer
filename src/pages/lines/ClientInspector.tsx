@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { Copy, Trash2 } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
 import { toast } from "@/components/common/Toast";
@@ -20,6 +21,7 @@ import type {
 } from "@/lib/bindings";
 import type { LineGroup } from "./model";
 import { ClientChangeDialog } from "./ClientChangeDialog";
+import { CLIENT_FILES } from "./clientFiles";
 import { ClientTestDialog } from "./ClientTestDialog";
 import { useLineText } from "./useLineText";
 
@@ -151,7 +153,10 @@ export function ClientInspector({
           {entry.id === "codex" && isOn && <RestartCodex />}
         </div>
       </div>
-      <InspectorSection title={t("client.config_files")}>
+      <InspectorSection
+        title={t("client.config_files")}
+        action={<FileActions id={entry.id} />}
+      >
         {entry.config_files.map((file) => (
           <div key={file.path}>
             <code className="break-all text-xs">{file.path}</code>
@@ -204,6 +209,38 @@ export function ClientInspector({
       )}
       {confirmDialog}
     </Inspector>
+  );
+}
+
+function FileActions({ id }: { id: Client["entry"]["id"] }) {
+  const { t } = useI18n();
+  const { open, snippet } = CLIENT_FILES[id];
+  const attempt = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (reason) {
+      toast("error", (reason as api.AppError).message ?? String(reason));
+    }
+  };
+  const copy = async (read: () => Promise<string>) => {
+    await writeText(await read());
+    toast("success", t("file.copied"));
+  };
+  return (
+    <>
+      {open && (
+        <Button kind="ghost" onClick={() => void attempt(open)}>
+          {t("file.open")}
+        </Button>
+      )}
+      {snippet && (
+        <IconButton
+          icon={Copy}
+          label={t("file.copy")}
+          onClick={() => void attempt(() => copy(snippet))}
+        />
+      )}
+    </>
   );
 }
 

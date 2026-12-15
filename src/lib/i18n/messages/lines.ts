@@ -195,7 +195,7 @@ export const lines = {
     "This is the last provider. Requests on this line will fail after removal.",
   ],
   "lines.remove_preferred": [
-    "它是当前首选。移除后改由 {next} 接请求，费用也会变。",
+    "它是当前首选，移除后 {next} 会接手，费用可能不同。",
     "It is the preferred provider. {next} will take over, which may change your costs.",
   ],
   "lines.affected": ["会影响：{names}", "Affects: {names}"],
@@ -492,4 +492,136 @@ export const lines = {
   "client.delete": ["删除", "Delete"],
   "client.requests": ["它的请求", "Its requests"],
   "client.mcp": ["它的 MCP 服务器", "Its MCP servers"],
+
+  "cond.title": ["哪些请求走 {name}", "Which requests go to {name}"],
+  "cond.body": [
+    "同时满足下面全部条件的请求走这里，其余的按顺序走别家。",
+    "Requests that match every condition below go here. The rest follow the normal order.",
+  ],
+  "cond.quick": ["常用", "Common"],
+  "cond.quick.background": ["后台小请求", "Small background requests"],
+  "cond.quick.images": ["带图片", "With images"],
+  "cond.quick.long": ["长文本", "Long input"],
+  "cond.quick.tools": ["用到工具", "Using tools"],
+  "cond.field.model": ["模型名包含", "Model name contains"],
+  "cond.field.images": ["图片", "Images"],
+  "cond.field.tools": ["工具调用", "Tool calls"],
+  "cond.field.min": ["最少字符", "Minimum characters"],
+  "cond.field.max": ["最多字符", "Maximum characters"],
+  "cond.field.system": ["系统提示包含", "System prompt contains"],
+  "cond.field.override": ["改用模型", "Use model"],
+  "cond.comma": [
+    "多个用逗号隔开，满足任意一个就算",
+    "Separate with commas; any match counts",
+  ],
+  "cond.override_hint": [
+    "留空就用供应商的默认模型",
+    "Leave empty for the provider's default model",
+  ],
+  "cond.any": ["不限", "Any"],
+  "cond.yes": ["必须有", "Required"],
+  "cond.no": ["必须没有", "Excluded"],
+  "cond.bad_range": [
+    "最少不能大于最多",
+    "The minimum cannot exceed the maximum",
+  ],
+  "cond.result": [
+    "这样的请求会走这里：{what}",
+    "These requests go here: {what}",
+  ],
+  "cond.result_none": [
+    "没有条件，所有请求都能走这里。",
+    "No conditions. Every request can go here.",
+  ],
+  "cond.clear": ["清除条件", "Clear conditions"],
+
+  "tpl.title": ["套用分工模板", "Apply a template"],
+  "tpl.kind": ["模板", "Template"],
+  "tpl.task_split": ["按任务分工", "Split by task"],
+  "tpl.local_cloud": ["本机 + 云端", "Local + cloud"],
+  "tpl.task_split_body": [
+    "主对话用好模型，后台小请求用便宜的。",
+    "A strong model for the main chat, a cheaper one for background requests.",
+  ],
+  "tpl.local_cloud_body": [
+    "后台小请求交给本机模型，不花钱；主对话走云端。",
+    "Background requests use a free local model; the main chat uses the cloud.",
+  ],
+  "tpl.main": ["主对话", "Main chat"],
+  "tpl.think": ["深度思考", "Deep thinking"],
+  "tpl.background": ["后台小请求", "Background requests"],
+  "tpl.think_none": ["和主对话一样", "Same as main chat"],
+  "tpl.choose": ["请选择", "Choose one"],
+  "tpl.all": ["同时用到其他线路", "Also apply to the other lines"],
+  "tpl.replaces": [
+    "会替换这些线路现有的供应商顺序和分流条件，可以撤销：{names}",
+    "Replaces the provider order and conditions of these lines. You can undo it: {names}",
+  ],
+  "tpl.apply": ["套用", "Apply"],
+  "tpl.applied": ["已套用", "Template applied"],
+  "tpl.warn.need_two_providers": [
+    "至少要有两家不同的供应商",
+    "You need at least two different providers",
+  ],
+  "tpl.warn.need_local_provider": [
+    "还没有本机模型，先添加一个",
+    "Add a local model first",
+  ],
+  "tpl.warn.background_must_be_local": [
+    "后台要选本机模型",
+    "Choose a local model for background requests",
+  ],
+  "tpl.warn.main_must_not_be_local": [
+    "主对话要选云端供应商",
+    "Choose a cloud provider for the main chat",
+  ],
+  "tpl.warn.roles_not_distinct": [
+    "主对话和后台要选不同的供应商",
+    "Choose different providers for the main chat and background requests",
+  ],
+  "tpl.warn.provider_not_found": [
+    "选的供应商不存在或已停用",
+    "The chosen provider is missing or disabled",
+  ],
+  "tpl.warn.think_skipped_same_as_main": [
+    "深度思考和主对话是同一家，不单独分",
+    "Deep thinking uses the same provider as the main chat",
+  ],
+  "tpl.warn.think_skipped_same_as_background": [
+    "深度思考和后台是同一家，不单独分",
+    "Deep thinking uses the same provider as background requests",
+  ],
+  "tpl.warn.will_enable_failover": [
+    "会改为「自动切换」",
+    "Switches the line to automatic switching",
+  ],
+
+  "check.open": ["检查全部线路…", "Check all lines…"],
+  "check.title": ["检查全部线路", "Check all lines"],
+  "check.body": [
+    "会给每种接口各发 1 个很小的真实请求，可能有极少量费用。",
+    "Sends one tiny real request per protocol, which may cost a little.",
+  ],
+  "check.run": ["开始检查", "Start"],
+  "check.again": ["再查一次", "Check again"],
+  "check.passed": ["都能应答", "Everything answers"],
+  "check.failed": ["有问题，见下面", "Problems found, see below"],
+  "check.gateway": ["网关", "Gateway"],
+  "check.ok": ["正常", "OK"],
+  "check.bad": ["不通", "Failed"],
+  "check.unknown": ["没检查", "Not checked"],
+  "check.clients": ["工具的配置", "Tool configs"],
+  "check.clients_ok": ["都和当前网关一致", "All match the gateway"],
+  "check.clients_bad": [
+    "{names} 的配置过期，需要更新",
+    "{names} need a config update",
+  ],
+  "check.no_provider": ["没有可检查的供应商", "No provider to check"],
+
+  "file.open": ["打开", "Open"],
+  "file.copy": ["复制配置片段", "Copy config snippet"],
+  "file.copied": [
+    "已复制，里面含访问令牌，别发给别人",
+    "Copied. It contains your access token, so do not share it",
+  ],
 } satisfies MessageTable;

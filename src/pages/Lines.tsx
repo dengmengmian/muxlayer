@@ -24,6 +24,7 @@ import {
 } from "@/store/clients";
 import type { LineStatus, ProviderView, RequestStats } from "@/lib/bindings";
 import { groupLines, isDown, type LineGroup } from "./lines/model";
+import { CheckDialog } from "./lines/CheckDialog";
 import { ClientInspector } from "./lines/ClientInspector";
 import { LineInspector } from "./lines/LineInspector";
 import { LineRail } from "./lines/LineRail";
@@ -46,6 +47,7 @@ export function LinesPage() {
   const { value: status } = useGatewayStatus();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [stats, setStats] = useState<RequestStats | null>(null);
+  const [isChecking, setChecking] = useState(false);
   const now = useClock();
 
   const groups = useMemo(
@@ -62,9 +64,15 @@ export function LinesPage() {
       .map((c) => c.entry.display_name);
   const [actions, dialogs] = useLineActions(providers, clientsOn);
 
+  // 配置文件可能在窗口外被改（手工编辑、客户端自己写），切回来时重读。
   useEffect(() => {
-    void refresh();
-    void refreshClients();
+    const read = () => {
+      void refresh();
+      void refreshClients();
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
   }, [refresh, refreshClients]);
   // 有新的应答、失败或线路改动时，今天的数字和供应商列表跟着更新。
   useEffect(() => {
@@ -126,10 +134,15 @@ export function LinesPage() {
           title={title}
           subtitle={stats && <Today stats={stats} />}
           actions={
-            <Button onClick={() => navigate("/providers?new=1")}>
-              <Plus aria-hidden="true" className="h-4 w-4" />
-              {t("lines.add_provider")}
-            </Button>
+            <>
+              <Button disabled={isOff} onClick={() => setChecking(true)}>
+                {t("check.open")}
+              </Button>
+              <Button onClick={() => navigate("/providers?new=1")}>
+                <Plus aria-hidden="true" className="h-4 w-4" />
+                {t("lines.add_provider")}
+              </Button>
+            </>
           }
         />
         <Alerts overview={overview} error={error} isOff={isOff} />
@@ -189,6 +202,7 @@ export function LinesPage() {
         />
       )}
       {dialogs}
+      {isChecking && <CheckDialog onClose={() => setChecking(false)} />}
     </div>
   );
 }

@@ -836,27 +836,8 @@ export const openAppDataDir = () => unwrap(bindings.openAppDataDir());
 
 // ── Tool Connection Test ──────────────────────────────────────
 
-// Backend 返回 serde_json::Value（JsonValue），保留宽 interface 给调用方。
-export interface ConnectionTestResult {
-  config_ok: boolean;
-  gateway_ok: boolean;
-  provider_ok: boolean;
-  /** 第四步：已接入客户端是否有进程在跑（null = 未检测 / 无已接入客户端）。 */
-  client_process_ok?: boolean | null;
-  /** 各已接入客户端的进程摘要，供 UI 展示。 */
-  client_processes?: Array<{
-    client_id: string;
-    running: boolean;
-    count: number;
-  }>;
-  test_model?: string;
-  error?: string;
-}
-
-export const testToolConnection = (): Promise<ConnectionTestResult> =>
-  unwrap(
-    bindings.testToolConnection()
-  ) as unknown as Promise<ConnectionTestResult>;
+/// 会向每种接口各发一个真实请求（可能收费）。
+export const testToolConnection = () => unwrap(bindings.testToolConnection());
 
 // ── Pet ───────────────────────────────────────────────────────
 

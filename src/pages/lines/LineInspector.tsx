@@ -17,7 +17,6 @@ import {
   TONE_TEXT,
   useConfirm,
 } from "@/components/ui";
-import { RouteTemplateDialog } from "@/components/routes/RouteTemplateDialog";
 import { useI18n } from "@/lib/i18n";
 import { cn, formatCost } from "@/lib/utils";
 import { useLines } from "@/store/lines";
@@ -28,6 +27,7 @@ import type {
 } from "@/lib/bindings";
 import { memberViews, nowMessage, type LineGroup } from "./model";
 import { AddMemberMenu, MemberMenu } from "./LineRail";
+import { TemplateDialog } from "./TemplateDialog";
 import { useLineText } from "./useLineText";
 import type { LineActions } from "./useLineActions";
 
@@ -514,18 +514,13 @@ function PlansSection({
         />
       )}
       {isTemplateOpen && (
-        <RouteTemplateDialog
+        <TemplateDialog
           profileId={id}
           providers={actions.providers}
-          canRollback={rollback !== null}
           onClose={() => setTemplateOpen(false)}
           onApplied={() => {
             setTemplateOpen(false);
             void refresh();
-          }}
-          onRollback={() => {
-            setTemplateOpen(false);
-            undoTemplate();
           }}
         />
       )}

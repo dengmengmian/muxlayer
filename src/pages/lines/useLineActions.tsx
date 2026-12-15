@@ -2,12 +2,12 @@ import { useState, type ReactNode } from "react";
 import * as api from "@/lib/api";
 import { toast } from "@/components/common/Toast";
 import { Notice, useConfirm } from "@/components/ui";
-import { ConditionsDialog } from "@/components/routes/ConditionsDialog";
 import { useI18n } from "@/lib/i18n";
 import { useLines } from "@/store/lines";
 import type { LineMember, LineStatus, ProviderView } from "@/lib/bindings";
 import type { RoutingConditions } from "@/types/route-profile";
 import { parseConditions } from "./model";
+import { ConditionsDialog } from "./ConditionsDialog";
 import { useLineText } from "./useLineText";
 
 const VERSION_CONFLICT = "ROUTE_PROFILE_VERSION_CONFLICT";
@@ -211,10 +211,10 @@ export function useLineActions(
         <ConditionsDialog
           target={{
             providerName: conditionsFor.member.provider_name,
-            inputProtocol: conditionsFor.line.profile.input_protocol,
             current:
               parseConditions(conditionsFor.member.routing_conditions) ?? {},
           }}
+          busy={busy}
           onSave={(next) => void saveConditions(next)}
           onClose={() => setConditionsFor(null)}
         />

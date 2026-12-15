@@ -220,4 +220,95 @@ describe("线路首页", () => {
       )
     );
   });
+
+  it("结束进程先确认，逐个结束列出的进程", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.detectClientRunning).mockResolvedValue([
+      { pid: 11, command: "codex" },
+      { pid: 12, command: "codex" },
+    ]);
+    await open("/?client=codex");
+    fireEvent.click(await screen.findByRole("button", { name: "结束进程…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "结束 Codex 的 2 个进程？",
+    });
+    expect(api.killClientProcess).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "结束进程" }));
+    await waitFor(() =>
+      expect(vi.mocked(api.killClientProcess).mock.calls).toEqual([
+        ["codex", 11],
+        ["codex", 12],
+      ])
+    );
+  });
+
+  it("没装 Codex 桌面版时不显示重启按钮", async () => {
+    setup([line([member("a")])]);
+    await open("/?client=codex");
+    await screen.findByRole("button", { name: "测试…" });
+    expect(
+      screen.queryByRole("button", { name: "重启 Codex 桌面版" })
+    ).toBeNull();
+  });
+
+  it("切回窗口时重新读取工具的配置", async () => {
+    setup([line([member("a")])]);
+    await open();
+    const before = vi.mocked(api.getClientStatuses).mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(api.getClientStatuses).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("新建方案和改名都带上正确的线路和版本", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.createRouteProfile).mockResolvedValue({
+      id: "p9",
+    } as Awaited<ReturnType<typeof api.createRouteProfile>>);
+    await open("/?line=openai_responses");
+    fireEvent.click(await screen.findByRole("button", { name: "新建方案…" }));
+    fireEvent.change(screen.getByLabelText("名称"), {
+      target: { value: "省钱" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    await waitFor(() =>
+      expect(api.createRouteProfile).toHaveBeenCalledWith({
+        name: "省钱",
+        input_protocol: "openai_responses",
+      })
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "方案「默认」的操作" })
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重命名…" }));
+    fireEvent.change(screen.getByLabelText("名称"), {
+      target: { value: "日常" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(api.updateRouteProfile).toHaveBeenCalledWith(
+        "p1",
+        { name: "日常" },
+        "v1"
+      )
+    );
+  });
+
+  it("移除首选前说明谁会接手", async () => {
+    setup([line([member("a"), member("b")])]);
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "A" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "从这条线路移除" })
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("B 会接手");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "从这条线路移除" })
+    );
+    await waitFor(() =>
+      expect(api.removeProviderFromRoute).toHaveBeenCalledWith("p1", "a", "v1")
+    );
+  });
 });

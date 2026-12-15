@@ -42,7 +42,7 @@ vi.mock("@/components/common/UpdateChecker", () => ({
 vi.mock("@/pages/Lines", () => ({ LinesPage: () => null }));
 vi.mock("@/pages/Logs", () => ({ Logs: () => null }));
 vi.mock("@/pages/AgentGateway", () => ({ AgentGateway: () => null }));
-vi.mock("@/pages/QuickSetup", () => ({ QuickSetup: () => null }));
+vi.mock("@/pages/Setup", () => ({ SetupPage: () => null }));
 vi.mock("@/pages/Extensions", () => ({ Extensions: () => null }));
 vi.mock("@/pages/SettingsHome", () => ({ SettingsHome: () => null }));
 
