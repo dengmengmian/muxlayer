@@ -76,6 +76,8 @@ describe("QuickSetup", () => {
       provider_type: "openai",
     } as any);
     vi.mocked(api.setActiveProvider).mockResolvedValue({} as any);
+    vi.mocked(api.previewRoutePrimaryChange).mockResolvedValue([]);
+    vi.mocked(api.applyRoutePrimaryChange).mockResolvedValue([]);
     vi.mocked(api.startGateway).mockResolvedValue({ running: true } as any);
     vi.mocked(api.getGatewayStatus).mockResolvedValue({
       running: true,
@@ -285,6 +287,33 @@ describe("QuickSetup", () => {
     ).toBeInTheDocument();
     // Must not claim full success
     expect(screen.queryByText("onboarding.complete")).not.toBeInTheDocument();
+  });
+
+  it("sets the new provider as primary only on default routes without a usable one", async () => {
+    const route = (id: string, over: object) => ({
+      profile_id: id,
+      version: `v-${id}`,
+      is_default: true,
+      changed: true,
+      blocked_code: null,
+      from_availability: "missing_credentials",
+      ...over,
+    });
+    vi.mocked(api.previewRoutePrimaryChange).mockResolvedValue([
+      route("placeholder", {}),
+      route("empty", { from_availability: null }),
+      route("configured", { from_availability: "verified" }),
+      route("other", { is_default: false }),
+    ] as any);
+    await goThroughKeyAndTools();
+    const setup = screen.getAllByText("onboarding.start_setup").pop()!;
+    await act(async () => setup.click());
+    await waitFor(() =>
+      expect(api.applyRoutePrimaryChange).toHaveBeenCalledWith("p1", [
+        { profile_id: "placeholder", version: "v-placeholder" },
+        { profile_id: "empty", version: "v-empty" },
+      ])
+    );
   });
 
   it("reuses the created provider on retry instead of creating a duplicate", async () => {

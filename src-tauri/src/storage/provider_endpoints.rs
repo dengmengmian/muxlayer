@@ -316,6 +316,7 @@ mod tests {
 
     fn input(api_key: &str) -> CreateProviderInput {
         CreateProviderInput {
+            requires_api_key: None,
             name: "MiMo".into(),
             provider_type: "mimo".into(),
             base_url: MIMO_PAYG_BASE_URL.into(),
@@ -415,6 +416,8 @@ mod tests {
     #[test]
     fn update_preserves_existing_custom_proxy() {
         let mut input = UpdateProviderInput {
+            requires_api_key: None,
+            clear_fields: Vec::new(),
             name: Some("Renamed".into()),
             provider_type: None,
             base_url: None,
@@ -458,6 +461,8 @@ mod tests {
     #[test]
     fn update_preserves_existing_anthropic_protocol() {
         let mut input = UpdateProviderInput {
+            requires_api_key: None,
+            clear_fields: Vec::new(),
             name: Some("Renamed".into()),
             provider_type: None,
             base_url: None,
@@ -499,6 +504,7 @@ mod tests {
     #[test]
     fn deepseek_uses_official_v4_models_and_anthropic_endpoint() {
         let mut input = CreateProviderInput {
+            requires_api_key: None,
             name: "DeepSeek".into(),
             provider_type: "deepseek".into(),
             base_url: DEEPSEEK_BASE_URL.into(),
@@ -542,6 +548,7 @@ mod tests {
     #[test]
     fn deepseek_preserves_custom_proxy_urls() {
         let mut input = CreateProviderInput {
+            requires_api_key: None,
             name: "DeepSeek Proxy".into(),
             provider_type: "deepseek".into(),
             base_url: "https://proxy.example.com/v1".into(),
@@ -582,6 +589,7 @@ mod tests {
 
     fn deepseek_create_input() -> CreateProviderInput {
         CreateProviderInput {
+            requires_api_key: None,
             name: "DeepSeek".into(),
             provider_type: "deepseek".into(),
             base_url: DEEPSEEK_BASE_URL.into(),

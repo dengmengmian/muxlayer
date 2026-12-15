@@ -38,6 +38,9 @@ async getProviderKeys(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 新建供应商。不加入任何线路、不改任何线路的首选——由用户另外选择。
+ */
 async createProvider(input: CreateProviderInput) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("create_provider", { input }) };
@@ -54,14 +57,22 @@ async updateProvider(id: string, input: UpdateProviderInput) : Promise<Result<Pr
     else return { status: "error", error: e  as any };
 }
 },
-async deleteProvider(id: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 删除供应商。`preview_provider_delete` 里 `needs_replacement` 的线路必须在
+ * `replacements` 里指定新首选,否则拒绝并返回 `PROVIDER_DELETE_NEEDS_REPLACEMENT`。
+ */
+async deleteProvider(id: string, replacements: RoutePrimaryReplacement[] | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_provider", { id, replacements }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 设为全局备用:只在某条线路没有自己的首选时才会用到。不改任何线路;
+ * 要改线路首选用 `preview_route_primary_change` + `apply_route_primary_change`。
+ */
 async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_active_provider", { id }) };
@@ -70,6 +81,9 @@ async setActiveProvider(id: string) : Promise<Result<ProviderView, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 读取已保存供应商的模型列表。只返回,不写库;要保存由界面走 `update_provider`。
+ */
 async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("fetch_provider_models", { id }) };
@@ -78,6 +92,22 @@ async fetchProviderModels(id: string) : Promise<Result<string[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 用还没保存的表单参数读取模型列表,不写库。`api_key` 为空且给了 `provider_id` 时
+ * 使用该供应商已保存的密钥(编辑表单里没有重新输入密钥的情况)。
+ */
+async previewProviderModels(input: PreviewProviderModelsInput) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_models", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 测试连接:逐把密钥读取模型列表(免费接口),每把单独给结论。
+ * 网关会轮流使用所有密钥,所以只要有一把不通,整体就不算通过。
+ */
 async testProvider(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_provider", { id }) };
@@ -111,6 +141,9 @@ async providerSpeedtestAll() : Promise<Result<ProviderSpeedReport[], AppError>> 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 视觉能力探测。**会发一次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderVision(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_vision", { id }) };
@@ -648,6 +681,9 @@ async openGeminiConfig() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 缓存能力探测。**会发两次计费请求**,只能由用户主动触发,不要在保存后自动调用。
+ */
 async detectProviderCache(id: string) : Promise<Result<ProviderTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("detect_provider_cache", { id }) };
@@ -664,9 +700,9 @@ async getProviderHealth(provider: string) : Promise<Result<ProviderHealth, AppEr
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null) : Promise<Result<boolean, AppError>> {
+async updateRouteProviderConditions(routeProfileId: string, providerId: string, routingConditions: string | null, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_provider_conditions", { routeProfileId, providerId, routingConditions, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -680,6 +716,9 @@ async listModelPricing() : Promise<Result<ModelPricing[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 旧界面用:按供应商名字或类型改价。新界面用 `set_model_price`。
+ */
 async upsertModelPricing(provider: string, modelPattern: string, inputPrice: number, outputPrice: number) : Promise<Result<ModelPricing, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("upsert_model_pricing", { provider, modelPattern, inputPrice, outputPrice }) };
@@ -688,6 +727,31 @@ async upsertModelPricing(provider: string, modelPattern: string, inputPrice: num
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 为一个供应商的一个模型设价:新增一条生效记录,保留历史,不改已记录的请求成本。
+ */
+async setModelPrice(input: SetModelPriceInput) : Promise<Result<PriceRecord, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_model_price", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 自定义价格的全部记录(含历史),新的在前。参数缺省表示不筛选。
+ */
+async listPriceHistory(providerId: string | null, modelPattern: string | null) : Promise<Result<PriceRecord[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_price_history", { providerId, modelPattern }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 停用一条自定义价,之后恢复使用内置默认价。历史保留。
+ */
 async deleteModelPricing(id: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model_pricing", { id }) };
@@ -1194,65 +1258,68 @@ async createRouteProfile(input: CreateRouteProfileInput) : Promise<Result<RouteP
     else return { status: "error", error: e  as any };
 }
 },
-async updateRouteProfile(id: string, input: UpdateRouteProfileInput) : Promise<Result<RouteProfileView, AppError>> {
+async updateRouteProfile(id: string, input: UpdateRouteProfileInput, expectedVersion: string | null) : Promise<Result<RouteProfileView, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("update_route_profile", { id, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async deleteRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async deleteRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setDefaultRouteProfile(id: string) : Promise<Result<boolean, AppError>> {
+async setDefaultRouteProfile(id: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_default_route_profile", { id, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteProfileMode(id: string, mode: string) : Promise<Result<boolean, AppError>> {
+async setRouteProfileMode(id: string, mode: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_profile_mode", { id, mode, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async setRouteActiveProvider(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+/**
+ * 设置这条线路的首选(手动与故障转移模式都生效);不在线路里的供应商会加入。
+ */
+async setRouteActiveProvider(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_route_active_provider", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput) : Promise<Result<boolean, AppError>> {
+async addProviderToRoute(routeProfileId: string, providerId: string, input: AddProviderToRouteInput, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input }) };
+    return { status: "ok", data: await TAURI_INVOKE("add_provider_to_route", { routeProfileId, providerId, input, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async removeProviderFromRoute(routeProfileId: string, providerId: string) : Promise<Result<boolean, AppError>> {
+async removeProviderFromRoute(routeProfileId: string, providerId: string, expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId }) };
+    return { status: "ok", data: await TAURI_INVOKE("remove_provider_from_route", { routeProfileId, providerId, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async reorderRouteProviders(routeProfileId: string, providerIds: string[]) : Promise<Result<boolean, AppError>> {
+async reorderRouteProviders(routeProfileId: string, providerIds: string[], expectedVersion: string | null) : Promise<Result<boolean, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds }) };
+    return { status: "ok", data: await TAURI_INVOKE("reorder_route_providers", { routeProfileId, providerIds, expectedVersion }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1274,9 +1341,9 @@ async applyRouteTemplate(input: RouteTemplateInput) : Promise<Result<RouteTempla
     else return { status: "error", error: e  as any };
 }
 },
-async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppError>> {
+async rollbackRouteTemplate(profileId: string, discardChanges: boolean | null) : Promise<Result<RouteTemplateRollbackResult, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId }) };
+    return { status: "ok", data: await TAURI_INVOKE("rollback_route_template", { profileId, discardChanges }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1285,6 +1352,51 @@ async rollbackRouteTemplate(profileId: string) : Promise<Result<boolean, AppErro
 async hasRouteTemplateRollback(profileId: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 可撤销的模板套用记录;没有可撤销的则为 null。
+ */
+async getRouteTemplateRollback(profileId: string) : Promise<Result<RouteTemplateRollback | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_route_template_rollback", { profileId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览把供应商设为首选会影响哪些线路、从谁换到谁。`profile_ids` 为空表示全部线路。
+ * 只读;用户选定后把要改的线路和版本交给 `apply_route_primary_change`。
+ */
+async previewRoutePrimaryChange(providerId: string, profileIds: string[] | null) : Promise<Result<RoutePrimaryChange[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_route_primary_change", { providerId, profileIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的首选变更。任何一条线路在预览后被改过,整批都不生效。
+ */
+async applyRoutePrimaryChange(providerId: string, targets: RouteProfileVersion[]) : Promise<Result<RouteProfileView[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_route_primary_change", { providerId, targets }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 删除前查看影响:涉及哪些线路、是不是首选、删后还剩谁。只读。
+ */
+async previewProviderDelete(id: string) : Promise<Result<ProviderDeleteImpact, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_provider_delete", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1428,7 +1540,10 @@ async openAppDataDir() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
-async testToolConnection() : Promise<Result<JsonValue, AppError>> {
+/**
+ * 端到端测试:网关 → 供应商真实请求(**每种已配置协议一次计费请求**)→ 客户端配置与进程。
+ */
+async testToolConnection() : Promise<Result<ToolConnectionTestResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_tool_connection") };
 } catch (e) {
@@ -2107,6 +2222,14 @@ applied_profile_id: string | null;
  * 当前 deploymentMode（"1p" / "3p" / None）
  */
 deployment_mode: string | null }
+/**
+ * 一个已接入客户端的检查结果。
+ */
+export type ClientConnectionCheck = { client_id: string; 
+/**
+ * 配置文件里写的地址是否就是当前运行中的网关。
+ */
+config_ok: boolean; running: boolean; count: number }
 export type CodelevelerApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type CodelevelerConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type CodexApplyConfigResult = { success: boolean; config_path: string; auth_json_path: string; backup_path: string | null; auth_backup_path: string | null; token_path: string; changed_keys: string[]; warnings: string[] }
@@ -2146,6 +2269,7 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
+export type ConnectionProbeResult = { protocol: string; model: string; path: string; ok: boolean; status_code: number | null; error: string | null }
 export type ControlOutcome = { 
 /**
  * `accepted` 或 `reconciled`。
@@ -2155,6 +2279,27 @@ outcome: string; command_id: string; message: string; view: LiveSessionView }
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
  */
 export type ConversationMessage = { role: string; text: string; timestamp: string | null }
+/**
+ * 一条请求成本的计价依据,序列化后存进 `request_logs.cost_basis`。
+ * 记录后不随改价变化。
+ */
+export type CostBasis = { recorded_by: CostRecordedBy; source: PriceSource; price_id: string; 
+/**
+ * 价格归属的供应商名字(自定义价)或类型(内置价)。
+ */
+price_provider: string; model: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 实际用于计算的单价。
+ */
+input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; 
+/**
+ * 这条价格的生效时间;内置价为本机开始使用它的时间。
+ */
+effective_from: string | null; 
+/**
+ * 请求发生时还没有任何可用价格,用的是之后才有的价格。
+ */
+retroactive: boolean; calculated_at: string }
 /**
  * 成本仪表盘用：按某维度（模型 / 客户端）聚合的成本与用量。
  */
@@ -2172,7 +2317,20 @@ provider: string | null; request_count: number; input_tokens: number; output_tok
  * "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
  */
 has_price: boolean }
-export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null }
+export type CostRecordedBy = 
+/**
+ * 请求发生时计算。
+ */
+"realtime" | 
+/**
+ * 事后按当时的价目估算。
+ */
+"backfill"
+export type CreateProviderInput = { name: string; provider_type: string; base_url: string; api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; enabled: boolean | null; 
+/**
+ * false = 不需要密钥(本地模型服务)。缺省按需要密钥处理。
+ */
+requires_api_key?: boolean | null }
 export type CreateRouteProfileInput = { name: string; input_protocol: string; mode: string | null }
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
@@ -2365,6 +2523,15 @@ scopes: string[]; content: string }
  */
 export type InternalCall = { log_id: string; provider: string | null; model: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; error_message: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type KeyTestResult = { 
+/**
+ * 在密钥列表里的位置,从 0 开始。
+ */
+index: number; 
+/**
+ * 脱敏标识;不需要密钥的供应商为 null。
+ */
+masked_key: string | null; success: boolean; status_code: number | null; error_code: string | null; message: string | null; latency_ms: number }
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type LineMember = { provider_id: string; provider_name: string; position: number; state: MemberState; cooldown_until: string | null; last_success_at: string | null; last_failure: ProviderFailure | null; model_override: string | null; routing_conditions: string | null }
@@ -2496,7 +2663,19 @@ export type MemberState =
  * 分流条件无法解析,选路时会跳过它。
  */
 "invalid_conditions"
-export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
+/**
+ * 价格列表的一行:内置默认价,或某个供应商当前生效的自定义价(按 token 计)。
+ * 按次计价和历史记录见 [`PriceRecord`]。
+ */
+export type ModelPricing = { id: string; 
+/**
+ * 内置价是供应商类型;自定义价是供应商名字。
+ */
+provider: string; 
+/**
+ * 自定义价所属的供应商;内置价为 null。
+ */
+provider_id: string | null; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type OperationKind = "create_session" | "open_session" | "send" | "resume_task" | "interrupt" | "approval" | "clarification"
@@ -2571,7 +2750,70 @@ proactive_enabled: boolean }
  * 宠物 settings 改了——pet 窗口跨实例同步用。
  */
 export type PetSettingsChanged = PetSettings
+/**
+ * 用未保存的表单参数读取模型列表。
+ */
+export type PreviewProviderModelsInput = { 
+/**
+ * 编辑已有供应商时给出;`api_key` 为空就用它已保存的密钥。
+ */
+provider_id: string | null; provider_type: string; base_url: string; 
+/**
+ * 单个密钥或 JSON 数组。
+ */
+api_key: string | null; extra_headers: string | null; timeout_seconds: number | null; requires_api_key: boolean | null }
+/**
+ * 一条自定义价格记录。改价会新增一条并结束上一条,从不改写旧记录。
+ */
+export type PriceRecord = { id: string; 
+/**
+ * null = 没有对应的已配置供应商(例如从客户端日志同步来的官方账号用量)。
+ */
+provider_id: string | null; 
+/**
+ * 定价时供应商的名字。
+ */
+provider_name: string; 
+/**
+ * 模型 ID,或 `*` 表示该供应商的所有模型。
+ */
+model_pattern: string; unit: PriceUnit; input_price: number | null; output_price: number | null; cache_read_price: number | null; cache_write_price: number | null; request_price: number | null; effective_from: string; 
+/**
+ * null = 仍在生效。
+ */
+effective_until: string | null }
+export type PriceSource = 
+/**
+ * 用户为这个供应商设的价格。
+ */
+"custom" | 
+/**
+ * 内置默认价,供应商类型一致。
+ */
+"builtin" | 
+/**
+ * 内置默认价,来自其他类型的同名模型(例如中转站转卖)。
+ */
+"builtin_other_provider"
+/**
+ * 计价单位。一个供应商的一个模型同一时间只有一种计价方式。
+ */
+export type PriceUnit = "usd_per_1m_tokens" | "usd_per_request"
 export type ProfileDetection = { path: string; exists: boolean; has_anthropic_vars: boolean; var_count: number }
+/**
+ * 供应商可用性的唯一结论,由后端给出。按声明顺序判定:已停用 > 缺凭证 > 验证状态。
+ */
+export type ProviderAvailability = "missing_credentials" | "unverified" | "verified" | "verification_failed" | "disabled"
+/**
+ * 更新供应商时可以「明确清空」的字段。放进 `UpdateProviderInput::clear_fields`
+ * 表示清空;字段缺省或为 null 一律表示「不改」。
+ */
+export type ProviderClearField = "api_key" | "reasoning_model" | "supported_models" | "model_mapping" | "extra_headers" | "anthropic_base_url" | "responses_base_url" | "auto_cache_control" | "model_capabilities" | "provider_quirks" | "body_filter_enabled" | "thinking_rectifier_enabled" | "error_mapper_enabled" | "model_degradation_chain" | "model_context_windows"
+export type ProviderDeleteImpact = { provider_id: string; provider_name: string; 
+/**
+ * 是全局备用;删除后全局备用为空,不会自动换成别人。
+ */
+is_global_fallback: boolean; routes: RouteDeleteImpact[] }
 export type ProviderDetailStats = { provider: string; latency_points: ProviderLatencyPoint[]; model_stats: ProviderModelStats[] }
 export type ProviderFailure = { at: string; kind: FailureKind; status_code: number | null; request_id: string }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
@@ -2590,8 +2832,36 @@ export type ProviderTestResult = { success: boolean; status: string; message: st
  * Older clients that ignore this field still see the legacy `message`
  * string verbatim — backward compatible.
  */
-diagnostic?: TestDiagnostic | null }
-export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
+diagnostic?: TestDiagnostic | null; 
+/**
+ * 失败原因的错误码;`some_keys_failed` 表示多把密钥里只有一部分不通。
+ */
+error_code: string | null; 
+/**
+ * 测试连接时逐把密钥的结果;能力探测不填。
+ */
+keys: KeyTestResult[]; 
+/**
+ * 测试期间供应商配置被改过,本次结果没有写入可用性结论。
+ */
+config_changed_during_test: boolean }
+export type ProviderView = { id: string; name: string; provider_type: string; base_url: string; masked_api_key: string | null; default_model: string; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; protocol: string; timeout_seconds: number; status: string; 
+/**
+ * 可用性结论。界面只看这个,不要自己用 status / masked_api_key 推断。
+ */
+availability: ProviderAvailability; 
+/**
+ * 最近一次测试连接的时间(UTC)。旧版本测过的供应商没有记录时间,为 null。
+ */
+last_verified_at: string | null; 
+/**
+ * 最近一次测试失败的错误码;成功或未测为 null。
+ */
+last_verify_error_code: string | null; 
+/**
+ * false = 用户声明不需要密钥的供应商。
+ */
+requires_api_key: boolean; supports_vision: boolean | null; auto_cache_control: boolean | null; supports_cache: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; 
 /**
  * JSON: {"model_id": context_window_tokens}. 用户覆盖 catalog 的上下文窗口值,
  * 供 auto_compact 计算压缩阈值;优先级高于内置 catalog。
@@ -2705,13 +2975,112 @@ input_tokens: number | null; output_tokens: number | null; cache_read_tokens: nu
  */
 cost: number | null; error_code: string | null; error_message: string | null; source: string; session_id: string | null }
 export type RequestTrace = { summary: RequestSummary; attempts: RequestAttempt[]; internal_calls: InternalCall[] }
+/**
+ * 删除供应商对一条线路的影响。
+ */
+export type RouteDeleteImpact = { profile_id: string; profile_name: string; input_protocol: string; in_effect: boolean; version: string; 
+/**
+ * 是这条线路的首选。
+ */
+is_primary: boolean; 
+/**
+ * 删除后线路里还剩谁。
+ */
+remaining_members: RouteMemberBrief[]; 
+/**
+ * 删除后线路为空,经过它的请求会失败。
+ */
+becomes_empty: boolean; 
+/**
+ * 删除时必须为这条线路指定新的首选。
+ */
+needs_replacement: boolean }
+export type RouteMemberBrief = { provider_id: string; provider_name: string }
+/**
+ * 线路当前不处理请求的原因。
+ */
+export type RouteNotInEffectReason = 
+/**
+ * 同一入口协议只有默认方案会处理请求。
+ */
+"not_default" | "disabled" | "no_members"
+/**
+ * 把某供应商设为某条线路首选的影响。
+ */
+export type RoutePrimaryChange = { profile_id: string; profile_name: string; input_protocol: string; is_default: boolean; in_effect: boolean; mode: string; version: string; from_provider_id: string | null; from_provider_name: string | null; from_availability: ProviderAvailability | null; to_provider_id: string; to_provider_name: string; to_availability: ProviderAvailability; 
+/**
+ * false = 已经是首选,执行也不会改动。
+ */
+changed: boolean; 
+/**
+ * 目标供应商目前不在这条线路里,执行后会加入。
+ */
+joins_route: boolean; 
+/**
+ * 目标供应商在这条线路里带有附加条件,执行后会清除(首选要能接所有请求)。
+ */
+clears_conditions: boolean; 
+/**
+ * 不能执行的原因(错误码)。
+ */
+blocked_code: string | null }
+/**
+ * 删除供应商时,为它担任首选的线路指定接替者。
+ */
+export type RoutePrimaryReplacement = { profile_id: string; version: string; new_primary_id: string }
 export type RouteProfileDetail = { profile: RouteProfileView; providers: RouteProfileProviderView[] }
 export type RouteProfileProviderView = { id: string; provider_id: string; provider_name: string; provider_type: string; provider_protocol: string; has_anthropic_url: boolean; supports_vision: boolean | null; model_capabilities: string | null; priority: number; enabled: boolean; model_override: string | null; cooldown_seconds: number; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null; runtime_available: boolean; cooldown_until: string | null; consecutive_failures: number }
 export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
-export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string }
-export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean }
-export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean }
+/**
+ * 预览时拿到的线路版本,执行时带回。
+ */
+export type RouteProfileVersion = { profile_id: string; version: string }
+export type RouteProfileView = { id: string; name: string; input_protocol: string; mode: string; selection_strategy: string; active_provider_id: string | null; active_provider_name: string | null; enabled: boolean; is_default: boolean; providers_count: number; created_at: string; updated_at: string; 
+/**
+ * 没有附加条件的请求先交给谁(手动与故障转移模式统一口径)。
+ * 线路为空,或由「最便宜/最快」策略逐次决定时为 null。
+ */
+primary_provider_id: string | null; 
+/**
+ * 首选供应商的名字;首选已不存在时为 null。
+ */
+primary_provider_name: string | null; 
+/**
+ * 这条线路现在是否真的在处理请求。
+ */
+in_effect: boolean; not_in_effect_reason: RouteNotInEffectReason | null; 
+/**
+ * 线路配置的版本。修改时原样带回,线路已被改过则拒绝。
+ */
+version: string }
+export type RouteTemplateInput = { template_id: string; profile_id: string; main_provider_id: string | null; think_provider_id: string | null; background_provider_id: string | null; apply_to_all_defaults?: boolean; 
+/**
+ * 预览返回的 `versions` 原样带回;线路在预览后被改过则拒绝。
+ */
+expected_versions?: RouteProfileVersion[] | null }
+export type RouteTemplatePreview = { template_id: string; profile_ids: string[]; profile_names: string[]; roles: RouteTemplateRole[]; warnings: string[]; can_apply: boolean; can_rollback: boolean; switches_to_failover: boolean; 
+/**
+ * 各线路当前版本,套用时带回。
+ */
+versions: RouteProfileVersion[] }
 export type RouteTemplateRole = { role: string; provider_id: string; provider_name: string; is_local: boolean; routing_conditions: string | null; priority: number }
+/**
+ * 可撤销的模板套用记录。
+ */
+export type RouteTemplateRollback = { template_id: string; applied_at: string; 
+/**
+ * 套用后线路又被改过。旧版本留下的记录无法判断,为 null。
+ */
+changed_since_apply: boolean | null }
+export type RouteTemplateRollbackResult = { 
+/**
+ * 快照里有、但已被删除的供应商数量,这些成员没有恢复。
+ */
+skipped_members: number; 
+/**
+ * 原来的首选已被删除。线路不会自动换成别人,需要用户重新指定。
+ */
+primary_missing: boolean }
 export type RunningProcess = { pid: number; command: string }
 /**
  * Live runtime KPIs surfaced in the bottom footer of Dashboard / Routes.
@@ -2792,6 +3161,23 @@ source: string; provider: string | null;
  * 该会话用过的全部 provider（去重，按出现顺序近似）。
  */
 providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number }
+export type SetModelPriceInput = { provider_id: string; model_pattern: string; unit: PriceUnit; 
+/**
+ * 按 token 计价时必填。
+ */
+input_price: number | null; output_price: number | null; 
+/**
+ * 缺省时按默认倍率推算。
+ */
+cache_read_price: number | null; cache_write_price: number | null; 
+/**
+ * 按次计价时必填。
+ */
+request_price: number | null; 
+/**
+ * RFC 3339。缺省为现在;不能晚于现在,也不能早于上一条记录的生效时间。
+ */
+effective_from: string | null }
 /**
  * 一个本地 skill（归一后的展示形态）。
  */
@@ -2849,9 +3235,30 @@ export type TaskState = "queued" | "running" | "completed" | "failed" | "cancell
 export type TaskSummary = { task_id: string; session_id: string; agent: string; state: TaskState; prompt_preview: string; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; has_final_answer: boolean; error: AgentError | null }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
+export type ToolConnectionErrorCode = "gateway_not_running" | "gateway_unhealthy" | "no_provider_configured" | "provider_probe_failed" | "client_config_stale"
+/**
+ * 各项 `*_ok`:true = 检查过且正常,false = 检查过且有问题,**null = 未检查**。
+ */
+export type ToolConnectionTestResult = { 
+/**
+ * 已接入客户端的配置是否都指向当前网关。没有已接入客户端时为 null。
+ */
+config_ok: boolean | null; gateway_ok: boolean | null; provider_ok: boolean | null; 
+/**
+ * 是否有已接入客户端的进程在运行。没有已接入客户端时为 null。
+ */
+client_process_ok: boolean | null; client_processes: ClientConnectionCheck[]; test_model: string | null; test_protocol: string | null; probes: ConnectionProbeResult[]; 
+/**
+ * 第一个发现的问题。
+ */
+error_code: ToolConnectionErrorCode | null; error: string | null }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }
 export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null; proactive_enabled: boolean | null }
-export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null }
+export type UpdateProviderInput = { name: string | null; provider_type: string | null; base_url: string | null; api_key: string | null; default_model: string | null; reasoning_model: string | null; supported_models: string | null; model_mapping: string | null; extra_headers: string | null; anthropic_base_url: string | null; responses_base_url: string | null; auto_cache_control: boolean | null; model_capabilities: string | null; provider_quirks: string | null; body_filter_enabled: number | null; thinking_rectifier_enabled: number | null; error_mapper_enabled: number | null; model_degradation_chain: string | null; model_context_windows: string | null; protocol: string | null; timeout_seconds: number | null; enabled: boolean | null; requires_api_key?: boolean | null; 
+/**
+ * 要明确清空的字段。同一字段不能既赋值又清空。
+ */
+clear_fields?: ProviderClearField[] }
 export type UpdateRouteProfileInput = { name: string | null; mode: string | null; selection_strategy: string | null; enabled: boolean | null }
 export type UpsertMcpServerInput = { client: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type WakeMode = "unsupported" | "disabled" | "continuous" | "request" | "cooldown" | "idle" | "error"

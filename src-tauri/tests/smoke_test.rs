@@ -183,7 +183,7 @@ impl ActiveProviderGuard {
         };
         {
             let c = db.get().map_err(|_| "db pool".to_string())?;
-            agentgate_lib::storage::providers::set_active(&c, target_id)
+            agentgate_lib::storage::route_primary::switch_global(&c, target_id)
                 .map_err(|e| format!("set_active({target_id}): {}", e.message))?;
         }
         Ok(Self {
@@ -197,7 +197,7 @@ impl Drop for ActiveProviderGuard {
     fn drop(&mut self) {
         if let Some(ref id) = self.original_id {
             if let Ok(c) = self.db.get() {
-                let _ = agentgate_lib::storage::providers::set_active(&c, id);
+                let _ = agentgate_lib::storage::route_primary::switch_global(&c, id);
             }
         }
     }

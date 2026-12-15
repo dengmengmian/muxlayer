@@ -358,3 +358,48 @@ fn imported_usage_does_not_count_toward_the_gateway_budget() {
     }
     assert_eq!(storage::request_logs::today_cost(&conn).unwrap(), 1.5);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cost_keeps_its_basis_after_the_price_changes() {
+    use agentgate_lib::storage::pricing;
+    let mock = MockUpstream::start().await;
+    mock.stub_chat_completions_ok("m1", "hello").await;
+    let h = GatewayHarness::start(ProviderSpec::chat_only("custom", "m1"), &mock).await;
+    let set = |input_price: f64| {
+        let conn = h.db.get().unwrap();
+        let input = serde_json::from_value(json!({
+            "provider_id": h.provider_id, "model_pattern": "m1", "unit": "usd_per_1m_tokens",
+            "input_price": input_price, "output_price": 0.0
+        }))
+        .unwrap();
+        pricing::set_price(&conn, input).unwrap();
+    };
+    set(1000.0);
+    let resp = h
+        .client()
+        .post(h.url("/v1/responses"))
+        .bearer_auth(&h.token)
+        .json(&responses_body(false))
+        .send()
+        .await
+        .unwrap();
+    let _ = resp.bytes().await;
+    wait_rows(&h, 1).await;
+    set(5.0);
+
+    let conn = h.db.get().unwrap();
+    let page = storage::request_logs::list_requests(&conn, &Default::default()).unwrap();
+    let trace = storage::request_logs::get_request_trace(&conn, &page.items[0].request_id).unwrap();
+    let attempt = &trace.attempts[0];
+    let basis: serde_json::Value =
+        serde_json::from_str(attempt.cost_basis.as_deref().expect("要留下计价依据")).unwrap();
+    assert_eq!(
+        basis["input_price"],
+        json!(1000.0),
+        "改价不能影响已记录的成本"
+    );
+    let expected = attempt.input_tokens.unwrap() as f64 * 1000.0 / 1e6;
+    assert!((attempt.cost.unwrap() - expected).abs() < 1e-9);
+    drop(conn);
+    h.shutdown().await;
+}

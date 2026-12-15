@@ -40,7 +40,17 @@ pub enum MappingProfile {
     ClaudeCode,
 }
 
+/// 用户明确清空过映射(存的是 "{}",不是 NULL)。这时不再自动补推荐映射。
+fn is_explicitly_empty(mapping_json: Option<&str>) -> bool {
+    mapping_json.is_some_and(|raw| {
+        serde_json::from_str::<BTreeMap<String, String>>(raw).is_ok_and(|map| map.is_empty())
+    })
+}
+
 pub fn apply_to_create_input(input: &mut CreateProviderInput) {
+    if is_explicitly_empty(input.model_mapping.as_deref()) {
+        return;
+    }
     let current = input.model_mapping.as_deref();
     let merged = merge_mapping(
         current,
@@ -58,6 +68,9 @@ pub fn supplement_provider(
     profile: MappingProfile,
 ) -> Result<usize, AppError> {
     let provider = crate::storage::providers::get_by_id(conn, provider_id)?;
+    if is_explicitly_empty(provider.model_mapping.as_deref()) {
+        return Ok(0);
+    }
     let before = parse_mapping(provider.model_mapping.as_deref());
     let after = merge_for_provider(&provider, profile);
     if after == before {

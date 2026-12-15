@@ -768,6 +768,7 @@ mod tests {
         providers_storage::create(
             conn,
             CreateProviderInput {
+                requires_api_key: None,
                 name: name.to_string(),
                 provider_type: provider_type.to_string(),
                 base_url: base_url.to_string(),
