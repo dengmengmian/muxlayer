@@ -9,9 +9,10 @@ import {
   MenuDivider,
   MenuItem,
   useConfirm,
+  Cost,
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { cn, formatCost, formatTimestamp } from "@/lib/utils";
+import { cn, formatTimestamp } from "@/lib/utils";
 import { useClients } from "@/store/clients";
 import { useLines } from "@/store/lines";
 import type { SessionUsageSummary } from "@/lib/bindings";
@@ -149,7 +150,13 @@ export function SessionUsage({ filters, onShowRequests }: SessionUsageProps) {
               <td className="py-1.5 text-right">
                 {tokenText(row.input_tokens + row.output_tokens)}
               </td>
-              <td className="py-1.5 text-right">{formatCost(row.cost)}</td>
+              <td className="py-1.5 text-right">
+                <Cost
+                  cost={row.cost}
+                  calls={row.request_count}
+                  unpriced={row.unpriced_count}
+                />
+              </td>
               <td className="py-0.5 text-right">
                 <SessionMenu
                   row={row}

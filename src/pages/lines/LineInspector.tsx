@@ -30,7 +30,7 @@ import { memberViews, nowMessage, type LineGroup } from "./model";
 import { AddMemberMenu, MemberMenu } from "./LineRail";
 import { TemplateDialog } from "./TemplateDialog";
 import { useLineText } from "./useLineText";
-import type { LineActions } from "./useLineActions";
+import { latestLine, type LineActions } from "./useLineActions";
 
 const STATS_DAYS = 7;
 
@@ -557,6 +557,7 @@ function PlanNameDialog({
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(plan?.profile.name ?? "");
+  const [version, setVersion] = useState(plan?.profile.version ?? "");
   const trimmed = name.trim();
   const save = async () => {
     const isDone = await actions.change(
@@ -565,7 +566,7 @@ function PlanNameDialog({
           await api.updateRouteProfile(
             plan.profile.id,
             { name: trimmed },
-            plan.profile.version
+            version
           );
           return;
         }
@@ -578,6 +579,7 @@ function PlanNameDialog({
       plan ? undefined : t("lines.plan_created")
     );
     if (isDone) onClose();
+    else if (plan) setVersion(latestLine(plan).profile.version);
   };
   return (
     <Dialog

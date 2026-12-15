@@ -12,6 +12,12 @@ import { useLineText } from "./useLineText";
 
 const VERSION_CONFLICT = "ROUTE_PROFILE_VERSION_CONFLICT";
 
+/// 刚重读过的同一条线路；已经不在了就用原来的。
+export function latestLine(line: LineStatus): LineStatus {
+  const lines = useLines.getState().value?.lines ?? [];
+  return lines.find((item) => item.profile.id === line.profile.id) ?? line;
+}
+
 export interface LineActions {
   providers: ProviderView[];
   busy: boolean;
@@ -200,7 +206,9 @@ export function useLineActions(
         line.profile.version
       )
     );
-    if (isSaved) setConditionsFor(null);
+    if (isSaved) return setConditionsFor(null);
+    // 没存上时列表已经重读过，带上新版本，用户再点一次就能存，不用关掉重填。
+    setConditionsFor({ line: latestLine(line), member });
   };
 
   return [

@@ -48,7 +48,10 @@ export function Providers() {
     <AddProviderDialog
       takenNames={items.map((item) => item.name)}
       onClose={closeAdd}
-      onCreated={(created) => {
+      onCreated={async (created) => {
+        // 先让列表里有它，再跳过去；先关弹窗，免得跳转被未保存提醒拦下时弹窗还开着。
+        await refetch();
+        closeAdd();
         navigate(`/providers?id=${encodeURIComponent(created.id)}`, {
           replace: true,
         });

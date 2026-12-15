@@ -28,6 +28,7 @@ const cell = (client: ClientId, over: Partial<McpCell> = {}): McpCell => ({
   is_enabled: true,
   extra_fields: [],
   variant: 0,
+  issues: [],
   ...over,
 });
 const remote = (client: ClientId, variant: number, url: string) =>
@@ -123,6 +124,24 @@ describe("Mcp", () => {
     expect(screen.getByText(/第 3 行写错了/)).toBeVisible();
     const filesystem = screen.getByText("filesystem").closest("tr")!;
     expect(within(filesystem).queryByText("内容不一样")).toBeNull();
+  });
+
+  it("能按名字搜，配置里确定的问题会标出来并说明", async () => {
+    const value = matrix();
+    value.servers[0].cells = [
+      cell("codex", { command: "/gone/fs", issues: ["command_not_found"] }),
+    ];
+    vi.mocked(api.getMcpMatrix).mockResolvedValue(value);
+    renderPage(<Mcp />);
+    expect(await screen.findByText("有问题")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "filesystem" }));
+    expect(await screen.findByText(/这个路径下没有程序/)).toBeVisible();
+    const search = screen.getByRole("searchbox", { name: "搜索服务器" });
+    fireEvent.change(search, { target: { value: "GITH" } });
+    expect(screen.queryByRole("button", { name: "filesystem" })).toBeNull();
+    expect(screen.getByRole("button", { name: "github" })).toBeVisible();
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText("没有找到「zzz」")).toBeVisible();
   });
 
   it("详情里并排列出差异、网址和打码的请求头", async () => {

@@ -2,6 +2,7 @@ import { CUSTOM_PROVIDER } from "@/types/provider";
 import * as api from "@/lib/api";
 import { fetchDetectAndPersistProviderModels } from "@/lib/providerAutoSetup";
 import { resolveProviderPresetForKey } from "@/data/providerPresets";
+import { uniqueName } from "@/pages/providers/model";
 import { lineProtocolOf } from "@/store/clients";
 import type {
   ClientChangePreview,
@@ -58,8 +59,23 @@ export async function saveProvider(
   const capabilities = isCustom
     ? await api.seedModelCapabilities(draft.type, [model]).catch(() => null)
     : null;
+  const providers = await api.listProviders();
+  const others = providers.filter((item) => item.id !== existingId);
+  // 安装时自带的、还没填密钥的同类供应商：直接填上，不再多建一个。
+  const blank = existingId
+    ? undefined
+    : others.find(
+        (item) =>
+          item.provider_type === draft.type &&
+          item.availability === "missing_credentials"
+      );
   const input = {
-    name: draft.name,
+    name:
+      blank?.name ??
+      uniqueName(
+        draft.name,
+        others.map((item) => item.name)
+      ),
     provider_type: draft.type,
     base_url: baseUrl,
     api_key: apiKey,
@@ -75,15 +91,20 @@ export async function saveProvider(
     extra_headers: preset?.extraHeaders ?? undefined,
     auto_cache_control: true,
   };
-  if (existingId) await api.updateProvider(existingId, input);
-  const id = existingId ?? (await api.createProvider(input)).id;
-  return id;
+  const savedId = existingId ?? blank?.id;
+  if (!savedId) return (await api.createProvider(input)).id;
+  await api.updateProvider(savedId, input);
+  return savedId;
 }
 
 /// 只补没有可用首选的默认线路（全新安装的占位供应商没有密钥）。
 /// 用户已经配好的线路一条都不动。
 export async function fillEmptyLines(providerId: string): Promise<void> {
-  await api.setActiveProvider(providerId);
+  // 全局备用已经有能用的就不换：那是用户选的，换了可能多花钱。
+  const hasFallback = (await api.listProviders()).some(
+    (item) => item.is_active && item.availability !== "missing_credentials"
+  );
+  if (!hasFallback) await api.setActiveProvider(providerId);
   const changes = await api.previewRoutePrimaryChange(providerId);
   const unusable = changes.filter(
     (route) =>

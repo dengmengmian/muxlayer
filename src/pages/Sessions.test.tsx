@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { I18nProvider } from "@/lib/i18n";
 
 vi.mock("@/lib/api");
 
@@ -191,6 +193,50 @@ describe("Sessions", () => {
     expect(fold).not.toBeNull();
     expect(fold).not.toHaveAttribute("open");
     expect(screen.getByText("reply OK").closest("details")).toBeNull();
+  });
+
+  it("says the cost is unknown instead of $0 and links to this session only", async () => {
+    vi.mocked(api.sessionList).mockResolvedValue(page([item()]));
+    vi.mocked(api.aggregateRequestLogsBySession).mockResolvedValue([
+      {
+        session_id: "native-1",
+        source: "gateway",
+        provider: "P",
+        providers: ["P"],
+        model: "m",
+        first_seen: "2026-04-01T00:00:00Z",
+        last_seen: "2026-04-01T00:00:00Z",
+        request_count: 2,
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost: 0,
+        unpriced_count: 2,
+      },
+    ]);
+    const router = createMemoryRouter(
+      [
+        { path: "/sessions", element: <Sessions /> },
+        { path: "/requests", element: null },
+      ],
+      { initialEntries: ["/sessions"] }
+    );
+    render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Fix the parser/ })
+    );
+    const usage = await screen.findByText(/2 requests, 15 tokens/);
+    expect(usage).toHaveTextContent("No price");
+    expect(usage).not.toHaveTextContent("$0");
+    fireEvent.click(screen.getByRole("button", { name: /requests/i }));
+    await waitFor(() =>
+      expect(router.state.location.search).toBe("?session=native-1")
+    );
   });
 
   it("does not present a recorded running status as a live process", async () => {

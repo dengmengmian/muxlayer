@@ -235,6 +235,8 @@ pub struct SessionUsageSummary {
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub cost: f64,
+    /// 有花费却算不出金额的次数;大于 0 时 `cost` 只是已知部分。
+    pub unpriced_count: i64,
 }
 
 /// 成本仪表盘用：按某维度（模型 / 客户端 / 供应商）聚合的成本与用量。

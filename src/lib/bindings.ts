@@ -3002,7 +3002,11 @@ extra_fields: string[];
 /**
  * 同一行里编号相同的格子配置完全相同。
  */
-variant: number }
+variant: number; 
+/**
+ * 这份配置里能确定的问题的编号,如 `command_not_found`。
+ */
+issues: string[] }
 export type McpChangeRequest = 
 /**
  * 新增或编辑。
@@ -3659,7 +3663,11 @@ source: string; provider: string | null;
 /**
  * 该会话用过的全部 provider（去重，按出现顺序近似）。
  */
-providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number }
+providers: string[]; model: string | null; first_seen: string; last_seen: string; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number; 
+/**
+ * 有花费却算不出金额的次数;大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count: number }
 export type SetModelPriceInput = { provider_id: string; model_pattern: string; unit: PriceUnit; 
 /**
  * 按 token 计价时必填。

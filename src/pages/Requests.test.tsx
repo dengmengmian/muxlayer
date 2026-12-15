@@ -504,7 +504,9 @@ describe("请求页", () => {
       strategy: "notify_only",
     });
     await open();
-    expect(screen.getByText("另有 3 次算不出花费，没算进去")).toBeInTheDocument();
+    expect(
+      screen.getByText("另有 3 次算不出花费，没算进去")
+    ).toBeInTheDocument();
   });
 
   it("花费没读到就说没读到，不显示 $0", async () => {
@@ -586,6 +588,7 @@ describe("请求页", () => {
           cache_read_tokens: 0,
           cache_write_tokens: 0,
           cost: 0.2,
+          unpriced_count: 0,
         },
       ]);
       vi.mocked(api.getSessionConversation).mockResolvedValue([

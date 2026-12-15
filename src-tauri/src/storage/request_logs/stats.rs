@@ -24,7 +24,7 @@ pub fn aggregate_by_session(
     // CASE WHEN COUNT(DISTINCT source) > 1，所以用字符串聚合解决。
     // filter 走和 list 一样的行级 WHERE：只保留匹配的行再 GROUP BY，即「含匹配请求
     // 的会话」——让会话视图跟着客户端/来源/模型等筛选条件走。
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT
         session_id,
         GROUP_CONCAT(DISTINCT source) AS sources,
@@ -38,7 +38,8 @@ pub fn aggregate_by_session(
         COALESCE(SUM(output_tokens), 0) AS output_tokens,
         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
         COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-        COALESCE(SUM(cost), 0.0) AS cost
+        COALESCE(SUM(cost), 0.0) AS cost,
+        COALESCE(SUM({UNPRICED}), 0) AS unpriced_count
         FROM request_logs
         WHERE session_id IS NOT NULL AND session_id != ''",
     );
@@ -81,6 +82,7 @@ pub fn aggregate_by_session(
             cache_read_tokens: r.get(10)?,
             cache_write_tokens: r.get(11)?,
             cost: r.get(12)?,
+            unpriced_count: r.get(13)?,
         })
     })?;
     let mut out = Vec::new();

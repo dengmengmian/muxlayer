@@ -30,7 +30,7 @@ const DEFAULT_TIMEOUT_SECONDS = 120;
 interface DialogProps {
   takenNames: string[];
   onClose: () => void;
-  onCreated: (created: ProviderView) => void;
+  onCreated: (created: ProviderView) => Promise<void>;
 }
 
 /// 新增只登记供应商，不加入任何线路，所以不会影响正在走的请求。
@@ -47,7 +47,7 @@ export function AddProviderDialog({
     setBusy(true);
     setError(null);
     try {
-      onCreated(await api.createProvider(input));
+      await onCreated(await api.createProvider(input));
     } catch (reason) {
       setError((reason as api.AppError).message);
       setBusy(false);

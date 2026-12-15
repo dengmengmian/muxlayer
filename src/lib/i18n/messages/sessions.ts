@@ -323,8 +323,8 @@ export const sessions = {
     "No requests recorded by MuxLayer",
   ],
   "sess.usage_line": [
-    "{n} 次请求，{tokens} token，{cost}",
-    "{n} requests, {tokens} tokens, {cost}",
+    "{n} 次请求，{tokens} token",
+    "{n} requests, {tokens} tokens",
   ],
   "sess.usage_failed": ["用量读不出来", "Could not read usage"],
   "sess.usage_open": ["看请求", "View requests"],

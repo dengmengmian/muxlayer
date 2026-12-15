@@ -29,6 +29,7 @@ import { TemplatesDialog } from "./extensions/instructions/TemplatesDialog";
 import { useInstructionsFile } from "./extensions/instructions/useInstructionsFile";
 
 const SCOPES = ["claude_global", "codex_global"] as const;
+const WATCHED_PARAMS = ["scope"] as const;
 
 export function Instructions() {
   const [params, setParams] = useSearchParams();
@@ -113,7 +114,7 @@ function InstructionsEditor({
         label={t("instr.scope")}
         value={scope}
         options={SCOPES.map((key) => [key, t(`instr.scope.${key}`)] as const)}
-        onChange={(next) => afterDiscard(() => onScope(next))}
+        onChange={onScope}
       />
       <div className="flex-1" />
       {base && (
@@ -189,7 +190,7 @@ function InstructionsEditor({
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-3 px-6 pb-4">
-      <UnsavedGuard dirty={isDirty} />
+      <UnsavedGuard dirty={isDirty} params={WATCHED_PARAMS} />
       {toolbar}
       <p className="text-text-secondary">{t("instr.about", { name })}</p>
       {file.error && <Notice tone="bad">{file.error}</Notice>}

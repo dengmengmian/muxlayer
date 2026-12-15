@@ -413,6 +413,39 @@ describe("供应商页", () => {
     expect(api.applyRoutePrimaryChange).not.toHaveBeenCalled();
   });
 
+  it("添加后马上能看到新供应商，不用等测试结束", async () => {
+    setup([]);
+    const created = provider("c", { availability: "unverified" });
+    vi.mocked(api.createProvider).mockImplementation(async () => {
+      vi.mocked(api.listProviders).mockResolvedValue([created]);
+      return created;
+    });
+    vi.mocked(api.testProvider).mockReturnValue(new Promise(() => {}));
+    await open("/providers?new=1");
+    fireEvent.change(screen.getByLabelText("密钥"), {
+      target: { value: "sk-ant-placeholder" },
+    });
+    await click("添加并测试");
+    expect(await screen.findByLabelText("名称")).toHaveValue("C");
+  });
+
+  it("有没保存的修改时添加供应商，选继续编辑不会卡住也不丢修改", async () => {
+    setup();
+    const router = await open("/providers?id=a");
+    type("名称", "新名字");
+    await act(async () => {
+      await router.navigate("/providers?id=a&new=1");
+    });
+    vi.mocked(api.createProvider).mockResolvedValue(provider("c"));
+    fireEvent.change(screen.getByLabelText("密钥"), {
+      target: { value: "sk-ant-placeholder" },
+    });
+    await click("添加并测试");
+    await click("继续编辑");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("名称")).toHaveValue("新名字");
+  });
+
   it("自定义服务要填地址和模型，缺了不提交", async () => {
     setup();
     await open("/providers?new=1");

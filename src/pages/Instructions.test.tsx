@@ -1,4 +1,13 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { I18nProvider } from "@/lib/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
 import { renderPage } from "@/components/test-utils";
@@ -60,6 +69,30 @@ describe("Instructions", () => {
       "新内容",
       "v1"
     );
+  });
+
+  it("从别处跳回默认工具时，没保存的修改也先问", async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/instructions",
+          element: (
+            <I18nProvider>
+              <Instructions />
+            </I18nProvider>
+          ),
+        },
+      ],
+      { initialEntries: ["/instructions?scope=codex_global"] }
+    );
+    render(<RouterProvider router={router} />);
+    await write("改了");
+    await act(async () => {
+      await router.navigate("/instructions");
+    });
+    expect(await screen.findByText("放弃没保存的修改？")).toBeVisible();
+    click("继续编辑");
+    expect(await editor()).toHaveValue("改了");
   });
 
   it("有没保存的修改时切换工具要先确认", async () => {

@@ -66,6 +66,7 @@ export function Mcp() {
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [change, setChange] = useState<McpChange | null>(null);
+  const [query, setQuery] = useState("");
 
   if (!matrix) {
     if (!error) return <Loading className="flex-1" />;
@@ -82,6 +83,13 @@ export function Mcp() {
   const selected = matrix.servers.find((row) => row.name === selectedName);
   const select = (name: string | null) =>
     setParams(name ? { server: name } : {}, { replace: true });
+  const needle = query.trim().toLowerCase();
+  const shown = matrix.servers.filter((row) =>
+    [row.name, ...row.cells.map(summaryOf)].some((text) =>
+      text.toLowerCase().includes(needle)
+    )
+  );
+  const broken = matrix.servers.filter(hasIssue).length;
   const differing = matrix.servers.filter((row) => !row.is_consistent).length;
   const clientName = (client: ClientId) =>
     matrix.clients.find((column) => column.client === client)?.display_name ??
@@ -95,7 +103,18 @@ export function Mcp() {
           <p className="min-w-40 flex-1 text-text-secondary">
             {t("mcp.summary", { n: matrix.servers.length })}
             {differing > 0 && ` · ${t("mcp.summary_differ", { n: differing })}`}
+            {broken > 0 && ` · ${t("mcp.summary_issue", { n: broken })}`}
           </p>
+          {matrix.servers.length > 0 && (
+            <input
+              type="search"
+              aria-label={t("mcp.search")}
+              placeholder={t("mcp.search")}
+              className="form-input w-44"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          )}
           <Button onClick={() => setDialog({ kind: "import" })}>
             {t("mcp.import")}
           </Button>
@@ -126,9 +145,15 @@ export function Mcp() {
           <>
             <MatrixTable
               matrix={matrix}
+              rows={shown}
               selected={selected?.name ?? null}
               onSelect={select}
             />
+            {shown.length === 0 && (
+              <p className="text-text-secondary">
+                {t("mcp.search_none", { q: query.trim() })}
+              </p>
+            )}
             <p className="text-xs text-text-muted">{t("mcp.note")}</p>
           </>
         )}
@@ -185,12 +210,17 @@ export function Mcp() {
   );
 }
 
+const hasIssue = (row: McpRow) =>
+  row.cells.some((cell) => cell.issues.length > 0);
+
 function MatrixTable({
   matrix,
+  rows,
   selected,
   onSelect,
 }: {
   matrix: McpMatrix;
+  rows: McpRow[];
   selected: string | null;
   onSelect: (name: string) => void;
 }) {
@@ -208,7 +238,7 @@ function MatrixTable({
         </tr>
       </thead>
       <tbody>
-        {matrix.servers.map((row) => (
+        {rows.map((row) => (
           <tr
             key={row.name}
             onClick={() => onSelect(row.name)}
@@ -230,6 +260,7 @@ function MatrixTable({
                 >
                   {row.name}
                 </button>
+                {hasIssue(row) && <Tag tone="bad">{t("mcp.has_issue")}</Tag>}
                 {!row.is_consistent && (
                   <Tag tone="warn">{t("mcp.differs")}</Tag>
                 )}

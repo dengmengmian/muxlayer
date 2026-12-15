@@ -161,6 +161,11 @@ function CellSection({
           ? t("mcp.project_scope", { path: place.projectPath })
           : t("mcp.user_scope")}
       </p>
+      {cell.issues.map((code) => (
+        <p key={code} className="text-error">
+          {t(`mcp.issue.${code}`)}
+        </p>
+      ))}
       <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         {details
           .filter(([, value]) => value)

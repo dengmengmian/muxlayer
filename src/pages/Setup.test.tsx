@@ -21,6 +21,8 @@ import type {
 } from "@/lib/bindings";
 import { SetupPage } from "./Setup";
 
+import { provider } from "./providers/fixtures";
+
 vi.mock("@/lib/api");
 vi.mock("@/lib/providerAutoSetup");
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -139,6 +141,7 @@ describe("首次引导", () => {
     vi.mocked(api.createProvider).mockResolvedValue({
       id: "p1",
     } as Awaited<ReturnType<typeof api.createProvider>>);
+    vi.mocked(api.listProviders).mockResolvedValue([]);
     vi.mocked(api.previewRoutePrimaryChange).mockResolvedValue([]);
     vi.mocked(api.getGatewayStatus).mockResolvedValue({
       running: true,
@@ -301,6 +304,37 @@ describe("首次引导", () => {
       { profile_id: "空", version: "v" },
       { profile_id: "没密钥", version: "v" },
     ]);
+  });
+
+  it("已经有同类供应商时另起名字，不换掉全局备用", async () => {
+    vi.mocked(api.listProviders).mockResolvedValue([
+      provider("old", {
+        name: "Anthropic",
+        provider_type: "anthropic",
+        is_active: true,
+      }),
+    ]);
+    await connect("Codex");
+    await screen.findByRole("heading", { name: "接通了" });
+    expect(api.createProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Anthropic 2" })
+    );
+    expect(api.setActiveProvider).not.toHaveBeenCalled();
+  });
+
+  it("自带的空白供应商直接填上密钥，不再多建一个", async () => {
+    vi.mocked(api.listProviders).mockResolvedValue([
+      provider("blank", {
+        name: "Anthropic",
+        provider_type: "anthropic",
+        availability: "missing_credentials",
+        is_active: true,
+      }),
+    ]);
+    await connect("Codex");
+    await screen.findByRole("heading", { name: "接通了" });
+    expect(api.createProvider).not.toHaveBeenCalled();
+    expect(api.updateProvider).toHaveBeenCalledWith("blank", expect.anything());
   });
 
   it("重试复用已建的供应商，不建第二个", async () => {

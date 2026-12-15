@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import * as api from "@/lib/api";
-import { Button, Dialog, LoadFailed, Loading } from "@/components/ui";
+import { Button, Cost, Dialog, LoadFailed, Loading } from "@/components/ui";
 import { MarkdownContent } from "@/components/common/MarkdownContent";
 import { useI18n } from "@/lib/i18n";
-import { formatCost, formatTimestamp } from "@/lib/utils";
+import { formatTimestamp } from "@/lib/utils";
 import type { ConversationMessage, SessionUsageSummary } from "@/lib/bindings";
 import { messageKind, shortId, tokenText } from "./model";
 import { useCopy } from "./useCopy";
@@ -72,8 +72,13 @@ export function ConversationDialog({
           {t("req.chat_usage", {
             n: usage.request_count,
             tokens: tokenText(usage.input_tokens + usage.output_tokens),
-            cost: formatCost(usage.cost),
           })}
+          {t("ui.comma")}
+          <Cost
+            cost={usage.cost}
+            calls={usage.request_count}
+            unpriced={usage.unpriced_count}
+          />
         </p>
       )}
       {error ? (

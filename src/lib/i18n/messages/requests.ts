@@ -265,8 +265,8 @@ export const requests = {
   ],
   "req.chat": ["会话 {id}", "Session {id}"],
   "req.chat_usage": [
-    "{n} 次调用，{tokens} Token，{cost}",
-    "{n} calls, {tokens} tokens, {cost}",
+    "{n} 次调用，{tokens} Token",
+    "{n} calls, {tokens} tokens",
   ],
   "req.chat_none": [
     "本机没有这个会话的对话文件。",

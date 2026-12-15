@@ -456,6 +456,21 @@ fn env_var(key: &str, value: &str) -> McpEnvVar {
     }
 }
 
+/// 一份配置里能确定的问题,返回编号。命令只写了名字的不查:从桌面启动的应用看不到终端里的
+/// PATH,查了会把能用的也说成找不到。
+pub(crate) fn certain_issue_codes(name: &str, config: &ServerConfig) -> Vec<String> {
+    let env: Vec<McpEnvVar> = config.env.iter().map(|(k, v)| env_var(k, v)).collect();
+    let is_bare_command = !config.command.contains('/') && !config.command.trim().is_empty();
+    let mut codes: Vec<String> = validate_server(name, config, &env)
+        .issues
+        .into_iter()
+        .map(|issue| issue.code)
+        .filter(|code| !(is_bare_command && code == "command_not_found"))
+        .collect();
+    codes.dedup();
+    codes
+}
+
 fn validate_server(name: &str, config: &ServerConfig, env: &[McpEnvVar]) -> McpValidationState {
     let command = config.command.as_str();
     let is_remote = matches!(config.transport, McpTransport::Http | McpTransport::Sse);

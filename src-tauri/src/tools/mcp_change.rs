@@ -57,6 +57,8 @@ pub struct McpCell {
     pub extra_fields: Vec<String>,
     /// 同一行里编号相同的格子配置完全相同。
     pub variant: u32,
+    /// 这份配置里能确定的问题的编号,如 `command_not_found`。
+    pub issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -146,7 +148,7 @@ fn row(
             variants.push(config);
             variants.len() - 1
         });
-        cells.push(cell(*client, scope.clone(), config, variant as u32));
+        cells.push(cell(*client, scope.clone(), &name, config, variant as u32));
     }
     McpRow {
         is_consistent: variants.len() == 1,
@@ -162,7 +164,13 @@ fn row(
     }
 }
 
-fn cell(client: ClientId, scope: McpScope, config: &ServerConfig, variant: u32) -> McpCell {
+fn cell(
+    client: ClientId,
+    scope: McpScope,
+    name: &str,
+    config: &ServerConfig,
+    variant: u32,
+) -> McpCell {
     McpCell {
         client,
         scope,
@@ -176,6 +184,7 @@ fn cell(client: ClientId, scope: McpScope, config: &ServerConfig, variant: u32) 
         is_enabled: config.is_enabled,
         extra_fields: config.extra_fields.clone(),
         variant,
+        issues: crate::tools::mcp::certain_issue_codes(name, config),
     }
 }
 
@@ -1177,6 +1186,24 @@ pub(crate) mod tests {
     }
 
     const REMOTE: &str = r#"{"login":"me","mcpServers":{"docs":{"type":"http","url":"https://m.example/mcp?token=abc","headers":{"Authorization":"Bearer sk-live-123456"}}}}"#;
+
+    #[test]
+    fn matrix_reports_only_problems_it_can_be_sure_of() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        write(
+            home,
+            ClientId::Codex,
+            "[mcp_servers.gone]\ncommand = \"/no/such/program\"\nenv = { TOKEN = \"\" }\n[mcp_servers.bare]\ncommand = \"surely-not-in-path\"\n",
+        );
+        let matrix = matrix_at(home);
+        let issues = |name: &str| {
+            let row = matrix.servers.iter().find(|row| row.name == name).unwrap();
+            row.cells[0].issues.clone()
+        };
+        assert_eq!(issues("gone"), ["command_not_found", "env_value_missing"]);
+        assert!(issues("bare").is_empty());
+    }
 
     #[test]
     fn matrix_compares_content_not_names() {

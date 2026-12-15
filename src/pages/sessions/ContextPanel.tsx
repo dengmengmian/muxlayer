@@ -2,10 +2,16 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
 import { CopyAction } from "@/components/common/CopyAction";
-import { Dot, Inspector, InspectorSection, type Tone } from "@/components/ui";
+import {
+  Cost,
+  Dot,
+  Inspector,
+  InspectorSection,
+  type Tone,
+} from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { agoMessage } from "@/lib/relativeTime";
-import { formatCost, formatTimestamp } from "@/lib/utils";
+import { formatTimestamp } from "@/lib/utils";
 import type {
   LivePlanStep,
   SessionCapabilities,
@@ -245,7 +251,7 @@ function Usage({ sessionId }: { sessionId: string }) {
             type="button"
             className="link text-xs text-text-secondary"
             onClick={() =>
-              navigate(`/requests?session_id=${encodeURIComponent(sessionId)}`)
+              navigate(`/requests?session=${encodeURIComponent(sessionId)}`)
             }
           >
             {t("sess.usage_open")}
@@ -268,9 +274,18 @@ function Usage({ sessionId }: { sessionId: string }) {
                 tokens: (
                   usage.input_tokens + usage.output_tokens
                 ).toLocaleString(),
-                cost: formatCost(usage.cost),
               })
             : t("sess.usage_none")}
+        {usage && (
+          <>
+            {t("ui.comma")}
+            <Cost
+              cost={usage.cost}
+              calls={usage.request_count}
+              unpriced={usage.unpriced_count}
+            />
+          </>
+        )}
       </p>
     </InspectorSection>
   );
