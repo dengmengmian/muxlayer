@@ -21,6 +21,12 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::errors::AppError;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
+use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 
 /// AgentGate 在 Claude Desktop configLibrary 里固定使用的 profile id（即文件名，不带
 /// 扩展名）。用 UUID 格式和官方 Default profile 一致；固定值便于 detect「是否已接入」。
@@ -184,36 +190,38 @@ pub fn snapshot_paths() -> Vec<(&'static str, PathBuf)> {
     }
 }
 
-/// 原子写 JSON + 读回校验。`mode` 见 [`crate::fsutil::atomic_write`]。
-fn write_json(path: &std::path::Path, value: &Value, mode: Option<u32>) -> Result<(), AppError> {
-    let data = serde_json::to_vec_pretty(value)
-        .map_err(|e| AppError::internal(format!("serialize json: {e}")))?;
-    crate::tools::client_files::write_verified(
-        path,
-        &data,
-        mode,
-        crate::errors::codes::CLAUDE_DESKTOP_WRITE_FAILED,
-    )
+fn pretty_json(value: &Value) -> Result<String, AppError> {
+    serde_json::to_string_pretty(value)
+        .map_err(|e| AppError::internal(format!("serialize json: {e}")))
+}
+
+fn saved_meta_path() -> PathBuf {
+    crate::security::local_token::token_dir()
+        .join("claude_desktop_official")
+        .join("_meta.json")
+}
+
+fn parse_meta(content: &str) -> Result<Value, AppError> {
+    if content.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(content).map_err(|e| {
+        AppError::new(
+            crate::errors::codes::CLAUDE_DESKTOP_META_INVALID,
+            format!("_meta.json 解析失败: {e}"),
+        )
+    })
+}
+
+fn applied_id(meta: &Value) -> Option<&str> {
+    meta.get("appliedId").and_then(|v| v.as_str())
 }
 
 /// 计算 surgical merge 后的 _meta.json：保留用户已有 entries，加/更新 AgentGate 条目，
 /// 把 appliedId 切到 AgentGate。不动其他字段。_meta.json 读不出来或不是合法
 /// JSON 时直接报错,绝不当成 `{}` 覆盖用户已有的 profile 列表。
-fn merged_meta(meta_path: &std::path::Path, id: &str, name: &str) -> Result<Value, AppError> {
-    let content = crate::tools::client_files::read_for_update(
-        meta_path,
-        crate::errors::codes::CLAUDE_DESKTOP_META_INVALID,
-    )?;
-    let mut meta: Value = if content.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(&content).map_err(|e| {
-            AppError::new(
-                crate::errors::codes::CLAUDE_DESKTOP_META_INVALID,
-                format!("_meta.json 解析失败: {e}"),
-            )
-        })?
-    };
+fn merged_meta(content: &str, id: &str, name: &str) -> Result<Value, AppError> {
+    let mut meta = parse_meta(content)?;
     let obj = meta.as_object_mut().ok_or_else(|| {
         AppError::new(
             crate::errors::codes::CLAUDE_DESKTOP_META_INVALID,
@@ -232,42 +240,144 @@ fn merged_meta(meta_path: &std::path::Path, id: &str, name: &str) -> Result<Valu
     Ok(meta)
 }
 
-/// 接入 Claude Desktop：在 configLibrary 写一个指向 MuxLayer 网关的 profile，并把
-/// _meta 的 appliedId 切过去。**只在 configLibrary 内操作**，不碰官方 1p 配置。
-/// 要求用户已启用过 3p（configLibrary 目录存在）——避免去猜 deploymentMode 写法。
-/// 回滚由调用方经 apply_history 快照 snapshot_paths() 完成。
-pub fn apply(host: &str, port: i64, token: &str) -> Result<ClaudeDesktopApplyResult, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
+/// Claude Desktop 是否启用过 3p(configLibrary 目录存在)。没启用过就无法接入——
+/// 不去猜 deploymentMode 的写法。
+pub fn has_config_library() -> bool {
+    paths().is_ok_and(|p| p.profile.parent().is_some_and(|dir| dir.is_dir()))
+}
+
+/// 接入计划：在 configLibrary 写一个指向 MuxLayer 网关的 profile，并把 _meta 的
+/// appliedId 切过去。**只在 configLibrary 内操作**，不碰官方 1p 配置。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
     let p = paths()?;
-    let lib_dir = p.profile.parent().ok_or_else(|| {
-        AppError::new(
-            crate::errors::codes::CLAUDE_DESKTOP_PATH_INVALID,
-            "无法解析 configLibrary 路径",
-        )
-    })?;
-    if !lib_dir.exists() {
+    if !has_config_library() {
         return Err(AppError::new(
             crate::errors::codes::CLAUDE_DESKTOP_NO_3P,
             "未检测到 Claude Desktop 的第三方网关(3p)配置目录。请先在 Claude Desktop 里启用一次第三方推理网关，再回来应用。",
         ));
     }
-    let base_url = format!("http://{host}:{port}");
-    let profile = generate_profile(host, port, token);
-    // 先读取并合并 _meta.json(读不出 / 非法则整体中止),再写含 token 的
-    // profile(0600),最后切 appliedId——保证 appliedId 不会指向不存在的 profile。
-    let meta = merged_meta(&p.meta, PROFILE_ID, "MuxLayer")?;
-    write_json(
+    let meta = cf::read_optional(&p.meta, crate::errors::codes::CLAUDE_DESKTOP_META_INVALID)?;
+    let profile = cf::read_optional(
         &p.profile,
-        &profile,
-        Some(crate::tools::client_files::SECRET_FILE_MODE),
+        crate::errors::codes::CLAUDE_DESKTOP_WRITE_FAILED,
     )?;
-    write_json(&p.meta, &meta, None)?;
+    let meta_text = meta.as_deref().unwrap_or_default();
+    let merged = merged_meta(meta_text, PROFILE_ID, "MuxLayer")?;
+    let mut own_backups = Vec::new();
+    if applied_id(&parse_meta(meta_text)?) != Some(PROFILE_ID) {
+        own_backups.push(cc::own_backup(
+            &saved_meta_path(),
+            meta.as_deref(),
+            crate::errors::codes::CLAUDE_DESKTOP_WRITE_FAILED,
+        )?);
+    }
+    let new_profile = generate_profile(&target.host, target.port, &target.token);
+    Ok(ChangePlan {
+        own_backups,
+        changed_keys: vec!["profile".into(), "appliedId".into()],
+        // 先写含 token 的 profile(0600),最后切 appliedId——保证 appliedId 不会指向
+        // 不存在的 profile。
+        files: vec![
+            PlannedFile::new(
+                "profile",
+                p.profile,
+                profile,
+                Some(pretty_json(&new_profile)?),
+                Some(cf::SECRET_FILE_MODE),
+            ),
+            PlannedFile::new("meta", p.meta, meta, Some(pretty_json(&merged)?), None),
+        ],
+        ..Default::default()
+    })
+}
+
+pub fn apply(host: &str, port: i64, token: &str) -> Result<ClaudeDesktopApplyResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let target = GatewayTarget::new(host, port, token);
+    let plan = plan_connect(&target)?;
+    plan.commit(crate::errors::codes::CLAUDE_DESKTOP_WRITE_FAILED)?;
     Ok(ClaudeDesktopApplyResult {
         success: true,
-        profile_path: p.profile.display().to_string(),
-        base_url,
-        warnings: vec![],
+        profile_path: paths()?.profile.display().to_string(),
+        base_url: target.url(""),
+        warnings: plan.warnings,
+    })
+}
+
+/// 切回官方的计划:appliedId 还原成接入前选中的 profile,删掉我们的条目和 profile。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = crate::errors::codes::CLAUDE_DESKTOP_RESTORE_FAILED;
+    let p = paths()?;
+    let profile = cf::read_optional(&p.profile, code)?;
+    let current = cf::read_optional(&p.meta, code)?;
+    let official = cc::official_source(&saved_meta_path(), fallback, "meta", code)?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let restored = match current.as_deref() {
+        Some(text) => {
+            let mut meta = parse_meta(text)?;
+            let was_applied = applied_id(&meta) == Some(PROFILE_ID);
+            let before = meta.clone();
+            if let Some(obj) = meta.as_object_mut() {
+                if let Some(entries) = obj.get_mut("entries").and_then(|v| v.as_array_mut()) {
+                    entries.retain(|e| e.get("id").and_then(|v| v.as_str()) != Some(PROFILE_ID));
+                }
+                if was_applied {
+                    match official
+                        .as_ref()
+                        .and_then(applied_id)
+                        .filter(|id| *id != PROFILE_ID)
+                    {
+                        Some(id) => obj.insert("appliedId".into(), id.into()),
+                        None => obj.remove("appliedId"),
+                    };
+                }
+            }
+            if meta == before {
+                current.clone()
+            } else {
+                Some(pretty_json(&meta)?)
+            }
+        }
+        None => None,
+    };
+    Ok(ChangePlan {
+        changed_keys: vec!["appliedId".into(), "profile".into()],
+        // 先切 appliedId 再删 profile,中途失败也不会指向不存在的文件。
+        files: vec![
+            PlannedFile::new("meta", p.meta, current, restored, None),
+            PlannedFile::new("profile", p.profile, profile, None, None),
+        ],
+        ..Default::default()
+    })
+}
+
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "profile";
+    let p = paths()?;
+    let profile = cc::read_document(&p.profile)?;
+    let meta = cc::read_document(&p.meta)?;
+    let field = |key: &str| cc::string_at(profile.as_ref(), &[key]);
+    let applied = cc::string_at(meta.as_ref(), &["appliedId"]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: profile.is_some(),
+        base_url: ConfigValue::new(
+            FILE,
+            "inferenceGatewayBaseUrl",
+            field("inferenceGatewayBaseUrl"),
+        ),
+        url_path: "",
+        token: ConfigValue::new(
+            FILE,
+            "inferenceGatewayApiKey",
+            field("inferenceGatewayApiKey"),
+        ),
+        selection: Some(Selection {
+            is_selected: applied.as_deref() == Some(PROFILE_ID),
+            current: ConfigValue::new("meta", "appliedId", applied),
+            expected: PROFILE_ID.into(),
+        }),
+        model: None,
     })
 }
 

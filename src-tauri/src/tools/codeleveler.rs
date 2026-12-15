@@ -11,7 +11,13 @@ use serde::Serialize;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+    TomlSelector,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 use crate::tools::toml_merge;
 
 const PROVIDER: &str = "muxlayer";
@@ -33,6 +39,12 @@ pub fn data_dir() -> Result<PathBuf, AppError> {
 
 pub fn config_path() -> Result<PathBuf, AppError> {
     Ok(data_dir()?.join("config.toml"))
+}
+
+fn saved_config_path() -> PathBuf {
+    local_token::token_dir()
+        .join("codeleveler_official")
+        .join("config.toml")
 }
 
 pub fn snapshot_paths() -> Vec<(&'static str, PathBuf)> {
@@ -87,40 +99,157 @@ pub fn detect() -> CodelevelerConfigStatus {
     }
 }
 
-pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
-    let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
+/// 接入计划。
+pub fn plan_connect(target: &GatewayTarget) -> Result<ChangePlan, AppError> {
+    let code = codes::LEVELER_CONFIG_WRITE_FAILED;
     let path = config_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    let existing = cf::read_for_update(&path, codes::LEVELER_CONFIG_WRITE_FAILED)?;
+    // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
+    let current = cf::read_optional(&path, code)?;
+    let existing = current.as_deref().unwrap_or_default();
+    cc::require_toml(existing, &path, code)?;
+    let mut own_backups = Vec::new();
+    if !is_ours(existing) {
+        own_backups.push(cc::own_backup(
+            &saved_config_path(),
+            current.as_deref(),
+            code,
+        )?);
+    }
     let mut merged = toml_merge::upsert_top_level_key(
-        &existing,
+        existing,
         "default_model",
         &format!("\"{DEFAULT_MODEL}\""),
     );
     let provider_body = format!(
-        "protocol = \"openai_chat\"\nbase_url = \"http://{host}:{port}/v1\"\napi_key = \"{token}\"\n"
+        "protocol = \"openai_chat\"\nbase_url = \"{}\"\napi_key = \"{}\"\n",
+        target.url("/v1"),
+        target.token
     );
     merged = toml_merge::upsert_section(&merged, &format!("providers.{PROVIDER}"), &provider_body);
     let model_body = format!(
         "provider = \"{PROVIDER}\"\nmodel_id = \"{MODEL_ALIAS}\"\ncontext_window = {CONTEXT_WINDOW}\n"
     );
     merged = toml_merge::upsert_section(&merged, &format!("models.{MODEL_ALIAS}"), &model_body);
-    cf::write_verified(
-        &path,
-        merged.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::LEVELER_CONFIG_WRITE_FAILED,
-    )?;
-    Ok(ApplyConfigResult {
-        success: true,
-        config_path: path_str,
+    Ok(ChangePlan {
+        own_backups,
         changed_keys: vec![
             "default_model".into(),
             format!("providers.{PROVIDER}"),
             format!("models.{MODEL_ALIAS}"),
         ],
-        warnings: vec![],
+        // config.toml 里带着 gateway token → 0600。
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            Some(merged),
+            Some(cf::SECRET_FILE_MODE),
+        )],
+        ..Default::default()
+    })
+}
+
+pub fn apply(host: &str, port: i64) -> Result<ApplyConfigResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let token = cf::gateway_token("CodeLeveler", codes::LEVELER_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token))?;
+    plan.commit(codes::LEVELER_CONFIG_WRITE_FAILED)?;
+    Ok(ApplyConfigResult {
+        success: true,
+        config_path: config_path()?.to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
+    })
+}
+
+/// 切回官方的计划:默认模型还原,我们写的段删除,其它内容保留。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::LEVELER_RESTORE_FAILED;
+    let path = config_path()?;
+    let current = cf::read_optional(&path, code)?;
+    let official = cc::official_source(&saved_config_path(), fallback, "config.toml", code)?
+        .filter(|text| !is_ours(text));
+    let restored = match current.as_deref().filter(|text| is_ours(text)) {
+        Some(text) => Some(
+            cc::restore_toml(
+                text,
+                official.as_deref(),
+                &TomlSelector::Top("default_model"),
+                &[DEFAULT_MODEL, "agentgate/agentgate"],
+                &[PROVIDER, LEGACY_PROVIDER]
+                    .iter()
+                    .flat_map(|name| [format!("providers.{name}"), format!("models.{name}")])
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| {
+                AppError::new(
+                    code,
+                    format!("{} is not valid TOML: {}", path.display(), e.message()),
+                )
+            })?,
+        ),
+        None => current.clone(),
+    };
+    Ok(ChangePlan {
+        changed_keys: vec![
+            "default_model".into(),
+            format!("providers.{PROVIDER}"),
+            format!("models.{MODEL_ALIAS}"),
+        ],
+        files: vec![PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            restored,
+            None,
+        )],
+        ..Default::default()
+    })
+}
+
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "config.toml";
+    let doc = cc::read_document(&config_path()?)?;
+    let doc = doc.as_ref();
+    let selected = cc::string_at(doc, &["default_model"]);
+    let provider = if cc::has_path(doc, &["providers", PROVIDER]) {
+        PROVIDER
+    } else if cc::has_path(doc, &["providers", LEGACY_PROVIDER]) {
+        LEGACY_PROVIDER
+    } else {
+        PROVIDER
+    };
+    // 默认模型指向哪个 provider,以模型段里的 provider 字段为准。
+    let alias = selected
+        .as_deref()
+        .map(|model| model.rsplit('/').next().unwrap_or(model).to_string());
+    let is_selected = alias.as_deref().is_some_and(|alias| {
+        cc::string_at(doc, &["models", alias, "provider"]).as_deref() == Some(provider)
+    });
+    let field = |key: &str| cc::string_at(doc, &["providers", provider, key]);
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: cc::has_path(doc, &["providers", provider]),
+        base_url: ConfigValue::new(
+            FILE,
+            format!("providers.{provider}.base_url"),
+            field("base_url"),
+        ),
+        url_path: "/v1",
+        token: ConfigValue::new(
+            FILE,
+            format!("providers.{provider}.api_key"),
+            field("api_key"),
+        ),
+        model: alias
+            .as_deref()
+            .filter(|_| is_selected)
+            .and_then(|alias| cc::string_at(doc, &["models", alias, "model_id"])),
+        selection: Some(Selection {
+            is_selected,
+            current: ConfigValue::new(FILE, "default_model", selected),
+            expected: DEFAULT_MODEL.into(),
+        }),
     })
 }
 

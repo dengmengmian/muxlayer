@@ -383,6 +383,76 @@ async listTools() : Promise<Result<ToolConfigView[], AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 客户端注册表:id、名称、协议、能否接入、配置文件位置、是否安装。界面只读这张表。
+ */
+async listClients() : Promise<Result<ClientRegistryEntry[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_clients") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 全部客户端的接入状态(含与当前网关的差异和最近一次真实请求成功)。
+ */
+async getClientStatuses() : Promise<Result<ClientStatus[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_client_statuses") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getClientStatus(client: ClientId) : Promise<Result<ClientStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_client_status", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 预览接入 / 切回官方 / 恢复会改哪些文件和键。不写任何文件。
+ */
+async previewClientChange(request: ClientChangeRequest) : Promise<Result<ClientChangePreview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_client_change", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 执行预览过的改动。`expected_fingerprint` 取自预览;期间文件变过则拒绝。
+ */
+async executeClientChange(request: ClientChangeRequest, expectedFingerprint: string) : Promise<Result<ClientChangeResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("execute_client_change", { request, expectedFingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 连接测试有哪些步骤、哪一步会产生费用。
+ */
+async planClientConnectionTest() : Promise<TestStepPlan[]> {
+    return await TAURI_INVOKE("plan_client_connection_test");
+},
+/**
+ * 用客户端配置文件里的地址和令牌走一遍真实网关链路。`consent = confirmed` 才执行会
+ * 产生费用的模型请求。
+ */
+async runClientConnectionTest(client: ClientId, consent: BillableConsent) : Promise<Result<ClientTestReport, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_client_connection_test", { client, consent }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async generateCodexConfig() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("generate_codex_config") };
@@ -1086,9 +1156,8 @@ async openAgentGatewayDataDir() : Promise<Result<boolean, AppError>> {
 }
 },
 /**
- * 回滚到某条历史记录所代表的盘上状态。snapshot 反序列化后按 file 写回原
- * absolute_path（不存在的文件被删除）。回滚本身**不**
- * 记录新历史，避免反复回滚把保留窗撑满。
+ * 回滚到某条历史记录所代表的盘上状态(不存在的文件被删除)。回滚前先存当前状态,
+ * 所以回滚本身也能在历史里再撤销。
  */
 async rollbackClientApply(historyId: string) : Promise<Result<HistoryEntry, AppError>> {
     try {
@@ -1590,12 +1659,13 @@ async readGlobalInstructions(scope: string) : Promise<Result<InstructionsStatus,
 }
 },
 /**
- * 手动编辑后保存。和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
+ * 手动编辑后保存。`expected_fingerprint` 传打开时拿到的指纹,文件被别的程序改过则拒绝。
+ * 和 5 个客户端的 apply 流程一致：写盘前 snapshot 一次磁盘
  * 原文，便于事后回滚。
  */
-async writeGlobalInstructions(scope: string, content: string) : Promise<Result<InstructionsStatus, AppError>> {
+async writeGlobalInstructions(scope: string, content: string, expectedFingerprint: string | null) : Promise<Result<InstructionsStatus, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("write_global_instructions", { scope, content }) };
+    return { status: "ok", data: await TAURI_INVOKE("write_global_instructions", { scope, content, expectedFingerprint }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1604,9 +1674,9 @@ async writeGlobalInstructions(scope: string, content: string) : Promise<Result<I
 /**
  * 把模板按 overwrite / append 写入目标 scope。同样在写盘前打 snapshot。
  */
-async applyInstructionsTemplate(scope: string, templateId: string, mode: string) : Promise<Result<InstructionsStatus, AppError>> {
+async applyInstructionsTemplate(scope: string, templateId: string, mode: string, expectedFingerprint: string | null) : Promise<Result<InstructionsStatus, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("apply_instructions_template", { scope, templateId, mode }) };
+    return { status: "ok", data: await TAURI_INVOKE("apply_instructions_template", { scope, templateId, mode, expectedFingerprint }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1641,6 +1711,17 @@ async importInstructions(payload: string) : Promise<Result<InstructionsStatus[],
 async listSkills() : Promise<Result<Skill[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_skills") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 全部 skill 及各来源目录的读取状态;某个目录读不出来时其它来源照常返回。
+ */
+async getSkillsOverview() : Promise<Result<SkillsOverview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_skills_overview") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1880,6 +1961,10 @@ export type AppError = { code: string; message: string; detail: string | null; s
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
 export type AtomCodeToggleResult = { success: boolean; new_provider: string; config_path: string }
+/**
+ * 是否同意执行会产生费用的步骤。
+ */
+export type BillableConsent = "skip" | "confirmed"
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
@@ -1907,6 +1992,67 @@ applied_profile_id: string | null;
  * 当前 deploymentMode（"1p" / "3p" / None）
  */
 deployment_mode: string | null }
+export type ClientChangePreview = { 
+/**
+ * 历史记录里的 client_id(全局指令与 MCP 也有自己的 id)。
+ */
+client_id: string; files: FileChangePreview[]; warnings: string[]; 
+/**
+ * false:目标状态与现状相同,执行也不会写任何文件。
+ */
+has_changes: boolean; 
+/**
+ * 执行时原样传回;期间任何相关文件被改过都会被拒绝。
+ */
+fingerprint: string }
+export type ClientChangeRequest = 
+/**
+ * 接入,或在地址 / 令牌变了之后重新配置。
+ */
+{ kind: "connect"; client: ClientId; legacy_deepseek?: boolean | null } | { kind: "switch_to_official"; client: ClientId } | 
+/**
+ * 恢复到某条历史记录保存的状态。
+ */
+{ kind: "restore"; history_id: string }
+export type ClientChangeResult = { client_id: string; has_changes: boolean; 
+/**
+ * 改动前状态的历史记录,恢复它即可撤销本次改动;没有改动时为空。
+ */
+undo_history_id: string | null; files: FileChangePreview[]; warnings: string[] }
+export type ClientConfigFile = { name: string; path: string; exists: boolean }
+export type ClientConfigState = "not_installed" | "not_connected" | "connected" | "stale_address" | "stale_token" | "unreadable"
+/**
+ * 客户端 id。序列化后的字符串也是 `client_apply_history.client_id` 的取值。
+ */
+export type ClientId = "claude_code" | "claude_desktop" | "codex" | "opencode" | "atomcode" | "gemini" | "kimi_cli" | "grok_build" | "deepseek_harness" | "codeleveler"
+export type ClientInstall = { state: InstallState; program_path: string | null }
+/**
+ * 客户端和网关之间说的协议。取值与路由档案的 input_protocol 一致。
+ */
+export type ClientProtocol = "openai_responses" | "openai_chat_completions" | "anthropic_messages" | "gemini"
+export type ClientRegistryEntry = { id: ClientId; display_name: string; description: string; icon: string; protocol: ClientProtocol; connect_support: ConnectSupport; config_files: ClientConfigFile[]; install: ClientInstall; supports_mcp: boolean }
+export type ClientStatus = { client: ClientId; display_name: string; state: ClientConfigState; install: ClientInstall; 
+/**
+ * 磁盘上有 MuxLayer 写入的配置(不论是否仍有效)。
+ */
+is_config_written: boolean; 
+/**
+ * 客户端选用了它,且地址、令牌都与当前网关一致。
+ */
+matches_current_gateway: boolean; differences: ConfigDifference[]; base_url: string | null; read_failure: ConfigReadFailure | null; 
+/**
+ * 最近一次由 MuxLayer 改动这个客户端配置的时间(RFC3339)。
+ */
+last_changed_at: string | null; last_success: LastSuccess }
+export type ClientTestReport = { client: ClientId; verdict: TestVerdict; steps: TestStepResult[]; 
+/**
+ * 配置里的网关地址(已去掉凭据)。
+ */
+base_url: string | null; 
+/**
+ * 模型请求实际使用的模型名。
+ */
+model: string; tested_at: string }
 export type CodelevelerApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type CodelevelerConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type CodexApplyConfigResult = { success: boolean; config_path: string; auth_json_path: string; backup_path: string | null; auth_backup_path: string | null; token_path: string; changed_keys: string[]; warnings: string[] }
@@ -1946,6 +2092,22 @@ relaunched: boolean;
  */
 chatgpt_needs_manual_restart: boolean }
 export type CodexToggleResult = { success: boolean; new_provider: string; config_path: string }
+/**
+ * 配置里某个键的当前值与应有值;令牌已脱敏。
+ */
+export type ConfigDifference = { field: DifferenceField; file: string; key: string; actual: string | null; expected: string }
+/**
+ * 配置存在但读不出来。`message` 不含文件内容。
+ */
+export type ConfigReadFailure = { path: string; reason: ReadFailureReason; message: string }
+/**
+ * 现在能不能接入;不能时说明缺什么。
+ */
+export type ConnectSupport = "supported" | 
+/**
+ * Claude Desktop 还没启用过第三方推理网关,没有可写的配置目录。
+ */
+"requires_third_party_mode" | "unsupported_platform"
 export type ControlOutcome = { outcome: string; command_id: string; message: string; view: LiveSessionView }
 /**
  * 会话里的一条对话消息——会话详情视图渲染气泡用。
@@ -1973,7 +2135,21 @@ export type CreateRouteProfileInput = { name: string; input_protocol: string; mo
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type DeepSeekHarnessConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type DifferenceField = "base_url" | "token" | 
+/**
+ * 客户端没有选用 MuxLayer 这套配置。
+ */
+"selection"
 export type ExportResult = { success: boolean; path: string; files: string[]; warnings: string[] }
+/**
+ * 一个文件的影响预览。
+ */
+export type FileChangePreview = { name: string; path: string; operation: FileOperation; keys: KeyChange[]; 
+/**
+ * 无法拆成键级差异(纯文本,或现有内容解析不了),整个文件会被替换。
+ */
+replaces_whole_file: boolean }
+export type FileOperation = "create" | "modify" | "delete" | "unchanged"
 export type FullSelfTestReport = { overall_status: string; reports: CheckReport[]; summary: string; created_at: string }
 export type GatewayAuthSettings = { gateway_auth_enabled: boolean; auth_mode: string; token_path: string; masked_token: string; codex_auth_type: string; claude_code_auth_type: string }
 export type GatewayManagerStatus = { model: GatewayStatus | null; model_error: string | null; model_start_error: string | null; model_starting: boolean; model_auto_start: boolean; agent: AgentGatewayServiceStatus; agent_start_error: string | null; agent_starting: boolean; agent_auto_start: boolean; bundled_cli: string | null }
@@ -2071,7 +2247,7 @@ export type HistoryEntry = { id: string; client_id: string;
  */
 action: string; 
 /**
- * 序列化后的 `ClientSnapshot`。
+ * 序列化后的 `ClientSnapshot`;返回给界面的那份不含文件内容。
  */
 snapshot_json: string; 
 /**
@@ -2093,6 +2269,15 @@ export type ImportSummary = { providers_imported: number; route_profiles_importe
  * false = 没带或用户选了不导入密钥。
  */
 secrets_applied: boolean }
+export type InstallState = 
+/**
+ * 找到了可执行文件或应用。
+ */
+"installed" | 
+/**
+ * 没找到程序,但有它的配置文件(可能装在我们没查的位置)。
+ */
+"config_only" | "not_installed"
 /**
  * 指令备份（6.5）：把两个 scope 的全局指令内容打包成一份 JSON，便于迁移。
  * 沿用「不新增重复导出格式」原则——结构跟 SkillsExport 一样朴素。
@@ -2110,7 +2295,11 @@ export type InstructionsStatus = { scope: string; path: string; exists: boolean;
 /**
  * 文件 UTF-8 原文。`exists=false` 时为空字符串。
  */
-content: string; size_bytes: number }
+content: string; size_bytes: number; 
+/**
+ * 保存时原样传回,用来发现文件在编辑期间被别的程序改过。
+ */
+fingerprint: string }
 export type InstructionsTemplate = { id: string; title: string; description: string; 
 /**
  * 分组：general / coding / review / debug / security / docs。
@@ -2122,8 +2311,29 @@ category: string;
  */
 scopes: string[]; content: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * 一个键的前后值(已脱敏)。
+ */
+export type KeyChange = { key: string; kind: KeyChangeKind; before: string | null; after: string | null; 
+/**
+ * 值是密钥,before / after 是掩码。
+ */
+is_secret: boolean }
+export type KeyChangeKind = "added" | "removed" | "changed"
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+/**
+ * 最近一次真实请求成功,取自请求日志。
+ */
+export type LastSuccess = { state: "succeeded"; request_id: string; timestamp: string; provider: string | null; model: string | null; is_after_last_change: boolean } | 
+/**
+ * 日志里没有这个客户端的成功请求 —— 未知,不等于失败。
+ */
+{ state: "never_observed" } | 
+/**
+ * 网关无法从请求里认出这个客户端 —— 未知。
+ */
+{ state: "not_attributable" }
 export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
 export type LiveBackgroundTask = { task_id: string; label: string; state: string }
 export type LiveClarification = { request_id: string; question: string; options: string[]; questions: LiveQuestion[] }
@@ -2233,6 +2443,11 @@ export type ProviderView = { id: string; name: string; provider_type: string; ba
  * 供 auto_compact 计算压缩阈值;优先级高于内置 catalog。
  */
 model_context_windows: string | null; enabled: boolean; is_active: boolean; created_at: string; updated_at: string }
+export type ReadFailureReason = "permission_denied" | "not_utf_8" | "invalid_syntax" | 
+/**
+ * 家目录不可用等导致路径都定不下来。
+ */
+"path_unavailable" | "io"
 export type RecentError = { timestamp: string; status_code: number; message: string }
 export type RenameMcpServerInput = { client: string; old_name: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type RequestLogDetail = { id: string; request_id: string; timestamp: string; client: string | null; provider: string | null; model: string | null; route: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; cache_write_tokens: number | null; cache_read_tokens: number | null; raw_request: string | null; converted_request: string | null; raw_response: string | null; converted_response: string | null; sse_events: string | null; tool_calls: string | null; error_message: string | null; trace_json: string | null; source: string | null; session_id: string | null; external_id: string | null }
@@ -2329,13 +2544,38 @@ name: string;
 /**
  * frontmatter 的 description，缺失为空串。
  */
-description: string; enabled: boolean; path: string }
+description: string; enabled: boolean; 
+/**
+ * 安装位置。
+ */
+path: string; 
+/**
+ * 安装位置是符号链接时指向的真实目录(多个客户端共用一份时常见)。
+ */
+link_target: string | null; 
+/**
+ * 会加载这个目录的客户端。
+ */
+applicable_clients: ClientId[]; 
+/**
+ * SKILL.md 读不出来的原因;此时名称只能退回目录名,描述为空。
+ */
+read_error: string | null }
 export type SkillExportItem = { 
 /**
  * 来源客户端。导入时按它写回对应目录；缺省回退 claude。
  */
 source?: string; name: string; description?: string; enabled: boolean; files: SkillFile[] }
 export type SkillFile = { rel_path: string; content: string }
+/**
+ * 一个 skills 根目录的读取结果。
+ */
+export type SkillSource = { source: string; path: string; state: SkillSourceState; error: string | null; applicable_clients: ClientId[] }
+export type SkillSourceState = "readable" | 
+/**
+ * 目录不存在:这个客户端还没装过 skill。
+ */
+"missing" | "unreadable"
 /**
  * 导出/备份用结构（6.5）。文本文件内容内联，二进制文件跳过并上报。
  */
@@ -2344,7 +2584,34 @@ export type SkillsExport = { version: number; skills: SkillExportItem[];
  * 导出时因非 UTF-8 被跳过的文件相对路径，不静默丢弃。
  */
 skipped_files?: string[] }
+/**
+ * 全部来源的状态与 skill;某个目录读不出来不影响其它来源。
+ */
+export type SkillsOverview = { sources: SkillSource[]; skills: Skill[] }
+export type SkipReason = 
+/**
+ * 前面的步骤没通过,这一步没有意义。
+ */
+"blocked_by_earlier_step" | 
+/**
+ * 会产生费用,调用方没有同意。
+ */
+"billable_not_confirmed"
 export type SourceError = { agent: string; path: string; availability: string; message: string }
+export type StepFailure = "config_unreadable" | "not_connected" | "config_outdated" | 
+/**
+ * 配置里的地址不是本机也不是当前网关,不向它发送令牌。
+ */
+"foreign_address" | "unreachable" | "timeout" | 
+/**
+ * 有程序在应答,但不是 MuxLayer。
+ */
+"not_muxlayer" | "token_rejected" | "http_error" | 
+/**
+ * 状态码成功但内容不是可用的模型响应。
+ */
+"invalid_response"
+export type StepOutcome = { state: "passed" } | { state: "failed"; reason: StepFailure; http_status: number | null; error_code: string | null; detail: string | null } | { state: "skipped"; reason: SkipReason }
 export type SyncMcpServerInput = { from_client: string; name: string; to_clients?: string[] }
 /**
  * One sync run's outcome — same shape across all clients. Aggregated for
@@ -2352,6 +2619,42 @@ export type SyncMcpServerInput = { from_client: string; name: string; to_clients
  */
 export type SyncResult = { files_scanned: number; imported: number; skipped: number; errors: string[] }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
+export type TestStep = 
+/**
+ * 读磁盘上的客户端配置。
+ */
+"read_config" | 
+/**
+ * 配置里的地址和令牌与当前网关一致。
+ */
+"config_matches_gateway" | 
+/**
+ * 配置里的地址上确实有 MuxLayer 网关在应答。
+ */
+"gateway_reachable" | 
+/**
+ * 网关接受配置里的令牌。
+ */
+"gateway_auth" | 
+/**
+ * 经网关向供应商发一次最小的模型请求。
+ */
+"model_request"
+export type TestStepPlan = { step: TestStep; 
+/**
+ * 会消耗供应商额度。
+ */
+may_incur_cost: boolean }
+export type TestStepResult = { step: TestStep; may_incur_cost: boolean; outcome: StepOutcome; latency_ms: number | null }
+export type TestVerdict = 
+/**
+ * 每一步都真的执行并通过。
+ */
+"passed" | "failed" | 
+/**
+ * 执行过的都通过,但有步骤没执行。
+ */
+"incomplete"
 export type ToolConfigView = { id: string; name: string; slug: string; icon: string; config_path: string; description: string; config_exists: boolean }
 export type UpdateGatewaySettingsInput = { host: string | null; port: number | null; active_provider_id: string | null; input_protocol: string | null; output_protocol: string | null; auto_start: boolean | null; log_retention_days: number | null; body_filter_global: boolean | null; thinking_rectifier_global: boolean | null; error_mapper_global: boolean | null; health_probe_enabled: boolean | null; codex_compact_enabled: boolean | null; codex_compact_summary_max_tokens: number | null; request_body_limit_mb: number | null; cost_alert_enabled: boolean | null; cost_alert_threshold: number | null; cost_budget_enabled: boolean | null; cost_budget_threshold: number | null; cost_budget_strategy: string | null; auto_compact_enabled: boolean | null; auto_compact_usage_percent: number | null; wake_enabled: boolean | null; wake_request_control: boolean | null; wake_cooldown_seconds: number | null; wake_keep_display_awake: boolean | null; outbound_proxy_enabled: boolean | null; outbound_proxy_url: string | null }
 export type UpdatePetSettingsInput = { pet_type: string | null; visible: boolean | null; pos_x: number | null; pos_y: number | null }

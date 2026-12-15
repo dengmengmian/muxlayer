@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::AppError;
+use crate::tools::client_registry::ClientId;
 
 const MANIFEST: &str = "SKILL.md";
 const MANIFEST_DISABLED: &str = "SKILL.md.disabled";
@@ -41,7 +42,40 @@ pub struct Skill {
     /// frontmatter 的 description，缺失为空串。
     pub description: String,
     pub enabled: bool,
+    /// 安装位置。
     pub path: String,
+    /// 安装位置是符号链接时指向的真实目录(多个客户端共用一份时常见)。
+    pub link_target: Option<String>,
+    /// 会加载这个目录的客户端。
+    pub applicable_clients: Vec<ClientId>,
+    /// SKILL.md 读不出来的原因;此时名称只能退回目录名,描述为空。
+    pub read_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSourceState {
+    Readable,
+    /// 目录不存在:这个客户端还没装过 skill。
+    Missing,
+    Unreadable,
+}
+
+/// 一个 skills 根目录的读取结果。
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct SkillSource {
+    pub source: String,
+    pub path: String,
+    pub state: SkillSourceState,
+    pub error: Option<String>,
+    pub applicable_clients: Vec<ClientId>,
+}
+
+/// 全部来源的状态与 skill;某个目录读不出来不影响其它来源。
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct SkillsOverview {
+    pub sources: Vec<SkillSource>,
+    pub skills: Vec<Skill>,
 }
 
 /// 导出/备份用结构（6.5）。文本文件内容内联，二进制文件跳过并上报。
@@ -86,6 +120,17 @@ fn skills_dir_for(source: &str) -> Option<PathBuf> {
         "opencode" => Some(home.join(".config").join("opencode").join("skills")),
         "gemini" => Some(home.join(".gemini").join("skills")),
         _ => None,
+    }
+}
+
+/// 哪些客户端会加载该来源的目录。OpenCode 兼容读取 `~/.claude/skills`。
+fn applicable_clients(source: &str) -> Vec<ClientId> {
+    match source {
+        "claude" => vec![ClientId::ClaudeCode, ClientId::OpenCode],
+        "codex" => vec![ClientId::Codex],
+        "opencode" => vec![ClientId::OpenCode],
+        "gemini" => vec![ClientId::Gemini],
+        _ => Vec::new(),
     }
 }
 
@@ -163,7 +208,10 @@ fn read_skill(source: &str, dir: &Path) -> Option<Skill> {
     } else {
         return None;
     };
-    let content = fs::read_to_string(&manifest_path).unwrap_or_default();
+    let (content, read_error) = match fs::read_to_string(&manifest_path) {
+        Ok(content) => (content, None),
+        Err(e) => (String::new(), Some(e.to_string())),
+    };
     let (fm_name, fm_desc) = parse_frontmatter(&content);
     Some(Skill {
         source: source.to_string(),
@@ -173,42 +221,80 @@ fn read_skill(source: &str, dir: &Path) -> Option<Skill> {
         description: fm_desc.unwrap_or_default(),
         enabled,
         path: dir.to_string_lossy().to_string(),
+        link_target: fs::symlink_metadata(dir)
+            .ok()
+            .filter(|meta| meta.file_type().is_symlink())
+            .and_then(|_| fs::canonicalize(dir).ok())
+            .map(|target| target.to_string_lossy().to_string()),
+        applicable_clients: applicable_clients(source),
+        read_error,
         id,
     })
 }
 
-/// 列出所有来源的本地 skill。目录不存在或为空都返回对应空结果（首次使用很正常）。
-pub fn list_skills() -> Vec<Skill> {
-    let mut out = Vec::new();
-    for source in SOURCES {
-        let Some(dir) = skills_dir_for(source) else {
+/// 读一个来源目录下的全部 skill。
+fn read_source(source: &str, dir: &Path) -> std::io::Result<Vec<Skill>> {
+    let mut skills = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // 跳过 .system 等客户端内部隐藏目录。
+        if entry.file_name().to_string_lossy().starts_with('.') || !entry.path().is_dir() {
             continue;
-        };
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            // 跳过 .system 等客户端内部隐藏目录。
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if let Some(skill) = read_skill(source, &path) {
-                out.push(skill);
-            }
         }
+        skills.extend(read_skill(source, &entry.path()));
     }
-    out.sort_by(|a, b| {
+    Ok(skills)
+}
+
+/// 列出所有来源及其 skill。目录不存在是正常的空结果,读不出来则带上原因。
+pub fn overview() -> Result<SkillsOverview, AppError> {
+    let mut sources = Vec::new();
+    let mut skills = Vec::new();
+    for source in SOURCES {
+        let dir = require_dir(source)?;
+        let (state, error) = match read_source(source, &dir) {
+            Ok(found) => {
+                skills.extend(found);
+                (SkillSourceState::Readable, None)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (SkillSourceState::Missing, None),
+            Err(e) => (SkillSourceState::Unreadable, Some(e.to_string())),
+        };
+        sources.push(SkillSource {
+            source: source.to_string(),
+            path: dir.to_string_lossy().to_string(),
+            state,
+            error,
+            applicable_clients: applicable_clients(source),
+        });
+    }
+    skills.sort_by(|a, b| {
         a.name
             .to_lowercase()
             .cmp(&b.name.to_lowercase())
             .then(a.source.cmp(&b.source))
     });
-    out
+    Ok(SkillsOverview { sources, skills })
+}
+
+/// 只要列表的调用方:任何一个来源读不出来就报错,不能把它显示成「没有 skill」。
+pub fn list_skills() -> Result<Vec<Skill>, AppError> {
+    let overview = overview()?;
+    let unreadable = overview
+        .sources
+        .iter()
+        .find(|source| source.state == SkillSourceState::Unreadable);
+    if let Some(source) = unreadable {
+        return Err(AppError::new(
+            crate::errors::codes::SKILLS_READ_FAILED,
+            format!(
+                "Cannot read {}: {}",
+                source.path,
+                source.error.as_deref().unwrap_or("unknown error")
+            ),
+        ));
+    }
+    Ok(overview.skills)
 }
 
 /// 启用/禁用：重命名 manifest 文件。已是目标状态则幂等返回。
@@ -228,7 +314,9 @@ pub fn set_skill_enabled(source: &str, id: &str, enabled: bool) -> Result<Skill,
     match (enabled, active.is_file(), disabled.is_file()) {
         (true, false, true) => rename(&disabled, &active)?,
         (false, true, false) => rename(&active, &disabled)?,
-        (true, true, _) | (false, _, true) => {}
+        // 两个 manifest 都在:直接返回会谎称已禁用,改名会覆盖掉另一份。内容相同才能删。
+        (false, true, true) => remove_duplicate_manifest(&active, &disabled)?,
+        (true, true, _) | (false, false, true) => {}
         _ => {
             return Err(AppError::new(
                 crate::errors::codes::SKILL_NO_MANIFEST,
@@ -242,6 +330,22 @@ pub fn set_skill_enabled(source: &str, id: &str, enabled: bool) -> Result<Skill,
             format!("skill not found after toggle: {source}/{id}"),
         )
     })
+}
+
+fn remove_duplicate_manifest(active: &Path, disabled: &Path) -> Result<(), AppError> {
+    let failed =
+        |message: String| AppError::new(crate::errors::codes::SKILL_TOGGLE_FAILED, message);
+    let read = |path: &Path| {
+        fs::read(path).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))
+    };
+    if read(active)? != read(disabled)? {
+        return Err(failed(format!(
+            "{} and {} both exist with different content; remove one of them first",
+            active.display(),
+            disabled.display()
+        )));
+    }
+    fs::remove_file(active).map_err(|e| failed(format!("cannot remove {}: {e}", active.display())))
 }
 
 fn rename(from: &Path, to: &Path) -> Result<(), AppError> {
@@ -427,10 +531,10 @@ fn sanitize_dir_name(name: &str) -> String {
 
 /// 导出所有 skill 为可备份的 JSON 结构（6.5）。
 /// 文本文件内联；非 UTF-8 文件跳过并记进 `skipped_files`，不静默丢。
-pub fn export_skills() -> SkillsExport {
+pub fn export_skills() -> Result<SkillsExport, AppError> {
     let mut skills = Vec::new();
     let mut skipped = Vec::new();
-    for skill in list_skills() {
+    for skill in list_skills()? {
         let dir = PathBuf::from(&skill.path);
         let mut files = Vec::new();
         collect_files(&dir, &dir, &mut files, &mut skipped);
@@ -442,11 +546,11 @@ pub fn export_skills() -> SkillsExport {
             files,
         });
     }
-    SkillsExport {
+    Ok(SkillsExport {
         version: 1,
         skills,
         skipped_files: skipped,
-    }
+    })
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<SkillFile>, skipped: &mut Vec<String>) {
@@ -595,7 +699,7 @@ mod tests {
     #[test]
     fn list_empty_when_no_dir() {
         with_temp_home(|| {
-            assert!(list_skills().is_empty());
+            assert!(list_skills().unwrap().is_empty());
         });
     }
 
@@ -604,7 +708,7 @@ mod tests {
         with_temp_home(|| {
             make_skill("claude", "alpha", "Alpha", "a", true);
             make_skill("codex", "beta", "Beta", "b", true);
-            let skills = list_skills();
+            let skills = list_skills().unwrap();
             assert_eq!(skills.len(), 2);
             assert!(skills
                 .iter()
@@ -618,7 +722,7 @@ mod tests {
         with_temp_home(|| {
             make_skill("claude", "pdf", "Pdf", "", true);
             make_skill("codex", "pdf", "Pdf", "", true);
-            let skills = list_skills();
+            let skills = list_skills().unwrap();
             assert_eq!(skills.len(), 2);
             assert_eq!(skills.iter().filter(|s| s.id == "pdf").count(), 2);
         });
@@ -630,7 +734,7 @@ mod tests {
             let dir = skills_dir_for("codex").unwrap().join(".system");
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(MANIFEST), "---\nname: hidden\n---\n").unwrap();
-            assert!(list_skills().is_empty());
+            assert!(list_skills().unwrap().is_empty());
         });
     }
 
@@ -639,7 +743,7 @@ mod tests {
         with_temp_home(|| {
             make_skill("claude", "alpha", "Alpha Skill", "does alpha", true);
             make_skill("claude", "beta", "Beta Skill", "does beta", false);
-            let skills = list_skills();
+            let skills = list_skills().unwrap();
             let alpha = skills.iter().find(|s| s.id == "alpha").unwrap();
             assert_eq!(alpha.name, "Alpha Skill");
             assert_eq!(alpha.description, "does alpha");
@@ -654,7 +758,7 @@ mod tests {
             let dir = skills_dir_for("claude").unwrap().join("plain");
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(MANIFEST), "no frontmatter here").unwrap();
-            let skills = list_skills();
+            let skills = list_skills().unwrap();
             assert_eq!(skills[0].name, "plain");
             assert_eq!(skills[0].description, "");
         });
@@ -729,7 +833,7 @@ mod tests {
         with_temp_home(|| {
             make_skill("claude", "alpha", "Alpha", "x", true);
             assert!(delete_skill("claude", "alpha").unwrap());
-            assert!(list_skills().is_empty());
+            assert!(list_skills().unwrap().is_empty());
             assert!(!delete_skill("claude", "alpha").unwrap());
         });
     }
@@ -755,13 +859,13 @@ mod tests {
             let dir = skills_dir_for("codex").unwrap().join("alpha");
             fs::write(dir.join("helper.py"), "print('hi')").unwrap();
 
-            let export = export_skills();
+            let export = export_skills().unwrap();
             assert_eq!(export.skills.len(), 1);
             assert_eq!(export.skills[0].source, "codex");
             let json = serde_json::to_string(&export).unwrap();
 
             delete_skill("codex", "alpha").unwrap();
-            assert!(list_skills().is_empty());
+            assert!(list_skills().unwrap().is_empty());
 
             let imported = import_skills(&json).unwrap();
             assert_eq!(imported.len(), 1);
@@ -823,7 +927,7 @@ mod tests {
     fn import_skips_existing() {
         with_temp_home(|| {
             make_skill("claude", "alpha", "Alpha", "x", true);
-            let json = serde_json::to_string(&export_skills()).unwrap();
+            let json = serde_json::to_string(&export_skills().unwrap()).unwrap();
             assert!(import_skills(&json).unwrap().is_empty());
         });
     }
@@ -832,7 +936,7 @@ mod tests {
     fn import_disabled_skill_writes_disabled_manifest() {
         with_temp_home(|| {
             make_skill("claude", "beta", "Beta", "x", false);
-            let json = serde_json::to_string(&export_skills()).unwrap();
+            let json = serde_json::to_string(&export_skills().unwrap()).unwrap();
             delete_skill("claude", "beta").unwrap();
             import_skills(&json).unwrap();
             let dir = skills_dir_for("claude").unwrap().join("beta");
@@ -924,6 +1028,57 @@ mod tests {
                 import_skill_from_zip("claude", &zip).unwrap_err().code,
                 "SKILL_EXISTS"
             );
+        });
+    }
+
+    #[test]
+    fn unreadable_source_is_an_error_not_an_empty_list() {
+        with_temp_home(|| {
+            make_skill("claude", "ok", "ok", "", true);
+            let codex = skills_dir_for("codex").unwrap();
+            fs::create_dir_all(codex.parent().unwrap()).unwrap();
+            fs::write(&codex, "not a directory").unwrap();
+            assert_eq!(
+                list_skills().unwrap_err().code,
+                crate::errors::codes::SKILLS_READ_FAILED
+            );
+            let overview = overview().unwrap();
+            assert_eq!(overview.skills.len(), 1, "其它来源不受影响");
+            let state = |name: &str| {
+                let source = overview.sources.iter().find(|s| s.source == name);
+                source.unwrap().state
+            };
+            assert_eq!(state("codex"), SkillSourceState::Unreadable);
+            assert_eq!(state("claude"), SkillSourceState::Readable);
+            assert_eq!(state("gemini"), SkillSourceState::Missing);
+        });
+    }
+
+    #[test]
+    fn unreadable_manifest_is_reported_on_the_skill() {
+        with_temp_home(|| {
+            make_skill("claude", "bad", "bad", "", true);
+            let dir = skills_dir_for("claude").unwrap().join("bad");
+            fs::write(dir.join(MANIFEST), b"---\nname: x\n\xff").unwrap();
+            let skill = list_skills().unwrap().remove(0);
+            assert!(skill.read_error.is_some());
+            assert_eq!(
+                skill.applicable_clients,
+                vec![ClientId::ClaudeCode, ClientId::OpenCode]
+            );
+        });
+    }
+
+    #[test]
+    fn disabling_with_both_manifests_never_reports_false_success() {
+        with_temp_home(|| {
+            make_skill("claude", "s", "s", "", true);
+            let dir = skills_dir_for("claude").unwrap().join("s");
+            fs::write(dir.join(MANIFEST_DISABLED), "different").unwrap();
+            assert!(set_skill_enabled("claude", "s", false).is_err());
+            fs::copy(dir.join(MANIFEST), dir.join(MANIFEST_DISABLED)).unwrap();
+            assert!(!set_skill_enabled("claude", "s", false).unwrap().enabled);
+            assert!(!dir.join(MANIFEST).exists());
         });
     }
 }

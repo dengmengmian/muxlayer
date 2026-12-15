@@ -1377,6 +1377,15 @@ fn connection_probe_success(status: reqwest::StatusCode) -> bool {
 pub async fn test_tool_connection(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, AppError> {
+    // 配置步骤看磁盘上的真实状态:有接入过的客户端,且都指向当前网关。
+    let db = state.db.clone();
+    let statuses = super::run_blocking(move || {
+        let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+        crate::tools::client_status::list_statuses(&conn)
+    })
+    .await?;
+    let config_ok = is_every_written_config_current(&statuses);
+
     // Step 1: Check gateway is running
     let (running, host, port) = {
         let runtime = state
@@ -1388,7 +1397,7 @@ pub async fn test_tool_connection(
 
     if !running {
         return Ok(serde_json::json!({
-            "config_ok": true,
+            "config_ok": config_ok,
             "gateway_ok": false,
             "provider_ok": false,
             "error": "Gateway not running",
@@ -1397,6 +1406,8 @@ pub async fn test_tool_connection(
 
     // Step 2: Check gateway health
     let client = reqwest::Client::builder()
+        // 不带 User-Agent 会被网关记成客户端自己的真实请求。
+        .user_agent(crate::tools::client_probe::USER_AGENT)
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
@@ -1411,7 +1422,7 @@ pub async fn test_tool_connection(
 
     if !gateway_ok {
         return Ok(serde_json::json!({
-            "config_ok": true,
+            "config_ok": config_ok,
             "gateway_ok": false,
             "provider_ok": false,
             "error": "Gateway health check failed",
@@ -1498,7 +1509,7 @@ pub async fn test_tool_connection(
     // Step 4: 已接入 AgentGate 的客户端是否有进程在跑。
     // 不能读进程 env 判断「是否热加载了配置」——能做的是：配置已写盘 + 进程是否存活。
     // 进程在跑时提示用户「刚改过配置请重启」；未跑则提示启动客户端。
-    let client_processes = probe_active_client_processes(&state);
+    let client_processes = probe_active_client_processes(&statuses);
     // 第四步是「探测完成」而非「进程必须在跑」：未运行只是提示启动，不判失败。
     // 无已接入客户端时返回 null（UI 中性点）；有则 true。
     let client_process_ok = if client_processes.is_empty() {
@@ -1518,7 +1529,7 @@ pub async fn test_tool_connection(
         .collect();
 
     Ok(serde_json::json!({
-        "config_ok": true,
+        "config_ok": config_ok,
         "gateway_ok": true,
         "provider_ok": provider_ok,
         "client_process_ok": client_process_ok,
@@ -1530,42 +1541,29 @@ pub async fn test_tool_connection(
     }))
 }
 
+fn is_every_written_config_current(statuses: &[crate::tools::client_status::ClientStatus]) -> bool {
+    let mut written = statuses
+        .iter()
+        .filter(|status| status.is_config_written)
+        .peekable();
+    written.peek().is_some() && written.all(|status| status.matches_current_gateway)
+}
+
 /// 返回 (client_id, running, process_count)。只列「配置侧已接入 AgentGate」的客户端。
-fn probe_active_client_processes(_state: &State<'_, AppState>) -> Vec<(String, bool, usize)> {
-    let mut out = Vec::new();
-    let pairs: [(&str, &str, bool); 5] = [
-        (
-            "codex",
-            "codex",
-            crate::tools::codex::detect().has_agentgate,
-        ),
-        (
-            "claude_code",
-            "claude",
-            crate::tools::claude_code::detect_env().has_agentgate,
-        ),
-        (
-            "opencode",
-            "opencode",
-            crate::tools::opencode::detect().has_agentgate,
-        ),
-        (
-            "gemini",
-            "gemini",
-            crate::tools::gemini_cli::detect().has_agentgate,
-        ),
-        (
-            "atomcode",
-            "atomcode",
-            crate::tools::atomcode::detect().has_agentgate,
-        ),
-    ];
-    for (client_id, needle, active) in pairs {
-        if !active {
-            continue;
-        }
-        let procs = crate::tools::process_detect::find_running(&[needle]);
-        out.push((client_id.to_string(), !procs.is_empty(), procs.len()));
-    }
-    out
+fn probe_active_client_processes(
+    statuses: &[crate::tools::client_status::ClientStatus],
+) -> Vec<(String, bool, usize)> {
+    statuses
+        .iter()
+        .filter(|status| status.is_config_written && !status.client.process_names().is_empty())
+        .map(|status| {
+            let processes =
+                crate::tools::process_detect::find_running(status.client.process_names());
+            (
+                status.client.as_str().to_string(),
+                !processes.is_empty(),
+                processes.len(),
+            )
+        })
+        .collect()
 }

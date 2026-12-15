@@ -1,6 +1,6 @@
 use tauri::State;
 
-use super::{record_pre_apply, run_blocking};
+use super::{run_blocking, with_config_backup};
 use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::models::settings::ToolConfigView;
@@ -14,21 +14,20 @@ use crate::storage::db::DbPool;
 /// 一行客户端卡片。路径取各客户端模块自己的 `config_path()`,与 apply 实际写入的
 /// 路径一致(含 KIMI_CODE_HOME / GROK_HOME / DSH_HOME 等覆盖);家目录不可用时
 /// 路径为空、按不存在展示。
-fn tool_view(
-    id: &str,
-    name: &str,
-    icon: &str,
-    description: &str,
-    path: Result<std::path::PathBuf, AppError>,
-) -> ToolConfigView {
-    let path = path.unwrap_or_default();
+fn tool_view(id: &str, client: crate::tools::client_registry::ClientId) -> ToolConfigView {
+    let path = client
+        .config_paths()
+        .into_iter()
+        .next()
+        .map(|(_, path)| path)
+        .unwrap_or_default();
     ToolConfigView {
         id: id.to_string(),
-        name: name.to_string(),
+        name: client.display_name().to_string(),
         slug: id.replace('_', "-"),
-        icon: icon.to_string(),
+        icon: client.icon().to_string(),
         config_path: path.to_string_lossy().to_string(),
-        description: description.to_string(),
+        description: client.description().to_string(),
         config_exists: path.is_file(),
     }
 }
@@ -81,75 +80,97 @@ fn gateway_host_port_model(db: &DbPool, fallback: &str) -> Result<(String, i64, 
 #[tauri::command]
 #[specta::specta]
 pub fn list_tools() -> Result<Vec<ToolConfigView>, AppError> {
-    use crate::tools::{
-        atomcode, claude_code, codeleveler, codex, deepseek_harness, gemini_cli, grok_build,
-        kimi_cli, opencode,
-    };
-    Ok(vec![
-        tool_view(
-            "claude-code",
-            "Claude Code",
-            "terminal",
-            "Anthropic's CLI for Claude. Agentic coding tool with terminal integration.",
-            claude_code::settings_path(),
-        ),
-        tool_view(
-            "codex",
-            "Codex",
-            "code",
-            "OpenAI's CLI coding agent. Supports OpenAI Responses API and chat completions.",
-            codex::config_path(),
-        ),
-        tool_view(
-            "opencode",
-            "OpenCode",
-            "braces",
-            "Open-source terminal AI coding assistant. Supports multiple providers.",
-            opencode::config_path(),
-        ),
-        tool_view(
-            "atomcode",
-            "AtomCode",
-            "atom",
-            "Open-source AI coding agent in your terminal. Uses OpenAI-compatible API.",
-            atomcode::config_path(),
-        ),
-        tool_view(
-            "gemini_cli",
-            "Gemini CLI",
-            "sparkles",
-            "Google's AI coding CLI. Uses Gemini API with OpenAI-compatible endpoint support.",
-            gemini_cli::settings_path(),
-        ),
-        tool_view(
-            "kimi_cli",
-            "Kimi CLI",
-            "sparkles",
-            "Moonshot Kimi Code CLI. OpenAI-compatible providers in config.toml.",
-            kimi_cli::config_path(),
-        ),
-        tool_view(
-            "grok_build",
-            "Grok Build",
-            "sparkles",
-            "xAI Grok Build CLI. Custom models in ~/.grok/config.toml.",
-            grok_build::config_path(),
-        ),
-        tool_view(
-            "deepseek_harness",
-            "DeepSeek Harness",
-            "sparkles",
-            "DeepSeek Harness (dsh). Custom OpenAI-compatible provider in settings.yaml.",
-            deepseek_harness::settings_path(),
-        ),
-        tool_view(
-            "codeleveler",
-            "CodeLeveler",
-            "sparkles",
-            "CodeLeveler CLI. OpenAI Chat provider in ~/.leveler/config.toml.",
-            codeleveler::config_path(),
-        ),
-    ])
+    use crate::tools::client_registry::ClientId;
+    // 旧界面约定的 id 与顺序;Claude Desktop 在旧界面有单独的卡片。
+    const LEGACY_ORDER: [(&str, ClientId); 9] = [
+        ("claude-code", ClientId::ClaudeCode),
+        ("codex", ClientId::Codex),
+        ("opencode", ClientId::OpenCode),
+        ("atomcode", ClientId::AtomCode),
+        ("gemini_cli", ClientId::Gemini),
+        ("kimi_cli", ClientId::KimiCli),
+        ("grok_build", ClientId::GrokBuild),
+        ("deepseek_harness", ClientId::DeepseekHarness),
+        ("codeleveler", ClientId::CodeLeveler),
+    ];
+    Ok(LEGACY_ORDER
+        .iter()
+        .map(|(id, client)| tool_view(id, *client))
+        .collect())
+}
+
+// ── Client registry, status, change, connection test ───────────
+
+/// 客户端注册表:id、名称、协议、能否接入、配置文件位置、是否安装。界面只读这张表。
+#[tauri::command]
+#[specta::specta]
+pub async fn list_clients(
+) -> Result<Vec<crate::tools::client_registry::ClientRegistryEntry>, AppError> {
+    run_blocking(|| Ok(crate::tools::client_registry::list())).await
+}
+
+/// 全部客户端的接入状态(含与当前网关的差异和最近一次真实请求成功)。
+#[tauri::command]
+#[specta::specta]
+pub async fn get_client_statuses(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::tools::client_status::ClientStatus>, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::client_status::list_statuses(&*db_conn(&db)?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_client_status(
+    state: State<'_, AppState>,
+    client: crate::tools::client_registry::ClientId,
+) -> Result<crate::tools::client_status::ClientStatus, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::client_status::status(&*db_conn(&db)?, client)).await
+}
+
+/// 预览接入 / 切回官方 / 恢复会改哪些文件和键。不写任何文件。
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_client_change(
+    state: State<'_, AppState>,
+    request: crate::tools::client_change::ClientChangeRequest,
+) -> Result<crate::tools::client_change::ClientChangePreview, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::client_change::preview(&db, &request)).await
+}
+
+/// 执行预览过的改动。`expected_fingerprint` 取自预览;期间文件变过则拒绝。
+#[tauri::command]
+#[specta::specta]
+pub async fn execute_client_change(
+    state: State<'_, AppState>,
+    request: crate::tools::client_change::ClientChangeRequest,
+    expected_fingerprint: String,
+) -> Result<crate::tools::client_change::ClientChangeResult, AppError> {
+    let db = state.db.clone();
+    run_blocking(move || crate::tools::client_change::execute(&db, &request, &expected_fingerprint))
+        .await
+}
+
+/// 连接测试有哪些步骤、哪一步会产生费用。
+#[tauri::command]
+#[specta::specta]
+pub fn plan_client_connection_test() -> Vec<crate::tools::client_probe::TestStepPlan> {
+    crate::tools::client_probe::plan()
+}
+
+/// 用客户端配置文件里的地址和令牌走一遍真实网关链路。`consent = confirmed` 才执行会
+/// 产生费用的模型请求。
+#[tauri::command]
+#[specta::specta]
+pub async fn run_client_connection_test(
+    state: State<'_, AppState>,
+    client: crate::tools::client_registry::ClientId,
+    consent: crate::tools::client_probe::BillableConsent,
+) -> Result<crate::tools::client_probe::ClientTestReport, AppError> {
+    let db = state.db.clone();
+    crate::tools::client_probe::run(&db, client, consent).await
 }
 
 #[tauri::command]
@@ -188,14 +209,14 @@ pub async fn apply_codex_config(
             &db,
             storage::recommended_mappings::MappingProfile::Codex,
         )?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "codex",
             "apply",
             crate::tools::codex::snapshot_paths(),
             "apply",
-        );
-        crate::tools::codex::apply(&host, port, legacy_deepseek)
+            || crate::tools::codex::apply(&host, port, legacy_deepseek),
+        )
     })
     .await
 }
@@ -211,14 +232,14 @@ pub async fn toggle_codex_provider(
             &db,
             storage::recommended_mappings::MappingProfile::Codex,
         )?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "codex",
             "toggle",
             crate::tools::codex::snapshot_paths(),
             "toggle",
-        );
-        crate::tools::codex::toggle_provider(&host, port)
+            || crate::tools::codex::toggle_provider(&host, port),
+        )
     })
     .await
 }
@@ -233,14 +254,14 @@ pub async fn disable_codex_agentgate(
 ) -> Result<crate::tools::codex::ApplyConfigResult, AppError> {
     let db = state.db.clone();
     run_blocking(move || {
-        record_pre_apply(
+        with_config_backup(
             &db,
             "codex",
             "disable",
             crate::tools::codex::snapshot_paths(),
             "disable",
-        );
-        crate::tools::codex::disable()
+            crate::tools::codex::disable,
+        )
     })
     .await
 }
@@ -284,15 +305,18 @@ pub async fn apply_claude_desktop_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        let token = crate::security::local_token::ensure_token()?;
-        record_pre_apply(
+        let token = crate::tools::client_files::gateway_token(
+            "Claude Desktop",
+            crate::errors::codes::CLAUDE_DESKTOP_TOKEN_UNAVAILABLE,
+        )?;
+        with_config_backup(
             &db,
             "claude_desktop",
             "apply",
             crate::tools::claude_desktop::snapshot_paths(),
             "apply",
-        );
-        crate::tools::claude_desktop::apply(&host, port, &token)
+            || crate::tools::claude_desktop::apply(&host, port, &token),
+        )
     })
     .await
 }
@@ -318,18 +342,20 @@ pub async fn apply_claude_code_config(
             storage::recommended_mappings::MappingProfile::ClaudeCode,
         )?;
         let provider_type = active_provider_type(&db);
-        record_pre_apply(
+        with_config_backup(
             &db,
             "claude_code",
             "apply",
             crate::tools::claude_code::snapshot_paths(),
             "apply",
-        );
-        crate::tools::claude_code::apply_config_for_provider(
-            &host,
-            port,
-            "claude-sonnet-4-7",
-            provider_type.as_deref(),
+            || {
+                crate::tools::claude_code::apply_config_for_provider(
+                    &host,
+                    port,
+                    crate::tools::client_registry::CLAUDE_CODE_MODEL,
+                    provider_type.as_deref(),
+                )
+            },
         )
     })
     .await
@@ -347,18 +373,20 @@ pub async fn toggle_claude_code_provider(
             storage::recommended_mappings::MappingProfile::ClaudeCode,
         )?;
         let provider_type = active_provider_type(&db);
-        record_pre_apply(
+        with_config_backup(
             &db,
             "claude_code",
             "toggle",
             crate::tools::claude_code::snapshot_paths(),
             "toggle",
-        );
-        crate::tools::claude_code::toggle_provider_for_provider(
-            &host,
-            port,
-            "claude-sonnet-4-7",
-            provider_type.as_deref(),
+            || {
+                crate::tools::claude_code::toggle_provider_for_provider(
+                    &host,
+                    port,
+                    crate::tools::client_registry::CLAUDE_CODE_MODEL,
+                    provider_type.as_deref(),
+                )
+            },
         )
     })
     .await
@@ -380,7 +408,7 @@ pub fn generate_claude_code_env(state: State<'_, AppState>) -> Result<String, Ap
         crate::tools::claude_code::generate_env_snippet_for_provider(
             &host,
             port,
-            "claude-sonnet-4-7",
+            crate::tools::client_registry::CLAUDE_CODE_MODEL,
             provider_type.as_deref(),
         ),
     )
@@ -403,14 +431,14 @@ pub async fn apply_opencode_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "opencode",
             "apply",
             crate::tools::opencode::snapshot_paths(),
             "apply",
-        );
-        crate::tools::opencode::apply(&host, port)
+            || crate::tools::opencode::apply(&host, port),
+        )
     })
     .await
 }
@@ -446,14 +474,14 @@ pub async fn apply_gemini_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port, model) = gateway_host_port_model(&db, "gemini-2.5-flash")?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "gemini",
             "apply",
             crate::tools::gemini_cli::snapshot_paths(),
             "apply",
-        );
-        crate::tools::gemini_cli::apply(&host, port, &model)
+            || crate::tools::gemini_cli::apply(&host, port, &model),
+        )
     })
     .await
 }
@@ -477,14 +505,14 @@ pub async fn toggle_gemini_provider(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port, model) = gateway_host_port_model(&db, "gemini-2.5-flash")?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "gemini",
             "toggle",
             crate::tools::gemini_cli::snapshot_paths(),
             "toggle",
-        );
-        crate::tools::gemini_cli::toggle(&host, port, &model)
+            || crate::tools::gemini_cli::toggle(&host, port, &model),
+        )
     })
     .await
 }
@@ -513,14 +541,14 @@ pub async fn apply_atomcode_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port, model) = gateway_host_port_model(&db, "gpt-5.5")?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "atomcode",
             "apply",
             crate::tools::atomcode::snapshot_paths(),
             "apply",
-        );
-        crate::tools::atomcode::apply(&host, port, &model)
+            || crate::tools::atomcode::apply(&host, port, &model),
+        )
     })
     .await
 }
@@ -539,14 +567,14 @@ pub async fn apply_kimi_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "kimi_cli",
             "apply",
             crate::tools::kimi_cli::snapshot_paths(),
             "apply",
-        );
-        crate::tools::kimi_cli::apply(&host, port)
+            || crate::tools::kimi_cli::apply(&host, port),
+        )
     })
     .await
 }
@@ -580,14 +608,14 @@ pub async fn apply_grok_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "grok_build",
             "apply",
             crate::tools::grok_build::snapshot_paths(),
             "apply",
-        );
-        crate::tools::grok_build::apply(&host, port)
+            || crate::tools::grok_build::apply(&host, port),
+        )
     })
     .await
 }
@@ -621,14 +649,14 @@ pub async fn apply_dsh_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "deepseek_harness",
             "apply",
             crate::tools::deepseek_harness::snapshot_paths(),
             "apply",
-        );
-        crate::tools::deepseek_harness::apply(&host, port)
+            || crate::tools::deepseek_harness::apply(&host, port),
+        )
     })
     .await
 }
@@ -664,14 +692,14 @@ pub async fn apply_codeleveler_config(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port) = gateway_host_port(&db)?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "codeleveler",
             "apply",
             crate::tools::codeleveler::snapshot_paths(),
             "apply",
-        );
-        crate::tools::codeleveler::apply(&host, port)
+            || crate::tools::codeleveler::apply(&host, port),
+        )
     })
     .await
 }
@@ -699,23 +727,12 @@ pub fn generate_atomcode_config(state: State<'_, AppState>) -> Result<String, Ap
     ))
 }
 
-/// 每个客户端的 CLI 可执行文件名(精确 basename,见 process_detect 的匹配规则)。
-/// 桌面 App(Claude Desktop、Grok、Codex / ChatGPT 桌面端)不在这里——它们不读
-/// 这些 CLI 配置,也不该出现在「结束进程」列表里;Codex 桌面端走
-/// `restart_codex_desktop`。
 fn client_process_names(client_id: &str) -> Result<&'static [&'static str], AppError> {
-    match client_id {
-        "codex" => Ok(&["codex"]),
-        "claude_code" => Ok(&["claude"]),
-        "opencode" => Ok(&["opencode"]),
-        "gemini" | "gemini_cli" => Ok(&["gemini"]),
-        "atomcode" => Ok(&["atomcode"]),
-        "kimi_cli" | "kimi" => Ok(&["kimi"]),
-        "grok_build" | "grok" => Ok(&["grok"]),
-        "deepseek_harness" | "dsh" => Ok(&["dsh"]),
-        "codeleveler" | "leveler" => Ok(&["leveler"]),
-        _ => Err(AppError::validation("unknown client_id")),
+    let names = crate::tools::client_registry::ClientId::parse(client_id)?.process_names();
+    if names.is_empty() {
+        return Err(AppError::validation("this client has no CLI process"));
     }
+    Ok(names)
 }
 
 /// After a client's config is rewritten, look up matching live CLI processes
@@ -862,12 +879,14 @@ pub fn list_client_apply_history(
     client_id: String,
 ) -> Result<Vec<storage::apply_history::HistoryEntry>, AppError> {
     let conn = db_conn(&state.db)?;
-    storage::apply_history::list(&conn, &client_id)
+    storage::apply_history::list(&conn, &client_id)?
+        .into_iter()
+        .map(storage::apply_history::HistoryEntry::without_contents)
+        .collect()
 }
 
-/// 回滚到某条历史记录所代表的盘上状态。snapshot 反序列化后按 file 写回原
-/// absolute_path（不存在的文件被删除）。回滚本身**不**
-/// 记录新历史，避免反复回滚把保留窗撑满。
+/// 回滚到某条历史记录所代表的盘上状态(不存在的文件被删除)。回滚前先存当前状态,
+/// 所以回滚本身也能在历史里再撤销。
 #[tauri::command]
 #[specta::specta]
 pub async fn rollback_client_apply(
@@ -876,15 +895,9 @@ pub async fn rollback_client_apply(
 ) -> Result<storage::apply_history::HistoryEntry, AppError> {
     let db = state.db.clone();
     run_blocking(move || {
-        let entry = {
-            let conn = db_conn(&db)?;
-            storage::apply_history::get(&conn, &history_id)?
-        };
-        let snapshot: storage::apply_history::ClientSnapshot =
-            serde_json::from_str(&entry.snapshot_json)
-                .map_err(|e| AppError::internal(format!("snapshot deserialise failed: {e}")))?;
-        storage::apply_history::restore_files(&snapshot)?;
-        Ok(entry)
+        let entry = storage::apply_history::get(&*db_conn(&db)?, &history_id)?;
+        crate::tools::client_change::restore_without_preview(&db, &history_id)?;
+        entry.without_contents()
     })
     .await
 }
@@ -909,14 +922,14 @@ pub async fn toggle_atomcode_provider(
     let db = state.db.clone();
     run_blocking(move || {
         let (host, port, model) = gateway_host_port_model(&db, "gpt-5.5")?;
-        record_pre_apply(
+        with_config_backup(
             &db,
             "atomcode",
             "toggle",
             crate::tools::atomcode::snapshot_paths(),
             "toggle",
-        );
-        crate::tools::atomcode::toggle(&host, port, &model)
+            || crate::tools::atomcode::toggle(&host, port, &model),
+        )
     })
     .await
 }
@@ -1272,5 +1285,53 @@ mod tests {
         assert_eq!(missing.code, crate::errors::codes::CLIENT_PROCESS_NOT_FOUND);
         let init = block_on(kill_client_process("deepseek_harness".to_string(), 1)).unwrap_err();
         assert_eq!(init.code, crate::errors::codes::CLIENT_PROCESS_KILL_DENIED);
+    }
+
+    /// 回滚前不保存当前状态 → 回滚本身无法撤销。
+    #[test]
+    fn rollback_can_itself_be_undone() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        let state = test_state();
+        let state = unsafe { as_state(&state) };
+        let path = crate::tools::codex::config_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "model = \"original\"\n").unwrap();
+        block_on(apply_codex_config(state.clone(), None)).unwrap();
+        let mut edited = std::fs::read_to_string(&path).unwrap();
+        edited.push_str("\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n");
+        std::fs::write(&path, &edited).unwrap();
+
+        let list = || list_client_apply_history(state.clone(), "codex".into()).unwrap();
+        block_on(rollback_client_apply(state.clone(), list()[0].id.clone())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "model = \"original\"\n"
+        );
+        // 最新一条历史就是回滚前的状态,再回滚一次即可撤销。
+        block_on(rollback_client_apply(state.clone(), list()[0].id.clone())).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        cleanup(&temp);
+    }
+
+    #[test]
+    fn history_sent_to_the_ui_has_no_file_contents() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = setup_temp_home();
+        let state = test_state();
+        let state = unsafe { as_state(&state) };
+        let path = crate::tools::codex::config_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "api_key = \"sk-plain\"\n").unwrap();
+        block_on(apply_codex_config(state.clone(), None)).unwrap();
+        let history = list_client_apply_history(state.clone(), "codex".into()).unwrap();
+        assert!(!history[0].snapshot_json.contains("sk-plain"));
+        let rolled = block_on(rollback_client_apply(state.clone(), history[0].id.clone())).unwrap();
+        assert!(!rolled.snapshot_json.contains("sk-plain"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "api_key = \"sk-plain\"\n"
+        );
+        cleanup(&temp);
     }
 }

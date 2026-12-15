@@ -7,7 +7,12 @@ use serde_json::Value;
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 
 /// apply 写入 settings.json `env` 的 key。restore 时:快照里有原值写回原值,没有就删除。
 const OWNED_ENV_KEYS: &[&str] = &[
@@ -43,16 +48,6 @@ fn saved_dir() -> PathBuf {
 
 fn saved_settings_path() -> PathBuf {
     saved_dir().join("settings.json")
-}
-
-/// Save original settings.json: restore 从这里取 apply 覆盖掉的原值。
-fn save_official_settings() -> Result<(), AppError> {
-    cf::backup_file(
-        &settings_path()?,
-        &saved_settings_path(),
-        codes::CLAUDE_SAVE_FAILED,
-    )?;
-    Ok(())
 }
 
 /// Check if saved official settings exist.
@@ -119,28 +114,61 @@ fn parse_settings(content: &str, code: &'static str) -> Result<Value, AppError> 
         .map_err(|e| AppError::new(code, format!("Cannot parse settings.json: {e}")))
 }
 
-/// 读当前 settings.json + 官方备份,做 surgical restore 并写回。
-fn restore_official_settings() -> Result<(), AppError> {
+/// 切回官方的计划:只撤销接入写过的 env。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
     let path = settings_path()?;
-    let content = cf::read_for_update(&path, codes::CLAUDE_RESTORE_FAILED)?;
-    let mut doc = parse_settings(&content, codes::CLAUDE_CONFIG_PARSE_ERROR)?;
-    let snapshot = cf::read_optional(&saved_settings_path(), codes::CLAUDE_RESTORE_FAILED)?
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    if !restore_settings_doc(&mut doc, snapshot.as_ref()) {
-        return Ok(());
-    }
-    let serialized = serde_json::to_string_pretty(&doc).map_err(|e| {
-        AppError::new(
-            codes::CLAUDE_RESTORE_FAILED,
-            format!("Cannot serialize: {e}"),
-        )
-    })?;
-    cf::write_verified(
-        &path,
-        serialized.as_bytes(),
-        None,
+    let current = cf::read_optional(&path, codes::CLAUDE_RESTORE_FAILED)?;
+    let mut doc = parse_settings(
+        current.as_deref().unwrap_or_default(),
+        codes::CLAUDE_CONFIG_PARSE_ERROR,
+    )?;
+    let snapshot = cc::official_source(
+        &saved_settings_path(),
+        fallback,
+        "settings.json",
         codes::CLAUDE_RESTORE_FAILED,
-    )
+    )?
+    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let mut plan = ChangePlan::default();
+    let restored = if restore_settings_doc(&mut doc, snapshot.as_ref()) {
+        plan.changed_keys.push("env".to_string());
+        Some(serde_json::to_string_pretty(&doc).map_err(|e| {
+            AppError::new(
+                codes::CLAUDE_RESTORE_FAILED,
+                format!("Cannot serialize: {e}"),
+            )
+        })?)
+    } else {
+        current.clone()
+    };
+    plan.files = vec![PlannedFile::new(
+        "settings.json",
+        path,
+        current,
+        restored,
+        None,
+    )];
+    Ok(plan)
+}
+
+/// settings.json 的 env 现在把 Claude Code 指向哪里。同时写了 AUTH_TOKEN 时,Claude
+/// Code 以它为准发 Authorization,所以有效令牌优先取它。
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "settings.json";
+    let doc = cc::read_document(&settings_path()?)?;
+    let env = |key: &str| cc::string_at(doc.as_ref(), &["env", key]).filter(|v| !v.is_empty());
+    let token = match env("ANTHROPIC_AUTH_TOKEN") {
+        Some(token) => ConfigValue::new(FILE, "env.ANTHROPIC_AUTH_TOKEN", Some(token)),
+        None => ConfigValue::new(FILE, "env.ANTHROPIC_API_KEY", env("ANTHROPIC_API_KEY")),
+    };
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: doc.as_ref().is_some_and(doc_is_ours),
+        base_url: ConfigValue::new(FILE, "env.ANTHROPIC_BASE_URL", env("ANTHROPIC_BASE_URL")),
+        url_path: "",
+        token,
+        selection: None,
+        model: env("ANTHROPIC_MODEL"),
+    })
 }
 
 const ENV_VARS: &[&str] = &[
@@ -448,34 +476,45 @@ pub fn apply_config(host: &str, port: i64, model: &str) -> Result<ApplyConfigRes
     apply_config_inner(host, port, model, None)
 }
 
-fn apply_config_inner(
-    host: &str,
-    port: i64,
+/// 接入计划:只改 settings.json 的 env。
+pub fn plan_connect(
+    target: &GatewayTarget,
     model: &str,
     provider_type: Option<&str>,
-) -> Result<ApplyConfigResult, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-
+) -> Result<ChangePlan, AppError> {
     let sp = settings_path()?;
-    let sp_str = sp.to_string_lossy().to_string();
-    let mut warnings = Vec::new();
+    let mut plan = ChangePlan::default();
 
     // 读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&sp, codes::CLAUDE_CONFIG_WRITE_FAILED)?;
-    let mut doc = parse_settings(&existing, codes::CLAUDE_CONFIG_PARSE_ERROR)?;
-
-    // Save official settings for toggle restore (skip if already agentgate)
-    // settings.json 不存在时 backup_file 会删除旧备份,避免 restore 复活陈旧值。
-    if !doc_is_ours(&doc) {
-        save_official_settings()?;
+    let current = cf::read_optional(&sp, codes::CLAUDE_CONFIG_WRITE_FAILED)?;
+    let mut doc = parse_settings(
+        current.as_deref().unwrap_or_default(),
+        codes::CLAUDE_CONFIG_PARSE_ERROR,
+    )?;
+    if !doc.is_object() {
+        return Err(AppError::new(
+            codes::CLAUDE_CONFIG_PARSE_ERROR,
+            "settings.json root is not an object",
+        ));
     }
-    // 读取官方配置快照的 env 原值，切换非 DeepSeek provider 时按原值还原。
-    let saved_env: Option<serde_json::Map<String, Value>> =
+
+    // 已经是我们接管的配置就不再备份,否则会把接管后的值存成「官方」。
+    // settings.json 不存在时会删除旧备份,避免 restore 复活陈旧值。
+    let saved = if doc_is_ours(&doc) {
         cf::read_optional(&saved_settings_path(), codes::CLAUDE_SAVE_FAILED)?
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("env").and_then(|e| e.as_object()).cloned());
+    } else {
+        plan.own_backups.push(cc::own_backup(
+            &saved_settings_path(),
+            current.as_deref(),
+            codes::CLAUDE_SAVE_FAILED,
+        )?);
+        current.clone()
+    };
+    let has_saved = saved.is_some();
+    // 官方配置的 env 原值，切换非 DeepSeek provider 时按原值还原。
+    let saved_env: Option<serde_json::Map<String, Value>> = saved
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("env").and_then(|e| e.as_object()).cloned());
 
     if doc.get("env").is_none() {
         doc["env"] = serde_json::json!({});
@@ -490,9 +529,12 @@ fn apply_config_inner(
 
     env.insert(
         "ANTHROPIC_BASE_URL".to_string(),
-        serde_json::json!(format!("http://{host}:{port}")),
+        serde_json::json!(target.url("")),
     );
-    env.insert("ANTHROPIC_API_KEY".to_string(), serde_json::json!(token));
+    env.insert(
+        "ANTHROPIC_API_KEY".to_string(),
+        serde_json::json!(target.token),
+    );
     env.insert("ANTHROPIC_MODEL".to_string(), serde_json::json!(model));
     env.insert(
         "ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(),
@@ -533,7 +575,7 @@ fn apply_config_inner(
     }
 
     if env.remove("ANTHROPIC_AUTH_TOKEN").is_some() {
-        warnings.push(
+        plan.warnings.push(
             "Removed ANTHROPIC_AUTH_TOKEN to avoid conflict with ANTHROPIC_API_KEY".to_string(),
         );
     }
@@ -545,30 +587,47 @@ fn apply_config_inner(
         )
     })?;
 
-    // settings.json 里带着 gateway token → 0600。
-    cf::write_verified(
-        &sp,
-        new_content.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::CLAUDE_CONFIG_WRITE_FAILED,
-    )?;
-
-    if has_saved_official() {
-        warnings.push("Original settings saved. Use toggle to switch back.".to_string());
+    if has_saved {
+        plan.warnings
+            .push("Original settings saved. Use toggle to switch back.".to_string());
     }
-
-    let changed_keys = vec![
+    plan.changed_keys = vec![
         "ANTHROPIC_BASE_URL".to_string(),
         "ANTHROPIC_API_KEY".to_string(),
         "ANTHROPIC_MODEL".to_string(),
     ];
+    // settings.json 里带着 gateway token → 0600。
+    plan.files = vec![PlannedFile::new(
+        "settings.json",
+        sp,
+        current,
+        Some(new_content),
+        Some(cf::SECRET_FILE_MODE),
+    )];
+    Ok(plan)
+}
 
+fn apply_config_inner(
+    host: &str,
+    port: i64,
+    model: &str,
+    provider_type: Option<&str>,
+) -> Result<ApplyConfigResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let token = cf::gateway_token("Claude Code", codes::CLAUDE_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(
+        &GatewayTarget::new(host, port, &token),
+        model,
+        provider_type,
+    )?;
+    plan.commit(codes::CLAUDE_CONFIG_WRITE_FAILED)?;
     Ok(ApplyConfigResult {
         success: true,
-        config_path: sp_str,
+        config_path: settings_path()?.to_string_lossy().to_string(),
         backup_path: None,
-        changed_keys,
-        warnings,
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
     })
 }
 
@@ -600,7 +659,7 @@ fn toggle_provider_inner(
 
     if status.has_agentgate {
         // Switching TO official: surgically undo only what apply wrote.
-        restore_official_settings()?;
+        plan_switch_to_official(None)?.commit(codes::CLAUDE_RESTORE_FAILED)?;
         Ok(ToggleResult {
             success: true,
             new_provider: "official".to_string(),

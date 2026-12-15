@@ -28,6 +28,7 @@ function status(scope: api.InstructionsScope): api.InstructionsStatus {
     exists: true,
     content: "# Instructions",
     size_bytes: 14,
+    fingerprint: "test",
   };
 }
 

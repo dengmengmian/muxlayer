@@ -1,9 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::errors::codes;
 use crate::errors::AppError;
 use crate::security::local_token;
+use crate::storage::apply_history::ClientSnapshot;
+use crate::tools::client_connection::{
+    self as cc, ConfigReadFailure, ConfigValue, ConnectionOnDisk, GatewayTarget, Selection,
+};
 use crate::tools::client_files as cf;
+use crate::tools::config_plan::{ChangePlan, PlannedFile};
 use crate::tools::toml_merge;
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, Table};
@@ -18,6 +23,7 @@ const OWNED_CONTEXT_KEYS: &[(&str, i64)] = &[
 ];
 /// 旧版 AgentGate 写的 provider 段(`model_provider = "agentgate"`)。
 const LEGACY_PROVIDER_SECTION: &str = "model_providers.agentgate";
+const LEGACY_PROVIDER: &str = "agentgate";
 
 pub fn config_path() -> Result<PathBuf, AppError> {
     Ok(crate::fsutil::home_dir()?
@@ -55,33 +61,36 @@ fn saved_auth_path() -> PathBuf {
     saved_dir().join("auth.json")
 }
 
-/// Save original config.toml + auth.json. The saved config.toml is only used
-/// as the source of *values apply overwrote* (e.g. the user's previous
-/// `model_provider`); restore never copies it over the live file.
+/// Backups of the user's original config.toml + auth.json. The saved config.toml
+/// is only used as the source of *values apply overwrote* (e.g. the user's
+/// previous `model_provider`); restore never copies it over the live file.
 ///
 /// auth.json is only copied when it currently holds the user's real
 /// credentials — i.e. the `OPENAI_API_KEY` doesn't start with `ag_local_`.
 /// This protects an existing healthy backup from being overwritten by a
 /// previously-polluted live auth.json (older AgentGate builds had stripped
 /// the OAuth tokens to just `{"OPENAI_API_KEY":"ag_local_..."}`).
-fn save_official_files() -> Result<(), AppError> {
-    cf::backup_file(
-        &config_path()?,
+fn official_backups(
+    config: Option<&str>,
+    auth: Option<&str>,
+) -> Result<Vec<PlannedFile>, AppError> {
+    let mut backups = vec![cc::own_backup(
         &saved_config_path(),
+        config,
         codes::CODEX_SAVE_FAILED,
-    )?;
-    let auth = auth_json_path()?;
-    if !auth_is_polluted(&auth) {
-        cf::backup_file(&auth, &saved_auth_path(), codes::CODEX_SAVE_FAILED)?;
+    )?];
+    if !auth.is_some_and(auth_is_polluted) {
+        backups.push(cc::own_backup(
+            &saved_auth_path(),
+            auth,
+            codes::CODEX_SAVE_FAILED,
+        )?);
     }
-    Ok(())
+    Ok(backups)
 }
 
-fn auth_is_polluted(path: &Path) -> bool {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&content)
+fn auth_is_polluted(content: &str) -> bool {
+    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(content)
     else {
         return false;
     };
@@ -97,31 +106,29 @@ fn has_saved_official() -> bool {
     saved_auth_path().exists() || saved_config_path().exists()
 }
 
-/// Repair `auth.json` if a previous AgentGate version replaced it with
-/// `{"OPENAI_API_KEY": "ag_local_..."}` and stripped the ChatGPT OAuth
-/// tokens. The Codex JetBrains / VS Code plugins detect "configured" by
-/// reading `auth_mode` + the `tokens` object out of this file — when those
-/// are missing the plugin greys out. We restore from `~/.agentgate/codex_official/auth.json`
-/// (saved by `save_official_files` the first time we touched the file) and
-/// return true so the caller can surface a notice.
+/// auth.json as it should look after a change. A previous AgentGate version may
+/// have replaced it with `{"OPENAI_API_KEY": "ag_local_..."}` and stripped the
+/// ChatGPT OAuth tokens. The Codex JetBrains / VS Code plugins detect
+/// "configured" by reading `auth_mode` + the `tokens` object out of this file —
+/// when those are missing the plugin greys out. We restore from the backup under
+/// `codex_official/`; the returned flag tells the caller to surface a notice.
 ///
-/// No-op when the current auth.json already has tokens (clean state) or
-/// there's no saved backup to restore from.
-fn repair_polluted_auth_json() -> Result<bool, AppError> {
-    let auth_path = auth_json_path()?;
-    if !auth_is_polluted(&auth_path) {
-        return Ok(false);
-    }
-    let Some(saved) = cf::read_optional(&saved_auth_path(), codes::CODEX_RESTORE_FAILED)? else {
-        return Ok(false);
+/// Unchanged when the current auth.json is clean or there's no saved backup.
+fn planned_auth_json(current: Option<String>) -> Result<(PlannedFile, bool), AppError> {
+    let saved = if current.as_deref().is_some_and(auth_is_polluted) {
+        cf::read_optional(&saved_auth_path(), codes::CODEX_RESTORE_FAILED)?
+    } else {
+        None
     };
-    cf::write_verified(
-        &auth_path,
-        saved.as_bytes(),
+    let is_repaired = saved.is_some();
+    let file = PlannedFile::new(
+        "auth.json",
+        auth_json_path()?,
+        current.clone(),
+        saved.or(current),
         Some(cf::SECRET_FILE_MODE),
-        codes::CODEX_RESTORE_FAILED,
-    )?;
-    Ok(true)
+    );
+    Ok((file, is_repaired))
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -281,7 +288,7 @@ pub fn detect() -> CodexConfigStatus {
         has_agentgate_auth,
         current_provider,
         current_model,
-        auth_mode: "key_swap".to_string(),
+        auth_mode: "inline_token".to_string(),
         token_path: tp,
         is_agentgate_active,
         openai_key_polluted,
@@ -361,25 +368,21 @@ requires_openai_auth = true"#,
     )
 }
 
-pub fn apply(
-    host: &str,
-    port: i64,
+/// 接入计划:config.toml 里写中转 provider,auth.json 仅在被旧版清空过时修复。
+pub fn plan_connect(
+    target: &GatewayTarget,
     legacy_deepseek: Option<bool>,
-) -> Result<ApplyConfigResult, AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    let token = local_token::ensure_token()?;
-
+) -> Result<ChangePlan, AppError> {
     let path = config_path()?;
-    let auth_path = auth_json_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    let auth_str = auth_path.to_string_lossy().to_string();
-    let tp = local_token::token_path().to_string_lossy().to_string();
-    let mut warnings = Vec::new();
-    let mut changed_keys = vec!["config.toml".to_string()];
+    let mut plan = ChangePlan {
+        changed_keys: vec!["config.toml".to_string()],
+        ..Default::default()
+    };
 
     // 先读当前配置:读不出来(权限 / 编码)直接失败,绝不拿空内容覆盖。
-    let existing = cf::read_for_update(&path, codes::CODEX_CONFIG_WRITE_FAILED)?;
+    let current = cf::read_optional(&path, codes::CODEX_CONFIG_WRITE_FAILED)?;
+    let current_auth = cf::read_optional(&auth_json_path()?, codes::CODEX_CONFIG_WRITE_FAILED)?;
+    let existing = current.clone().unwrap_or_default();
     let mut merged = parse_config(&existing, codes::CODEX_CONFIG_WRITE_FAILED)?;
     let managed_deepseek = merged.get("model_provider").and_then(Item::as_str)
         == Some(DEEPSEEK_PROVIDER)
@@ -395,7 +398,7 @@ pub fn apply(
         .any(|id| has_our_bearer(&merged, id))
         || has_legacy_section(&existing);
 
-    let snippet = generate_snippet_for_provider(host, port, &token, provider);
+    let snippet = generate_snippet_for_provider(&target.host, target.port, &target.token, provider);
     let relay = parse_config(&snippet, codes::CODEX_CONFIG_WRITE_FAILED)?;
     set_provider(
         &mut merged,
@@ -411,60 +414,80 @@ pub fn apply(
     parse_config(&merged, codes::CODEX_CONFIG_WRITE_FAILED)?;
 
     if !already_configured {
-        save_official_files()?;
+        plan.own_backups = official_backups(current.as_deref(), current_auth.as_deref())?;
     } else if taking_over {
         // 在代理模式下接管第二个 ID 时，保留用户后来加入的同名 provider，
         // 同时从原快照恢复已接管的配置，避免把中转 token 写进官方备份。
         let snapshot = cf::read_optional(&saved_config_path(), codes::CODEX_SAVE_FAILED)?;
         let original = restore_content(&existing, snapshot.as_deref())?;
-        if !original.is_empty() && snapshot.as_deref() != Some(original.as_str()) {
-            cf::write_verified(
+        if !original.is_empty() {
+            plan.own_backups.push(cc::own_backup(
                 &saved_config_path(),
-                original.as_bytes(),
-                Some(cf::SECRET_FILE_MODE),
+                Some(&original),
                 codes::CODEX_SAVE_FAILED,
-            )?;
+            )?);
         }
     }
 
     // === Repair: if a previous AgentGate version stripped auth.json down to
     // just our local token, restore the ChatGPT OAuth tokens from the saved
     // backup. The Codex IDE plugin reads auth.json to detect "configured" —
-    // wiping the OAuth fields was what greyed it out. New apply() never
-    // writes auth.json so once repaired it stays good.
-    if repair_polluted_auth_json()? {
-        warnings.push(
+    // wiping the OAuth fields was what greyed it out. Connecting never writes
+    // auth.json otherwise, so once repaired it stays good.
+    let (auth_file, is_auth_repaired) = planned_auth_json(current_auth)?;
+    if is_auth_repaired {
+        plan.warnings.push(
             "已修复被旧版 AgentGate 清空的 auth.json，Codex IDE 插件应该恢复可用。".to_string(),
         );
-        changed_keys.push("auth.json (restored)".to_string());
+        plan.changed_keys.push("auth.json (restored)".to_string());
     }
 
-    // config.toml 里带着 gateway token → 0600。
-    cf::write_verified(
-        &path,
-        merged.as_bytes(),
-        Some(cf::SECRET_FILE_MODE),
-        codes::CODEX_CONFIG_WRITE_FAILED,
-    )?;
-
-    if has_saved_official() {
-        warnings.push("已备份原始 config.toml，可随时切换回官方配置。".to_string());
+    if has_saved_official() || plan.own_backups.iter().any(|b| b.after.is_some()) {
+        plan.warnings
+            .push("已备份原始 config.toml，可随时切换回官方配置。".to_string());
     }
-
-    warnings.push(
+    plan.warnings.push(
         "Codex 对话请求已配置为通过 MuxLayer 中转。Codex 的 ChatGPT 登录信息已保留。".to_string(),
     );
 
+    // config.toml 里带着 gateway token → 0600。
+    plan.files = vec![
+        auth_file,
+        PlannedFile::new(
+            "config.toml",
+            path,
+            current,
+            Some(merged),
+            Some(cf::SECRET_FILE_MODE),
+        ),
+    ];
+    Ok(plan)
+}
+
+fn apply_result(plan: ChangePlan) -> Result<ApplyConfigResult, AppError> {
     Ok(ApplyConfigResult {
         success: true,
-        config_path: path_str,
-        auth_json_path: auth_str,
+        config_path: config_path()?.to_string_lossy().to_string(),
+        auth_json_path: auth_json_path()?.to_string_lossy().to_string(),
         backup_path: None,
         auth_backup_path: None,
-        token_path: tp,
-        changed_keys,
-        warnings,
+        token_path: local_token::token_path().to_string_lossy().to_string(),
+        changed_keys: plan.changed_keys,
+        warnings: plan.warnings,
     })
+}
+
+pub fn apply(
+    host: &str,
+    port: i64,
+    legacy_deepseek: Option<bool>,
+) -> Result<ApplyConfigResult, AppError> {
+    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
+    let _config_lock = crate::fsutil::lock_client_configs();
+    let token = cf::gateway_token("Codex", codes::CODEX_TOKEN_UNAVAILABLE)?;
+    let plan = plan_connect(&GatewayTarget::new(host, port, &token), legacy_deepseek)?;
+    plan.commit(codes::CODEX_CONFIG_WRITE_FAILED)?;
+    apply_result(plan)
 }
 
 /// 只恢复带中转 token 的 provider 和仍保留 MuxLayer 设置的顶层键。
@@ -518,22 +541,81 @@ pub(crate) fn restore_content(current: &str, snapshot: Option<&str>) -> Result<S
     Ok(out.to_string())
 }
 
-/// 读当前 config.toml + 官方备份,做 surgical restore 并写回。返回是否有改动。
-fn restore_official_config() -> Result<bool, AppError> {
+/// 切回官方的计划:撤销接入写过的值,用户后来加的内容保留。
+pub fn plan_switch_to_official(fallback: Option<&ClientSnapshot>) -> Result<ChangePlan, AppError> {
+    let code = codes::CODEX_RESTORE_FAILED;
     let path = config_path()?;
-    let current = cf::read_for_update(&path, codes::CODEX_RESTORE_FAILED)?;
-    let snapshot = cf::read_optional(&saved_config_path(), codes::CODEX_RESTORE_FAILED)?;
-    let restored = restore_content(&current, snapshot.as_deref())?;
-    if restored == current {
-        return Ok(false);
+    let current = cf::read_optional(&path, code)?;
+    let snapshot = cc::official_source(&saved_config_path(), fallback, "config.toml", code)?;
+    let restored = current
+        .as_deref()
+        .map(|text| restore_content(text, snapshot.as_deref()))
+        .transpose()?;
+    let mut plan = ChangePlan::default();
+    if restored != current {
+        plan.changed_keys.push("config.toml (restored)".to_string());
     }
-    cf::write_verified(
-        &path,
-        restored.as_bytes(),
-        None,
-        codes::CODEX_RESTORE_FAILED,
-    )?;
-    Ok(true)
+    // Defense-in-depth: even though connecting no longer touches auth.json,
+    // restore the OAuth backup if the live file got mangled by an older build
+    // and a healthy backup is available.
+    let (auth_file, is_auth_repaired) =
+        planned_auth_json(cf::read_optional(&auth_json_path()?, code)?)?;
+    if is_auth_repaired {
+        plan.warnings.push(
+            "auth.json 被旧版 AgentGate 清空过的部分已恢复，Codex IDE 插件应可用。".to_string(),
+        );
+        plan.changed_keys.push("auth.json (restored)".to_string());
+    }
+    plan.warnings
+        .push("已恢复接入前的 Codex 供应商配置。".to_string());
+    plan.files = vec![
+        auth_file,
+        PlannedFile::new("config.toml", path, current, restored, None),
+    ];
+    Ok(plan)
+}
+
+/// 磁盘配置当前把 Codex 指向哪里。选中的 provider 优先;没选中我们时看我们留下的段。
+pub fn read_connection() -> Result<ConnectionOnDisk, ConfigReadFailure> {
+    const FILE: &str = "config.toml";
+    let doc = cc::read_document(&config_path()?)?;
+    let doc = doc.as_ref();
+    let selected = cc::string_at(doc, &["model_provider"]);
+    let token_of =
+        |id: &str| cc::string_at(doc, &["model_providers", id, "experimental_bearer_token"]);
+    let is_candidate = |id: &str| RELAY_PROVIDERS.contains(&id) || id == LEGACY_PROVIDER;
+    let provider = selected
+        .clone()
+        .filter(|id| is_candidate(id))
+        .or_else(|| {
+            RELAY_PROVIDERS
+                .into_iter()
+                .find(|id| token_of(id).is_some_and(|token| cf::is_local_token(&token)))
+                .map(String::from)
+        })
+        .or_else(|| {
+            cc::has_path(doc, &["model_providers", LEGACY_PROVIDER])
+                .then(|| LEGACY_PROVIDER.to_string())
+        })
+        .unwrap_or_else(|| OPENAI_PROVIDER.to_string());
+    let key = |field: &str| format!("model_providers.{provider}.{field}");
+    Ok(ConnectionOnDisk {
+        is_dedicated_slot: provider == LEGACY_PROVIDER
+            && cc::has_path(doc, &["model_providers", LEGACY_PROVIDER]),
+        base_url: ConfigValue::new(
+            FILE,
+            key("base_url"),
+            cc::string_at(doc, &["model_providers", &provider, "base_url"]),
+        ),
+        url_path: "/v1",
+        token: ConfigValue::new(FILE, key("experimental_bearer_token"), token_of(&provider)),
+        selection: Some(Selection {
+            is_selected: selected.as_deref() == Some(provider.as_str()),
+            current: ConfigValue::new(FILE, "model_provider", selected),
+            expected: provider,
+        }),
+        model: cc::string_at(doc, &["model"]),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -556,7 +638,7 @@ pub fn toggle_provider(host: &str, port: i64) -> Result<ToggleResult, AppError> 
 
     if status.is_agentgate_active {
         // Switching TO official: surgically undo only what apply wrote.
-        restore_official_config()?;
+        plan_switch_to_official(None)?.commit(codes::CODEX_RESTORE_FAILED)?;
         let new_provider = detect()
             .current_provider
             .unwrap_or_else(|| "openai".to_string());
@@ -590,40 +672,9 @@ pub fn toggle_provider(host: &str, port: i64) -> Result<ToggleResult, AppError> 
 pub fn disable() -> Result<ApplyConfigResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
-    let path = config_path()?;
-    let auth_path = auth_json_path()?;
-    let path_str = path.to_string_lossy().to_string();
-    let auth_str = auth_path.to_string_lossy().to_string();
-    let tp = local_token::token_path().to_string_lossy().to_string();
-    let mut warnings = Vec::new();
-    let mut changed_keys = Vec::new();
-
-    if restore_official_config()? {
-        changed_keys.push("config.toml (restored)".to_string());
-    }
-
-    // Defense-in-depth: even though new `apply` no longer touches auth.json,
-    // restore the OAuth backup if the live file got mangled by an older build
-    // and a healthy backup is available.
-    if repair_polluted_auth_json()? {
-        warnings.push(
-            "auth.json 被旧版 AgentGate 清空过的部分已恢复，Codex IDE 插件应可用。".to_string(),
-        );
-        changed_keys.push("auth.json (restored)".to_string());
-    }
-
-    warnings.push("已恢复接入前的 Codex 供应商配置。".to_string());
-
-    Ok(ApplyConfigResult {
-        success: true,
-        config_path: path_str,
-        auth_json_path: auth_str,
-        backup_path: None,
-        auth_backup_path: None,
-        token_path: tp,
-        changed_keys,
-        warnings,
-    })
+    let plan = plan_switch_to_official(None)?;
+    plan.commit(codes::CODEX_RESTORE_FAILED)?;
+    apply_result(plan)
 }
 
 pub fn open_config() -> Result<(), AppError> {

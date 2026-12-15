@@ -12,14 +12,8 @@ use crate::security::local_token;
 /// 含本地 gateway token / 用户凭据的文件统一用 0600。
 pub const SECRET_FILE_MODE: u32 = 0o600;
 
-/// 写回前读取配置:文件不存在视为空串;权限不足 / 非 UTF-8 等返回 `code` 错误,
-/// 调用方必须中止,绝不能拿空内容覆盖用户文件。
-pub fn read_for_update(path: &Path, code: &'static str) -> Result<String, AppError> {
-    crate::fsutil::read_config_or_empty(path)
-        .map_err(|e| AppError::new(code, format!("Cannot read {}: {e}", path.display())))
-}
-
-/// 读取可选文件(如官方配置备份):不存在 → `None`,其它错误 → `code` 错误。
+/// 读取配置或备份:不存在 → `None`;权限不足 / 非 UTF-8 等 → `code` 错误,调用方必须
+/// 中止,绝不能拿空内容覆盖用户文件。
 pub fn read_optional(path: &Path, code: &'static str) -> Result<Option<String>, AppError> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
@@ -57,26 +51,6 @@ pub fn write_verified(
     crate::tools::config_verify::verify_written(path, bytes).map_err(|e| AppError::new(code, e))
 }
 
-/// 把 `src` 备份到 `dst`(0600,原子写)。`src` 不存在时删除旧备份并返回 `Ok(false)`,
-/// 让备份始终代表「本次 apply 之前」的状态,不会拿很久以前的旧值去 restore。
-pub fn backup_file(src: &Path, dst: &Path, code: &'static str) -> Result<bool, AppError> {
-    let Some(content) = read_optional(src, code)? else {
-        match std::fs::remove_file(dst) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(AppError::new(
-                    code,
-                    format!("Cannot remove stale backup {}: {e}", dst.display()),
-                ))
-            }
-        }
-        return Ok(false);
-    };
-    write_verified(dst, content.as_bytes(), Some(SECRET_FILE_MODE), code)?;
-    Ok(true)
-}
-
 /// 片段预览里展示的 token:已生成则掩码,否则占位符。
 pub fn masked_token_for_snippet() -> String {
     match local_token::read_token() {
@@ -85,7 +59,24 @@ pub fn masked_token_for_snippet() -> String {
     }
 }
 
-/// 是否是 MuxLayer 本地 token(结构化识别客户端配置是否接入的唯一可靠依据)。
+/// 取要写进某个客户端配置的网关令牌。失败时报该客户端自己的错误码和文案,原始原因
+/// (哪个文件、为什么)放在 detail。
+pub fn gateway_token(client_name: &str, code: &'static str) -> Result<String, AppError> {
+    local_token::ensure_token().map_err(|e| {
+        AppError::new(
+            code,
+            format!("{client_name} was not changed: the MuxLayer access token is unavailable"),
+        )
+        .with_detail(format!("{}: {}", e.code, e.message))
+        .with_suggestion(format!(
+            "Check the token file {}, then connect {client_name} again",
+            local_token::token_path().display()
+        ))
+    })
+}
+
+/// 是否是 MuxLayer 签发过的本地 token(可能已作废)。只说明配置由我们写过;是否仍指向
+/// 当前网关见 `client_status`。
 pub fn is_local_token(value: &str) -> bool {
     value.starts_with("ag_local_")
 }
@@ -94,16 +85,28 @@ pub fn is_local_token(value: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 生产路径:读当前内容 → 生成备份计划 → 提交。
+    fn backup_file(src: &Path, dst: &Path, code: &'static str) -> Result<bool, AppError> {
+        let original = read_optional(src, code)?;
+        let backup = crate::tools::client_connection::own_backup(dst, original.as_deref(), code)?;
+        crate::tools::config_plan::ChangePlan {
+            own_backups: vec![backup],
+            ..Default::default()
+        }
+        .commit(code)?;
+        Ok(original.is_some())
+    }
+
     #[cfg(unix)]
     #[test]
-    fn read_for_update_errors_instead_of_returning_empty_on_unreadable_file() {
+    fn read_optional_errors_instead_of_returning_empty_on_unreadable_file() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{\"keep\":true}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_to_string(&path).is_err() {
-            assert!(read_for_update(&path, "X").is_err());
+            assert!(read_optional(&path, "X").is_err());
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"keep\":true}");

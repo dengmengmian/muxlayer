@@ -11,8 +11,7 @@
 //!   AgentGate 内部 state（active_provider_id 之类）不归这里管。
 //! - **保留策略**：每个 client 第一条 `initial` 永久保留 + 最近 10 条滚动。
 //!   apply / disable / toggle 都按"新历史"插入，写满后挤掉最老的非-initial。
-//! - **回滚不写历史**：rollback 本身不产生新条目，否则用户连续多次回滚会
-//!   把历史撑爆。但 rollback 之后的下一次 apply 仍会正常 record。
+//! - **回滚也写历史**：回滚前先存当前状态，否则一次误回滚无法撤销。
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -29,7 +28,7 @@ pub struct HistoryEntry {
     pub client_id: String,
     /// `apply` / `disable` / `toggle_to_agentgate` / `toggle_to_official`
     pub action: String,
-    /// 序列化后的 `ClientSnapshot`。
+    /// 序列化后的 `ClientSnapshot`;返回给界面的那份不含文件内容。
     pub snapshot_json: String,
     /// 一句话摘要：changed_keys 拼起来 / "switch to official" / 等。
     pub summary: String,
@@ -92,51 +91,24 @@ pub fn snapshot_files_at(paths: &[(&str, std::path::PathBuf)]) -> ClientSnapshot
     ClientSnapshot { files }
 }
 
-/// Write each file back to its captured absolute path. For files that didn't
-/// exist at snapshot time, the current on-disk file is removed (if any).
-/// Parent dirs are created on demand. Errors short-circuit and report which
-/// file failed.
-///
-/// 写入是原子的(保留原文件权限)。任何文件在快照时读不出(`content_omitted`)
-/// 就整体拒绝,一个文件都不写。
-pub fn restore_files(snapshot: &ClientSnapshot) -> Result<(), AppError> {
-    // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
-    let _config_lock = crate::fsutil::lock_client_configs();
-    use std::fs;
-    let restore_err = |msg: String| AppError::new(crate::errors::codes::CLIENT_RESTORE_FAILED, msg);
-
-    if let Some(file) = snapshot.files.iter().find(|f| f.content_omitted) {
-        return Err(restore_err(format!(
-            "{} 在快照时无法读取,内容未保存,不能回滚到该记录",
-            file.name
-        )));
-    }
-    for file in &snapshot.files {
-        let path = std::path::PathBuf::from(&file.absolute_path);
-        if file.existed {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    restore_err(format!("Cannot create parent of {}: {e}", file.name))
-                })?;
-            }
-            crate::fsutil::atomic_write(&path, file.content.as_bytes(), None)
-                .map_err(|e| restore_err(format!("Cannot write {}: {e}", file.name)))?;
-        } else if path.exists() {
-            fs::remove_file(&path).map_err(|e| {
-                AppError::new(
-                    crate::errors::codes::CLIENT_RESTORE_FAILED,
-                    format!("Cannot remove {}: {e}", file.name),
-                )
-            })?;
-        }
-    }
-    Ok(())
-}
-
 /// Insert one new history row. Trims older non-initial rows so each client
 /// keeps at most `MAX_NON_INITIAL_PER_CLIENT` non-initial entries plus its
 /// initial row.
 pub fn record(
+    conn: &Connection,
+    client_id: &str,
+    action: &str,
+    snapshot: &ClientSnapshot,
+    summary: &str,
+) -> Result<String, AppError> {
+    let id = insert(conn, client_id, action, snapshot, summary)?;
+    trim_old(conn, client_id)?;
+    Ok(id)
+}
+
+/// 只插入、不清理旧记录。先备份后改文件的流程在改动成功后才清理,避免一次失败的改动
+/// 白白挤掉一条旧历史。
+pub fn insert(
     conn: &Connection,
     client_id: &str,
     action: &str,
@@ -174,13 +146,26 @@ pub fn record(
         ],
     )?;
 
-    trim_old(conn, client_id)?;
     Ok(id)
+}
+
+/// 撤销刚插入的一条:对应的改动没有发生。与 [`delete`] 不同,初始快照也能撤。
+pub fn discard(conn: &Connection, id: &str) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM client_apply_history WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// 接入前的初始快照。
+pub fn initial(conn: &Connection, client_id: &str) -> Result<Option<HistoryEntry>, AppError> {
+    Ok(list(conn, client_id)?.into_iter().find(|e| e.is_initial))
 }
 
 /// Drop non-initial rows beyond `MAX_NON_INITIAL_PER_CLIENT` keeping the
 /// newest. Initial rows are never deleted.
-fn trim_old(conn: &Connection, client_id: &str) -> Result<(), AppError> {
+pub fn trim_old(conn: &Connection, client_id: &str) -> Result<(), AppError> {
     conn.execute(
         "DELETE FROM client_apply_history
          WHERE id IN (
@@ -206,6 +191,20 @@ pub fn list(conn: &Connection, client_id: &str) -> Result<Vec<HistoryEntry>, App
         .query_map(params![client_id], row_to_entry)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+impl HistoryEntry {
+    /// 给界面用的副本:快照是配置原文、含明文密钥,只留文件名和是否存在。
+    pub fn without_contents(mut self) -> Result<Self, AppError> {
+        let mut snapshot: ClientSnapshot = serde_json::from_str(&self.snapshot_json)
+            .map_err(|e| AppError::internal(format!("snapshot deserialise failed: {e}")))?;
+        for file in &mut snapshot.files {
+            file.content.clear();
+        }
+        self.snapshot_json = serde_json::to_string(&snapshot)
+            .map_err(|e| AppError::internal(format!("snapshot serialise failed: {e}")))?;
+        Ok(self)
+    }
 }
 
 /// 曾经 apply 过配置的客户端 id 列表——用于「配置漂移」判断：detected 但接入过
@@ -266,68 +265,6 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 回归:快照脱敏后回滚会把 gateway token 当成原 key 写回、丢掉
-    /// ANTHROPIC_AUTH_TOKEN、把 Codex auth.json 的 tokens 删光(需重新登录)。
-    /// 回滚必须逐字节恢复 apply 之前的文件。
-    #[test]
-    fn rollback_after_key_replacing_apply_restores_original_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let cases: [(&'static str, &str, &str); 3] = [
-            (
-                "settings.json",
-                "{\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://corp.example\",\n    \"ANTHROPIC_AUTH_TOKEN\": \"corp-token\",\n    \"ANTHROPIC_API_KEY\": \"sk-ant-orig\"\n  }\n}\n",
-                "{\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"http://127.0.0.1:9090\",\n    \"ANTHROPIC_API_KEY\": \"ag_local_gw\"\n  }\n}\n",
-            ),
-            (
-                "auth.json",
-                r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"eyJ.id","access_token":"eyJ.at","refresh_token":"rt-orig","account_id":"acct-1"},"last_refresh":"2026-01-01T00:00:00Z"}"#,
-                r#"{"OPENAI_API_KEY":"ag_local_gw"}"#,
-            ),
-            (
-                "config.toml",
-                "model_provider = \"corp\"\n[model_providers.corp]\nbase_url = \"https://corp\"\nenv_key = \"CORP_API_KEY\"\n",
-                "model_provider = \"OpenAI\"\n[model_providers.OpenAI]\nexperimental_bearer_token = \"ag_local_gw\"\n",
-            ),
-        ];
-        for (name, original, applied) in cases {
-            let path = dir.path().join(name);
-            std::fs::write(&path, original).unwrap();
-            let snap = snapshot_files_at(&[(name, path.clone())]);
-            std::fs::write(&path, applied).unwrap();
-            restore_files(&snap).unwrap();
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                original,
-                "{name} must be restored byte-for-byte"
-            );
-        }
-    }
-
-    #[test]
-    fn rollback_removes_file_that_did_not_exist_at_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".env");
-        let snap = snapshot_files_at(&[(".env", path.clone())]);
-        std::fs::write(&path, "GEMINI_API_KEY=ag_local_gw\n").unwrap();
-        restore_files(&snap).unwrap();
-        assert!(!path.exists());
-    }
-
-    /// 快照时文件存在但读不出(非 UTF-8 / 权限):不能记成「不存在」,否则回滚会删掉它。
-    #[test]
-    fn rollback_refuses_snapshot_of_unreadable_file_and_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let bad = dir.path().join("config.toml");
-        std::fs::write(&bad, b"a = 1 \xff").unwrap();
-        let ok = dir.path().join("auth.json");
-        std::fs::write(&ok, "{}").unwrap();
-        let snap = snapshot_files_at(&[("auth.json", ok.clone()), ("config.toml", bad.clone())]);
-        std::fs::write(&ok, "{\"changed\":1}").unwrap();
-        assert!(restore_files(&snap).is_err());
-        assert_eq!(std::fs::read(&bad).unwrap(), b"a = 1 \xff");
-        assert_eq!(std::fs::read_to_string(&ok).unwrap(), "{\"changed\":1}");
-    }
 
     fn setup() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
