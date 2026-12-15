@@ -43,14 +43,17 @@ export function StaleClients({ kind }: { kind: "address" | "token" }) {
     ({ status }) => status.state === `stale_${kind}`
   );
   if (stale.length === 0) return null;
+  // 只有一个就直接打开它，不用到首页再找一次。
+  const target =
+    stale.length === 1
+      ? `/?client=${encodeURIComponent(stale[0].entry.id)}`
+      : "/?clients=1";
   return (
     <div className="mb-5">
       <Notice
         tone="warn"
         action={
-          <Button onClick={() => navigate("/?clients=1")}>
-            {t("impact.fix")}
-          </Button>
+          <Button onClick={() => navigate(target)}>{t("impact.fix")}</Button>
         }
       >
         {t(`impact.stale_${kind}`, { names: namesOf(stale, locale) })}

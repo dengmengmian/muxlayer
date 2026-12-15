@@ -127,6 +127,24 @@ describe("Gateway settings", () => {
     expect(screen.getByText(/Codex 还在用旧的地址/)).toBeVisible();
     click("去更新");
     await waitFor(() =>
+      expect(router.state.location.search).toBe(
+        `?client=${client("Codex", "stale_address").entry.id}`
+      )
+    );
+  });
+
+  it("不止一个过期时，带去首页看全部", async () => {
+    const { router } = await open();
+    act(() =>
+      useClients.setState({
+        value: [
+          client("Codex", "stale_address"),
+          client("Kimi", "stale_address"),
+        ],
+      })
+    );
+    click("去更新");
+    await waitFor(() =>
       expect(router.state.location.search).toBe("?clients=1")
     );
   });
