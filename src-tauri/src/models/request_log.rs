@@ -65,6 +65,158 @@ pub struct RequestLogFilter {
     pub offset: Option<i64>,
 }
 
+/// 一条逻辑请求的最终结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOutcome {
+    Succeeded,
+    /// 前面的供应商失败,自动切换后成功。
+    SucceededAfterSwitch,
+    Failed,
+    /// 客户端在得到完整应答前断开。
+    Cancelled,
+    /// 超出每日预算,网关没有发往上游。
+    Blocked,
+    /// 从客户端本地日志导入的用量,不经过网关,没有成败可言。
+    Imported,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    Budget,
+    Cancelled,
+    NoRoute,
+    MissingCredential,
+    Network,
+    Auth,
+    RateLimited,
+    Quota,
+    Timeout,
+    Server,
+    InvalidRequest,
+    Other,
+}
+
+/// 请求列表的查询条件。时间为 UTC RFC3339,半开区间 [from, to)。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+pub struct RequestQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub client: Option<String>,
+    /// 任意一次尝试用过该供应商即命中。
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub route: Option<String>,
+    pub route_profile_id: Option<String>,
+    pub outcome: Option<RequestOutcome>,
+    pub failure_kind: Option<FailureKind>,
+    pub keyword: Option<String>,
+    /// 'gateway' / 'imported' / 具体来源名。
+    pub source: Option<String>,
+    pub session_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RequestSummary {
+    /// 最后一次尝试的日志行 id,查原始内容用。
+    pub log_id: String,
+    pub request_id: String,
+    pub timestamp: String,
+    pub client: Option<String>,
+    pub route: Option<String>,
+    pub route_profile_id: Option<String>,
+    pub outcome: RequestOutcome,
+    pub failure_kind: Option<FailureKind>,
+    /// 最后一次尝试的供应商;成功时就是实际应答方。
+    pub provider: Option<String>,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub status_code: Option<i64>,
+    /// 从网关收到请求算起的总耗时。
+    pub latency_ms: Option<i64>,
+    pub attempts: i64,
+    /// 之前失败或被跳过的供应商,按尝试顺序。
+    pub abandoned_providers: Vec<String>,
+    /// 各次尝试合计。None 表示上游没有报告,不等于 0。
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    /// 含各次尝试和为它发出的历史压缩调用。
+    pub cost: Option<f64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub source: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RequestPage {
+    pub items: Vec<RequestSummary>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RequestAttempt {
+    pub log_id: String,
+    pub index: Option<i64>,
+    pub provider: Option<String>,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub status_code: Option<i64>,
+    pub latency_ms: Option<i64>,
+    pub failure_kind: Option<FailureKind>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub finished_at: String,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub cost: Option<f64>,
+    /// 计价依据 JSON;旧记录没有。
+    pub cost_basis: Option<String>,
+}
+
+/// 网关为完成某条请求额外发出的调用(目前只有历史压缩摘要)。
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct InternalCall {
+    pub log_id: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub status_code: Option<i64>,
+    pub latency_ms: Option<i64>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cost: Option<f64>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct RequestTrace {
+    pub summary: RequestSummary,
+    pub attempts: Vec<RequestAttempt>,
+    pub internal_calls: Vec<InternalCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ProviderFailure {
+    pub at: String,
+    pub kind: FailureKind,
+    pub status_code: Option<i64>,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ProviderLastResults {
+    pub last_success_at: Option<String>,
+    pub last_failure: Option<ProviderFailure>,
+}
+
 /// 按 session 维度聚合的用量摘要。Logs 页「按会话分组」视图用。
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SessionUsageSummary {

@@ -181,7 +181,7 @@ pub(super) fn apply_log_filter(
     }
 }
 
-fn escape_like(raw: &str) -> String {
+pub(super) fn escape_like(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '\\' | '%' | '_') {

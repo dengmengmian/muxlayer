@@ -34,6 +34,27 @@ pub enum InputCacheSemantics {
 }
 
 impl TokenUsage {
+    pub fn from_optional(usage: Option<&Value>, input_semantics: InputCacheSemantics) -> Self {
+        usage
+            .map(|u| Self::from_json(u, input_semantics))
+            .unwrap_or(Self {
+                input_semantics,
+                ..Default::default()
+            })
+    }
+
+    /// 从上游 usage 对象读取。字段缺失保持 None(未知),不当成 0。
+    pub fn from_json(usage: &Value, input_semantics: InputCacheSemantics) -> Self {
+        let (cache_write, cache_read) = crate::storage::request_logs::extract_cache_tokens(usage);
+        Self {
+            input: read_first(Some(usage), &["prompt_tokens", "input_tokens"]),
+            output: read_first(Some(usage), &["completion_tokens", "output_tokens"]),
+            cache_write,
+            cache_read,
+            input_semantics,
+        }
+    }
+
     /// 按上游口径计算成本(USD)。`input` 原值不变,只影响 cost。
     ///
     /// - `ExcludesCache`(Anthropic):input + output + cache_read + cache_write 分别计费,

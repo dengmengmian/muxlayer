@@ -14,12 +14,14 @@ use crate::providers::adapter::{self, ProviderConfig};
 
 use super::shared::{
     check_budget, client_disconnected_error, detect_client_from_ua, log_request_error,
-    log_request_error_full, log_request_success, messages_error_response,
-    native_model_override_for_images, refine_struct_body, request_body_or_gateway_error,
-    sanitize_body, select_providers, stream_error_status, trace_with_degradation_events,
-    GatewayError,
+    log_request_error_full, log_request_error_with_usage, log_request_success,
+    messages_error_response, native_model_override_for_images, new_request_id, refine_struct_body,
+    request_body_or_gateway_error, sanitize_body, select_providers, stream_error_status,
+    trace_with_degradation_events, GatewayError,
 };
 use super::GatewayState;
+use crate::gateway::activity;
+use crate::gateway::failover::AttemptScope;
 
 /// 检测 Claude Code 的自动压缩(/compact)请求。压缩要求模型只回
 /// 一段文本摘要、不调工具;命中后给上游关思考 + 去工具,避免 MiMo 的 thinking block /
@@ -90,27 +92,46 @@ fn apply_compaction_overrides(
 
 // ── POST /v1/messages (Anthropic Messages API) ─────────────────
 
+const ROUTE: &str = "/v1/messages";
+
 pub async fn handle_messages(
     headers: HeaderMap,
     AxumState(state): AxumState<GatewayState>,
     body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, GatewayError> {
+    let request_id = new_request_id();
+    let client_type = detect_client_from_ua(&headers, "Claude Code");
+    activity::begin(&state.db, &request_id, &client_type, ROUTE)
+        .track(respond_messages(
+            headers,
+            state,
+            body,
+            request_id.clone(),
+            client_type.clone(),
+        ))
+        .await
+        .or_else(|GatewayError(err)| Ok(messages_error_response(err)))
+}
+
+async fn respond_messages(
+    headers: HeaderMap,
+    state: GatewayState,
+    body: Result<bytes::Bytes, axum::extract::rejection::BytesRejection>,
+    request_id: String,
+    client_type: String,
+) -> Result<Response, GatewayError> {
     // 鉴权 + Host/Origin 边界校验在 server.rs 的中间件里、读 body 之前完成。
     let body = request_body_or_gateway_error(body)?;
-    let force_cheapest = check_budget(&state.db).await?;
+    // Daily budget hard gate: block new requests or force cheapest (streams mid-flight not cut).
+    let force_cheapest = check_budget(&state.db, &client_type, ROUTE, &request_id).await?;
     let start = Instant::now();
-    let request_id = format!(
-        "req_{}",
-        &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]
-    );
-    let client_type = detect_client_from_ua(&headers, "Claude Code");
 
     let body = crate::gateway::body_decode::decode(&headers, body, state.request_body_limit)
         .map_err(|e| {
             log_request_error(
                 &state.db,
                 &client_type,
-                "/v1/messages",
+                ROUTE,
                 &request_id,
                 "",
                 None,
@@ -141,7 +162,7 @@ pub async fn handle_messages(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1/messages",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -173,6 +194,8 @@ pub async fn handle_messages(
         .map_err(GatewayError)?;
 
     let raw = sanitize_body(&body);
+    activity::set_raw_request(&request_id, &raw);
+    activity::set_selection(&request_id, &selection);
     // 转换路径才需要结构化的 Messages 请求;只解析一次,供多个候选复用。
     let parsed = std::sync::OnceLock::new();
     let ctx = MessagesAttemptCtx {
@@ -189,8 +212,16 @@ pub async fn handle_messages(
         session_id: session_id.as_deref(),
     };
     let providers = &providers;
+    let scope = AttemptScope {
+        request_id: &request_id,
+        client: &client_type,
+        route: ROUTE,
+        raw_request: &raw,
+        start,
+    };
     crate::gateway::failover::run_attempts(
         &state.db,
+        &scope,
         &attempt_order,
         is_failover,
         |_, candidate| async move {
@@ -201,7 +232,7 @@ pub async fn handle_messages(
         },
     )
     .await
-    .or_else(messages_error_response)
+    .map_err(GatewayError)
 }
 
 type ParsedMessages =
@@ -232,20 +263,7 @@ async fn attempt_messages_provider(
     let state = ctx.state;
     let config = match ProviderConfig::from_provider(provider) {
         Ok(c) => c,
-        Err(e) => {
-            // 配置错(如缺 API key)要在日志页可见,再跳到下一个候选。
-            log_request_error(
-                &state.db,
-                ctx.client_type,
-                "/v1/messages",
-                ctx.request_id,
-                ctx.raw,
-                None,
-                &e,
-                ctx.start.elapsed().as_millis() as i64,
-            );
-            return Attempt::Skip(e);
-        }
+        Err(e) => return Attempt::Skip(e),
     };
 
     // If provider has anthropic_base_url, pass-through directly (no conversion).
@@ -294,7 +312,7 @@ async fn attempt_messages_provider(
             log_request_error(
                 &state.db,
                 ctx.client_type,
-                "/v1/messages",
+                ROUTE,
                 ctx.request_id,
                 ctx.raw,
                 None,
@@ -418,7 +436,7 @@ async fn attempt_messages_provider(
             log_request_success(
                 &state.db,
                 ctx.client_type,
-                "/v1/messages",
+                ROUTE,
                 ctx.request_id,
                 ctx.raw,
                 &converted_json,
@@ -445,7 +463,7 @@ async fn attempt_messages_provider(
             log_request_error_full(
                 &state.db,
                 ctx.client_type,
-                "/v1/messages",
+                ROUTE,
                 ctx.request_id,
                 ctx.raw,
                 &converted_json,
@@ -485,7 +503,7 @@ async fn handle_anthropic_fallback_stream(
             log_request_error_full(
                 &state.db,
                 &client_type,
-                "/v1/messages",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -508,7 +526,7 @@ async fn handle_anthropic_fallback_stream(
             log_request_error_full(
                 &state.db,
                 &client_type,
-                "/v1/messages",
+                ROUTE,
                 &request_id,
                 &raw_request,
                 &converted_request,
@@ -657,10 +675,10 @@ async fn handle_anthropic_fallback_stream(
             stream_err
         };
         if let Some(err) = terminal_err {
-            log_request_error_full(
+            log_request_error_with_usage(
                 &db,
                 &client_type_owned,
-                "/v1/messages",
+                ROUTE,
                 &req_id,
                 &raw_req,
                 &conv_req,
@@ -669,6 +687,11 @@ async fn handle_anthropic_fallback_stream(
                 &err,
                 stream_error_status(&err),
                 latency,
+                crate::gateway::usage::TokenUsage::from_optional(
+                    final_usage_json.as_ref(),
+                    crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                ),
+                None,
             );
             return;
         }
@@ -700,7 +723,7 @@ async fn handle_anthropic_fallback_stream(
         log_request_success(
             &db,
             &client_type_owned,
-            "/v1/messages",
+            ROUTE,
             &req_id,
             &raw_req,
             &conv_req,

@@ -219,6 +219,39 @@ async setAgentGatewayAutoStart(enabled: boolean) : Promise<Result<boolean, AppEr
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 全部线路的真实状态:配置首选、预计使用、正在应答、最近应答、最近切换。
+ */
+async getLineOverview() : Promise<Result<LineOverview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_line_overview") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 按逻辑请求列出(一次请求的多次上游尝试只算一条)。
+ */
+async listRequests(query: RequestQuery) : Promise<Result<RequestPage, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_requests", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 一条请求的完整尝试链。
+ */
+async getRequestTrace(requestId: string) : Promise<Result<RequestTrace, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_request_trace", { requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listRequestLogs(filter: RequestLogFilter) : Promise<Result<RequestLogListItem[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_request_logs", { filter }) };
@@ -1835,6 +1868,7 @@ async sessionLevelerAddSocket(socket: string, workspace: string) : Promise<Resul
 
 
 export const events = __makeEvents__<{
+gatewayActivityChanged: GatewayActivityChanged,
 petBubble: PetBubble,
 petChatUpdated: PetChatUpdated,
 petClickThroughChanged: PetClickThroughChanged,
@@ -1846,6 +1880,7 @@ petOpenLogs: PetOpenLogs,
 petOpenSettings: PetOpenSettings,
 petSettingsChanged: PetSettingsChanged
 }>({
+gatewayActivityChanged: "gateway-activity-changed",
 petBubble: "pet-bubble",
 petChatUpdated: "pet-chat-updated",
 petClickThroughChanged: "pet-click-through-changed",
@@ -1864,6 +1899,15 @@ petSettingsChanged: "pet-settings-changed"
 
 /** user-defined types **/
 
+/**
+ * 已放弃的尝试及原因。
+ */
+export type AbandonedAttempt = { attempt: AttemptRef; error_code: string; status_code: number | null; 
+/**
+ * 供应商本身不可用(缺密钥、已删除),没有真正发往上游。
+ */
+skipped: boolean }
+export type ActiveRequest = { request_id: string; client: string; route: string; route_profile_id: string | null; started_at: string; phase: RequestPhase; current: AttemptRef | null; abandoned: AbandonedAttempt[] }
 export type AddProviderToRouteInput = { priority: number | null; model_override: string | null; cooldown_seconds: number | null; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null }
 export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null }
 export type AgentGatewayCliStatus = { installed: boolean; path: string | null; version: string | null; detection: string; error: string | null; install_hint: string; download_url: string }
@@ -1880,6 +1924,11 @@ export type AppError = { code: string; message: string; detail: string | null; s
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
 export type AtomCodeToggleResult = { success: boolean; new_provider: string; config_path: string }
+/**
+ * 一次上游尝试。
+ */
+export type AttemptRef = { index: number; provider_id: string; provider_name: string; model: string }
+export type BudgetState = "normal" | "blocking" | "forcing_cheapest"
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
@@ -1973,8 +2022,34 @@ export type CreateRouteProfileInput = { name: string; input_protocol: string; mo
 export type DailyStat = { date: string; total: number; errors: number; success: number; input_tokens: number; output_tokens: number; cost: number; cache_write_tokens: number; cache_read_tokens: number }
 export type DeepSeekHarnessApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type DeepSeekHarnessConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type ExpectedProvider = { provider_id: string; provider_name: string; model: string; reason: ExpectedReason }
+/**
+ * 预计使用的供应商为什么不是配置的首选。
+ */
+export type ExpectedReason = "preferred" | 
+/**
+ * 按最便宜 / 最快排序,没有固定首选。
+ */
+"strategy" | "preferred_disabled" | "preferred_cooling_down" | 
+/**
+ * 首选带分流条件,普通请求不满足。
+ */
+"preferred_conditional" | "preferred_not_in_line" | 
+/**
+ * 没有设置首选,用排在最前的。
+ */
+"no_preference" | 
+/**
+ * 超出预算,强制用最便宜的。
+ */
+"budget_cheapest"
 export type ExportResult = { success: boolean; path: string; files: string[]; warnings: string[] }
+export type FailureKind = "budget" | "cancelled" | "no_route" | "missing_credential" | "network" | "auth" | "rate_limited" | "quota" | "timeout" | "server" | "invalid_request" | "other"
 export type FullSelfTestReport = { overall_status: string; reports: CheckReport[]; summary: string; created_at: string }
+/**
+ * 进行中的请求或请求日志有变化。载荷是递增的版本号,前端收到后重新读后端状态。
+ */
+export type GatewayActivityChanged = number
 export type GatewayAuthSettings = { gateway_auth_enabled: boolean; auth_mode: string; token_path: string; masked_token: string; codex_auth_type: string; claude_code_auth_type: string }
 export type GatewayManagerStatus = { model: GatewayStatus | null; model_error: string | null; model_start_error: string | null; model_starting: boolean; model_auto_start: boolean; agent: AgentGatewayServiceStatus; agent_start_error: string | null; agent_starting: boolean; agent_auto_start: boolean; bundled_cli: string | null }
 export type GatewaySettings = { id: number; host: string; port: number; active_provider_id: string | null; input_protocol: string; output_protocol: string; auto_start: boolean; log_retention_days: number; 
@@ -2121,9 +2196,52 @@ category: string;
  * "claude" / "codex" / "all"
  */
 scopes: string[]; content: string }
+/**
+ * 网关为完成某条请求额外发出的调用(目前只有历史压缩摘要)。
+ */
+export type InternalCall = { log_id: string; provider: string | null; model: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; error_message: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type KimiCliApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type KimiCliConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
+export type LineMember = { provider_id: string; provider_name: string; position: number; state: MemberState; cooldown_until: string | null; last_success_at: string | null; last_failure: ProviderFailure | null; model_override: string | null; routing_conditions: string | null }
+export type LineOverview = { lines: LineStatus[]; budget: BudgetState; 
+/**
+ * 没有归属到任何方案的进行中请求(选路之前,或走全局备用)。
+ */
+unassigned_active: ActiveRequest[] }
+export type LineStatus = { profile: RouteProfileView; 
+/**
+ * 网关当前是否真的使用这个方案(同协议下只有默认且启用的生效)。
+ */
+is_effective: boolean; preferred_provider_id: string | null; 
+/**
+ * 下一条普通文字请求预计走谁;生效方案才有。
+ */
+expected: ExpectedProvider | null; 
+/**
+ * 现在发请求会直接失败的原因码,如线路为空。
+ */
+blocked_code: string | null; 
+/**
+ * 有分流条件时,不同请求可能走不同供应商。
+ */
+has_conditions: boolean; members: LineMember[]; 
+/**
+ * 正在处理的请求及各自的实际供应商。
+ */
+active: ActiveRequest[]; 
+/**
+ * 最近一次成功应答。
+ */
+last_answer: RequestSummary | null; 
+/**
+ * 最近一次发生过自动切换的请求。
+ */
+last_switch: RequestSummary | null; 
+/**
+ * 最近一次最终失败的请求(不含用户取消)。
+ */
+last_failure: RequestSummary | null }
 export type LiveApproval = { request_id: string; tool: string; summary: string; command: string; risks: string[]; options: string[] }
 export type LiveBackgroundTask = { task_id: string; label: string; state: string }
 export type LiveClarification = { request_id: string; question: string; options: string[]; questions: LiveQuestion[] }
@@ -2161,6 +2279,31 @@ env: McpEnvVar[]; enabled_clients: string[]; sources: McpServerSource[]; validat
 export type McpServerSource = { client: string; source: string; config_path: string; raw_name: string }
 export type McpValidationIssue = { code: string; message: string; field?: string | null }
 export type McpValidationState = { status: string; issues: McpValidationIssue[] }
+export type MemberState = 
+/**
+ * 最近一次真实请求成功。
+ */
+"healthy" | 
+/**
+ * 没有真实请求记录,不能断言可用。
+ */
+"unknown" | "cooling_down" | 
+/**
+ * 最近一次真实请求失败,但还没进入冷却。
+ */
+"failing" | "missing_credential" | 
+/**
+ * 在这条线路里被停用。
+ */
+"disabled_in_line" | 
+/**
+ * 供应商整体被停用。
+ */
+"provider_disabled" | 
+/**
+ * 分流条件无法解析,选路时会跳过它。
+ */
+"invalid_conditions"
 export type ModelPricing = { id: string; provider: string; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
@@ -2210,6 +2353,7 @@ export type PetSettings = { pet_type: string; visible: boolean; pos_x: number; p
 export type PetSettingsChanged = PetSettings
 export type ProfileDetection = { path: string; exists: boolean; has_anthropic_vars: boolean; var_count: number }
 export type ProviderDetailStats = { provider: string; latency_points: ProviderLatencyPoint[]; model_stats: ProviderModelStats[] }
+export type ProviderFailure = { at: string; kind: FailureKind; status_code: number | null; request_id: string }
 export type ProviderHealth = { provider: string; h1_total: number; h1_success: number; h1_success_rate: number; h1_avg_latency_ms: number; h1_p95_latency_ms: number; h24_total: number; h24_success: number; h24_success_rate: number; h24_avg_latency_ms: number; recent_errors: RecentError[] }
 export type ProviderLatencyPoint = { timestamp: string; model: string | null; latency_ms: number; status_code: number | null }
 export type ProviderModelStats = { model: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
@@ -2235,6 +2379,11 @@ export type ProviderView = { id: string; name: string; provider_type: string; ba
 model_context_windows: string | null; enabled: boolean; is_active: boolean; created_at: string; updated_at: string }
 export type RecentError = { timestamp: string; status_code: number; message: string }
 export type RenameMcpServerInput = { client: string; old_name: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
+export type RequestAttempt = { log_id: string; index: number | null; provider: string | null; provider_id: string | null; model: string | null; status_code: number | null; latency_ms: number | null; failure_kind: FailureKind | null; error_code: string | null; error_message: string | null; finished_at: string; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; cost: number | null; 
+/**
+ * 计价依据 JSON;旧记录没有。
+ */
+cost_basis: string | null }
 export type RequestLogDetail = { id: string; request_id: string; timestamp: string; client: string | null; provider: string | null; model: string | null; route: string | null; status_code: number | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null; cost: number | null; cache_write_tokens: number | null; cache_read_tokens: number | null; raw_request: string | null; converted_request: string | null; raw_response: string | null; converted_response: string | null; sse_events: string | null; tool_calls: string | null; error_message: string | null; trace_json: string | null; source: string | null; session_id: string | null; external_id: string | null }
 export type RequestLogFilter = { client: string | null; provider: string | null; model: string | null; route_profile_id: string | null; status: string | null; error_type: string | null; keyword: string | null; 
 /**
@@ -2255,11 +2404,87 @@ source: string | null;
  * 会话指纹：gateway 来源走 session_affinity；客户端日志来源是文件里的 session id
  */
 session_id: string | null }
+/**
+ * 一条逻辑请求的最终结果。
+ */
+export type RequestOutcome = "succeeded" | 
+/**
+ * 前面的供应商失败,自动切换后成功。
+ */
+"succeeded_after_switch" | "failed" | 
+/**
+ * 客户端在得到完整应答前断开。
+ */
+"cancelled" | 
+/**
+ * 超出每日预算,网关没有发往上游。
+ */
+"blocked" | 
+/**
+ * 从客户端本地日志导入的用量,不经过网关,没有成败可言。
+ */
+"imported" | "unknown"
+export type RequestPage = { items: RequestSummary[]; total: number }
+export type RequestPhase = 
+/**
+ * 正在选供应商,还没发往上游。
+ */
+"selecting" | 
+/**
+ * 已发往上游,等待应答。
+ */
+"waiting" | 
+/**
+ * 上一个供应商失败,正在试下一个。
+ */
+"switching" | 
+/**
+ * 上游已应答,正在向客户端返回内容。
+ */
+"responding"
+/**
+ * 请求列表的查询条件。时间为 UTC RFC3339,半开区间 [from, to)。
+ */
+export type RequestQuery = { from: string | null; to: string | null; client: string | null; 
+/**
+ * 任意一次尝试用过该供应商即命中。
+ */
+provider: string | null; model: string | null; route: string | null; route_profile_id: string | null; outcome: RequestOutcome | null; failure_kind: FailureKind | null; keyword: string | null; 
+/**
+ * 'gateway' / 'imported' / 具体来源名。
+ */
+source: string | null; session_id: string | null; limit: number | null; offset: number | null }
 export type RequestStats = { total: number; success: number; errors: number; success_rate: number; avg_latency_ms: number; today_total: number; today_errors: number; total_input_tokens: number; total_output_tokens: number; today_input_tokens: number; today_output_tokens: number; total_cost: number; today_cost: number; total_cache_write_tokens: number; total_cache_read_tokens: number; today_cache_write_tokens: number; today_cache_read_tokens: number; 
 /**
  * 今日触发本地 Codex remote compaction 的次数(trace.mode = "codex_compact")。
  */
 today_codex_compact: number; daily: DailyStat[]; providers: ProviderStat[] }
+export type RequestSummary = { 
+/**
+ * 最后一次尝试的日志行 id,查原始内容用。
+ */
+log_id: string; request_id: string; timestamp: string; client: string | null; route: string | null; route_profile_id: string | null; outcome: RequestOutcome; failure_kind: FailureKind | null; 
+/**
+ * 最后一次尝试的供应商;成功时就是实际应答方。
+ */
+provider: string | null; provider_id: string | null; model: string | null; status_code: number | null; 
+/**
+ * 从网关收到请求算起的总耗时。
+ */
+latency_ms: number | null; attempts: number; 
+/**
+ * 之前失败或被跳过的供应商,按尝试顺序。
+ */
+abandoned_providers: string[]; 
+/**
+ * 各次尝试合计。None 表示上游没有报告,不等于 0。
+ */
+input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; 
+/**
+ * 含各次尝试和为它发出的历史压缩调用。
+ */
+cost: number | null; error_code: string | null; error_message: string | null; source: string; session_id: string | null }
+export type RequestTrace = { summary: RequestSummary; attempts: RequestAttempt[]; internal_calls: InternalCall[] }
 export type RouteProfileDetail = { profile: RouteProfileView; providers: RouteProfileProviderView[] }
 export type RouteProfileProviderView = { id: string; provider_id: string; provider_name: string; provider_type: string; provider_protocol: string; has_anthropic_url: boolean; supports_vision: boolean | null; model_capabilities: string | null; priority: number; enabled: boolean; model_override: string | null; cooldown_seconds: number; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null; runtime_available: boolean; cooldown_until: string | null; consecutive_failures: number }
 export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }

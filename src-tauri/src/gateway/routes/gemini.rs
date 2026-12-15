@@ -15,14 +15,19 @@ use crate::providers::adapter::{self, ProviderConfig};
 use crate::transform::gemini_to_chat;
 
 use super::shared::{
-    check_budget, client_disconnected_error, detect_client_from_ua, log_request_error,
-    log_request_error_full, log_request_success, native_model_override, refine_struct_body,
-    request_body_or_gateway_error, sanitize_body, select_providers, stream_error_status,
-    trace_with_degradation_events, truncate_str, GatewayError, CLIENT_DISCONNECTED_STATUS,
+    check_budget, client_disconnected_error, detect_client_from_ua, gemini_error_response,
+    log_request_error, log_request_error_full, log_request_error_with_usage, log_request_success,
+    native_model_override, new_request_id, refine_struct_body, request_body_or_gateway_error,
+    sanitize_body, select_providers, stream_error_status, trace_with_degradation_events,
+    truncate_str, GatewayError, CLIENT_DISCONNECTED_STATUS,
 };
 use super::GatewayState;
+use crate::gateway::activity;
+use crate::gateway::failover::AttemptScope;
 
 // ── POST /v1beta/models/:model:generateContent (Gemini CLI input) ──
+
+const ROUTE: &str = "/v1beta/generateContent";
 
 pub async fn handle_gemini_generate(
     headers: HeaderMap,
@@ -60,19 +65,37 @@ pub async fn handle_gemini_generate(
         return Ok(Json(json!({"totalTokens": estimate})).into_response());
     }
 
-    let start = Instant::now();
-    let request_id = format!(
-        "req_{}",
-        &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]
-    );
+    let request_id = new_request_id();
     let client_type = detect_client_from_ua(&headers, "Gemini CLI");
+    activity::begin(&state.db, &request_id, &client_type, ROUTE)
+        .track(respond_gemini_generate(
+            headers,
+            model_path,
+            state,
+            body,
+            request_id.clone(),
+            client_type.clone(),
+        ))
+        .await
+        .or_else(|GatewayError(err)| Ok(gemini_error_response(err)))
+}
+
+async fn respond_gemini_generate(
+    headers: HeaderMap,
+    model_path: String,
+    state: GatewayState,
+    body: bytes::Bytes,
+    request_id: String,
+    client_type: String,
+) -> Result<Response, GatewayError> {
+    let start = Instant::now();
 
     let body = crate::gateway::body_decode::decode(&headers, body, state.request_body_limit)
         .map_err(|e| {
             log_request_error(
                 &state.db,
                 &client_type,
-                "/v1beta/generateContent",
+                ROUTE,
                 &request_id,
                 "",
                 None,
@@ -90,7 +113,7 @@ pub async fn handle_gemini_generate(
         .to_string();
     let is_stream = model_path.contains("streamGenerateContent");
 
-    let force_cheapest = check_budget(&state.db).await?;
+    let force_cheapest = check_budget(&state.db, &client_type, ROUTE, &request_id).await?;
 
     let gemini_body: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
         let err = AppError::new(
@@ -100,7 +123,7 @@ pub async fn handle_gemini_generate(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1beta/generateContent",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -125,7 +148,7 @@ pub async fn handle_gemini_generate(
         log_request_error(
             &state.db,
             &client_type,
-            "/v1beta/generateContent",
+            ROUTE,
             &request_id,
             &sanitize_body(&body),
             None,
@@ -150,6 +173,8 @@ pub async fn handle_gemini_generate(
         .map_err(GatewayError)?;
 
     let raw_body = sanitize_body(&body);
+    activity::set_raw_request(&request_id, &raw_body);
+    activity::set_selection(&request_id, &selection);
     let ctx = GeminiAttemptCtx {
         state: &state,
         gemini_body: &gemini_body,
@@ -161,8 +186,16 @@ pub async fn handle_gemini_generate(
         client_type: &client_type,
     };
     let providers = &providers;
+    let scope = AttemptScope {
+        request_id: &request_id,
+        client: &client_type,
+        route: ROUTE,
+        raw_request: &raw_body,
+        start,
+    };
     crate::gateway::failover::run_attempts(
         &state.db,
+        &scope,
         &attempt_order,
         is_failover,
         |_, candidate| async move {
@@ -200,27 +233,14 @@ async fn attempt_gemini_provider(
     let start = ctx.start;
     let config = match ProviderConfig::from_provider(provider) {
         Ok(c) => c,
-        Err(e) => {
-            // 配置错(如缺 API key)要在日志页可见,再跳到下一个候选。
-            log_request_error(
-                &state.db,
-                ctx.client_type,
-                "/v1beta/generateContent",
-                ctx.request_id,
-                ctx.raw_body,
-                None,
-                &e,
-                start.elapsed().as_millis() as i64,
-            );
-            return Attempt::Skip(e);
-        }
+        Err(e) => return Attempt::Skip(e),
     };
     let resolved_model = candidate.model.clone();
     let log_upstream_error = |converted: &str, model: &str, err: &AppError| {
         log_request_error_full(
             &state.db,
             ctx.client_type,
-            "/v1beta/generateContent",
+            ROUTE,
             ctx.request_id,
             ctx.raw_body,
             converted,
@@ -330,11 +350,13 @@ async fn attempt_gemini_provider(
                 let trace =
                     json!({"mode": "native_pass_through", "protocol": "gemini", "stream": true})
                         .to_string();
+                let (in_tok, out_tok) =
+                    crate::gateway::usage::extract_gemini_stream_usage(&usage_tail);
                 if let Some(err) = stream_err {
-                    log_request_error_full(
+                    log_request_error_with_usage(
                         &db,
                         &client_type_owned,
-                        "/v1beta/generateContent",
+                        ROUTE,
                         &req_id,
                         &raw_req,
                         "",
@@ -343,14 +365,18 @@ async fn attempt_gemini_provider(
                         &err,
                         stream_error_status(&err),
                         latency,
+                        crate::gateway::usage::TokenUsage {
+                            input: in_tok,
+                            output: out_tok,
+                            ..Default::default()
+                        },
+                        None,
                     );
                 } else {
-                    let (in_tok, out_tok) =
-                        crate::gateway::usage::extract_gemini_stream_usage(&usage_tail);
                     log_request_success(
                         &db,
                         &client_type_owned,
-                        "/v1beta/generateContent",
+                        ROUTE,
                         &req_id,
                         &raw_req,
                         "",
@@ -401,7 +427,7 @@ async fn attempt_gemini_provider(
                     log_request_success(
                         &state.db,
                         ctx.client_type,
-                        "/v1beta/generateContent",
+                        ROUTE,
                         ctx.request_id,
                         ctx.raw_body,
                         "",
@@ -439,7 +465,7 @@ async fn attempt_gemini_provider(
             log_request_error(
                 &state.db,
                 ctx.client_type,
-                "/v1beta/generateContent",
+                ROUTE,
                 ctx.request_id,
                 ctx.raw_body,
                 None,
@@ -582,10 +608,10 @@ async fn attempt_gemini_provider(
 
             let latency = start.elapsed().as_millis() as i64;
             if let Some(err) = stream_err {
-                log_request_error_full(
+                log_request_error_with_usage(
                     &db,
                     &client_type,
-                    "/v1beta/generateContent",
+                    ROUTE,
                     &req_id,
                     &raw_req,
                     &conv_req,
@@ -594,14 +620,19 @@ async fn attempt_gemini_provider(
                     &err,
                     stream_error_status(&err),
                     latency,
+                    crate::gateway::usage::TokenUsage::from_optional(
+                        final_usage.as_ref(),
+                        crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                    ),
+                    None,
                 );
                 return;
             }
             if client_gone {
-                log_request_error_full(
+                log_request_error_with_usage(
                     &db,
                     &client_type,
-                    "/v1beta/generateContent",
+                    ROUTE,
                     &req_id,
                     &raw_req,
                     &conv_req,
@@ -610,6 +641,11 @@ async fn attempt_gemini_provider(
                     &client_disconnected_error(),
                     CLIENT_DISCONNECTED_STATUS,
                     latency,
+                    crate::gateway::usage::TokenUsage::from_optional(
+                        final_usage.as_ref(),
+                        crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
+                    ),
+                    None,
                 );
                 return;
             }
@@ -625,7 +661,7 @@ async fn attempt_gemini_provider(
             log_request_success(
                 &db,
                 &client_type,
-                "/v1beta/generateContent",
+                ROUTE,
                 &req_id,
                 &raw_req,
                 &conv_req,
@@ -679,7 +715,7 @@ async fn attempt_gemini_provider(
                 log_request_success(
                     &state.db,
                     ctx.client_type,
-                    "/v1beta/generateContent",
+                    ROUTE,
                     ctx.request_id,
                     ctx.raw_body,
                     &converted_json,
@@ -1273,19 +1309,21 @@ mod tests {
     async fn generate_content_invalid_json_returns_gemini_parse_error() {
         let state = setup_test();
 
-        let err = handle_gemini_generate(
+        let response = handle_gemini_generate(
             no_auth_headers(),
             axum::extract::Path("gemini-2.5-flash:generateContent".to_string()),
             axum::extract::State(state),
             Ok(bytes::Bytes::from("not json")),
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-        assert_eq!(err.0.code, crate::errors::codes::GEMINI_PARSE_ERROR);
-        let response = err.into_response();
-        // GEMINI_PARSE_ERROR is not in the IntoResponse BAD_REQUEST list.
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        // 请求体不合法是客户端的问题,不能回 5xx 让客户端反复重试。
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error_reason(response).await,
+            crate::errors::codes::GEMINI_PARSE_ERROR
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1293,17 +1331,30 @@ mod tests {
         let state = setup_test();
         let body = json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).to_string();
 
-        let err = handle_gemini_generate(
+        let response = handle_gemini_generate(
             no_auth_headers(),
             axum::extract::Path("gemini-2.5-flash:generateContent".to_string()),
             axum::extract::State(state),
             Ok(bytes::Bytes::from(body)),
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-        assert_eq!(err.0.code, crate::errors::codes::ACTIVE_PROVIDER_NOT_FOUND);
-        let response = err.into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            error_reason(response).await,
+            crate::errors::codes::ACTIVE_PROVIDER_NOT_FOUND
+        );
+    }
+
+    async fn error_reason(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        body["error"]["details"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 }

@@ -73,10 +73,19 @@ impl CompactPolicy {
 /// provider does not issue the same summary call twice.
 #[derive(Clone, Default)]
 pub struct CompactScope {
+    /// 触发压缩的原请求;摘要调用的用量和费用要能归到它头上。
+    parent_request_id: Option<String>,
     entries: std::sync::Arc<Mutex<HashMap<String, Result<String, String>>>>,
 }
 
 impl CompactScope {
+    pub fn for_request(request_id: &str) -> Self {
+        Self {
+            parent_request_id: Some(request_id.to_string()),
+            ..Self::default()
+        }
+    }
+
     fn get(&self, transcript: &str) -> Option<Result<String, String>> {
         self.entries
             .lock()
@@ -92,6 +101,9 @@ impl CompactScope {
             .insert(transcript.to_string(), result);
     }
 }
+
+/// 网关自己发出的摘要调用在请求日志里的 route。统计请求数时要排除,费用要算。
+pub const INTERNAL_COMPACT_ROUTE: &str = "/internal/compact";
 
 /// tail 预算:保留多少 token 的最近历史 verbatim。
 const TAIL_BUDGET_TOKENS: usize = 40_000;
@@ -632,6 +644,7 @@ pub async fn maybe_compact_with_scope(
     let Some(threshold) = threshold_for(config, &chat_req.model, policy) else {
         return;
     };
+    let parent_request_id = scope.as_ref().and_then(|s| s.parent_request_id.clone());
 
     let original_tokens = estimate_tokens(&chat_req.messages);
     if original_tokens <= threshold {
@@ -683,7 +696,7 @@ pub async fn maybe_compact_with_scope(
                                 message,
                             )
                         });
-                        return (index, started.elapsed(), result, false);
+                        return (index, started.elapsed(), result, true);
                     }
                 }
                 let result = summarize_chunk(&client, &config, &model, &transcript).await;
@@ -710,10 +723,10 @@ pub async fn maybe_compact_with_scope(
                         let (cache_w, cache_r) =
                             crate::storage::request_logs::extract_cache_tokens(usage);
                         let request_id = format!("cmp_{}", uuid::Uuid::new_v4().simple());
-                        crate::gateway::routes::shared::log_request_success(
+                        crate::gateway::routes::shared::log_request_success_for(
                             db,
                             "MuxLayer",
-                            "/internal/compact",
+                            INTERNAL_COMPACT_ROUTE,
                             &request_id,
                             "",
                             "",
@@ -733,6 +746,7 @@ pub async fn maybe_compact_with_scope(
                                 input_semantics:
                                     crate::gateway::usage::InputCacheSemantics::IncludesCacheRead,
                             },
+                            parent_request_id.as_deref(),
                         );
                     }
                 }
@@ -746,6 +760,24 @@ pub async fn maybe_compact_with_scope(
                     error = %e.message,
                     "auto_compact: 摘要调用失败,降级为硬截断"
                 );
+                // 失败的摘要调用同样发往了上游,要能在原请求下看到。
+                if let Some(db) = db.filter(|_| !from_cache) {
+                    crate::gateway::routes::shared::log_request_error_with_usage(
+                        db,
+                        "MuxLayer",
+                        INTERNAL_COMPACT_ROUTE,
+                        &format!("cmp_{}", uuid::Uuid::new_v4().simple()),
+                        "",
+                        "",
+                        &config.name,
+                        &model,
+                        &e,
+                        crate::gateway::failover::upstream_status_of(&e).unwrap_or(502) as i64,
+                        elapsed.as_millis() as i64,
+                        Default::default(),
+                        parent_request_id.as_deref(),
+                    );
+                }
                 failed = true;
             }
         }
