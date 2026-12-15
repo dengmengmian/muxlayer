@@ -4,36 +4,7 @@
  * Issue-safe paste (keys never leave the machine unmasked).
  */
 
-export type BodyPair = {
-  label: string;
-  raw: string | null;
-  converted: string | null;
-};
-
-/** Pair raw/converted request and response for side-by-side Diff tabs. */
-export function pairBodies(detail: {
-  raw_request?: string | null;
-  converted_request?: string | null;
-  raw_response?: string | null;
-  converted_response?: string | null;
-}): BodyPair[] {
-  const pairs: BodyPair[] = [];
-  if (detail.raw_request || detail.converted_request) {
-    pairs.push({
-      label: "request",
-      raw: detail.raw_request ?? null,
-      converted: detail.converted_request ?? null,
-    });
-  }
-  if (detail.raw_response || detail.converted_response) {
-    pairs.push({
-      label: "response",
-      raw: detail.raw_response ?? null,
-      converted: detail.converted_response ?? null,
-    });
-  }
-  return pairs;
-}
+import type { RequestAttempt } from "@/lib/bindings";
 
 /** Mask obvious secret substrings in free text (client-side export). */
 export function redactSecrets(text: string): string {
@@ -92,6 +63,8 @@ export type ReproExportInput = {
   converted_request?: string | null;
   raw_response?: string | null;
   converted_response?: string | null;
+  /** Every attempt of the request, so a switch between providers is visible. */
+  attempts?: RequestAttempt[];
   app_version: string;
   include_bodies: boolean;
 };
@@ -114,6 +87,9 @@ export function buildReproPackage(input: ReproExportInput): string {
       : null,
     secrets_redacted: true,
   };
+  if (input.attempts) {
+    body.attempts = redactJsonStrings(input.attempts);
+  }
 
   if (input.trace_json) {
     body.trace_json = redactSecrets(input.trace_json);

@@ -387,6 +387,17 @@ async aggregateCostByClient(days: number | null, limit: number | null) : Promise
 }
 },
 /**
+ * 按供应商聚合用量与成本。
+ */
+async aggregateCostByProvider(days: number | null, limit: number | null) : Promise<Result<CostBreakdown[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aggregate_cost_by_provider", { days, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Provider 详情页：按模型聚合成功率/成本，并返回最近延迟点。
  */
 async aggregateProviderDetailStats(provider: string, days: number | null, limit: number | null) : Promise<Result<ProviderDetailStats, AppError>> {
@@ -814,6 +825,28 @@ async setModelPrice(input: SetModelPriceInput) : Promise<Result<PriceRecord, App
 async listPriceHistory(providerId: string | null, modelPattern: string | null) : Promise<Result<PriceRecord[], AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_price_history", { providerId, modelPattern }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 某个供应商的这些模型现在按什么价计费。
+ */
+async getEffectivePrices(providerId: string, models: string[]) : Promise<Result<EffectivePrice[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_effective_prices", { providerId, models }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 今天经网关花了多少、预算上限是多少。
+ */
+async getBudgetStatus() : Promise<Result<BudgetStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_budget_status") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2314,6 +2347,18 @@ export type AttentionReason = "approval" | "clarification" | "outcome_unknown"
  */
 export type BillableConsent = "skip" | "confirmed"
 export type BudgetState = "normal" | "blocking" | "forcing_cheapest"
+/**
+ * 界面上「今天花了多少、还剩多少」。口径与预算闸一致:只算经网关花掉的钱。
+ */
+export type BudgetStatus = { spent_today: number; 
+/**
+ * 没开预算或没填金额时为 None。
+ */
+limit: number | null; 
+/**
+ * `notify_only` | `block` | `force_cheapest`
+ */
+strategy: string }
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null }
 export type CheckReport = { name: string; status: string; checks: CheckItem[]; summary: string; created_at: string }
 export type ClaudeCodeApplyConfigResult = { success: boolean; config_path: string; backup_path: string | null; changed_keys: string[]; warnings: string[] }
@@ -2497,7 +2542,7 @@ effective_from: string | null;
  */
 retroactive: boolean; calculated_at: string }
 /**
- * 成本仪表盘用：按某维度（模型 / 客户端）聚合的成本与用量。
+ * 成本仪表盘用：按某维度（模型 / 客户端 / 供应商）聚合的成本与用量。
  */
 export type CostBreakdown = { 
 /**
@@ -2508,6 +2553,10 @@ key: string;
  * 该维度下出现过的一个 provider（按客户端聚合时仅供参考）。
  */
 provider: string | null; request_count: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost: number; 
+/**
+ * 有 Token 但没算出费用的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number; 
 /**
  * 该模型在价格表里有没有价（仅按模型聚合时有意义）。用于 UI 区分
  * "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
@@ -2536,6 +2585,14 @@ export type DifferenceField = "base_url" | "token" |
  * 客户端没有选用 MuxLayer 这套配置。
  */
 "selection"
+/**
+ * 某个供应商的某个模型现在按什么价计费。
+ */
+export type EffectivePrice = { model: string; 
+/**
+ * 与真实请求用同一套匹配规则算出;null = 没有可用价格,请求会没有费用。
+ */
+basis: CostBasis | null }
 export type ErrorCode = "invalid_request" | "unsupported_permission" | "unknown_agent" | "not_found" | "busy" | "closed" | "adapter" | "protocol" | "process_exited" | 
 /**
  * 持久化失败：写入不可靠时不允许把任务报告为成功（第二阶段新增）。

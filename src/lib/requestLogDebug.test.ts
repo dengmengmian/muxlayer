@@ -3,25 +3,8 @@ import {
   buildReproPackage,
   cacheHitRatePercent,
   estimateCacheSavingsUsd,
-  pairBodies,
   redactSecrets,
 } from "./requestLogDebug";
-
-describe("pairBodies", () => {
-  it("pairs request and response when present", () => {
-    const pairs = pairBodies({
-      raw_request: '{"a":1}',
-      converted_request: '{"b":2}',
-      raw_response: null,
-      converted_response: '{"c":3}',
-    });
-    expect(pairs).toHaveLength(2);
-    expect(pairs[0].label).toBe("request");
-    expect(pairs[0].raw).toContain("a");
-    expect(pairs[1].label).toBe("response");
-    expect(pairs[1].converted).toContain("c");
-  });
-});
 
 describe("redactSecrets", () => {
   it("masks sk- api keys", () => {
@@ -42,6 +25,37 @@ describe("redactSecrets", () => {
 });
 
 describe("buildReproPackage", () => {
+  it("包含每一次尝试，错误信息里的密钥也遮住", () => {
+    const pkg = buildReproPackage({
+      request_id: "req_1",
+      app_version: "1",
+      include_bodies: false,
+      attempts: [
+        {
+          log_id: "l1",
+          index: 0,
+          provider: "A",
+          provider_id: "a",
+          model: "m",
+          status_code: 401,
+          latency_ms: 5,
+          failure_kind: "auth",
+          error_code: null,
+          error_message: "bad key sk-abcdefghijklmnopqrstuvwxyz",
+          finished_at: "",
+          input_tokens: null,
+          output_tokens: null,
+          cache_read_tokens: null,
+          cache_write_tokens: null,
+          cost: null,
+          cost_basis: null,
+        },
+      ],
+    });
+    expect(JSON.parse(pkg).attempts[0].failure_kind).toBe("auth");
+    expect(pkg).not.toContain("sk-abcdefghijklmnopqrstuvwxyz");
+  });
+
   it("redacts keys and keeps metadata", () => {
     const pkg = buildReproPackage({
       request_id: "req_1",

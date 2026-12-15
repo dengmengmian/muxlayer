@@ -46,6 +46,21 @@ pub fn list_price_history(
     crate::storage::pricing::list_records(&conn, provider_id.as_deref(), model_pattern.as_deref())
 }
 
+/// 某个供应商的这些模型现在按什么价计费。
+#[tauri::command]
+#[specta::specta]
+pub fn get_effective_prices(
+    state: State<'_, AppState>,
+    provider_id: String,
+    models: Vec<String>,
+) -> Result<Vec<crate::storage::pricing::EffectivePrice>, AppError> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|_| AppError::internal("DB lock failed"))?;
+    crate::storage::pricing::effective_prices(&conn, &provider_id, &models)
+}
+
 /// 旧界面用:按供应商名字或类型改价。新界面用 `set_model_price`。
 #[tauri::command]
 #[specta::specta]

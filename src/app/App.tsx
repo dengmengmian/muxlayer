@@ -6,6 +6,7 @@ import {
   createBrowserRouter,
   useLocation,
   useNavigate,
+  useParams,
   type RouteObject,
 } from "react-router-dom";
 import { ToastContainer } from "@/components/common/Toast";
@@ -20,11 +21,8 @@ import { LEGACY_ROUTES, legacyTarget, settingsTabTarget } from "./routes";
 const Providers = lazy(() =>
   import("@/pages/Providers").then((m) => ({ default: m.Providers }))
 );
-const ProviderDetail = lazy(() =>
-  import("@/pages/ProviderDetail").then((m) => ({ default: m.ProviderDetail }))
-);
-const Logs = lazy(() =>
-  import("@/pages/Logs").then((m) => ({ default: m.Logs }))
+const Requests = lazy(() =>
+  import("@/pages/Requests").then((m) => ({ default: m.Requests }))
 );
 const Sessions = lazy(() =>
   import("@/pages/Sessions").then((m) => ({ default: m.Sessions }))
@@ -63,6 +61,11 @@ function LegacyRedirect({ to }: { to: string }) {
   return <Navigate replace to={legacyTarget(to, search)} />;
 }
 
+function ProviderRedirect() {
+  const { id = "" } = useParams();
+  return <Navigate replace to={`/providers?id=${encodeURIComponent(id)}`} />;
+}
+
 function SettingsIndex() {
   const tab = new URLSearchParams(useLocation().search).get("tab");
   return <Navigate replace to={settingsTabTarget(tab)} />;
@@ -96,12 +99,12 @@ export const appRoutes: RouteObject[] = [
         element: <AppShell />,
         children: [
           { path: "/", element: <LinesPage /> },
+          { path: "/providers", element: <Providers /> },
+          { path: "/requests", element: <Requests /> },
+          { path: "/providers/:id", element: <ProviderRedirect /> },
           {
             element: <Padded />,
             children: [
-              { path: "/providers", element: <Providers /> },
-              { path: "/providers/:id", element: <ProviderDetail /> },
-              { path: "/requests", element: <Logs /> },
               { path: "/sessions", element: <Sessions /> },
               { path: "/agents", element: <AgentGateway /> },
               { path: "/setup", element: <QuickSetup /> },

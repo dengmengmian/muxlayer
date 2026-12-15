@@ -237,7 +237,7 @@ pub struct SessionUsageSummary {
     pub cost: f64,
 }
 
-/// 成本仪表盘用：按某维度（模型 / 客户端）聚合的成本与用量。
+/// 成本仪表盘用：按某维度（模型 / 客户端 / 供应商）聚合的成本与用量。
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct CostBreakdown {
     /// 维度值：模型名 或 客户端名。
@@ -250,6 +250,9 @@ pub struct CostBreakdown {
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub cost: f64,
+    /// 有 Token 但没算出费用的次数；大于 0 时 `cost` 只是已知部分。
+    #[serde(default)]
+    pub unpriced_count: i64,
     /// 该模型在价格表里有没有价（仅按模型聚合时有意义）。用于 UI 区分
     /// "$0 是真免费" vs "$0 是缺价算不出"，避免假成功。按客户端聚合时恒为 true。
     pub has_price: bool,

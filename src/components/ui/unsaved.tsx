@@ -4,13 +4,23 @@ import { useI18n } from "@/lib/i18n";
 import { Button } from "./controls";
 import { Dialog } from "./overlays";
 
-/// 有没保存的修改时，离开当前页（含切到同页的另一项、刷新）先问一句。
-export function UnsavedGuard({ dirty }: { dirty: boolean }) {
+/// 有没保存的修改时，离开当前页、刷新都先问一句。
+/// 选中项放在网址参数里的页面，用 `params` 列出参数名，切到另一项时也问。
+export function UnsavedGuard({
+  dirty,
+  params = [],
+}: {
+  dirty: boolean;
+  params?: readonly string[];
+}) {
   const { t } = useI18n();
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      dirty && currentLocation.pathname !== nextLocation.pathname
-  );
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (!dirty) return false;
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    const from = new URLSearchParams(currentLocation.search);
+    const to = new URLSearchParams(nextLocation.search);
+    return params.some((name) => from.get(name) !== to.get(name));
+  });
   useEffect(() => {
     if (!dirty) return;
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();

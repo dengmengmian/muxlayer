@@ -180,6 +180,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::aggregate_request_logs_by_session,
             commands::aggregate_cost_by_model,
             commands::aggregate_cost_by_client,
+            commands::aggregate_cost_by_provider,
             commands::aggregate_provider_detail_stats,
             commands::aggregate_route_profile_stats,
             commands::sync_claude_sessions,
@@ -235,6 +236,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::upsert_model_pricing,
             commands::set_model_price,
             commands::list_price_history,
+            commands::get_effective_prices,
+            commands::get_budget_status,
             commands::delete_model_pricing,
             // AtomCode
             commands::detect_atomcode_config,

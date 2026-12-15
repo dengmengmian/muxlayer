@@ -321,6 +321,8 @@ export const aggregateCostByModel = (days?: number, limit?: number) =>
   unwrap(bindings.aggregateCostByModel(days ?? null, limit ?? null));
 export const aggregateCostByClient = (days?: number, limit?: number) =>
   unwrap(bindings.aggregateCostByClient(days ?? null, limit ?? null));
+export const aggregateCostByProvider = (days?: number, limit?: number) =>
+  unwrap(bindings.aggregateCostByProvider(days ?? null, limit ?? null));
 export const aggregateProviderDetailStats = (
   provider: string,
   days?: number,
@@ -706,6 +708,9 @@ export const setModelPrice = (input: Bindings.SetModelPriceInput) =>
   unwrap(bindings.setModelPrice(input));
 export const listPriceHistory = (providerId?: string, modelPattern?: string) =>
   unwrap(bindings.listPriceHistory(providerId ?? null, modelPattern ?? null));
+export const getBudgetStatus = () => unwrap(bindings.getBudgetStatus());
+export const getEffectivePrices = (providerId: string, models: string[]) =>
+  unwrap(bindings.getEffectivePrices(providerId, models));
 export const upsertModelPricing = (
   provider: string,
   model_pattern: string,
