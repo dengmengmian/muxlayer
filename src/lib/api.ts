@@ -137,6 +137,7 @@ export type {
   ImportSummary as ConfigImportSummary,
   SyncResult,
   SessionListItem,
+  ApprovalDecision,
   SessionListPage,
   SessionListQuery,
   SessionReadPage,
@@ -736,10 +737,25 @@ export const sessionLevelerCreate = (
   );
 export const sessionLevelerOpen = (session: Bindings.SessionRef) =>
   unwrap(bindings.sessionLevelerOpen(session));
+export const sessionLevelerReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerReconnect(session));
+export const sessionLevelerCancelReconnect = (session: Bindings.SessionRef) =>
+  unwrap(bindings.sessionLevelerCancelReconnect(session));
+export const sessionLevelerOperations = (
+  session: Bindings.SessionRef,
+  limit: number | null = null
+) => unwrap(bindings.sessionLevelerOperations(session, limit));
+export const sessionLevelerAcknowledgeOperation = (
+  session: Bindings.SessionRef,
+  operationId: string
+) => unwrap(bindings.sessionLevelerAcknowledgeOperation(session, operationId));
+export const sessionResumeCommand = (sessionId: string, source: string) =>
+  unwrap(bindings.sessionResumeCommand(sessionId, source));
 export const sessionLevelerResume = (
   session: Bindings.SessionRef,
-  content: string
-) => unwrap(bindings.sessionLevelerResume(session, content));
+  content: string,
+  operationId: string | null = null
+) => unwrap(bindings.sessionLevelerResume(session, content, operationId));
 export const sessionLevelerSend = (
   session: Bindings.SessionRef,
   content: string,
@@ -750,8 +766,17 @@ export const sessionLevelerInterrupt = (session: Bindings.SessionRef) =>
 export const sessionLevelerApproval = (
   session: Bindings.SessionRef,
   requestId: string,
-  decision: string
-) => unwrap(bindings.sessionLevelerApproval(session, requestId, decision));
+  decision: Bindings.ApprovalDecision,
+  confirmPersistent = false
+) =>
+  unwrap(
+    bindings.sessionLevelerApproval(
+      session,
+      requestId,
+      decision,
+      confirmPersistent
+    )
+  );
 export const sessionLevelerClarification = (
   session: Bindings.SessionRef,
   requestId: string,
@@ -861,6 +886,12 @@ export const savePetChatHistory = (history: string) =>
   unwrap(bindings.savePetChatHistory(history));
 export const petChat = (messages: Array<{ role: string; content: string }>) =>
   unwrap(bindings.petChat(messages));
+/// 宠物自己发起的调用。关闭、隐藏、限速、退避、熔断都由后端拒绝。
+export const petProactiveChat = (
+  messages: Array<{ role: string; content: string }>
+) => unwrap(bindings.petProactiveChat(messages));
+export const getPetProactiveStatus = () =>
+  unwrap(bindings.getPetProactiveStatus());
 export const petOpenSettings = () => unwrap(bindings.petOpenSettings());
 export const getPetClickThrough = () => unwrap(bindings.getPetClickThrough());
 export const setPetClickThrough = (value: boolean) =>
@@ -910,6 +941,12 @@ export const stopAgentGatewayService = (force: boolean) =>
   unwrap(bindings.stopAgentGatewayService(force));
 export const restartAgentGatewayService = (force: boolean) =>
   unwrap(bindings.restartAgentGatewayService(force));
+export const listAgentGatewayTasks = (query: Bindings.TaskQuery) =>
+  unwrap(bindings.listAgentGatewayTasks(query));
+export const getAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.getAgentGatewayTask(taskId));
+export const cancelAgentGatewayTask = (taskId: string) =>
+  unwrap(bindings.cancelAgentGatewayTask(taskId));
 export const configureAgentGatewayMcp = (client: string, confirmed: boolean) =>
   unwrap(bindings.configureAgentGatewayMcp(client, confirmed));
 export const removeAgentGatewayMcp = (client: string, confirmed: boolean) =>

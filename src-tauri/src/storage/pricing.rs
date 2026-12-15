@@ -790,7 +790,7 @@ pub fn backfill_costs(conn: &Connection) -> Result<u64, AppError> {
     let mut updated = 0u64;
     for chunk in pending.chunks(BACKFILL_BATCH_SIZE) {
         // Transaction 在 commit 失败或提前返回时 Drop 会 ROLLBACK,连接不会遗留写事务。
-        let tx = conn.unchecked_transaction()?;
+        let tx = crate::storage::db::begin_write(conn)?;
         {
             let mut stmt = tx.prepare(sql)?;
             for (id, cost, basis) in chunk {

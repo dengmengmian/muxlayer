@@ -118,38 +118,32 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// 多语句写操作的原子包装。用 SAVEPOINT 而不是 BEGIN:调用方(如 route_templates)
-/// 可能已在外层事务里,SAVEPOINT 既能独立开事务,也能嵌套在外层事务内。
-/// 语句失败或 RELEASE 失败(最外层 RELEASE 即 COMMIT,可能 BUSY / 延迟约束失败)都回滚,
-/// 保证连接回到进入前的事务状态,不会在池化连接上遗留写事务、永久持有写锁。
-/// (rusqlite 的 Savepoint 需要 &mut Connection,与本模块 &Connection 的调用方不兼容。)
+/// 多语句写操作的原子包装。独立调用时开写事务;调用方(如 route_templates)
+/// 已在事务里时用 SAVEPOINT 嵌套,失败只回滚这一段。
+/// 语句失败或提交失败(如延迟约束)都回滚,保证连接回到进入前的事务状态,
+/// 不会在池化连接上遗留写事务、永久持有写锁。
 pub(crate) fn in_savepoint<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let outermost = conn.is_autocommit();
+    if conn.is_autocommit() {
+        // 提前返回或 commit 失败时 Transaction 在 Drop 里 ROLLBACK。
+        let tx = crate::storage::db::begin_write(conn)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        return Ok(value);
+    }
     conn.execute_batch("SAVEPOINT route_profiles_write")?;
     let result = f(conn).and_then(|v| {
         conn.execute_batch("RELEASE route_profiles_write")?;
         Ok(v)
     });
-    let Err(e) = result else {
-        return result;
-    };
-    if let Err(rb) =
-        conn.execute_batch("ROLLBACK TO route_profiles_write; RELEASE route_profiles_write")
-    {
-        // 保存点已不存在(如 SQLite 已自动回滚)或回滚本身失败:本函数开启的事务
-        // 仍挂着时整体 ROLLBACK 兜底;回滚错误一并暴露。
-        let mut detail = format!("rollback failed: {rb}");
-        if outermost && !conn.is_autocommit() {
-            if let Err(final_rb) = conn.execute_batch("ROLLBACK") {
-                detail.push_str(&format!("; final rollback failed: {final_rb}"));
-            }
+    result.map_err(|e| {
+        match conn.execute_batch("ROLLBACK TO route_profiles_write; RELEASE route_profiles_write") {
+            Ok(()) => e,
+            Err(rb) => e.with_detail(format!("rollback failed: {rb}")),
         }
-        return Err(e.with_detail(detail));
-    }
-    Err(e)
+    })
 }
 
 pub fn set_default(conn: &Connection, id: &str) -> Result<RouteProfile, AppError> {
@@ -924,6 +918,44 @@ mod tests {
             rp.active_provider_id.as_deref(),
             Some(new_provider.as_str())
         );
+    }
+
+    /// 先读后写的保存,读写之间另一个连接(网关写日志)提交了,不能报「数据库被锁」。
+    #[test]
+    fn in_savepoint_survives_a_commit_from_another_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.db");
+        let open = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;")
+                .unwrap();
+            conn
+        };
+        let saving = open();
+        saving
+            .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        let logging = open();
+        let mut log_write = None;
+        in_savepoint(&saving, |c| {
+            let _: i64 = c.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))?;
+            log_write = Some(std::thread::spawn(move || {
+                logging.execute("INSERT INTO t VALUES (1)", [])
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.execute("INSERT INTO t VALUES (2)", [])?;
+            Ok(())
+        })
+        .expect("保存要等对方写完,而不是直接失败");
+        log_write
+            .unwrap()
+            .join()
+            .unwrap()
+            .expect("日志写入也要成功");
+        let rows: i64 = saving
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 
     #[test]

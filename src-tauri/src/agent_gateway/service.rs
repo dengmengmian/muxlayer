@@ -21,6 +21,8 @@ struct Inner {
 #[derive(Default)]
 struct State {
     closed: bool,
+    /// 已确认空闲并准备停止，不再接新任务。
+    draining: bool,
     initializing: HashSet<String>,
     sessions: HashMap<String, Session>,
     tasks: HashMap<String, TaskRecord>,
@@ -29,6 +31,11 @@ struct State {
     workers: Vec<JoinHandle<()>>,
     /// 重启时被判定为 `interrupted` 但可以继续用官方协议对账的任务。
     pending_reconcile: Vec<String>,
+}
+impl State {
+    fn rejects_work(&self) -> bool {
+        self.closed || self.draining
+    }
 }
 struct Session {
     record: SessionRecord,
@@ -59,6 +66,16 @@ fn validate_prompt(prompt: &str) -> Result<(), AgentError> {
         Err(error(ErrorCode::InvalidRequest, "prompt must not be empty"))
     } else {
         Ok(())
+    }
+}
+const MAX_TIMEOUT_SECS: u64 = 24 * 60 * 60;
+fn validate_timeout(timeout_secs: Option<u64>) -> Result<(), AgentError> {
+    match timeout_secs {
+        Some(secs) if !(1..=MAX_TIMEOUT_SECS).contains(&secs) => Err(AgentError::new(
+            ErrorCode::InvalidRequest,
+            format!("timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}"),
+        )),
+        _ => Ok(()),
     }
 }
 const RESTART_REASON: &str = "service restarted before the task reached a terminal state; provider execution state is unknown until reconciled";
@@ -274,6 +291,7 @@ impl AgentService {
     }
     pub fn run(&self, request: RunRequest) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
+        validate_timeout(request.timeout_secs)?;
         if request.permission != PermissionMode::ReadOnly {
             return Err(error(
                 ErrorCode::UnsupportedPermission,
@@ -301,7 +319,7 @@ impl AgentService {
             return Err(error(ErrorCode::InvalidRequest, "cwd must be a directory"));
         }
         let session_id = id();
-        if self.inner.state.lock().unwrap().closed {
+        if self.inner.state.lock().unwrap().rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         // 先落库再改内存：持久化失败时不能返回一个只在内存里存在的 Session。
@@ -317,7 +335,7 @@ impl AgentService {
         };
         self.inner.store.upsert_session(&session_record)?;
         let mut state = self.inner.state.lock().unwrap();
-        if state.closed {
+        if state.rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         state.sessions.insert(
@@ -328,12 +346,13 @@ impl AgentService {
                 cleanup_error: None,
             },
         );
-        self.submit(&mut state, session_id, request.prompt)
+        self.submit(&mut state, session_id, request.prompt, request.timeout_secs)
     }
     pub fn continue_session(&self, request: ContinueRequest) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
+        validate_timeout(request.timeout_secs)?;
         let mut state = self.inner.state.lock().unwrap();
-        if state.closed {
+        if state.rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         let session = state
@@ -358,13 +377,19 @@ impl AgentService {
                 "agent does not support continuation",
             ));
         }
-        self.submit(&mut state, request.session_id, request.prompt)
+        self.submit(
+            &mut state,
+            request.session_id,
+            request.prompt,
+            request.timeout_secs,
+        )
     }
     fn submit(
         &self,
         state: &mut State,
         session_id: String,
         prompt: String,
+        timeout_secs: Option<u64>,
     ) -> Result<Submission, AgentError> {
         state.workers.retain(|worker| !worker.is_finished());
         let task_id = id();
@@ -381,7 +406,9 @@ impl AgentService {
             events: vec![],
             cancel_requested: false,
             created_at: now(),
+            started_at: None,
             finished_at: None,
+            timeout_secs,
         };
         // 任务行有 Session 外键，且 Session 占位必须同时落库，否则重启后
         // 可能出现「有 Task 没有占位」或反之的不一致。任一步失败都不改内存。
@@ -414,18 +441,26 @@ impl AgentService {
             .cloned()
             .ok_or_else(|| error(ErrorCode::NotFound, "task not found"))
     }
+    /// 任务列表。落库失败的任务仍按库里确认过的状态列出，错误换成落库错误。
+    pub fn tasks(&self, query: &TaskQuery) -> TaskPage {
+        let state = self.inner.state.lock().unwrap();
+        let summaries = state.tasks.values().map(|task| {
+            let agent = state
+                .sessions
+                .get(&task.session_id)
+                .map(|session| session.record.agent.as_str())
+                .unwrap_or_default();
+            let mut summary = TaskSummary::new(task, agent);
+            if let Some(error) = state.persistence_errors.get(&task.task_id) {
+                summary.error = Some(error.clone());
+            }
+            summary
+        });
+        page_tasks(summaries, query)
+    }
     /// 当前未终态的任务 ID（服务生命周期决策用，不对外定义新状态）。
     pub fn running_task_ids(&self) -> Result<Vec<String>, AgentError> {
-        let mut ids: Vec<String> = self
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .tasks
-            .values()
-            .filter(|t| !t.state.is_terminal())
-            .map(|t| t.task_id.clone())
-            .collect();
+        let mut ids = unfinished(&self.inner.state.lock().unwrap());
         ids.sort();
         Ok(ids)
     }
@@ -496,21 +531,26 @@ impl AgentService {
         }
         self.status(task_id)
     }
+    /// 正常停止的第一步：有任务在跑就不停，原样返回这些任务的编号；否则不再接新任务。
+    /// 检查和关门在同一把锁里，中间不会再有新任务插进来。
+    pub fn close_if_idle(&self) -> Vec<String> {
+        let mut state = self.inner.state.lock().unwrap();
+        let mut running = unfinished(&state);
+        running.sort();
+        state.draining |= running.is_empty();
+        running
+    }
+    /// 停止服务。还没结束的任务标为中断。
     pub async fn shutdown(&self) -> Result<(), AgentError> {
         let (adapters, workers, storage_errors) = {
             let mut state = self.inner.state.lock().unwrap();
             if state.closed {
                 return Ok(());
             }
+            let running = unfinished(&state);
             state.closed = true;
-            let tasks: Vec<_> = state
-                .tasks
-                .values()
-                .filter(|t| !t.state.is_terminal())
-                .map(|t| t.task_id.clone())
-                .collect();
             let mut storage_errors = Vec::new();
-            for task in tasks {
+            for task in running {
                 if let Err(e) = finish(
                     self.inner.store.as_ref(),
                     &mut state,
@@ -539,7 +579,7 @@ impl AgentService {
         for adapter in adapters {
             let result = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
                 .await
-                .unwrap_or_else(|_| Err(error(ErrorCode::Adapter, "adapter shutdown timed out")));
+                .unwrap_or_else(|_| Err(AgentError::timeout("adapter shutdown timed out")));
             if let Err(e) = result {
                 first_error.get_or_insert(e);
             }
@@ -549,6 +589,14 @@ impl AgentService {
             None => Ok(()),
         }
     }
+}
+fn unfinished(state: &State) -> Vec<String> {
+    state
+        .tasks
+        .values()
+        .filter(|t| !t.state.is_terminal())
+        .map(|t| t.task_id.clone())
+        .collect()
 }
 /// 终态写入。持久化是完成的一部分：只有结果真正落库才允许对外报告 `completed`。
 fn finish(
@@ -614,25 +662,39 @@ fn with_state<T>(weak: &Weak<Inner>, f: impl FnOnce(&Inner, &mut State) -> T) ->
     Some(f(&inner, &mut state))
 }
 async fn worker(weak: Weak<Inner>, task_id: String) {
-    let Some(Some((factory, existing, cwd, thread, prompt))) = with_state(&weak, |inner, state| {
-        let task = &state.tasks[&task_id];
-        if state.closed || task.state.is_terminal() {
-            return None;
-        }
-        state.initializing.insert(task_id.clone());
-        let task = &state.tasks[&task_id];
-        let session = &state.sessions[&task.session_id];
-        Some((
-            inner.factories[&session.record.agent].clone(),
-            session.adapter.clone(),
-            session.record.cwd.clone(),
-            session.record.thread_id.clone(),
-            task.prompt.clone(),
-        ))
-    }) else {
+    let Some(Some((factory, existing, cwd, thread, prompt, timeout_secs))) =
+        with_state(&weak, |inner, state| {
+            let task = &state.tasks[&task_id];
+            if state.closed || task.state.is_terminal() {
+                return None;
+            }
+            state.initializing.insert(task_id.clone());
+            let task = &state.tasks[&task_id];
+            let session = &state.sessions[&task.session_id];
+            Some((
+                inner.factories[&session.record.agent].clone(),
+                session.adapter.clone(),
+                session.record.cwd.clone(),
+                session.record.thread_id.clone(),
+                task.prompt.clone(),
+                task.timeout_secs,
+            ))
+        })
+    else {
         return;
     };
-    let result = execute(&weak, &task_id, factory, existing, cwd, thread, prompt).await;
+    let work = execute(&weak, &task_id, factory, existing, cwd, thread, prompt);
+    let result = match timeout_secs {
+        // 超时后走和其它失败一样的清理：收掉 Agent 进程，再写终态。
+        Some(secs) => tokio::time::timeout(Duration::from_secs(secs), work)
+            .await
+            .unwrap_or_else(|_| {
+                Err(AgentError::timeout(format!(
+                    "task exceeded its {secs}s time limit and was stopped"
+                )))
+            }),
+        None => work.await,
+    };
     if let Err(mut err) = result {
         let adapter = with_state(&weak, |_, state| {
             let session_id = state.tasks[&task_id].session_id.clone();
@@ -642,7 +704,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
         if let Some(adapter) = adapter {
             let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
                 .await
-                .unwrap_or_else(|_| Err(error(ErrorCode::Adapter, "adapter cleanup timed out")));
+                .unwrap_or_else(|_| Err(AgentError::timeout("adapter cleanup timed out")));
             if let Err(cleanup_error) = cleanup {
                 with_state(&weak, |_, state| {
                     let session_id = state.tasks[&task_id].session_id.clone();
@@ -707,7 +769,7 @@ async fn execute(
         Some(adapter) => adapter,
         None => tokio::time::timeout(Duration::from_secs(30), factory.connect())
             .await
-            .map_err(|_| error(ErrorCode::Adapter, "adapter connection timed out"))??,
+            .map_err(|_| AgentError::timeout("adapter connection timed out"))??,
     };
     let proceed = with_state(weak, |_, state| {
         let task = &state.tasks[task_id];
@@ -735,7 +797,7 @@ async fn execute(
         }
     })
     .await
-    .map_err(|_| error(ErrorCode::Adapter, "thread initialization timed out"))??;
+    .map_err(|_| AgentError::timeout("thread initialization timed out"))??;
     let proceed = with_state(weak, |inner, state| -> Result<bool, AgentError> {
         let task = &state.tasks[task_id];
         if state.closed || task.state.is_terminal() {
@@ -770,7 +832,7 @@ async fn execute(
         adapter.start_turn(&thread, &prompt),
     )
     .await
-    .map_err(|_| error(ErrorCode::Adapter, "turn start timed out"))??;
+    .map_err(|_| AgentError::timeout("turn start timed out"))??;
     let cancelled = with_state(weak, |inner, state| -> Result<bool, AgentError> {
         let mut task = state.tasks[task_id].clone();
         if state.closed || task.state.is_terminal() {
@@ -778,6 +840,7 @@ async fn execute(
         }
         task.turn_id = Some(turn.clone());
         task.state = TaskState::Running;
+        task.started_at = Some(now());
         let cancel_requested = task.cancel_requested;
         inner.store.update_task(&task)?;
         state.tasks.insert(task_id.to_owned(), task);
@@ -872,7 +935,7 @@ async fn execute(
                     let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
                         .await
                         .unwrap_or_else(|_| {
-                            Err(error(ErrorCode::Adapter, "cancel scope cleanup timed out"))
+                            Err(AgentError::timeout("cancel scope cleanup timed out"))
                         });
                     if let Err(error) = cleanup {
                         with_state(weak, |_, state| {
@@ -1064,6 +1127,7 @@ mod tests {
             cwd: std::env::current_dir().unwrap(),
             prompt: "audit".into(),
             permission: PermissionMode::ReadOnly,
+            timeout_secs: None,
         }
     }
     async fn running(service: &AgentService, id: &str) {
@@ -1107,6 +1171,7 @@ mod tests {
             .continue_session(ContinueRequest {
                 session_id: a.session_id.clone(),
                 prompt: "continue".into(),
+                timeout_secs: None,
             })
             .unwrap();
         running(&s, &b.task_id).await;
@@ -1151,7 +1216,8 @@ mod tests {
         assert_eq!(
             s.continue_session(ContinueRequest {
                 session_id: a.session_id,
-                prompt: "overlap".into()
+                prompt: "overlap".into(),
+                timeout_secs: None,
             })
             .unwrap_err()
             .code,
@@ -1205,6 +1271,7 @@ mod tests {
             .continue_session(ContinueRequest {
                 session_id: submitted.session_id.clone(),
                 prompt: "continue after cancellation".into(),
+                timeout_secs: None,
             })
             .unwrap();
         running(&s, &continued.task_id).await;
@@ -1238,7 +1305,8 @@ mod tests {
         assert!(s
             .continue_session(ContinueRequest {
                 session_id: submitted.session_id,
-                prompt: "unsafe continuation".into()
+                prompt: "unsafe continuation".into(),
+                timeout_secs: None,
             })
             .is_err());
     }
@@ -1356,7 +1424,8 @@ mod tests {
         assert_eq!(
             s.continue_session(ContinueRequest {
                 session_id: a.session_id,
-                prompt: "next".into()
+                prompt: "next".into(),
+                timeout_secs: None,
             })
             .unwrap_err()
             .code,
@@ -1390,6 +1459,7 @@ mod tests {
             .continue_session(ContinueRequest {
                 session_id: a.session_id,
                 prompt: "resume".into(),
+                timeout_secs: None,
             })
             .unwrap();
         running(&s, &b.task_id).await;
@@ -1457,7 +1527,8 @@ mod tests {
                 assert_eq!(
                     s.continue_session(ContinueRequest {
                         session_id: a.session_id,
-                        prompt: "resume".into()
+                        prompt: "resume".into(),
+                        timeout_secs: None,
                     })
                     .unwrap_err()
                     .message,
@@ -1558,6 +1629,7 @@ mod tests {
             .continue_session(ContinueRequest {
                 session_id: a.session_id,
                 prompt: "retry".into(),
+                timeout_secs: None,
             })
             .unwrap();
         assert_eq!(terminal(&s, &b.task_id).await.state, TaskState::Failed);
@@ -1607,6 +1679,8 @@ mod tests {
             events: vec![],
             cancel_requested: false,
             created_at: "2026-01-01T00:00:00Z".into(),
+            started_at: None,
+            timeout_secs: None,
             finished_at: None,
         }
     }
@@ -1853,7 +1927,8 @@ mod tests {
         assert_eq!(
             s.continue_session(ContinueRequest {
                 session_id: "old".into(),
-                prompt: "next".into()
+                prompt: "next".into(),
+                timeout_secs: None,
             })
             .unwrap_err()
             .code,
@@ -2038,5 +2113,52 @@ mod tests {
             store.task(&a.task_id).unwrap().unwrap().state,
             TaskState::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn a_task_over_its_time_limit_is_stopped_and_marked() {
+        let (service, factory) = setup();
+        assert_eq!(
+            service
+                .run(RunRequest {
+                    timeout_secs: Some(0),
+                    ..request()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        let submission = service
+            .run(RunRequest {
+                timeout_secs: Some(1),
+                ..request()
+            })
+            .unwrap();
+        let task = terminal(&service, &submission.task_id).await;
+        assert_eq!(task.state, TaskState::Failed);
+        assert!(task.error.as_ref().unwrap().timed_out);
+        assert!(task.started_at.is_some());
+        let fake = factory.adapters.lock().unwrap()[0].clone();
+        assert_eq!(fake.shutdowns.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let page = service.tasks(&TaskQuery::default());
+        assert_eq!(page.tasks[0].timeout_secs, Some(1));
+        assert!(page.tasks[0].error.as_ref().unwrap().timed_out);
+    }
+
+    #[tokio::test]
+    async fn closing_when_idle_never_interrupts_a_running_task() {
+        let (service, factory) = setup();
+        let submission = service.run(request()).unwrap();
+        assert_eq!(service.close_if_idle(), vec![submission.task_id.clone()]);
+        running(&service, &submission.task_id).await;
+        factory.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("done"));
+        assert_eq!(
+            terminal(&service, &submission.task_id).await.state,
+            TaskState::Completed
+        );
+        assert!(service.close_if_idle().is_empty());
+        // 确认空闲之后再提交，必须被拒绝，不能被随后的停止打断。
+        assert_eq!(service.run(request()).unwrap_err().code, ErrorCode::Closed);
+        service.shutdown().await.unwrap();
     }
 }

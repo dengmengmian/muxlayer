@@ -179,7 +179,7 @@ kill -KILL 0
                     "process owner initialization failed: {error}"
                 )));
             }
-            if ready != [b'R'] {
+            if ready != *b"R" {
                 return Err(std::io::Error::other("invalid process owner handshake"));
             }
             guard.set_read_timeout(None)?;
@@ -307,6 +307,38 @@ mod tests {
                 result.expect("owner initialization must not race process-group setup");
             }
         }
+    }
+    /// exec 会换掉进程的身份版本。清理信号若恰好落在两次 exec 之间，旧版本的令牌
+    /// 会被内核拒收，必须按新身份重发；否则清理失败并留下孤儿进程。
+    /// 子进程不停 exec 自己，让每次关闭都有机会撞上这个窗口。
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn cleanup_signals_survive_a_provider_that_keeps_exec_ing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("exec-loop.sh");
+        std::fs::write(&script, "#!/bin/sh\nexec \"$0\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..15 {
+            let results = futures::future::join_all((0..16).map(|index| {
+                let script = script.clone();
+                async move {
+                    let mut owned = spawn(&mut Command::new(&script))?;
+                    tokio::time::sleep(Duration::from_millis(index)).await;
+                    owned.kill().await
+                }
+            }))
+            .await;
+            for result in results {
+                result.expect("a concurrent exec must not lose the cleanup signal");
+            }
+        }
+        let survivors = std::process::Command::new("/usr/bin/pgrep")
+            .arg("-f")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(survivors.stdout.is_empty(), "exec-looping provider leaked");
     }
     #[cfg(target_os = "macos")]
     #[tokio::test]

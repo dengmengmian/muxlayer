@@ -119,6 +119,51 @@ pub fn call(path: &Path, timeout: Duration, body: &Value) -> Result<Value, WireE
     Ok(frame.body)
 }
 
+/// 一条会改变会话的命令失败了。`maybe_sent` 区分「肯定没发出」和「可能已经执行」。
+#[derive(Debug)]
+pub struct CommandFailure {
+    pub error: WireError,
+    pub maybe_sent: bool,
+}
+
+/// 发送会改变会话的命令。只有没连上、没写出，或对端明确答复错误时才算确定失败；
+/// 写出之后断开、超时、回应读不懂，都说明不了有没有执行。
+pub fn command(path: &Path, timeout: Duration, body: &Value) -> Result<Value, CommandFailure> {
+    #[cfg(unix)]
+    {
+        let not_sent = |error| CommandFailure {
+            error,
+            maybe_sent: false,
+        };
+        let maybe_sent = |error| CommandFailure {
+            error,
+            maybe_sent: true,
+        };
+        leveler_wire::encode_frame(body).map_err(not_sent)?;
+        let mut stream = connect(path, timeout).map_err(not_sent)?;
+        leveler_wire::write_frame(&mut stream, body).map_err(maybe_sent)?;
+        let frame = leveler_wire::read_frame(&mut stream).map_err(maybe_sent)?;
+        match response_error(&frame.body) {
+            Some(err) => {
+                let maybe_sent = err.outcome_unknown;
+                Err(CommandFailure {
+                    error: error_to_wire(err),
+                    maybe_sent,
+                })
+            }
+            None => Ok(frame.body),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, timeout, body);
+        Err(CommandFailure {
+            error: WireError::Protocol("unix socket client is unavailable".into()),
+            maybe_sent: false,
+        })
+    }
+}
+
 #[cfg(unix)]
 fn connect(path: &Path, timeout: Duration) -> Result<UnixStream, WireError> {
     let stream = UnixStream::connect(path).map_err(|err| WireError::Io(err.to_string()))?;
@@ -176,6 +221,8 @@ pub(crate) mod script {
     pub enum Reply {
         Json(Value),
         Subscribe(Vec<Value>),
+        /// 接受订阅，条件成立时由对端断开。
+        SubscribeUntil(Box<dyn Fn() -> bool + Send>),
         Hang,
         Close,
     }
@@ -268,6 +315,12 @@ pub(crate) mod script {
                     );
                 }
                 hold_until_peer_closes(&mut stream, stop_flag);
+            }
+            Reply::SubscribeUntil(close) => {
+                let _ = leveler_wire::write_frame(&mut stream, &json!({"type": "ack"}));
+                while !stop_flag.load(Ordering::Relaxed) && !close() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             Reply::Hang => {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));

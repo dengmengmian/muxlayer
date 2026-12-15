@@ -416,6 +416,11 @@ where
 
 // ---------------------------------------------------------------- dispatch
 
+/// 旧客户端会忽略这个字段；新客户端据此判断服务是否支持后来加的方法，不靠试错。
+pub const FEATURE_TASK_LIST: &str = "agent_tasks";
+pub const FEATURE_STOP_IF_IDLE: &str = "shutdown_if_idle";
+const SERVICE_FEATURES: [&str; 3] = [FEATURE_TASK_LIST, FEATURE_STOP_IF_IDLE, "task_timeout"];
+
 async fn dispatch(
     service: &AgentService,
     authenticated: bool,
@@ -480,6 +485,17 @@ async fn dispatch(
             let task = service.cancel(task_id).await?;
             Ok(serde_json::to_value(task).expect("TaskRecord is serializable"))
         }
+        "agent_tasks" => {
+            let query: TaskQuery = serde_json::from_value(request.params.clone()).map_err(|e| {
+                AgentError::new(ErrorCode::InvalidRequest, format!("agent_tasks: {e}"))
+            })?;
+            Ok(serde_json::to_value(service.tasks(&query)).expect("TaskPage is serializable"))
+        }
+        // 不带参数就是强制停止，和旧版本一致。
+        "service_shutdown" if request.params["only_if_idle"] == true => {
+            let running = service.close_if_idle();
+            Ok(json!({ "stopping": running.is_empty(), "running_task_ids": running }))
+        }
         "service_shutdown" => Ok(json!({ "stopping": true })),
         "service_status" => {
             let tasks = service.running_task_ids()?;
@@ -488,6 +504,7 @@ async fn dispatch(
                 "version": SERVICE_VERSION,
                 "running_task_ids": tasks,
                 "agents": service.list(),
+                "features": SERVICE_FEATURES,
             }))
         }
         other => Err(AgentError::new(
@@ -717,7 +734,10 @@ where
         if request.method == "hello" && outcome.is_ok() {
             authenticated = true;
         }
-        let wants_shutdown = request.method == "service_shutdown" && outcome.is_ok();
+        let wants_shutdown = request.method == "service_shutdown"
+            && outcome
+                .as_ref()
+                .is_ok_and(|value| value["stopping"] == true);
         let response = match outcome {
             Ok(result) => IpcResponse::ok(id, result),
             Err(error) => IpcResponse::failed(id, error),
@@ -1036,6 +1056,7 @@ mod phase_three_tests {
                 cwd: dir.path().to_owned(),
                 prompt: "hold".into(),
                 permission: PermissionMode::ReadOnly,
+                timeout_secs: None,
             })
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {

@@ -153,7 +153,7 @@ pub fn apply(
         .with_suggestion("Pick distinct providers that match the template, then confirm."));
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
     for expected in input.expected_versions.iter().flatten() {
         route_primary::check_version(&tx, &expected.profile_id, Some(&expected.version))?;
     }
@@ -198,7 +198,7 @@ pub fn rollback(
     profile_id: &str,
     discard_changes: bool,
 ) -> Result<RouteTemplateRollbackResult, AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
     let snap = load_snapshot(&tx, profile_id)?.ok_or_else(|| {
         AppError::new(
             codes::ROUTE_TEMPLATE_NOTHING_TO_ROLLBACK,

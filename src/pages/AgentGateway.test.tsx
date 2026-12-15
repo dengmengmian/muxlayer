@@ -162,12 +162,18 @@ describe("AgentGateway product flow", () => {
     vi.mocked(api.startAgentGatewayService).mockResolvedValue(
       overview().service
     );
-    vi.mocked(api.stopAgentGatewayService).mockResolvedValue(
-      overview().service
-    );
-    vi.mocked(api.restartAgentGatewayService).mockResolvedValue(
-      overview().service
-    );
+    vi.mocked(api.stopAgentGatewayService).mockResolvedValue({
+      stopped: true,
+      running_task_count: 0,
+      running_task_ids: [],
+      status: overview().service,
+    });
+    vi.mocked(api.restartAgentGatewayService).mockResolvedValue({
+      stopped: true,
+      running_task_count: 0,
+      running_task_ids: [],
+      status: overview().service,
+    });
     vi.mocked(api.configureAgentGatewayMcp).mockResolvedValue({
       status: client("codeleveler", {
         config_status: "configured",

@@ -477,7 +477,7 @@ pub fn insert_session_logs(
 ) -> Result<SessionLogBatchOutcome, AppError> {
     let mut out = SessionLogBatchOutcome::default();
     for chunk in rows.chunks(SESSION_LOG_BATCH_SIZE) {
-        let tx = conn.unchecked_transaction()?;
+        let tx = crate::storage::db::begin_write(conn)?;
         for r in chunk {
             match insert_session_log_row(&tx, r) {
                 Ok(_) => out.imported += 1,

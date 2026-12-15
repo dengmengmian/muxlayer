@@ -81,9 +81,121 @@ pub fn provider_secrets(providers: &[crate::models::provider::Provider]) -> Vec<
     out
 }
 
+const REDACTED: &str = "••••••••";
+
+/// 地址里的账号密码(`scheme://user:pass@host`,也认没写 scheme 的写法)。
+/// 原样和解码后的两种写法都返回,错误信息里两种都可能出现。
+pub fn url_secrets(url: &str) -> Vec<String> {
+    let rest = url.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
+    let Some((credentials, _)) = rest.rsplit_once('@') else {
+        return Vec::new();
+    };
+    let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
+    let mut secrets = Vec::new();
+    for raw in [credentials, password, user] {
+        let decoded = percent_decode(raw);
+        for secret in [raw.to_string(), decoded] {
+            if !secret.is_empty() && !secrets.contains(&secret) {
+                secrets.push(secret);
+            }
+        }
+    }
+    secrets
+}
+
+fn percent_decode(text: &str) -> String {
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        if let (b'%', [high, low, after @ ..]) = (*first, tail) {
+            if let (Some(high), Some(low)) = (hex(*high), hex(*low)) {
+                decoded.push(high * 16 + low);
+                rest = after;
+                continue;
+            }
+        }
+        decoded.push(*first);
+        rest = tail;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// 去掉文本里每个 URL 的账号密码,保留地址本身,排查时仍能看出连的是哪台。
+fn redact_url_credentials(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("://") {
+        let (before, authority) = rest.split_at(start + 3);
+        result.push_str(before);
+        let end = authority
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>' | ',')
+            })
+            .unwrap_or(authority.len());
+        match authority[..end].rfind('@') {
+            Some(at) => {
+                result.push_str(REDACTED);
+                rest = &authority[at..];
+            }
+            None => rest = authority,
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+/// 字段名本身就说明是密钥的,值不管长什么样都不能带出去。
+fn is_secret_field(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    [
+        "api_key",
+        "apikey",
+        "password",
+        "secret",
+        "authorization",
+        "access_token",
+        "refresh_token",
+        "cookie",
+    ]
+    .iter()
+    .any(|field| name.contains(field))
+}
+
+/// 脱敏一整份 JSON。在序列化之前逐个字符串处理,引号和转义不会让密钥漏过去。
+pub fn redact_json(value: serde_json::Value, secrets: &[String]) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(redact_text_with_secrets(&text, secrets)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| redact_json(item, secrets))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        Value::String(text) if is_secret_field(&name) => {
+                            Value::String(redact_value(&text))
+                        }
+                        other => redact_json(other, secrets),
+                    };
+                    (name, value)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// Redact all sensitive patterns in a text block.
 pub fn redact_text(text: &str) -> String {
-    let mut result = text.to_string();
+    // 先处理 URL 账号密码,后面的规则可能把其中一部分改花,就认不出来了。
+    let mut result = redact_url_credentials(text);
 
     // Redact ag_local_ tokens
     result = redact_pattern(&result, "ag_local_");
@@ -419,5 +531,48 @@ mod tests {
     fn test_redact_access_token_field() {
         let t = redact_text(r#"{"access_token": "tok_1234567890abcdef"}"#);
         assert!(!t.contains("tok_1234567890abcdef"));
+    }
+
+    #[test]
+    fn url_credentials_are_removed_but_the_address_stays() {
+        for (input, expected) in [
+            (
+                "proxy http://bob:pw@10.0.0.1:7890 refused",
+                "proxy http://••••••••@10.0.0.1:7890 refused",
+            ),
+            (
+                "socks5h://u:p%40ss@host:1080/x",
+                "socks5h://••••••••@host:1080/x",
+            ),
+            ("https://token@host", "https://••••••••@host"),
+            ("https://u:p@ss@host/a", "https://••••••••@host/a"),
+            (
+                "see https://a.com/@user and mail me@b.com",
+                "see https://a.com/@user and mail me@b.com",
+            ),
+        ] {
+            assert_eq!(redact_text(input), expected);
+        }
+    }
+
+    #[test]
+    fn url_secrets_cover_encoded_and_schemeless_forms() {
+        let secrets = url_secrets("http://bob:p%40ssword1@host:1");
+        assert!(secrets.contains(&"p%40ssword1".to_string()));
+        assert!(secrets.contains(&"p@ssword1".to_string()));
+        assert!(url_secrets("bob:password1@host:1").contains(&"password1".to_string()));
+        assert!(url_secrets("http://127.0.0.1:7890").is_empty());
+    }
+
+    #[test]
+    fn json_is_redacted_by_field_name_and_content() {
+        let value = serde_json::json!({
+            "password": "short",
+            "nested": [{"note": "a \"quoted\\secret\" b", "count": 3}],
+        });
+        let redacted = redact_json(value, &["quoted\\secret".to_string()]).to_string();
+        assert!(!redacted.contains("short"), "{redacted}");
+        assert!(!redacted.contains("quoted"), "{redacted}");
+        assert!(redacted.contains("\"count\":3"), "{redacted}");
     }
 }

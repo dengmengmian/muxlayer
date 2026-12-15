@@ -113,7 +113,7 @@ impl Gateway {
 }
 
 fn error_json(error: super::protocol::AgentError) -> Value {
-    json!({ "error": { "code": error.code, "message": error.message } })
+    json!({ "error": error })
 }
 
 // ------------------------------------------------------------- tool registry
@@ -145,7 +145,8 @@ fn tools() -> Vec<Tool> {
                     "agent": {"type": "string", "description": "Agent id from agent_list, e.g. codex-native or claude-code"},
                     "cwd": {"type": "string", "description": "Absolute path of the repository/directory to inspect"},
                     "prompt": {"type": "string", "description": "Task prompt"},
-                    "permission": {"type": "string", "enum": ["read_only"], "default": "read_only"}
+                    "permission": {"type": "string", "enum": ["read_only"], "default": "read_only"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Stop the task after this many seconds. No limit when omitted."}
                 },
                 "required": ["agent", "cwd", "prompt"],
                 "additionalProperties": false
@@ -158,7 +159,8 @@ fn tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string"},
-                    "prompt": {"type": "string"}
+                    "prompt": {"type": "string"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400}
                 },
                 "required": ["session_id", "prompt"],
                 "additionalProperties": false
@@ -237,6 +239,7 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
                     "cwd": require_string(arguments, "cwd")?,
                     "prompt": require_string(arguments, "prompt")?,
                     "permission": "read_only",
+                    "timeout_secs": require_usize(arguments, "timeout_secs")?,
                 }),
             ))
         }
@@ -245,6 +248,7 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
             json!({
                 "session_id": require_string(arguments, "session_id")?,
                 "prompt": require_string(arguments, "prompt")?,
+                "timeout_secs": require_usize(arguments, "timeout_secs")?,
             }),
         )),
         "agent_status" => {

@@ -133,7 +133,7 @@ pub fn import(conn: &mut Connection, payload: &ConfigExport) -> Result<ImportSum
         ));
     }
 
-    let tx = conn.transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
 
     // Truncate. `provider_runtime_status` is FK-loose runtime data — wipe it too
     // so we don't end up pointing at provider_ids that no longer exist.

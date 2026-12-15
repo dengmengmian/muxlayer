@@ -286,6 +286,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::start_agent_gateway_service,
             commands::stop_agent_gateway_service,
             commands::restart_agent_gateway_service,
+            commands::list_agent_gateway_tasks,
+            commands::get_agent_gateway_task,
+            commands::cancel_agent_gateway_task,
             commands::configure_agent_gateway_mcp,
             commands::remove_agent_gateway_mcp,
             commands::get_agent_gateway_mcp_copy,
@@ -347,6 +350,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_pet_chat_history,
             commands::save_pet_chat_history,
             commands::pet_chat,
+            commands::pet_proactive_chat,
+            commands::get_pet_proactive_status,
             commands::pet_open_settings,
             commands::get_pet_click_through,
             commands::set_pet_click_through,
@@ -378,6 +383,11 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::session_leveler_probe,
             commands::session_leveler_view,
             commands::session_leveler_attach,
+            commands::session_leveler_reconnect,
+            commands::session_leveler_cancel_reconnect,
+            commands::session_leveler_operations,
+            commands::session_leveler_acknowledge_operation,
+            commands::session_resume_command,
             commands::session_leveler_create,
             commands::session_leveler_open,
             commands::session_leveler_resume,
@@ -514,9 +524,7 @@ pub fn run() {
                     let state: tauri::State<'_, AppState> = app_handle.state();
                     let input = crate::models::pet::UpdatePetSettingsInput {
                         pet_type: Some(pet_type),
-                        visible: None,
-                        pos_x: None,
-                        pos_y: None,
+                        ..Default::default()
                     };
                     let _ = commands::update_pet_settings(input, app_handle.clone(), state);
                 });
@@ -604,18 +612,13 @@ pub fn run() {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state: tauri::State<'_, AppState> = app_handle.state();
-                        let lock = state.db.get();
-                        if let Ok(conn) = lock {
-                            let _ = storage::pet_settings::update(
-                                &conn,
-                                crate::models::pet::UpdatePetSettingsInput {
-                                    pet_type: None,
-                                    visible: Some(false),
-                                    pos_x: None,
-                                    pos_y: None,
-                                },
-                            );
-                        }
+                        let _ = commands::save_pet_settings(
+                            &state.db,
+                            crate::models::pet::UpdatePetSettingsInput {
+                                visible: Some(false),
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
                 _ => {}
@@ -673,6 +676,9 @@ pub fn run() {
             let cleanup_db = state.db.clone();
             let session_sync_db = state.db.clone();
             let session_host_db = state.db.clone();
+            if let Err(e) = session_host::leveler_shared().use_ledger(state.db.clone()) {
+                eprintln!("[session-host] operation ledger is unavailable: {e}");
+            }
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
             app.manage(state);
@@ -799,7 +805,7 @@ pub fn run() {
                     .ok()
                     .and_then(|conn| storage::pet_settings::get(&conn).ok());
 
-                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(true);
+                let pet_visible = pet_settings.as_ref().map(|s| s.visible).unwrap_or(false);
                 let saved_x = pet_settings.as_ref().map(|s| s.pos_x).unwrap_or(PET_DEFAULT_X);
                 let saved_y = pet_settings.as_ref().map(|s| s.pos_y).unwrap_or(PET_DEFAULT_Y);
                 let monitors = app.available_monitors().unwrap_or_default();
@@ -1098,18 +1104,13 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state: tauri::State<'_, AppState> = app_handle.state();
-                            let db = state.db.clone();
-                            if let Ok(conn) = db.get() {
-                                let _ = storage::pet_settings::update(
-                                    &conn,
-                                    crate::models::pet::UpdatePetSettingsInput {
-                                        pet_type: None,
-                                        visible: Some(new_visible),
-                                        pos_x: None,
-                                        pos_y: None,
-                                    },
-                                );
-                            }
+                            let _ = commands::save_pet_settings(
+                                &state.db,
+                                crate::models::pet::UpdatePetSettingsInput {
+                                    visible: Some(new_visible),
+                                    ..Default::default()
+                                },
+                            );
                         });
                     }
                 }

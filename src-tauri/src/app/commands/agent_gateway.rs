@@ -2,6 +2,7 @@
 
 use tauri::State;
 
+use crate::agent_gateway::TaskQuery;
 use crate::app::agent_gateway as management;
 use crate::app::state::AppState;
 use crate::errors::{codes, AppError};
@@ -92,7 +93,7 @@ pub async fn get_agent_gateway_service_status(
 pub async fn stop_agent_gateway_service(
     force: bool,
     state: State<'_, AppState>,
-) -> Result<management::AgentGatewayServiceStatus, AppError> {
+) -> Result<management::AgentGatewayStopOutcome, AppError> {
     let dir = data_dir()?;
     let serve = management::load_serve_setting(&state.db)?;
     let cli = management::probe_serve(serve.as_deref()).await;
@@ -104,11 +105,36 @@ pub async fn stop_agent_gateway_service(
 pub async fn restart_agent_gateway_service(
     force: bool,
     state: State<'_, AppState>,
-) -> Result<management::AgentGatewayServiceStatus, AppError> {
+) -> Result<management::AgentGatewayStopOutcome, AppError> {
     let dir = data_dir()?;
     let serve = management::load_serve_setting(&state.db)?;
     let cli = management::probe_serve(serve.as_deref()).await;
     management::restart_service(&dir, &cli, force).await
+}
+
+/// Agent 任务列表。服务没在跑也能看历史。
+#[tauri::command]
+#[specta::specta]
+pub async fn list_agent_gateway_tasks(
+    query: TaskQuery,
+) -> Result<management::AgentGatewayTaskList, AppError> {
+    management::list_tasks(&data_dir()?, query).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_agent_gateway_task(
+    task_id: String,
+) -> Result<management::AgentGatewayTaskDetail, AppError> {
+    management::task_detail(&data_dir()?, task_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_agent_gateway_task(
+    task_id: String,
+) -> Result<management::AgentGatewayTaskDetail, AppError> {
+    management::cancel_task(&data_dir()?, &task_id).await
 }
 
 #[tauri::command]

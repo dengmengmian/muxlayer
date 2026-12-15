@@ -98,7 +98,7 @@ pub struct StoredSession {
 }
 
 pub fn upsert(conn: &Connection, draft: SessionUpsert<'_>) -> Result<UpsertOutcome, AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
     let existing = load_locator(
         &tx,
         draft.device_id,

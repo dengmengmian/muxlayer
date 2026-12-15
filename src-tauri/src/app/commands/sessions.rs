@@ -4,9 +4,9 @@ use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::session_host::leveler_discover::{self, RuntimeProbe};
 use crate::session_host::{
-    leveler_shared, list_page, projects, read_page, scan, scan_status, ControlError,
-    ControlOutcome, LiveSessionView, ScanReport, SessionListPage, SessionListQuery,
-    SessionReadPage, SessionReadQuery, SessionRef,
+    leveler_shared, list_page, projects, read_page, resume_command, scan, scan_status,
+    ApprovalDecision, ControlError, ControlOutcome, LiveSessionView, ScanReport, SessionListPage,
+    SessionListQuery, SessionOperation, SessionReadPage, SessionReadQuery, SessionRef,
 };
 
 fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, AppError> {
@@ -93,17 +93,14 @@ fn sockets_path(data_dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn map_control(err: ControlError) -> AppError {
-    let code = match err {
-        ControlError::NotCodeleveler | ControlError::Unsupported { .. } => "LEVELER_UNSUPPORTED",
-        ControlError::RuntimeOffline { .. } => "LEVELER_RUNTIME_OFFLINE",
-        ControlError::SessionMissing { .. } => "LEVELER_SESSION_MISSING",
-        ControlError::OutcomeUnknown { .. } => "LEVELER_OUTCOME_UNKNOWN",
-        ControlError::Conflict { .. } => "LEVELER_CONFLICT",
-        ControlError::Rejected { .. } => "LEVELER_REJECTED",
-        ControlError::Launch { .. } => "LEVELER_LAUNCH",
-        ControlError::Protocol { .. } => "LEVELER_PROTOCOL",
-    };
-    AppError::new(code, err.to_string())
+    let error = AppError::new(err.code(), err.to_string());
+    match err {
+        // 让界面知道是哪几题没答，不用解析文字。
+        ControlError::AnswerMissing { questions } => {
+            error.with_detail(serde_json::json!({ "questions": questions }).to_string())
+        }
+        _ => error,
+    }
 }
 
 fn load_sockets(
@@ -138,6 +135,82 @@ pub async fn session_leveler_attach(session: SessionRef) -> Result<LiveSessionVi
     super::run_blocking(move || leveler_shared().attach(&session).map_err(map_control)).await
 }
 
+/// 手动重连：只恢复订阅，不启动 Runtime，不执行任务。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_leveler_reconnect(session: SessionRef) -> Result<LiveSessionView, AppError> {
+    super::run_blocking(move || leveler_shared().reconnect(&session).map_err(map_control)).await
+}
+
+/// 停止自动重连，停在离线状态。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_leveler_cancel_reconnect(
+    session: SessionRef,
+) -> Result<LiveSessionView, AppError> {
+    super::run_blocking(move || {
+        leveler_shared()
+            .cancel_reconnect(&session)
+            .map_err(map_control)
+    })
+    .await
+}
+
+/// 这个会话最近的操作记录，新的在前。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_leveler_operations(
+    session: SessionRef,
+    limit: Option<u32>,
+) -> Result<Vec<SessionOperation>, AppError> {
+    super::run_blocking(move || {
+        leveler_shared()
+            .operations(&session, limit.unwrap_or(50))
+            .map_err(map_control)
+    })
+    .await
+}
+
+/// 用户确认知道某条命令结果未知。不重发，也不改变结果。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_leveler_acknowledge_operation(
+    session: SessionRef,
+    operation_id: String,
+) -> Result<SessionOperation, AppError> {
+    super::run_blocking(move || {
+        leveler_shared()
+            .acknowledge_operation(&session, &operation_id)
+            .map_err(map_control)
+    })
+    .await
+}
+
+/// 按日志里的会话来源给出终端恢复命令。没有可靠恢复方式时返回空。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_resume_command(
+    session_id: String,
+    source: String,
+) -> Result<Option<String>, AppError> {
+    super::run_blocking(move || Ok(resume_command_for_log(&session_id, &source))).await
+}
+
+/// 「mixed」说明同一会话既走过网关又有本地日志，但没说是哪个客户端，看本地日志在谁那里。
+fn resume_command_for_log(session_id: &str, source: &str) -> Option<String> {
+    let has_messages = |read: Result<Vec<_>, AppError>| read.is_ok_and(|items| !items.is_empty());
+    let client = match source {
+        "mixed" if has_messages(crate::session_sync::claude::read_conversation(session_id)) => {
+            "claude_session"
+        }
+        "mixed" if has_messages(crate::session_sync::codex::read_conversation(session_id)) => {
+            "codex_session"
+        }
+        other => other,
+    };
+    resume_command(client, session_id)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn session_leveler_create(
@@ -170,10 +243,11 @@ pub async fn session_leveler_open(session: SessionRef) -> Result<LiveSessionView
 pub async fn session_leveler_resume(
     session: SessionRef,
     content: String,
+    operation_id: Option<String>,
 ) -> Result<ControlOutcome, AppError> {
     super::run_blocking(move || {
         leveler_shared()
-            .resume_task(&session, &content)
+            .resume_task(&session, &content, operation_id.as_deref().unwrap_or(""))
             .map_err(map_control)
     })
     .await
@@ -205,11 +279,17 @@ pub async fn session_leveler_interrupt(session: SessionRef) -> Result<ControlOut
 pub async fn session_leveler_approval(
     session: SessionRef,
     request_id: String,
-    decision: String,
+    decision: ApprovalDecision,
+    confirm_persistent: Option<bool>,
 ) -> Result<ControlOutcome, AppError> {
     super::run_blocking(move || {
         leveler_shared()
-            .approval(&session, &request_id, &decision)
+            .approval(
+                &session,
+                &request_id,
+                decision,
+                confirm_persistent.unwrap_or(false),
+            )
             .map_err(map_control)
     })
     .await

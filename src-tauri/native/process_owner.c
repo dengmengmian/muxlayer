@@ -46,13 +46,17 @@ static int remember(pid_t pid, uint64_t unique) {
     members[count++] = (struct member){pid, unique};
     return 1;
 }
-static int signal_member(struct member member, int sig) {
+// One identity-bound delivery attempt. 0: delivered, or the member is gone/zombie.
+// 1: the member still exists but exec replaced its identity version between reading
+// the token and delivery, so nothing was delivered. -1: hard failure.
+enum { DELIVERED = 0, SUPERSEDED = 1 };
+static int try_signal_member(struct member member, int sig, int report) {
     struct identity before = {0};
     int exists = identity(member.pid, &before);
     if (exists <= 0) return exists;
-    if (before.unique != member.unique) return 0;
+    if (before.unique != member.unique) return DELIVERED;
     struct proc_bsdinfo bsd = {0};
-    if (proc_pidinfo(member.pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof bsd) == sizeof bsd && bsd.pbi_status == 5) return 0;
+    if (proc_pidinfo(member.pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof bsd) == sizeof bsd && bsd.pbi_status == 5) return DELIVERED;
     mach_port_name_t task = MACH_PORT_NULL;
     kern_return_t kr = task_name_for_pid(mach_task_self(), member.pid, &task);
     audit_token_t token = {0};
@@ -62,15 +66,27 @@ static int signal_member(struct member member, int sig) {
     struct identity after = {0};
     exists = identity(member.pid, &after);
     if (exists <= 0) return exists;
-    if (after.unique != member.unique) return 0;
-    // The token pins pidversion atomically at delivery, including an exec race.
+    if (after.unique != member.unique) return DELIVERED;
     if (kr != KERN_SUCCESS || n != TASK_AUDIT_TOKEN_COUNT || token.val[5] != (uint32_t)member.pid || token.val[7] != (uint32_t)after.version) {
-        fprintf(stderr, "agentgate owner: audit identity unavailable pid=%d kr=%d\n", member.pid, kr);
-        return -1;
+        if (report) fprintf(stderr, "agentgate owner: audit identity unavailable pid=%d kr=%d\n", member.pid, kr);
+        return SUPERSEDED;
     }
+    // The token pins pidversion atomically at delivery. ESRCH therefore means
+    // "this version is gone", not "this process is gone": re-read the identity.
     int rc = proc_signal_with_audittoken(&token, sig);
-    if (rc == 0 || rc == ESRCH || (rc == -1 && errno == ESRCH)) return 0;
+    if (rc == 0) return DELIVERED;
+    if (rc == ESRCH || (rc == -1 && errno == ESRCH)) return SUPERSEDED;
     fprintf(stderr, "agentgate owner: identity-bound signal failed pid=%d signal=%d rc=%d errno=%d\n", member.pid, sig, rc, errno);
+    return -1;
+}
+// A member may exec at any moment until it is stopped. Re-resolve the identity
+// until the signal lands on the current version; `unique` still pins the process.
+static int signal_member(struct member member, int sig) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+        int rc = try_signal_member(member, sig, attempt == 99);
+        if (rc != SUPERSEDED) return rc;
+        usleep(1000);
+    }
     return -1;
 }
 static int discover(void) {

@@ -136,9 +136,9 @@ fn reads_three_agent_histories_without_changing_bytes() {
     leveler_conn
         .execute(
             "INSERT INTO session_messages (id, session_id, ordinal, payload, created_at) VALUES (8, 'lvl-1', 2, ?1, '2026-01-03T00:00:02Z')",
-            params![format!(
-                r#"{{"role":"assistant","content":[{{"type":"text","text":"planned"}},{{"type":"tool_call","call":{{"name":"shell","arguments":{{"cmd":"ls"}}}}}}]}}"#
-            )],
+            params![
+                r#"{"role":"assistant","content":[{"type":"text","text":"planned"},{"type":"tool_call","call":{"name":"shell","arguments":{"cmd":"ls"}}}]}"#
+            ],
         )
         .unwrap();
     leveler_conn
@@ -1771,4 +1771,82 @@ fn agent_process_ids() -> std::collections::BTreeSet<String> {
             }
         })
         .collect()
+}
+
+#[test]
+fn resume_commands_come_only_from_clients_that_have_one() {
+    use super::model::resume_command;
+    assert_eq!(
+        resume_command("claude-code", "0b5c-1").as_deref(),
+        Some("claude --resume 0b5c-1")
+    );
+    assert_eq!(
+        resume_command("codex_session", "0b5c-1").as_deref(),
+        Some("codex resume 0b5c-1")
+    );
+    for client in [
+        "codeleveler",
+        "gateway",
+        "mixed",
+        "gemini-cli",
+        "opencode",
+        "",
+    ] {
+        assert_eq!(resume_command(client, "0b5c-1"), None, "{client}");
+    }
+    for id in ["", "a b", "a;rm -rf x", "$(id)", "--help"] {
+        assert_eq!(resume_command("claude-code", id), None, "{id}");
+    }
+}
+
+#[test]
+fn the_list_says_how_it_is_sorted_and_how_to_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = open_index(dir.path());
+    let device = super::identity::device_id(&conn, dir.path()).unwrap();
+    for (agent, id, updated) in [
+        ("codex", "older", Some("2026-01-01T00:00:00Z")),
+        ("claude-code", "newer", Some("2026-02-01T00:00:00Z")),
+        ("codeleveler", "undated", None),
+    ] {
+        conn.execute(
+            "INSERT INTO session_host_sessions
+                (device_id, agent, native_session_id, namespace, title, title_source, project,
+                 cwd, updated_at, locator_json, read_status, source_availability,
+                 native_history_status, native_status_source, runtime_status, runtime_verified,
+                 capabilities_json, native_json)
+             VALUES (?1, ?2, ?3, 'ns', 't', 'goal', '', '', ?4, '{}', 'readable', 'available',
+                     'unknown', '', 'unknown', 0, '{}', '{}')",
+            params![device, agent, id, updated],
+        )
+        .unwrap();
+    }
+    let query = SessionListQuery {
+        agent: None,
+        project: None,
+        search: None,
+        cursor: None,
+        limit: None,
+    };
+    let page = list_page(&conn, dir.path(), query).unwrap();
+    assert_eq!(page.sort, super::model::SessionSort::UpdatedAtDesc);
+    assert_eq!(page.attention_total as usize, page.attention.len());
+    let resume: Vec<_> = page
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.native_session_id.as_str(),
+                item.resume_command.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        resume,
+        vec![
+            ("newer", Some("claude --resume newer")),
+            ("older", Some("codex resume older")),
+            ("undated", None),
+        ]
+    );
 }

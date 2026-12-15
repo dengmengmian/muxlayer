@@ -614,16 +614,44 @@ fn write_bundle_file(
     Ok(())
 }
 
-fn to_pretty_json<T: serde::Serialize>(
+/// 诊断包里的每一份 JSON 都从这里出去,统一脱敏。新增文件不用各自记得处理。
+fn to_redacted_json<T: serde::Serialize>(
     value: &T,
     name: &str,
+    secrets: &[String],
 ) -> Result<String, crate::errors::AppError> {
-    serde_json::to_string_pretty(value).map_err(|e| {
-        crate::errors::AppError::new(
-            crate::errors::codes::DIAGNOSTIC_EXPORT_FAILED,
-            format!("Cannot serialize {name}: {e}"),
-        )
-    })
+    serde_json::to_value(value)
+        .map(|value| crate::security::redaction::redact_json(value, secrets))
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .map_err(|e| {
+            crate::errors::AppError::new(
+                crate::errors::codes::DIAGNOSTIC_EXPORT_FAILED,
+                format!("Cannot serialize {name}: {e}"),
+            )
+        })
+}
+
+/// 当前存着的所有密钥。读不出来就返回错误:不知道密钥是什么,就没法保证日志里没有。
+fn known_secrets(conn: &rusqlite::Connection) -> Result<Vec<String>, crate::errors::AppError> {
+    use crate::security::redaction;
+    let providers = storage::providers::list_all(conn)?;
+    let settings = storage::gateway_settings::get(conn)?;
+    let mut secrets = redaction::provider_secrets(&providers);
+    let addresses = providers
+        .iter()
+        .flat_map(|p| {
+            [
+                Some(p.base_url.as_str()),
+                p.anthropic_base_url.as_deref(),
+                p.responses_base_url.as_deref(),
+            ]
+        })
+        .chain([settings.outbound_proxy_url.as_deref()])
+        .flatten();
+    for address in addresses {
+        secrets.extend(redaction::url_secrets(address));
+    }
+    Ok(secrets)
 }
 
 pub fn export_bundle(
@@ -652,14 +680,20 @@ pub fn export_bundle(
     })?;
 
     let mut files = Vec::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
+    let secrets = db
+        .get()
+        .map_err(|_| crate::errors::AppError::internal("DB lock failed"))
+        .and_then(|conn| known_secrets(&conn));
+    let secrets_known = secrets.is_ok();
+    let secrets = secrets.unwrap_or_default();
 
     // 1. Self test report
     let report = full_self_test(db);
     write_bundle_file(
         &bundle_dir,
         "self_test_report.json",
-        &to_pretty_json(&report, "self test report")?,
+        &to_redacted_json(&report, "self test report", &secrets)?,
         &mut files,
     )?;
 
@@ -669,15 +703,13 @@ pub fn export_bundle(
             write_bundle_file(
                 &bundle_dir,
                 "gateway_settings.json",
-                &to_pretty_json(&settings, "gateway settings")?,
+                &to_redacted_json(&settings, "gateway settings", &secrets)?,
                 &mut files,
             )?;
         }
 
         // 3. Providers (redacted)
         let providers = storage::providers::list_all(&conn).unwrap_or_default();
-        // 所有当前存储的 key / 自定义 header 值,用于日志文本的精确脱敏。
-        let known_secrets = redaction::provider_secrets(&providers);
         let redacted: Vec<serde_json::Value> = providers
             .iter()
             .map(|p| {
@@ -693,7 +725,7 @@ pub fn export_bundle(
         write_bundle_file(
             &bundle_dir,
             "providers.redacted.json",
-            &to_pretty_json(&redacted, "providers")?,
+            &to_redacted_json(&redacted, "providers", &secrets)?,
             &mut files,
         )?;
 
@@ -702,12 +734,17 @@ pub fn export_bundle(
         write_bundle_file(
             &bundle_dir,
             "route_profiles.json",
-            &to_pretty_json(&profiles, "route profiles")?,
+            &to_redacted_json(&profiles, "route profiles", &secrets)?,
             &mut files,
         )?;
 
         // 5. Recent logs (redacted)
-        if include_logs {
+        if include_logs && !secrets_known {
+            warnings.push(
+                "Request logs were left out because stored credentials could not be read for redaction"
+                    .to_string(),
+            );
+        } else if include_logs {
             let filter = crate::models::request_log::RequestLogFilter {
                 client: None,
                 provider: None,
@@ -730,14 +767,14 @@ pub fn export_bundle(
                         "client": l.client, "provider": l.provider, "model": l.model,
                         "route": l.route, "status_code": l.status_code, "latency_ms": l.latency_ms,
                         "error_message": l.error_message.as_ref()
-                            .map(|m| redaction::redact_text_with_secrets(m, &known_secrets)),
+                            .map(|m| redaction::redact_text_with_secrets(m, &secrets)),
                     })
                 })
                 .collect();
             write_bundle_file(
                 &bundle_dir,
                 "recent_logs.redacted.json",
-                &to_pretty_json(&redacted_logs, "recent logs")?,
+                &to_redacted_json(&redacted_logs, "recent logs", &secrets)?,
                 &mut files,
             )?;
         }
@@ -753,7 +790,7 @@ pub fn export_bundle(
     write_bundle_file(
         &bundle_dir,
         "config_summaries.json",
-        &to_pretty_json(&config_summary, "config summaries")?,
+        &to_redacted_json(&config_summary, "config summaries", &secrets)?,
         &mut files,
     )?;
 
@@ -761,7 +798,7 @@ pub fn export_bundle(
     let readme = "MuxLayer Diagnostic Bundle\n\
         ==========================\n\n\
         This bundle contains diagnostic information for troubleshooting.\n\
-        All API keys and tokens have been redacted.\n\n\
+        API keys, tokens, and proxy credentials have been redacted.\n\n\
         DO NOT share this bundle publicly if it contains request payloads.\n";
     write_bundle_file(&bundle_dir, "README.txt", readme, &mut files)?;
 
@@ -777,7 +814,7 @@ pub fn export_bundle(
     write_bundle_file(
         &bundle_dir,
         "manifest.json",
-        &to_pretty_json(&manifest, "manifest")?,
+        &to_redacted_json(&manifest, "manifest", &secrets)?,
         &mut manifest_files,
     )?;
 
@@ -1318,6 +1355,69 @@ mod tests {
         }
         assert!(logs.contains("rejected"));
 
+        cleanup(&home);
+        let _ = std::fs::remove_dir_all(&db_temp);
+    }
+
+    /// 代理密码可能出现在设置、供应商地址和错误日志里,整个包里一处都不能有。
+    #[test]
+    fn export_bundle_never_contains_the_proxy_password() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = setup_temp_home();
+        let (pool, db_temp) = setup_db_pool();
+        let conn = pool.get().unwrap();
+        conn.execute(
+            "UPDATE gateway_settings SET outbound_proxy_enabled = 1,
+                outbound_proxy_url = 'http://bob:pr%40xy-passw0rd@10.0.0.1:7890'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE providers SET base_url = 'https://svc:ba5e-passw0rd@relay.example/v1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO request_logs (id, request_id, timestamp, error_message) VALUES ('p', 'p', '2024-01-01T00:00:00Z', ?1)",
+            params!["proxy http://bob:pr%40xy-passw0rd@10.0.0.1:7890 rejected pr@xy-passw0rd; relay said \"ba5e-passw0rd\""],
+        )
+        .unwrap();
+        drop(conn);
+
+        let result = export_bundle(&pool, true, 10).unwrap();
+        assert!(result.warnings.is_empty());
+        let mut all = String::new();
+        for entry in std::fs::read_dir(&result.path).unwrap() {
+            all += &std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        }
+        for secret in [
+            "pr%40xy-passw0rd",
+            "pr@xy-passw0rd",
+            "ba5e-passw0rd",
+            "bob:",
+        ] {
+            assert!(!all.contains(secret), "{secret} leaked");
+        }
+        // 地址还在,仍能用来排查。
+        assert!(all.contains("10.0.0.1:7890"));
+        assert!(all.contains("relay.example"));
+
+        cleanup(&home);
+        let _ = std::fs::remove_dir_all(&db_temp);
+    }
+
+    #[test]
+    fn export_bundle_leaves_logs_out_when_credentials_cannot_be_read() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = setup_temp_home();
+        let (pool, db_temp) = setup_db_pool();
+        pool.get()
+            .unwrap()
+            .execute_batch("ALTER TABLE providers RENAME TO providers_gone;")
+            .unwrap();
+        let result = export_bundle(&pool, true, 10).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!result.files.iter().any(|f| f.contains("logs")));
         cleanup(&home);
         let _ = std::fs::remove_dir_all(&db_temp);
     }

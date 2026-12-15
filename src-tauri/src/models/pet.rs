@@ -7,14 +7,17 @@ pub struct PetSettings {
     pub visible: bool,
     pub pos_x: f64,
     pub pos_y: f64,
+    /// 宠物能不能自己调用模型(问候、播报、搭话等)。用户主动聊天不受影响。
+    pub proactive_enabled: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Default, Deserialize, Type)]
 pub struct UpdatePetSettingsInput {
     pub pet_type: Option<String>,
     pub visible: Option<bool>,
     pub pos_x: Option<f64>,
     pub pos_y: Option<f64>,
+    pub proactive_enabled: Option<bool>,
 }
 
 #[cfg(test)]
@@ -28,6 +31,7 @@ mod tests {
             visible: true,
             pos_x: 100.5,
             pos_y: 200.0,
+            proactive_enabled: false,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("cat"));

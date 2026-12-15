@@ -236,6 +236,13 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
             sessions_seen INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    // Session Host 的操作台账：应用重启后仍能说清每条命令有没有结果。
+    conn.execute_batch(crate::session_host::OPERATIONS_DDL)?;
+    // 宠物主动调用模型的开关。旧行为空,读取时按原来的行为(开)处理。
+    add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
+    // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
+    add_column_if_missing(conn, "agent_tasks", "started_at", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
     Ok(())
 }
 
@@ -1136,9 +1143,12 @@ fn legacy_baseline_v1(conn: &Connection) -> Result<(), AppError> {
     // Ensure pet_settings has exactly one row
     let pet_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM pet_settings", [], |row| row.get(0))?;
+    // 新装:宠物默认隐藏,也不主动调用模型。已有的行不动。
     if pet_count == 0 {
+        add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
         conn.execute(
-            "INSERT INTO pet_settings (id, pet_type, visible, pos_x, pos_y) VALUES (1, 'robot', 1, 100.0, 100.0)",
+            "INSERT INTO pet_settings (id, pet_type, visible, pos_x, pos_y, proactive_enabled)
+             VALUES (1, 'robot', 0, 100.0, 100.0, 0)",
             [],
         )?;
     }

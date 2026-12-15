@@ -9,7 +9,7 @@ use std::{
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     InvalidRequest,
@@ -26,16 +26,27 @@ pub enum ErrorCode {
     /// 本地 IPC 未通过认证（第二阶段新增）。
     Unauthorized,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 pub struct AgentError {
     pub code: ErrorCode,
     pub message: String,
+    /// 因为等太久而结束。单独成字段而不是新错误码：旧版本读到不认识的错误码会解码失败。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 impl AgentError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
+            timed_out: false,
+        }
+    }
+
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self {
+            timed_out: true,
+            ..Self::new(ErrorCode::Adapter, message)
         }
     }
 }
@@ -51,7 +62,7 @@ pub enum PermissionMode {
     ReadOnly,
     Execute,
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Queued,
@@ -80,11 +91,16 @@ pub struct RunRequest {
     pub cwd: PathBuf,
     pub prompt: String,
     pub permission: PermissionMode,
+    /// 整个任务最多跑多少秒。不填就不限时，和旧版本一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinueRequest {
     pub session_id: String,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submission {
@@ -109,7 +125,129 @@ pub struct TaskRecord {
     pub events: Vec<TaskEvent>,
     pub cancel_requested: bool,
     pub created_at: String,
+    /// Agent 真正开始执行的时间。排队中或没能启动时为空。
+    #[serde(default)]
+    pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+/// 任务列表的查询条件。都不填就是全部，新的在前。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+pub struct TaskQuery {
+    #[serde(default)]
+    pub states: Vec<TaskState>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub offset: u32,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub const TASK_PAGE_DEFAULT: u32 = 50;
+pub const TASK_PAGE_MAX: u32 = 200;
+const PROMPT_PREVIEW_CHARS: usize = 160;
+
+impl TaskQuery {
+    pub fn page_size(&self) -> u32 {
+        self.limit
+            .unwrap_or(TASK_PAGE_DEFAULT)
+            .clamp(1, TASK_PAGE_MAX)
+    }
+}
+
+/// 列表里的一条任务。不带完整提示词、回答和过程事件，那些用 `agent_status` 取。
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct TaskSummary {
+    pub task_id: String,
+    pub session_id: String,
+    pub agent: String,
+    pub state: TaskState,
+    pub prompt_preview: String,
+    pub cancel_requested: bool,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub timeout_secs: Option<u32>,
+    pub has_final_answer: bool,
+    pub error: Option<AgentError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct TaskPage {
+    pub tasks: Vec<TaskSummary>,
+    pub total: u32,
+    pub next_offset: Option<u32>,
+    /// 不受筛选影响的未结束任务数。
+    pub running: u32,
+}
+
+impl TaskSummary {
+    pub fn new(task: &TaskRecord, agent: &str) -> Self {
+        let first_line = task
+            .prompt
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        Self {
+            task_id: task.task_id.clone(),
+            session_id: task.session_id.clone(),
+            agent: agent.to_string(),
+            state: task.state,
+            prompt_preview: crate::security::redaction::redact_text(first_line.trim())
+                .chars()
+                .take(PROMPT_PREVIEW_CHARS)
+                .collect(),
+            cancel_requested: task.cancel_requested,
+            created_at: task.created_at.clone(),
+            started_at: task.started_at.clone(),
+            finished_at: task.finished_at.clone(),
+            timeout_secs: task.timeout_secs.map(|secs| secs as u32),
+            has_final_answer: task.final_answer.is_some(),
+            error: task.error.clone(),
+        }
+    }
+}
+
+/// 筛选、排序、分页。服务在线和直接读库走同一套规则。
+pub fn page_tasks(tasks: impl Iterator<Item = TaskSummary>, query: &TaskQuery) -> TaskPage {
+    let mut running = 0_u32;
+    let mut matching: Vec<TaskSummary> = tasks
+        .inspect(|task| running += u32::from(!task.state.is_terminal()))
+        .filter(|task| query.states.is_empty() || query.states.contains(&task.state))
+        .filter(|task| {
+            query
+                .agent
+                .as_ref()
+                .is_none_or(|agent| *agent == task.agent)
+        })
+        .filter(|task| {
+            query
+                .session_id
+                .as_ref()
+                .is_none_or(|session| *session == task.session_id)
+        })
+        .collect();
+    matching.sort_by(|left, right| {
+        (&right.created_at, &right.task_id).cmp(&(&left.created_at, &left.task_id))
+    });
+    let total = matching.len() as u32;
+    let page: Vec<TaskSummary> = matching
+        .into_iter()
+        .skip(query.offset as usize)
+        .take(query.page_size() as usize)
+        .collect();
+    let end = query.offset.saturating_add(page.len() as u32);
+    TaskPage {
+        next_offset: (end < total && !page.is_empty()).then_some(end),
+        tasks: page,
+        total,
+        running,
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -281,6 +419,8 @@ mod tests {
                 .collect(),
             cancel_requested: false,
             created_at: "2026-01-01T00:00:00Z".into(),
+            started_at: None,
+            timeout_secs: None,
             finished_at: Some("2026-01-01T00:01:00Z".into()),
         }
     }
@@ -388,5 +528,67 @@ mod tests {
         assert_eq!(projected["final_answer"], serde_json::Value::Null);
         assert_eq!(projected["final_answer_total_chars"], 0);
         assert_eq!(projected["final_answer_complete"], true);
+    }
+
+    #[test]
+    fn task_pages_filter_sort_and_count_running_tasks() {
+        let summary = |id: &str, created: &str, state: TaskState, agent: &str| {
+            let mut task = task(None, 0);
+            task.task_id = id.into();
+            task.created_at = created.into();
+            task.state = state;
+            task.prompt = "\naudit with sk-abcdefghijklmnopqrstuvwxyz012345 now\nsecond".into();
+            TaskSummary::new(&task, agent)
+        };
+        let all = vec![
+            summary("a", "2026-01-01", TaskState::Completed, "codex-native"),
+            summary("b", "2026-01-03", TaskState::Running, "claude-code"),
+            summary("c", "2026-01-02", TaskState::Failed, "codex-native"),
+        ];
+        let page = page_tasks(
+            all.clone().into_iter(),
+            &TaskQuery {
+                limit: Some(2),
+                ..TaskQuery::default()
+            },
+        );
+        let ids = |page: &TaskPage| -> Vec<String> {
+            page.tasks.iter().map(|task| task.task_id.clone()).collect()
+        };
+        assert_eq!(ids(&page), ["b", "c"]);
+        assert_eq!(
+            (page.total, page.next_offset, page.running),
+            (3, Some(2), 1)
+        );
+        assert!(!page.tasks[0]
+            .prompt_preview
+            .contains("abcdefghijklmnopqrstuvwxyz"));
+        assert!(!page.tasks[0].prompt_preview.contains("second"));
+        let codex = page_tasks(
+            all.into_iter(),
+            &TaskQuery {
+                agent: Some("codex-native".into()),
+                states: vec![TaskState::Failed, TaskState::Running],
+                ..TaskQuery::default()
+            },
+        );
+        assert_eq!(ids(&codex), ["c"]);
+        assert_eq!(codex.running, 1);
+    }
+
+    #[test]
+    fn older_peers_can_still_read_errors_and_requests() {
+        let plain = serde_json::to_value(AgentError::new(ErrorCode::Adapter, "x")).unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({"code": "adapter", "message": "x"})
+        );
+        let old: AgentError = serde_json::from_value(plain).unwrap();
+        assert!(!old.timed_out);
+        let request: RunRequest = serde_json::from_value(serde_json::json!({
+            "agent": "codex-native", "cwd": "/tmp", "prompt": "p", "permission": "read_only"
+        }))
+        .unwrap();
+        assert_eq!(request.timeout_secs, None);
     }
 }
