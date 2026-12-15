@@ -13,11 +13,13 @@ import { lines } from "./i18n/messages/lines";
 import { setup } from "./i18n/messages/setup";
 import { agents } from "./i18n/messages/agents";
 import { sessions } from "./i18n/messages/sessions";
+import { providers } from "./i18n/messages/providers";
+import { requests } from "./i18n/messages/requests";
 import { shell } from "./i18n/messages/shell";
 
 export type Locale = "en" | "zh";
 
-const tables = [shell, lines, setup, sessions, agents];
+const tables = [shell, lines, setup, providers, requests, sessions, agents];
 
 const translations: Record<Locale, Record<string, string>> = {
   en: { ...en, ...pick(tables, "en") },

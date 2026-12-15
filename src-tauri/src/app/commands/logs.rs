@@ -113,6 +113,15 @@ pub async fn get_request_log_detail(
     .await
 }
 
+/// 今天经网关花了多少、预算上限是多少。
+#[tauri::command]
+#[specta::specta]
+pub async fn get_budget_status(
+    state: State<'_, AppState>,
+) -> Result<crate::gateway::budget::BudgetStatus, AppError> {
+    run_blocking_db(&state, crate::gateway::budget::status).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_request_logs(state: State<'_, AppState>) -> Result<bool, AppError> {
@@ -166,6 +175,25 @@ pub async fn aggregate_cost_by_client(
     let since = cost_since(days);
     run_blocking_db(&state, move |conn| {
         storage::request_logs::aggregate_cost_by_client(conn, since.as_deref(), limit.unwrap_or(50))
+    })
+    .await
+}
+
+/// 按供应商聚合用量与成本。
+#[tauri::command]
+#[specta::specta]
+pub async fn aggregate_cost_by_provider(
+    days: Option<i64>,
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
+    let since = cost_since(days);
+    run_blocking_db(&state, move |conn| {
+        storage::request_logs::aggregate_cost_by_provider(
+            conn,
+            since.as_deref(),
+            limit.unwrap_or(50),
+        )
     })
     .await
 }

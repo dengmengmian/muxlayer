@@ -6,6 +6,7 @@ import {
   createBrowserRouter,
   useLocation,
   useNavigate,
+  useParams,
   type RouteObject,
 } from "react-router-dom";
 import { ToastContainer } from "@/components/common/Toast";
@@ -23,11 +24,8 @@ const SetupPage = lazy(() =>
 const Providers = lazy(() =>
   import("@/pages/Providers").then((m) => ({ default: m.Providers }))
 );
-const ProviderDetail = lazy(() =>
-  import("@/pages/ProviderDetail").then((m) => ({ default: m.ProviderDetail }))
-);
-const Logs = lazy(() =>
-  import("@/pages/Logs").then((m) => ({ default: m.Logs }))
+const Requests = lazy(() =>
+  import("@/pages/Requests").then((m) => ({ default: m.Requests }))
 );
 const Sessions = lazy(() =>
   import("@/pages/Sessions").then((m) => ({ default: m.Sessions }))
@@ -63,6 +61,11 @@ function LegacyRedirect({ to }: { to: string }) {
   return <Navigate replace to={legacyTarget(to, search)} />;
 }
 
+function ProviderRedirect() {
+  const { id = "" } = useParams();
+  return <Navigate replace to={`/providers?id=${encodeURIComponent(id)}`} />;
+}
+
 function SettingsIndex() {
   const tab = new URLSearchParams(useLocation().search).get("tab");
   return <Navigate replace to={settingsTabTarget(tab)} />;
@@ -79,15 +82,6 @@ function Root() {
   );
 }
 
-/// 还没换成新版式的页面先放进统一的滚动容器。
-function Padded() {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-5">
-      <Outlet />
-    </div>
-  );
-}
-
 export const appRoutes: RouteObject[] = [
   {
     element: <Root />,
@@ -97,16 +91,11 @@ export const appRoutes: RouteObject[] = [
         children: [
           { path: "/", element: <LinesPage /> },
           { path: "/setup", element: <SetupPage /> },
+          { path: "/providers", element: <Providers /> },
+          { path: "/providers/:id", element: <ProviderRedirect /> },
+          { path: "/requests", element: <Requests /> },
           { path: "/sessions", element: <Sessions /> },
           { path: "/agents", element: <AgentGateway /> },
-          {
-            element: <Padded />,
-            children: [
-              { path: "/providers", element: <Providers /> },
-              { path: "/providers/:id", element: <ProviderDetail /> },
-              { path: "/requests", element: <Logs /> },
-            ],
-          },
           {
             path: "/extensions",
             element: <Navigate replace to="/extensions/mcp" />,

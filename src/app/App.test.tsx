@@ -40,7 +40,7 @@ vi.mock("@/components/common/UpdateChecker", () => ({
   UpdateChecker: () => null,
 }));
 vi.mock("@/pages/Lines", () => ({ LinesPage: () => null }));
-vi.mock("@/pages/Logs", () => ({ Logs: () => null }));
+vi.mock("@/pages/Requests", () => ({ Requests: () => null }));
 vi.mock("@/pages/AgentGateway", () => ({ AgentGateway: () => null }));
 vi.mock("@/pages/Setup", () => ({ SetupPage: () => null }));
 vi.mock("@/pages/Extensions", () => ({ Extensions: () => null }));

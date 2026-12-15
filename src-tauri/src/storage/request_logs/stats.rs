@@ -85,7 +85,7 @@ pub fn aggregate_by_session(
     Ok(out)
 }
 
-/// 按某维度（model / client）聚合成本与用量——成本仪表盘用。
+/// 按某维度（model / client / provider）聚合成本与用量——成本仪表盘用。
 /// `group_col` 仅接受内部白名单值，杜绝 SQL 注入。
 fn aggregate_cost_grouped(
     conn: &Connection,
@@ -94,7 +94,7 @@ fn aggregate_cost_grouped(
     limit: i64,
 ) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
     // 白名单校验：列名直接拼进 SQL，绝不允许外部值。
-    debug_assert!(matches!(group_col, "model" | "client"));
+    debug_assert!(matches!(group_col, "model" | "client" | "provider"));
     let limit = limit.clamp(1, 1000);
     // since 为 None 时统计全量；为 Some 时只统计该时间点之后（与 Dashboard 的
     // rangeDays 区间口径一致）。
@@ -114,7 +114,8 @@ fn aggregate_cost_grouped(
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            SUM(cost IS NULL) AS unpriced_count
         FROM request_logs
         WHERE {col} IS NOT NULL AND {col} != ''{time_clause}
           -- 过滤无 token 用量的噪音条目（失败请求 / synthetic 错误兜底 / 上游未返回
@@ -150,6 +151,7 @@ fn aggregate_cost_grouped(
             cache_read_tokens: r.get(5)?,
             cache_write_tokens: r.get(6)?,
             cost: r.get(7)?,
+            unpriced_count: r.get(8)?,
             has_price: true, // 占位，按模型聚合时下面用 pricing 表覆盖
         })
     })?;
@@ -184,6 +186,15 @@ pub fn aggregate_cost_by_client(
     limit: i64,
 ) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
     aggregate_cost_grouped(conn, "client", since, limit)
+}
+
+/// 按供应商聚合用量与成本，按成本倒序。
+pub fn aggregate_cost_by_provider(
+    conn: &Connection,
+    since: Option<&str>,
+    limit: i64,
+) -> Result<Vec<crate::models::request_log::CostBreakdown>, AppError> {
+    aggregate_cost_grouped(conn, "provider", since, limit)
 }
 
 pub fn aggregate_route_profile_stats(

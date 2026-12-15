@@ -538,6 +538,40 @@ pub fn cost_with_basis(
         .transpose()
 }
 
+/// 某个供应商的某个模型现在按什么价计费。
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct EffectivePrice {
+    pub model: String,
+    /// 与真实请求用同一套匹配规则算出;null = 没有可用价格,请求会没有费用。
+    pub basis: Option<CostBasis>,
+}
+
+/// 逐个模型给出当前单价和来源,供界面展示。
+pub fn effective_prices(
+    conn: &Connection,
+    provider_id: &str,
+    models: &[String],
+) -> Result<Vec<EffectivePrice>, AppError> {
+    let table = load_price_table(conn)?;
+    if !table.instances.iter().any(|i| i.id == provider_id) {
+        return Err(AppError::not_found("Provider", provider_id));
+    }
+    // 两个缓存单价只有在 input 不含缓存的口径下才都会列出来。
+    let usage = TokenUsage {
+        input_semantics: InputCacheSemantics::ExcludesCache,
+        ..Default::default()
+    };
+    Ok(models
+        .iter()
+        .map(|model| EffectivePrice {
+            model: model.clone(),
+            basis: table
+                .cost_with_basis(PriceOwner::Instance(provider_id), model, &usage)
+                .map(|(_, basis)| basis),
+        })
+        .collect())
+}
+
 pub fn basis_json(basis: &CostBasis) -> Result<String, AppError> {
     serde_json::to_string(basis)
         .map_err(|e| AppError::internal(format!("Failed to encode cost basis: {e}")))
@@ -1522,6 +1556,30 @@ mod tests {
         assert_eq!(b.effective_from, Some(record.effective_from));
         assert_eq!(b.recorded_by, CostRecordedBy::Realtime);
         assert!(!b.retroactive);
+    }
+
+    #[test]
+    fn effective_prices_follow_the_same_rules_as_billing() {
+        let conn = full_db();
+        let a = provider(&conn, "A", "custom_openai_compatible");
+        let any = set_price(&conn, token_price(&a, "*", 1.0, 2.0)).unwrap();
+        let own = set_price(&conn, token_price(&a, "own", 3.0, 4.0)).unwrap();
+        let b = provider(&conn, "B", "custom_openai_compatible");
+        let models = ["own".to_string(), "other".to_string()];
+
+        let prices = effective_prices(&conn, &a, &models).unwrap();
+        let found: Vec<_> = prices
+            .iter()
+            .map(|p| (p.model.as_str(), p.basis.as_ref().unwrap().price_id.clone()))
+            .collect();
+        assert_eq!(found, [("own", own.id), ("other", any.id)]);
+
+        let unpriced = effective_prices(&conn, &b, &models[..1]).unwrap();
+        assert!(
+            unpriced[0].basis.is_none(),
+            "没有价格要说清楚,不能当成 0 元"
+        );
+        assert!(effective_prices(&conn, "missing", &models).is_err());
     }
 
     fn insert_log(conn: &Connection, id: &str, provider: &str, at: &str, cost: Option<f64>) {

@@ -221,6 +221,52 @@ fn cost_breakdown_by_model_and_client() {
 }
 
 #[test]
+fn cost_breakdown_by_provider_counts_usage_without_a_cost() {
+    let conn = empty_logs_db();
+    let ins = |rid: &str, provider: &str, cost: Option<f64>| {
+        insert(
+            &conn,
+            rid,
+            "Codex",
+            provider,
+            "m",
+            "/v1/x",
+            200,
+            10,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(100),
+            Some(20),
+            cost,
+            None,
+            None,
+            Some("gateway"),
+            None,
+            None,
+        )
+        .unwrap();
+    };
+    ins("r1", "Cheap", Some(0.01));
+    ins("r2", "Cheap", None);
+    ins("r3", "Dear", Some(0.05));
+
+    let by_provider = aggregate_cost_by_provider(&conn, None, 100).unwrap();
+    let keys: Vec<_> = by_provider.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys, ["Dear", "Cheap"]);
+    assert_eq!(by_provider[0].unpriced_count, 0);
+    // 没算出费用的那次不能悄悄当成 0 元。
+    assert_eq!(by_provider[1].request_count, 2);
+    assert_eq!(by_provider[1].unpriced_count, 1);
+    assert!((by_provider[1].cost - 0.01).abs() < 1e-9);
+}
+
+#[test]
 fn cost_breakdown_filters_zero_token_noise() {
     let conn = empty_logs_db();
     let ins = |rid: &str, model: &str, input: Option<i64>, output: Option<i64>| {
