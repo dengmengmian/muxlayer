@@ -448,6 +448,23 @@ export const generateCodelevelerConfig = () =>
 export const openCodelevelerConfig = () =>
   unwrap(bindings.openCodelevelerConfig());
 
+// ── 客户端接入 ──────────────────────────────────────────────────
+
+export const listClients = () => unwrap(bindings.listClients());
+export const getClientStatuses = () => unwrap(bindings.getClientStatuses());
+/// 改配置前的影响预览。执行时把 fingerprint 原样带回。
+export const previewClientChange = (request: Bindings.ClientChangeRequest) =>
+  unwrap(bindings.previewClientChange(request));
+export const executeClientChange = (
+  request: Bindings.ClientChangeRequest,
+  expectedFingerprint: string
+) => unwrap(bindings.executeClientChange(request, expectedFingerprint));
+/// consent = "confirmed" 时最后一步会向供应商发真实请求（可能收费）。
+export const runClientConnectionTest = (
+  client: Bindings.ClientId,
+  consent: Bindings.BillableConsent
+) => unwrap(bindings.runClientConnectionTest(client, consent));
+
 // ── Post-apply process detection ───────────────────────────────
 
 /// Match `client_id` ∈ {codex, claude_code, opencode, gemini, atomcode}.

@@ -39,7 +39,7 @@ vi.mock("@/components/layout/AppShell", () => ({
 vi.mock("@/components/common/UpdateChecker", () => ({
   UpdateChecker: () => null,
 }));
-vi.mock("@/pages/Dashboard", () => ({ Dashboard: () => null }));
+vi.mock("@/pages/Lines", () => ({ LinesPage: () => null }));
 vi.mock("@/pages/Logs", () => ({ Logs: () => null }));
 vi.mock("@/pages/AgentGateway", () => ({ AgentGateway: () => null }));
 vi.mock("@/pages/QuickSetup", () => ({ QuickSetup: () => null }));

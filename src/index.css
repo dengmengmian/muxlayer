@@ -426,3 +426,18 @@ body {
     box-shadow: var(--shadow-pop);
   }
 }
+
+/* ── 线路首页：工具 → 协议 → 供应商，窄时上下排 ── */
+.lane {
+  display: grid;
+  grid-template-columns: minmax(130px, 180px) 84px minmax(0, 1fr);
+  gap: 8px 20px;
+}
+@container main (max-width: 720px) {
+  .lane {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .lane > :last-child {
+    grid-column: 1 / -1;
+  }
+}

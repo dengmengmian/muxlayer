@@ -14,7 +14,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { events } from "@/lib/bindings";
 import { I18nProvider } from "@/lib/i18n";
 // 首页同步加载；其余页面按路由拆包，重依赖不进主包。
-import { Dashboard } from "@/pages/Dashboard";
+import { LinesPage } from "@/pages/Lines";
 import { LEGACY_ROUTES, legacyTarget, settingsTabTarget } from "./routes";
 
 const Providers = lazy(() =>
@@ -95,10 +95,10 @@ export const appRoutes: RouteObject[] = [
       {
         element: <AppShell />,
         children: [
+          { path: "/", element: <LinesPage /> },
           {
             element: <Padded />,
             children: [
-              { path: "/", element: <Dashboard /> },
               { path: "/providers", element: <Providers /> },
               { path: "/providers/:id", element: <ProviderDetail /> },
               { path: "/requests", element: <Logs /> },

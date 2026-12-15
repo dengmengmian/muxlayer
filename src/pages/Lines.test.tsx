@@ -1,0 +1,223 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/lib/api";
+import { I18nProvider } from "@/lib/i18n";
+import { useClients } from "@/store/clients";
+import { useGatewayStatus } from "@/store/global";
+import { useLines } from "@/store/lines";
+import type {
+  ClientRegistryEntry,
+  ClientStatus,
+  LineStatus,
+} from "@/lib/bindings";
+import { LinesPage } from "./Lines";
+import { active, line, member } from "./lines/fixtures";
+
+vi.mock("@/lib/api");
+
+const codex = {
+  id: "codex",
+  display_name: "Codex",
+  description: "",
+  icon: "codex",
+  protocol: "openai_responses",
+  connect_support: "supported",
+  config_files: [
+    { name: "config.toml", path: "/h/.codex/config.toml", exists: true },
+  ],
+  install: { state: "installed", program_path: null },
+  supports_mcp: true,
+} satisfies ClientRegistryEntry;
+const connected = {
+  client: "codex",
+  display_name: "Codex",
+  state: "connected",
+  install: codex.install,
+  is_config_written: true,
+  matches_current_gateway: true,
+  differences: [],
+  base_url: "http://127.0.0.1:9090/v1",
+  read_failure: null,
+  last_changed_at: null,
+  last_success: { state: "never_observed" },
+} satisfies ClientStatus;
+
+function setup(lines: LineStatus[], client: Partial<ClientStatus> = {}) {
+  vi.mocked(api.getLineOverview).mockResolvedValue({
+    lines,
+    budget: "normal",
+    unassigned_active: [],
+  });
+  vi.mocked(api.listClients).mockResolvedValue([codex]);
+  vi.mocked(api.getClientStatuses).mockResolvedValue([
+    { ...connected, ...client },
+  ]);
+}
+
+async function open(path = "/") {
+  localStorage.setItem("agentgate_locale", "zh");
+  const router = createMemoryRouter([{ path: "*", element: <LinesPage /> }], {
+    initialEntries: [path],
+  });
+  await act(async () => {
+    render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>
+    );
+  });
+  return router;
+}
+
+describe("线路首页", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useLines.setState({ value: null, error: null });
+    useClients.setState({ value: null, error: null });
+    useGatewayStatus.setState({
+      value: { running: true } as api.GatewayStatus,
+    });
+    vi.mocked(api.listProviders).mockResolvedValue([]);
+    vi.mocked(api.getRequestStats).mockRejectedValue({ message: "x" });
+    vi.mocked(api.aggregateRouteProfileStats).mockResolvedValue([]);
+    vi.mocked(api.getRouteTemplateRollback).mockResolvedValue(null);
+    vi.mocked(api.detectClientRunning).mockResolvedValue([]);
+    vi.mocked(api.listClientApplyHistory).mockResolvedValue([]);
+    vi.mocked(api.codexDesktopAvailable).mockResolvedValue(false);
+  });
+
+  it("首选是 A 但 B 在应答时，绿色标在 B 上", async () => {
+    setup([line([member("a"), member("b")], { active: [active("b")] })]);
+    await open();
+    const [a, b] = within(
+      await screen.findByRole("region", { name: "Responses 线路" })
+    )
+      .getAllByRole("listitem")
+      .slice(0, 2);
+    expect(within(b).getByText("正在应答")).toBeInTheDocument();
+    expect(within(a).queryByText("正在应答")).toBeNull();
+  });
+
+  it("线路接不了请求时，标题直接说是哪条", async () => {
+    setup([
+      line([member("a", { state: "missing_credential" })], { expected: null }),
+    ]);
+    await open();
+    expect(
+      await screen.findByRole("heading", { name: "Responses 现在接不了请求" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("缺密钥")).toBeInTheDocument();
+  });
+
+  it("没有工具在用的线路断了，不在标题里报警", async () => {
+    setup([line([member("a")], { expected: null })], {
+      state: "not_connected",
+    });
+    await open();
+    expect(
+      await screen.findByRole("heading", { name: "还没有工具接入" })
+    ).toBeInTheDocument();
+  });
+
+  it("读取失败显示原因和重试，不显示成没有线路", async () => {
+    setup([]);
+    vi.mocked(api.getLineOverview).mockRejectedValue({ message: "库打不开" });
+    await open();
+    expect(await screen.findByText(/库打不开/)).toBeInTheDocument();
+    expect(screen.queryByText("还没有线路")).toBeNull();
+  });
+
+  it("改首选先预览，确认后带着读到的版本执行", async () => {
+    setup([line([member("a"), member("b")])]);
+    vi.mocked(api.previewRoutePrimaryChange).mockResolvedValue([
+      {
+        profile_id: "p1",
+        version: "v9",
+        from_provider_name: "A",
+        to_provider_name: "B",
+        to_availability: "unverified",
+        clears_conditions: false,
+      } as Awaited<ReturnType<typeof api.previewRoutePrimaryChange>>[number],
+    ]);
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "设为首选" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("会影响：Codex");
+    expect(dialog).toHaveTextContent("B 还没有验证过能不能用");
+    expect(api.applyRoutePrimaryChange).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "设为首选" }));
+    await waitFor(() =>
+      expect(api.applyRoutePrimaryChange).toHaveBeenCalledWith("b", [
+        { profile_id: "p1", version: "v9" },
+      ])
+    );
+  });
+
+  it("地址过期的工具标出来，更新配置前先看改动，带指纹写入", async () => {
+    setup([line([member("a")])], {
+      state: "stale_address",
+      matches_current_gateway: false,
+      differences: [
+        {
+          field: "base_url",
+          file: "config.toml",
+          key: "base_url",
+          actual: "http://127.0.0.1:8080/v1",
+          expected: "http://127.0.0.1:9090/v1",
+        },
+      ],
+    });
+    vi.mocked(api.previewClientChange).mockResolvedValue({
+      client_id: "codex",
+      files: [
+        {
+          name: "config.toml",
+          path: "/h/.codex/config.toml",
+          operation: "modify",
+          replaces_whole_file: false,
+          keys: [
+            {
+              key: "base_url",
+              kind: "changed",
+              before: "旧地址",
+              after: "新地址",
+              is_secret: false,
+            },
+          ],
+        },
+      ],
+      warnings: [],
+      has_changes: true,
+      fingerprint: "f1",
+    });
+    vi.mocked(api.executeClientChange).mockResolvedValue({
+      client_id: "codex",
+      has_changes: true,
+      undo_history_id: "h1",
+      files: [],
+      warnings: [],
+    });
+    await open("/?client=codex");
+    expect(await screen.findAllByText("地址过期")).not.toHaveLength(0);
+    fireEvent.click(await screen.findByRole("button", { name: "更新配置…" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText(/旧地址/);
+    expect(api.executeClientChange).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "写入" }));
+    await waitFor(() =>
+      expect(api.executeClientChange).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "connect", client: "codex" }),
+        "f1"
+      )
+    );
+  });
+});
