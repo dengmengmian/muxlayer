@@ -730,6 +730,12 @@ export const sessionList = (
 ) => unwrap(bindings.sessionList(toBindingsInput(query)));
 export const sessionRead = (query: BindingsInput<Bindings.SessionReadQuery>) =>
   unwrap(bindings.sessionRead(toBindingsInput(query)));
+/// 按身份取一条会话；不在已加载的列表页里也能取到，还没进索引时为空。
+export const sessionFind = (
+  agent: string,
+  nativeSessionId: string,
+  namespace: string
+) => unwrap(bindings.sessionFind(agent, nativeSessionId, namespace));
 export const sessionRefresh = () => unwrap(bindings.sessionRefresh());
 export const sessionScanStatus = () => unwrap(bindings.sessionScanStatus());
 export const sessionProjects = () => unwrap(bindings.sessionProjects());

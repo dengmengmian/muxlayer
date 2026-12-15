@@ -50,6 +50,8 @@ export const shell = {
     "{n} requests are in progress and may be interrupted.",
   ],
 
+  "ui.comma": ["，", ", "],
+  "ui.list_comma": ["、", ", "],
   "ui.close": ["关闭", "Close"],
   "ui.cancel": ["取消", "Cancel"],
   "ui.retry": ["重试", "Try again"],

@@ -35,7 +35,7 @@ pub use model::{
     SessionReadPage, SessionReadQuery, SessionSort, SourceError,
 };
 pub use periodic::spawn;
-pub use query::{list_page, projects, read_page, scan_status};
+pub use query::{find_item, list_page, projects, read_page, scan_status};
 pub use scan::{scan, scan_with_roots, ScanRoots};
 
 #[cfg(test)]

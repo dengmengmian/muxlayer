@@ -2032,6 +2032,17 @@ async sessionRead(query: SessionReadQuery) : Promise<Result<SessionReadPage, App
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 按身份取一条会话，深链和待处理提醒用。还没进索引时返回空。
+ */
+async sessionFind(agent: string, nativeSessionId: string, namespace: string) : Promise<Result<SessionListItem | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("session_find", { agent, nativeSessionId, namespace }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sessionRefresh() : Promise<Result<ScanReport, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("session_refresh") };
@@ -2273,8 +2284,20 @@ running_task_count: number; running_task_ids: string[]; status: AgentGatewayServ
  */
 export type AgentGatewayTaskDetail = { task_id: string; session_id: string; state: TaskState; prompt: string; final_answer: string | null; error: AgentError | null; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null }
 export type AgentGatewayTaskList = { page: TaskPage; service_running: boolean }
-export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; duration_ms: number; started_service: boolean }
+export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; 
+/**
+ * 没通过时必有值。
+ */
+failure: AgentTestFailure | null; duration_ms: number; started_service: boolean }
 export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
+/**
+ * 连接测试没通过的原因，给界面选文案用，不用去认错误文本。
+ */
+export type AgentTestFailure = "timed_out" | 
+/**
+ * 跑完了，但回答不是要求的内容。
+ */
+"unexpected_answer" | "agent_failed" | "cancelled" | "interrupted"
 export type AppError = { code: string; message: string; detail: string | null; suggestion: string | null }
 export type ApprovalChoice = { decision: ApprovalDecision; scope: ApprovalScope; 
 /**

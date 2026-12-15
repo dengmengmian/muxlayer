@@ -6,6 +6,7 @@ import { events } from "@/lib/bindings";
 import { usePolling } from "@/lib/usePolling";
 import { useGatewaySettings, useGatewayStatus } from "@/store/global";
 import { useLines } from "@/store/lines";
+import { useSessionAttention } from "@/store/sessionAttention";
 import { Sidebar } from "./Sidebar";
 
 const CommandPalette = lazy(() =>
@@ -24,6 +25,7 @@ export function AppShell() {
   const refresh = useCallback(() => {
     void useGatewayStatus.getState().fetch();
     void useLines.getState().refresh();
+    void useSessionAttention.getState().refresh();
   }, []);
   useEffect(() => {
     refresh();

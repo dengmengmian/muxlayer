@@ -7,6 +7,7 @@ import type { GatewayStatus } from "@/types/gateway";
 import { useGatewayStatus, __resetGlobalStoresForTest } from "@/store/global";
 import { useGatewayControl } from "@/store/gatewayControl";
 import { useLines } from "@/store/lines";
+import { useSessionAttention } from "@/store/sessionAttention";
 import { Sidebar } from "./Sidebar";
 
 vi.mock("@/lib/api", async (importOriginal) => ({
@@ -27,6 +28,7 @@ describe("Sidebar", () => {
     __resetGlobalStoresForTest();
     useGatewayControl.setState({ pending: null, startError: null });
     useLines.setState({ value: null, error: null });
+    useSessionAttention.setState({ total: null });
     vi.mocked(api.getGatewayManagerStatus).mockResolvedValue({
       model: status(false),
       model_start_error: null,
@@ -63,11 +65,13 @@ describe("Sidebar", () => {
   });
 
   it("shows waiting sessions only when there are some", () => {
+    useSessionAttention.setState({ total: 2 });
     const { unmount } = renderWithProviders(
-      <Sidebar onOpenSearch={() => {}} waiting={2} />
+      <Sidebar onOpenSearch={() => {}} />
     );
     expect(screen.getByLabelText("2 sessions waiting for you")).toBeVisible();
     unmount();
+    useSessionAttention.setState({ total: 0 });
     renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
     expect(screen.queryByLabelText(/waiting for you/)).toBeNull();
   });

@@ -96,14 +96,14 @@ export const appRoutes: RouteObject[] = [
         element: <AppShell />,
         children: [
           { path: "/", element: <LinesPage /> },
+          { path: "/sessions", element: <Sessions /> },
+          { path: "/agents", element: <AgentGateway /> },
           {
             element: <Padded />,
             children: [
               { path: "/providers", element: <Providers /> },
               { path: "/providers/:id", element: <ProviderDetail /> },
               { path: "/requests", element: <Logs /> },
-              { path: "/sessions", element: <Sessions /> },
-              { path: "/agents", element: <AgentGateway /> },
               { path: "/setup", element: <QuickSetup /> },
             ],
           },

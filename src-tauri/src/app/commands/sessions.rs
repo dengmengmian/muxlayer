@@ -4,9 +4,10 @@ use crate::app::state::AppState;
 use crate::errors::AppError;
 use crate::session_host::leveler_discover::{self, RuntimeProbe};
 use crate::session_host::{
-    leveler_shared, list_page, projects, read_page, resume_command, scan, scan_status,
-    ApprovalDecision, ControlError, ControlOutcome, LiveSessionView, ScanReport, SessionListPage,
-    SessionListQuery, SessionOperation, SessionReadPage, SessionReadQuery, SessionRef,
+    find_item, leveler_shared, list_page, projects, read_page, resume_command, scan, scan_status,
+    ApprovalDecision, ControlError, ControlOutcome, LiveSessionView, ScanReport, SessionListItem,
+    SessionListPage, SessionListQuery, SessionOperation, SessionReadPage, SessionReadQuery,
+    SessionRef,
 };
 
 fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, AppError> {
@@ -43,6 +44,25 @@ pub async fn session_read(
     super::run_blocking(move || {
         let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
         read_page(&conn, &data_dir, query)
+    })
+    .await
+}
+
+/// 按身份取一条会话，深链和待处理提醒用。还没进索引时返回空。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_find(
+    agent: String,
+    native_session_id: String,
+    namespace: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<SessionListItem>, AppError> {
+    let data_dir = data_dir(&app)?;
+    let db = state.db.clone();
+    super::run_blocking(move || {
+        let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
+        find_item(&conn, &data_dir, &agent, &native_session_id, &namespace)
     })
     .await
 }
