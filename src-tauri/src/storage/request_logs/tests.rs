@@ -587,6 +587,14 @@ fn aggregate_route_profile_stats_from_trace_json() {
     assert!((stats[0].success_rate - 0.5).abs() < 1e-9);
     assert_eq!(stats[0].avg_latency_ms, 200);
     assert!((stats[0].cost - 0.05).abs() < 1e-9);
+    assert_eq!(stats[0].unpriced_count, 0);
+    conn.execute(
+        "UPDATE request_logs SET cost = NULL, input_tokens = 5 WHERE status_code = 200",
+        [],
+    )
+    .unwrap();
+    let stats = aggregate_route_profile_stats(&conn, None).unwrap();
+    assert_eq!(stats[0].unpriced_count, 1);
 }
 
 #[test]

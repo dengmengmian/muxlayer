@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, MoreHorizontal } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
 import {
+  Cost,
   Button,
   Dialog,
   Dot,
@@ -18,7 +19,7 @@ import {
   useConfirm,
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { cn, formatCost } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { useLines } from "@/store/lines";
 import type {
   LineStatus,
@@ -324,8 +325,20 @@ function WeekSection({ line }: { line: LineStatus }) {
       "lines.week.latency",
       count ? `${((stats?.avg_latency_ms ?? 0) / 1000).toFixed(1)} s` : "—",
     ],
-    ["lines.week.cost", formatCost(stats?.cost)],
-  ];
+    [
+      "lines.week.cost",
+      stats ? (
+        <Cost
+          key="cost"
+          cost={stats.cost}
+          calls={count}
+          unpriced={stats.unpriced_count ?? 0}
+        />
+      ) : (
+        "—"
+      ),
+    ],
+  ] as const;
   return (
     <InspectorSection
       title={t("lines.week")}
@@ -346,7 +359,7 @@ function WeekSection({ line }: { line: LineStatus }) {
           {cells.map(([key, value]) => (
             <div key={key} className="flex min-w-0 flex-col-reverse">
               <dt className="text-xs text-text-muted">{t(key)}</dt>
-              <dd className="truncate font-semibold">{value}</dd>
+              <dd className="font-semibold">{value}</dd>
             </div>
           ))}
         </dl>

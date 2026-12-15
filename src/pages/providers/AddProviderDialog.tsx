@@ -17,11 +17,14 @@ import {
 } from "@/data/providerPresets";
 import { useI18n } from "@/lib/i18n";
 import { detectProviderType } from "@/lib/keyDetection";
-import { PROVIDER_TYPES, type CreateProviderInput } from "@/types/provider";
+import {
+  CUSTOM_PROVIDER,
+  PROVIDER_TYPES,
+  type CreateProviderInput,
+} from "@/types/provider";
 import type { LocalEndpoint, ProviderView } from "@/lib/bindings";
 import { uniqueName } from "./model";
 
-const CUSTOM = "custom_openai_compatible";
 const DEFAULT_TIMEOUT_SECONDS = 120;
 
 interface DialogProps {
@@ -127,7 +130,7 @@ function KeyForm({ takenNames, isBusy, error, onCreate }: TabProps) {
   const [isChecked, setChecked] = useState(false);
 
   const type = chosenType ?? detectProviderType(key);
-  const isCustom = type === CUSTOM;
+  const isCustom = type === CUSTOM_PROVIDER;
   const preset = type ? resolveProviderPresetForKey(type, key.trim()) : null;
   const shownName =
     name ?? (type && !isCustom ? uniqueName(labelOf(type), takenNames) : "");
@@ -228,10 +231,13 @@ function KeyForm({ takenNames, isBusy, error, onCreate }: TabProps) {
               {t("prov.add_pick_type")}
             </option>
             {PROVIDER_TYPES.filter(
-              (item) => item.value === CUSTOM || PROVIDER_PRESETS[item.value]
+              (item) =>
+                item.value === CUSTOM_PROVIDER || PROVIDER_PRESETS[item.value]
             ).map((item) => (
               <option key={item.value} value={item.value}>
-                {item.value === CUSTOM ? t("prov.type_custom") : item.label}
+                {item.value === CUSTOM_PROVIDER
+                  ? t("prov.type_custom")
+                  : item.label}
               </option>
             ))}
           </select>

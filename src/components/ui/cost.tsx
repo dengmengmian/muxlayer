@@ -15,9 +15,10 @@ export function Cost({
   if (calls > 0 && unpriced >= calls) {
     return <span className="text-warning">{t("prov.price_none")}</span>;
   }
+  // 已知部分是 0 时只说没算，免得被读成「一共 $0」。
   return (
     <>
-      {formatCost(cost)}
+      {(cost > 0 || unpriced === 0) && formatCost(cost)}
       {unpriced > 0 && (
         <span className="block text-xs text-warning">
           {t("req.unpriced", { n: unpriced })}

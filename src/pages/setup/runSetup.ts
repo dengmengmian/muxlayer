@@ -1,3 +1,4 @@
+import { CUSTOM_PROVIDER } from "@/types/provider";
 import * as api from "@/lib/api";
 import { fetchDetectAndPersistProviderModels } from "@/lib/providerAutoSetup";
 import { resolveProviderPresetForKey } from "@/data/providerPresets";
@@ -9,7 +10,6 @@ import type {
   StepOutcome,
 } from "@/lib/bindings";
 
-export const CUSTOM_PROVIDER = "custom_openai_compatible";
 export const SETUP_STEPS = [
   "provider",
   "models",

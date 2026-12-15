@@ -3520,7 +3520,11 @@ blocked_code: string | null }
 export type RoutePrimaryReplacement = { profile_id: string; version: string; new_primary_id: string }
 export type RouteProfileDetail = { profile: RouteProfileView; providers: RouteProfileProviderView[] }
 export type RouteProfileProviderView = { id: string; provider_id: string; provider_name: string; provider_type: string; provider_protocol: string; has_anthropic_url: boolean; supports_vision: boolean | null; model_capabilities: string | null; priority: number; enabled: boolean; model_override: string | null; cooldown_seconds: number; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null; runtime_available: boolean; cooldown_until: string | null; consecutive_failures: number }
-export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number }
+export type RouteProfileStats = { route_profile_id: string; request_count: number; success_count: number; error_count: number; success_rate: number; avg_latency_ms: number; cost: number; 
+/**
+ * 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
+ */
+unpriced_count?: number }
 /**
  * 预览时拿到的线路版本,执行时带回。
  */

@@ -208,7 +208,8 @@ pub fn aggregate_route_profile_stats(
             SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS success_count,
             SUM(CASE WHEN status_code < 200 OR status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
             COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
-            COALESCE(SUM(cost), 0.0) AS cost
+            COALESCE(SUM(cost), 0.0) AS cost,
+            COALESCE(SUM(cost IS NULL AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) > 0), 0)
          FROM request_logs
          LEFT JOIN route_profiles legacy_profile
            ON request_logs.route_profile_id IS NULL
@@ -248,6 +249,7 @@ pub fn aggregate_route_profile_stats(
             },
             avg_latency_ms: r.get::<_, f64>(4)?.round() as i64,
             cost: r.get(5)?,
+            unpriced_count: r.get(6)?,
         })
     };
 

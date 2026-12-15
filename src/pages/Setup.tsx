@@ -16,10 +16,9 @@ import { useI18n } from "@/lib/i18n";
 import { detectProvider } from "@/lib/keyDetection";
 import { firstRequestCommandsFor } from "@/lib/firstRequestCommands";
 import { cn } from "@/lib/utils";
-import { PROVIDER_TYPES } from "@/types/provider";
+import { CUSTOM_PROVIDER, PROVIDER_TYPES } from "@/types/provider";
 import { FileChange } from "./lines/ClientChangeDialog";
 import {
-  CUSTOM_PROVIDER,
   SETUP_STEPS,
   type ProviderDraft,
   type SetupTarget,
@@ -267,7 +266,9 @@ function KeyStage({
                 </option>
                 {PROVIDER_TYPES.map((p) => (
                   <option key={p.value} value={p.value}>
-                    {p.label}
+                    {p.value === CUSTOM_PROVIDER
+                      ? t("prov.type_custom")
+                      : p.label}
                   </option>
                 ))}
               </select>

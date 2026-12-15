@@ -8,7 +8,7 @@ import {
   Switch,
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { PROTOCOLS, PROVIDER_TYPES } from "@/types/provider";
+import { CUSTOM_PROVIDER, PROTOCOLS, PROVIDER_TYPES } from "@/types/provider";
 import type { ProviderView } from "@/lib/bindings";
 import type { ProviderDraft } from "./model";
 import type { ProviderDraftState } from "./useProviderDraft";
@@ -59,7 +59,9 @@ export function ConnectionSection({
             )}
             {PROVIDER_TYPES.map((type) => (
               <option key={type.value} value={type.value}>
-                {type.label}
+                {type.value === CUSTOM_PROVIDER
+                  ? t("prov.type_custom")
+                  : type.label}
               </option>
             ))}
           </select>

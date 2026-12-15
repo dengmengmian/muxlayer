@@ -294,7 +294,13 @@ function LineTable({
             <td className="py-1.5 text-right">
               {formatLatency(Math.round(row.avg_latency_ms))}
             </td>
-            <td className="py-1.5 text-right">{formatCost(row.cost)}</td>
+            <td className="py-1.5 text-right">
+              <Cost
+                cost={row.cost}
+                calls={row.request_count}
+                unpriced={row.unpriced_count ?? 0}
+              />
+            </td>
           </tr>
         ))}
       </tbody>
