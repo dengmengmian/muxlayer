@@ -543,6 +543,11 @@ function RunStage({
             ))}
           </ul>
           <p className="text-xs text-text-muted">{t("setup.restart_hint")}</p>
+          {commands.some((item) => item.clientId === "gemini") && (
+            <p className="text-xs text-text-muted">
+              {t("client.gemini_trust")}
+            </p>
+          )}
           <div>
             <Button kind="primary" onClick={() => navigate("/")}>
               {t("setup.see_lines")}

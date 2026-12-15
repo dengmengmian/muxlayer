@@ -111,7 +111,10 @@ export function ClientInspector({
           </p>
         )}
         {entry.protocol === "gemini" && (
-          <p className="text-xs text-text-muted">{t("client.gemini_note")}</p>
+          <div className="flex flex-col gap-1 text-xs text-text-muted">
+            <p>{t("client.gemini_note")}</p>
+            <p>{t("client.gemini_trust")}</p>
+          </div>
         )}
         <Facts client={client} processes={processes} now={now} />
         {entry.id === "codex" && (

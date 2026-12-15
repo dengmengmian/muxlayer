@@ -45,6 +45,7 @@ const CLIENTS: [Live; 4] = [
     Live {
         id: ClientId::Gemini,
         program: "gemini",
+        // 没信任过的文件夹里 Gemini CLI 不读自己的配置;信任由用户决定,界面上有提示。
         args: &["--skip-trust", "-p", "Say OK"],
     },
     Live {

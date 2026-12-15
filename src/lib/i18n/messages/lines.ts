@@ -337,6 +337,10 @@ export const lines = {
     "Gemini CLI 借用 Responses 线路。",
     "Gemini CLI shares the Responses line.",
   ],
+  "client.gemini_trust": [
+    "第一次在某个文件夹里用时，要先在 Gemini CLI 的提示里选信任。没信任的文件夹里它会忽略配置，报缺 GEMINI_API_KEY。",
+    "The first time you use it in a folder, choose to trust the folder when Gemini CLI asks. In untrusted folders it ignores its config and reports a missing GEMINI_API_KEY.",
+  ],
   "client.written": ["配置", "Config"],
   "client.written_yes": [
     "已写入，和当前网关一致",
