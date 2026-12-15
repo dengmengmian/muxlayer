@@ -189,10 +189,12 @@ pub fn export_skills() -> Result<crate::tools::skills::SkillsExport, AppError> {
     crate::tools::skills::export_skills()
 }
 
-/// 从备份 JSON 恢复 skill（已存在的目录跳过，不覆盖）。
+/// 从备份 JSON 恢复 skill。已存在的不覆盖，没导入的逐条带原因返回。
 #[tauri::command]
 #[specta::specta]
-pub fn import_skills(payload: String) -> Result<Vec<crate::tools::skills::Skill>, AppError> {
+pub fn import_skills(
+    payload: String,
+) -> Result<crate::tools::skills::SkillsImportResult, AppError> {
     crate::tools::skills::import_skills(&payload)
 }
 

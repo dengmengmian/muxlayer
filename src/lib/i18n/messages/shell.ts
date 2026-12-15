@@ -45,6 +45,10 @@ export const shell = {
     "Connected tools cannot reach any model until you start it again.",
   ],
   "gw.restart_title": ["重启网关？", "Restart the gateway?"],
+  "gw.active_unknown": [
+    "不确定有没有请求正在处理，有的话会中断。",
+    "Cannot tell whether requests are running. Any that are will be interrupted.",
+  ],
   "gw.active_warning": [
     "现在有 {n} 个请求正在处理，可能会中断。",
     "{n} requests are in progress and may be interrupted.",
@@ -92,10 +96,10 @@ export const shell = {
   "ext.skills": ["技能", "Skills"],
   "ext.instructions": ["全局指令", "Global instructions"],
 
-  "set.general": ["通用", "General"],
+  "set.general": ["通用与外观", "General"],
   "set.gateway": ["网关", "Gateway"],
-  "set.security": ["访问令牌", "Access token"],
-  "set.data": ["数据与备份", "Data and backup"],
+  "set.security": ["网络与安全", "Network and security"],
+  "set.data": ["数据与日志", "Data and logs"],
   "set.diagnostics": ["自检", "Diagnostics"],
   "set.pet": ["桌宠", "Desktop pet"],
   "set.about": ["关于与更新", "About and updates"],

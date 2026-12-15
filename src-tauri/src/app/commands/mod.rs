@@ -14,6 +14,7 @@ pub mod pricing;
 pub mod providers;
 pub mod route_profiles;
 pub mod sessions;
+pub mod window;
 
 pub use agent_gateway::*;
 pub use clients::*;
@@ -29,6 +30,7 @@ pub use pricing::*;
 pub use providers::*;
 pub use route_profiles::*;
 pub use sessions::*;
+pub use window::*;
 
 pub(crate) use crate::tools::client_change::with_config_backup;
 

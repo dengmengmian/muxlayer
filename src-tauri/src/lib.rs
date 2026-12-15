@@ -137,6 +137,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             PetOpenSettings,
             PetOpenGateway,
             PetOpenLogs,
+            app::events::QuitRequested,
         ])
         .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
@@ -374,6 +375,11 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::import_skill_from_zip,
             commands::export_skills,
             commands::import_skills,
+            // Window
+            commands::set_unsaved_changes,
+            commands::confirm_quit,
+            commands::cancel_quit,
+            commands::save_export_file,
             // Session Host
             commands::session_list,
             commands::session_read,
@@ -509,7 +515,10 @@ pub fn run() {
     export_ts_bindings(&specta_builder);
     let invoke_handler = specta_builder.invoke_handler();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|app| app::quit::app_menu(app, is_chinese_locale()));
+    builder
         // 宠物原生右键菜单(show_pet_context_menu)的事件走全局 handler。
         // tray menu 的事件被 TrayIconBuilder::on_menu_event 优先接走,
         // 所以这里只处理 pet_ 前缀。
@@ -532,6 +541,7 @@ pub fn run() {
             }
 
             match id.as_str() {
+                app::quit::MENU_ID => app::quit::request(app),
                 "pet_start_gateway" => {
                     let app_handle = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -682,6 +692,7 @@ pub fn run() {
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
             app.manage(state);
+            app.manage(app::quit::QuitGuard::default());
 
             {
                 let wake = wake.clone();
@@ -1134,16 +1145,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let _ = PetClickThroughChanged(new_value).emit(app);
                 }
-                "quit" => {
-                    // Stop gateway before quitting
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state: tauri::State<'_, AppState> = app_handle.state();
-                        state.wake.shutdown();
-                        let _ = commands::stop_gateway(app_handle.clone(), state).await;
-                        app_handle.exit(0);
-                    });
-                }
+                "quit" => app::quit::request(app),
                 _ => {}
             }
         })

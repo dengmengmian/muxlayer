@@ -61,6 +61,33 @@ pub enum SkillSourceState {
     Unreadable,
 }
 
+/// 备份里的一个 skill 为什么没导入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSkipReason {
+    /// 同名 skill 已经在那里,不覆盖。
+    AlreadyExists,
+    UnknownSource,
+    InvalidName,
+    /// 备份里这个 skill 没有 SKILL.md。
+    NoManifest,
+    WriteFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct SkippedSkill {
+    pub source: String,
+    pub name: String,
+    pub reason: SkillSkipReason,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct SkillsImportResult {
+    pub imported: Vec<Skill>,
+    pub skipped: Vec<SkippedSkill>,
+}
+
 /// 一个 skills 根目录的读取结果。
 #[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct SkillSource {
@@ -613,8 +640,8 @@ fn safe_rel_path(rel: &str) -> Option<PathBuf> {
 }
 
 /// 从备份 JSON 恢复 skill。每条按自身 `source` 写回 `skills/<name>/`；已存在的目录
-/// 跳过并上报，不覆盖用户现有 skill。返回成功导入的 skill 列表。
-pub fn import_skills(payload: &str) -> Result<Vec<Skill>, AppError> {
+/// 不覆盖。没导入的每一条都带原因返回。
+pub fn import_skills(payload: &str) -> Result<SkillsImportResult, AppError> {
     // 整个读 → 改 → 写期间持有客户端配置锁,防止并发命令互相覆盖(见 fsutil)。
     let _config_lock = crate::fsutil::lock_client_configs();
     let export: SkillsExport = serde_json::from_str(payload).map_err(|e| {
@@ -623,57 +650,109 @@ pub fn import_skills(payload: &str) -> Result<Vec<Skill>, AppError> {
             format!("invalid json: {e}"),
         )
     })?;
-    let mut imported = Vec::new();
+    // 先把整份备份检查完再落盘:任一路径不安全就整体拒绝,一个都不写。
+    let mut checked = Vec::with_capacity(export.skills.len());
     for item in export.skills {
-        let Some(root) = skills_dir_for(&item.source) else {
-            continue; // 未知来源跳过
-        };
-        let dir_name = sanitize_dir_name(&item.name);
-        if validate_id(&dir_name).is_err() {
-            continue;
-        }
-        let target = root.join(&dir_name);
-        if target.exists() {
-            continue; // 不覆盖
-        }
-        // 先校验全部路径再落盘:任一路径不安全就整体拒绝,不留半个 skill 目录。
-        let mut planned = Vec::with_capacity(item.files.len());
-        for file in &item.files {
-            let rel = if !item.enabled && file.rel_path == MANIFEST {
-                MANIFEST_DISABLED.to_string()
-            } else {
-                file.rel_path.clone()
-            };
-            let safe = safe_rel_path(&rel).ok_or_else(|| {
-                AppError::new(
-                    crate::errors::codes::SKILL_ZIP_UNSAFE,
-                    format!("unsafe path in import: {rel}"),
-                )
-            })?;
-            planned.push((safe, &file.content));
-        }
-        for (rel, content) in planned {
-            let dest = target.join(&rel);
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    AppError::new(
-                        crate::errors::codes::SKILL_WRITE_FAILED,
-                        format!("mkdir failed: {e}"),
-                    )
-                })?;
-            }
-            fs::write(&dest, content).map_err(|e| {
-                AppError::new(
-                    crate::errors::codes::SKILL_WRITE_FAILED,
-                    format!("write failed: {e}"),
-                )
-            })?;
-        }
-        if let Some(skill) = read_skill(&item.source, &target) {
-            imported.push(skill);
+        let plan = plan_import(&item)?;
+        checked.push((item, plan));
+    }
+    let mut result = SkillsImportResult {
+        imported: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for (item, plan) in checked {
+        match plan.and_then(|plan| write_import(&item, &plan)) {
+            Ok(skill) => result.imported.push(skill),
+            Err(skip) => result.skipped.push(SkippedSkill {
+                source: item.source,
+                name: item.name,
+                reason: skip.reason,
+                error: skip.error,
+            }),
         }
     }
-    Ok(imported)
+    Ok(result)
+}
+
+struct ImportPlan {
+    target: PathBuf,
+    files: Vec<(PathBuf, String)>,
+}
+
+struct ImportSkip {
+    reason: SkillSkipReason,
+    error: Option<String>,
+}
+
+impl From<SkillSkipReason> for ImportSkip {
+    fn from(reason: SkillSkipReason) -> Self {
+        Self {
+            reason,
+            error: None,
+        }
+    }
+}
+
+/// 外层错误 = 整份备份不可信;内层错误 = 只跳过这一个。
+fn plan_import(item: &SkillExportItem) -> Result<Result<ImportPlan, ImportSkip>, AppError> {
+    let mut files = Vec::with_capacity(item.files.len());
+    for file in &item.files {
+        let rel = if !item.enabled && file.rel_path == MANIFEST {
+            MANIFEST_DISABLED
+        } else {
+            &file.rel_path
+        };
+        let safe = safe_rel_path(rel).ok_or_else(|| {
+            AppError::new(
+                crate::errors::codes::SKILL_ZIP_UNSAFE,
+                format!("unsafe path in import: {rel}"),
+            )
+        })?;
+        files.push((safe, file.content.clone()));
+    }
+    let Some(root) = skills_dir_for(&item.source) else {
+        return Ok(Err(SkillSkipReason::UnknownSource.into()));
+    };
+    let dir_name = sanitize_dir_name(&item.name);
+    if validate_id(&dir_name).is_err() {
+        return Ok(Err(SkillSkipReason::InvalidName.into()));
+    }
+    let has_manifest = files
+        .iter()
+        .any(|(rel, _)| rel == Path::new(MANIFEST) || rel == Path::new(MANIFEST_DISABLED));
+    if !has_manifest {
+        return Ok(Err(SkillSkipReason::NoManifest.into()));
+    }
+    Ok(Ok(ImportPlan {
+        target: root.join(dir_name),
+        files,
+    }))
+}
+
+fn write_import(item: &SkillExportItem, plan: &ImportPlan) -> Result<Skill, ImportSkip> {
+    // 断开的符号链接 `exists()` 为假,但位置已经被占了。
+    if plan.target.symlink_metadata().is_ok() {
+        return Err(SkillSkipReason::AlreadyExists.into());
+    }
+    let write = || -> std::io::Result<()> {
+        for (rel, content) in &plan.files {
+            let path = plan.target.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&path, content)?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| {
+        // 写了一半的 skill 不能留下:它会被客户端当成完整的加载。
+        let _ = fs::remove_dir_all(&plan.target);
+        ImportSkip {
+            reason: SkillSkipReason::WriteFailed,
+            error: Some(e.to_string()),
+        }
+    })?;
+    read_skill(&item.source, &plan.target).ok_or_else(|| SkillSkipReason::NoManifest.into())
 }
 
 #[cfg(test)]
@@ -867,7 +946,9 @@ mod tests {
             delete_skill("codex", "alpha").unwrap();
             assert!(list_skills().unwrap().is_empty());
 
-            let imported = import_skills(&json).unwrap();
+            let result = import_skills(&json).unwrap();
+            let imported = result.imported;
+            assert!(result.skipped.is_empty());
             assert_eq!(imported.len(), 1);
             assert_eq!(imported[0].source, "codex");
             assert!(dir.join("helper.py").exists());
@@ -924,11 +1005,102 @@ mod tests {
     }
 
     #[test]
-    fn import_skips_existing() {
+    fn import_reports_existing_skills_instead_of_dropping_them() {
         with_temp_home(|| {
             make_skill("claude", "alpha", "Alpha", "x", true);
             let json = serde_json::to_string(&export_skills().unwrap()).unwrap();
-            assert!(import_skills(&json).unwrap().is_empty());
+            let result = import_skills(&json).unwrap();
+            assert!(result.imported.is_empty());
+            assert_eq!(
+                result.skipped,
+                vec![SkippedSkill {
+                    source: "claude".into(),
+                    name: "Alpha".into(),
+                    reason: SkillSkipReason::AlreadyExists,
+                    error: None,
+                }]
+            );
+        });
+    }
+
+    fn import_item(source: &str, name: &str, file: &str) -> serde_json::Value {
+        serde_json::json!({
+            "source": source,
+            "name": name,
+            "enabled": true,
+            "files": [{"rel_path": file, "content": "---\nname: x\n---\n"}]
+        })
+    }
+
+    #[test]
+    fn import_says_why_each_skill_was_skipped() {
+        with_temp_home(|| {
+            let payload = serde_json::json!({
+                "version": 1,
+                "skills": [
+                    import_item("claude", "good", "SKILL.md"),
+                    import_item("someday", "future", "SKILL.md"),
+                    import_item("claude", "///", "SKILL.md"),
+                    import_item("claude", "bare", "notes.txt"),
+                ]
+            });
+            let result = import_skills(&payload.to_string()).unwrap();
+            assert_eq!(result.imported.len(), 1);
+            let reasons: Vec<_> = result
+                .skipped
+                .iter()
+                .map(|s| (s.name.as_str(), s.reason))
+                .collect();
+            assert_eq!(
+                reasons,
+                vec![
+                    ("future", SkillSkipReason::UnknownSource),
+                    ("///", SkillSkipReason::InvalidName),
+                    ("bare", SkillSkipReason::NoManifest),
+                ]
+            );
+            assert!(!skills_dir_for("claude").unwrap().join("bare").exists());
+        });
+    }
+
+    /// 备份里后面一条不安全时,前面的也不能已经写下去。
+    #[test]
+    fn import_writes_nothing_when_any_skill_is_unsafe() {
+        with_temp_home(|| {
+            let payload = serde_json::json!({
+                "version": 1,
+                "skills": [
+                    import_item("claude", "good", "SKILL.md"),
+                    import_item("claude", "evil", "../../evil.txt"),
+                ]
+            });
+            let error = import_skills(&payload.to_string()).unwrap_err();
+            assert_eq!(error.code, crate::errors::codes::SKILL_ZIP_UNSAFE);
+            assert!(!skills_dir_for("claude").unwrap().join("good").exists());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_keeps_going_when_one_skill_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        with_temp_home(|| {
+            let root = skills_dir_for("codex").unwrap();
+            fs::create_dir_all(&root).unwrap();
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+            let payload = serde_json::json!({
+                "version": 1,
+                "skills": [
+                    import_item("codex", "blocked", "SKILL.md"),
+                    import_item("claude", "good", "SKILL.md"),
+                ]
+            });
+            let result = import_skills(&payload.to_string());
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+            let result = result.unwrap();
+            assert_eq!(result.imported.len(), 1);
+            assert_eq!(result.skipped[0].reason, SkillSkipReason::WriteFailed);
+            assert!(result.skipped[0].error.is_some());
         });
     }
 

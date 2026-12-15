@@ -103,6 +103,10 @@ try {
     "/settings/data",
     "/settings/pet",
     "/settings/about",
+    "/settings/gateway",
+    "/settings/diagnostics",
+    "/settings/pet/chat",
+    "/extensions/skills",
     "/setup",
   ];
   for (const path of paths) {
@@ -281,7 +285,21 @@ function tauriMockScript() {
       error_mapper_global: false,
       health_probe_enabled: false,
       codex_compact_enabled: false,
-      codex_compact_summary_max_tokens: null,
+      codex_compact_summary_max_tokens: 1500,
+      request_body_limit_mb: 32,
+      cost_alert_enabled: false,
+      cost_alert_threshold: null,
+      cost_budget_enabled: false,
+      cost_budget_threshold: null,
+      cost_budget_strategy: "notify_only",
+      auto_compact_enabled: true,
+      auto_compact_usage_percent: 85,
+      wake_enabled: true,
+      wake_request_control: true,
+      wake_cooldown_seconds: 900,
+      wake_keep_display_awake: false,
+      outbound_proxy_enabled: false,
+      outbound_proxy_url: null,
     };
     const providers = [{
       id: "p1",
@@ -435,11 +453,22 @@ function tauriMockScript() {
       clients_with_apply_history: [],
       test_tool_connection: { config_ok: true, gateway_ok: true, provider_ok: true },
       list_mcp_servers: [],
+      get_mcp_matrix: { clients: [], servers: [] },
+      get_skills_overview: { sources: [], skills: [] },
+      set_unsaved_changes: null,
+      get_wake_status: {
+        supported: true, platform: "macos", enabled: true, request_control: true,
+        active: false, active_requests: 0, mode: "idle", cooldown_remaining: 0,
+        elapsed_seconds: 0, keep_display_awake: false, last_error: null,
+      },
+      get_pet_proactive_status: { state: "ready", consecutive_failures: 0, retry_after_secs: null },
       list_model_pricing: [],
-      get_gateway_auth_settings: { token_path: "/tmp/agentgate-token" },
+      get_gateway_auth_settings: { token_path: "/tmp/agentgate-token", masked_token: "ag_local_****" },
       get_local_access_token: "ag_local_mock_token",
-      get_pet_settings: { pet_type: "robot", visible: true, pos_x: null, pos_y: null },
+      get_pet_settings: { pet_type: "robot", visible: true, pos_x: null, pos_y: null, proactive_enabled: true },
       get_pet_click_through: false,
+      get_pet_chat_history: "[]",
+      get_pet_memory: "{}",
       list_instructions_templates: [],
       read_global_instructions: {
         scope: "claude_global",
@@ -447,6 +476,7 @@ function tauriMockScript() {
         exists: false,
         content: "",
         size_bytes: 0,
+        fingerprint: "absent",
       },
       list_skills: [],
       get_line_overview: { lines: [], budget: "normal", unassigned_active: [] },
@@ -504,6 +534,7 @@ function tauriMockScript() {
       unregisterListener() {},
       invoke(cmd, args) {
         if (cmd.startsWith("plugin:event|")) return Promise.resolve(1);
+        if (cmd === "plugin:app|version") return Promise.resolve("0.0.0");
         if (cmd.startsWith("plugin:updater|")) return Promise.resolve(null);
         if (cmd.startsWith("plugin:process|")) return Promise.resolve(null);
         if (cmd.startsWith("plugin:autostart|is_enabled")) return Promise.resolve(false);

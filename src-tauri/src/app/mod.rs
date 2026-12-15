@@ -5,5 +5,6 @@ pub mod commands;
 pub mod events;
 pub mod gateway_manager;
 pub mod pet_gate;
+pub mod quit;
 pub mod state;
 pub mod tray;

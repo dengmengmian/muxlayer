@@ -9,12 +9,29 @@ import {
 import { en } from "./i18n/en";
 import { zh } from "./i18n/zh";
 import { pick } from "./i18n/define";
+import { common } from "./i18n/messages/common";
+import { instructions } from "./i18n/messages/instructions";
 import { lines } from "./i18n/messages/lines";
+import { mcp } from "./i18n/messages/mcp";
+import { settings } from "./i18n/messages/settings";
+import { settingsData } from "./i18n/messages/settings-data";
+import { settingsPet } from "./i18n/messages/settings-pet";
 import { shell } from "./i18n/messages/shell";
+import { skills } from "./i18n/messages/skills";
 
 export type Locale = "en" | "zh";
 
-const tables = [shell, lines];
+const tables = [
+  common,
+  instructions,
+  lines,
+  mcp,
+  settings,
+  settingsData,
+  settingsPet,
+  shell,
+  skills,
+];
 
 const translations: Record<Locale, Record<string, string>> = {
   en: { ...en, ...pick(tables, "en") },

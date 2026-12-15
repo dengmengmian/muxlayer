@@ -65,3 +65,7 @@ pub struct PetOpenGateway;
 /// Pet 右键菜单的「打开日志」,主窗口路由到 /logs?source=gateway。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct PetOpenLogs;
+
+/// 用户要退出应用,但界面上还有没保存的修改。主窗口收到后询问是否放弃。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct QuitRequested;

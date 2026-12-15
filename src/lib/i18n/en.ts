@@ -12,7 +12,6 @@ export const en = {
   "nav.quick_setup": "Quick Setup",
   "nav.instructions": "Instructions",
   "nav.mcp": "MCP",
-  "nav.skills": "Skills",
   "nav.pet_chat": "Pet Chat",
   "nav.sessions": "Sessions",
   "nav.settings": "Settings",
@@ -257,38 +256,14 @@ export const en = {
   "providers.detail.empty_errors": "No recent errors.",
 
   // ── Gateway ──
-  "gateway.local_gateway": "Local Gateway",
-  "gateway.service_console": "Service Console",
   "gateway.protocol_conversion": "Protocol conversion and request forwarding",
   "gateway.listening": "Listening on",
   "gateway.not_listening": "Not listening",
-  "gateway.settings_changed": "Unsaved changes. Click Save first.",
-  "gateway.restart_required_title":
-    "Saved settings differ from running gateway",
-  "gateway.restart_required_desc":
-    "Restart the gateway to apply your changes. Existing requests in flight will be cancelled.",
-  "gateway.restart_now": "Restart now",
   "gateway.start": "Start Gateway",
-  "gateway.stop": "Stop Gateway",
-  "gateway.restart": "Restart",
   "gateway.started": "Gateway started",
   "gateway.stopped": "Gateway stopped",
   "gateway.restarted": "Gateway restarted",
-  "gateway.active_provider": "Active Provider",
-  "gateway.started_at": "Started At",
-  "gateway.configuration": "Configuration",
-  "gateway.listen_address": "Listen Address",
-  "gateway.port": "Port",
-  "gateway.input_protocol": "Input Protocol",
-  "gateway.output_protocol": "Output Protocol",
-  "gateway.auto_start": "Auto Start",
-  "gateway.log_retention": "Log Retention (days)",
-  "gateway.save": "Save",
-  "gateway.settings_saved": "Gateway settings saved",
-  "gateway.invalid_port": "Invalid port (1-65535)",
-  "gateway.invalid_retention": "Invalid retention days",
   "gateway.route_modes": "Route Modes",
-  "gateway.route_matrix": "Route Matrix",
   "gateway.codex_compat": "Codex compatibility",
   "gateway.tool_call_streaming": "Tool call streaming",
   "gateway.deepseek_cleaner": "DeepSeek schema cleaner",
@@ -537,78 +512,9 @@ export const en = {
 
   // ── Global Instructions ──
   "instructions.console": "Instruction Console",
-  "instructions.target_matrix": "Target Matrix",
-  "instructions.target_matrix_hint":
-    "Choose which global instruction file you are editing.",
-  "instructions.editor": "Editor",
-  "instructions.title": "Global instructions",
-  "instructions.subtitle":
-    "Manage the user-level CLAUDE.md / AGENTS.md files that every project sees.",
-  "instructions.scope.claude": "Claude (~/.claude/CLAUDE.md)",
-  "instructions.scope.codex": "Codex (~/.codex/AGENTS.md)",
-  "instructions.file_status.exists": "{size} bytes on disk",
-  "instructions.file_status.missing":
-    "Not created yet — will be created on save.",
-  "instructions.editor.placeholder":
-    "Write your global instructions here. Markdown is supported by the agent runtime.",
-  "instructions.save": "Save",
-  "instructions.reload": "Reload from disk",
-  "instructions.saved": "Saved",
-  "instructions.unsaved": "Unsaved changes",
-  "instructions.templates.title": "Templates",
-  "instructions.templates.hint":
-    "Pick a template, then choose how to apply it. The current file is snapshotted first — rollback any time.",
-  "instructions.templates.apply_overwrite": "Overwrite",
-  "instructions.templates.apply_append": "Append",
-  "instructions.templates.empty": "No templates available for this scope.",
-  "instructions.confirm_overwrite_title": "Overwrite current file?",
-  "instructions.confirm_overwrite_msg":
-    'The current contents of {file} will be replaced by template "{template}". A snapshot is saved first so you can roll back.',
-  "instructions.confirm_btn": "Continue",
-  "instructions.applied": "Template applied",
-  "instructions.backup": "Backup",
-  "instructions.backup.export": "Export both files",
-  "instructions.backup.import": "Import from backup",
-  "instructions.backup.exported": "Instructions exported",
-  "instructions.backup.imported": "Instructions restored",
-  "instructions.backup.import_confirm":
-    "Restore CLAUDE.md / AGENTS.md from this backup? Current files are snapshotted first.",
-  "instructions.backup.paste": "Paste instructions backup JSON",
-  "instructions.tpl_category.general": "General",
-  "instructions.tpl_category.coding": "Coding",
-  "instructions.tpl_category.review": "Review",
-  "instructions.tpl_category.debug": "Debug",
-  "instructions.tpl_category.security": "Security",
-  "instructions.tpl_category.docs": "Docs",
 
   // ── Local Skills ──
   "skills.console": "Skills Console",
-  "skills.source_matrix": "Source Matrix",
-  "skills.source_matrix_hint":
-    "Filter local skills by client source and check distribution.",
-  "skills.title": "Skills",
-  "skills.subtitle":
-    "Manage local skills for Claude Code, Codex, OpenCode, and Gemini CLI. Toggle, import or back up.",
-  "skills.empty":
-    "No skills found. Put a skill folder in ~/.claude/skills, ~/.codex/skills, ~/.config/opencode/skills, or ~/.gemini/skills, or import a .zip.",
-  "skills.enabled": "Enabled",
-  "skills.disabled": "Disabled",
-  "skills.enable": "Enable",
-  "skills.disable": "Disable",
-  "skills.delete": "Delete",
-  "skills.delete_confirm":
-    'Delete skill "{name}"? This removes the folder from disk and cannot be undone.',
-  "skills.deleted": "Skill deleted",
-  "skills.toggled": "Skill updated",
-  "skills.import_zip": "Import .zip",
-  "skills.imported_zip": "Skill imported from zip",
-  "skills.export": "Export backup",
-  "skills.exported": "Skills exported",
-  "skills.import_backup": "Import backup",
-  "skills.imported_backup": "Restored {count} skill(s)",
-  "skills.import_backup_none": "Nothing imported (all already exist)",
-  "skills.paste_backup": "Paste skills backup JSON",
-  "skills.skipped_note": "{count} binary file(s) skipped during export.",
   "skills.count": "{n} skills",
 
   "tools.direct_credentials": "Direct credentials",
@@ -788,84 +694,11 @@ export const en = {
   "routes.created": "Route profile created",
 
   // ── Settings ──
-  "settings.gateway_security": "Gateway Security",
   "settings.auth_mode": "Auth Mode",
-  "settings.token_path": "Token Path",
-  "settings.local_token": "Local Token",
-  "settings.codex_auth": "Codex Auth",
-  "settings.claude_auth": "Claude Code Auth",
-  "settings.copy_token": "Copy Token",
-  "settings.token_copied": "Token copied to clipboard",
-  "settings.regenerate_token": "Regenerate Token",
-  "settings.open_token_folder": "Open Token Folder",
-  "settings.regen_title": "Regenerate Access Token",
-  "settings.regen_msg":
-    "Regenerating the token will invalidate existing tool configurations. Codex uses command auth and reads the token file automatically. You must re-apply Claude Code config after regeneration.",
-  "settings.regen_done":
-    "Token regenerated. Re-apply Claude Code config (Codex uses command auth and updates automatically).",
-  "settings.general": "General",
-  "settings.general.basic": "Basics",
-  "settings.general.appearance": "Appearance",
-  "settings.general.advanced": "Advanced",
-  "settings.general.advanced_desc":
-    "Low-frequency gateway behavior and diagnostic switches",
-  "settings.auto_start_gateway": "Auto-start gateway",
-  "settings.auto_start_desc": "Start the local gateway on app launch",
-  "settings.launch_at_login": "Launch at login",
-  "settings.launch_at_login_desc":
-    "Open MuxLayer automatically when you log in to the system",
-  "settings.wake": "Keep Awake",
-  "settings.wake.enabled": "Enable keep-awake",
-  "settings.wake.enabled_desc":
-    "Prevent automatic system sleep so AI work is not interrupted",
-  "settings.wake.request_control": "Request-aware control",
-  "settings.wake.request_control_desc":
-    "When enabled, allow normal sleep while there are no AI generation requests",
-  "settings.wake.cooldown": "Keep awake after requests",
-  "settings.wake.cooldown_desc":
-    "Leave time for reading results and sending the next instruction",
-  "settings.wake.cooldown.0": "Immediately",
-  "settings.wake.cooldown.60": "1 minute",
-  "settings.wake.cooldown.300": "5 minutes",
-  "settings.wake.cooldown.900": "15 minutes",
-  "settings.wake.cooldown.1800": "30 minutes",
-  "settings.wake.cooldown.3600": "1 hour",
-  "settings.wake.display": "Keep display awake too",
-  "settings.wake.display_desc":
-    "Also prevent the display from turning off while keep-awake is active",
-  "settings.wake.unsupported":
-    "Keep-awake is currently available on macOS and Windows.",
-  "settings.wake.status.loading": "Loading status…",
-  "settings.wake.status.unsupported": "Unsupported",
-  "settings.wake.status.disabled": "Disabled",
-  "settings.wake.status.continuous": "Keeping awake while MuxLayer is running",
-  "settings.wake.status.request": "AI generation requests in progress",
-  "settings.wake.status.cooldown": "Waiting for follow-up requests",
-  "settings.wake.status.idle": "System sleep is allowed",
-  "settings.wake.status.error": "Keep-awake failed",
   "settings.gateway": "Gateway",
-  "settings.data": "Data",
-  "settings.log_retention": "Log retention",
-  "settings.log_retention_desc": "How long to keep request logs",
-  "settings.model_pricing": "Model Pricing",
-  "settings.model_pricing_desc":
-    "Cost is calculated per request based on token usage × price. Built-in defaults cover major models. Add custom prices to override.",
-  "settings.source": "Source",
-  "settings.custom": "Custom",
-  "settings.builtin": "Built-in",
-  "settings.pricing_saved": "Pricing saved",
-  "settings.about": "About",
-  "settings.version": "Version",
   "settings.runtime": "Runtime",
   "settings.frontend": "Frontend",
   "settings.database": "Database",
-  "settings.updated": "Setting updated",
-  "settings.language": "Language",
-  "settings.lang_desc": "Interface language",
-  "settings.show_quick_setup": "Show Quick Setup",
-  "settings.show_quick_setup_desc": "Show Quick Setup entry in sidebar",
-  "settings.theme": "Theme",
-  "settings.theme_desc": "App color scheme",
   "settings.theme.dark": "Dark",
   "settings.theme.light": "Light",
 
@@ -924,14 +757,6 @@ export const en = {
   "stats.runtime_strip": "Runtime Strip",
 
   // ── Diagnostics ──
-  "diag.run_self_test": "Run Self Test",
-  "diag.export_bundle": "Export Diagnostics",
-  "diag.open_data_dir": "Open Data Dir",
-  "diag.self_test": "Self Test Report",
-  "diag.diagnostic_console": "Diagnostic Console",
-  "diag.no_report": "No report yet",
-  "diag.run_prompt": "Click 'Run Self Test' to check system health",
-  "diag.exported": "Diagnostics exported",
 
   // ── Common ──
   "common.loading": "Loading...",
@@ -947,8 +772,6 @@ export const en = {
   "common.close": "Close",
   "common.details": "Details",
   "common.none": "None",
-  "common.days": "days",
-  "common.deleted": "Deleted",
 
   // ── Update ──
   "update.available": "New version available",
@@ -956,10 +779,6 @@ export const en = {
   "update.installing": "Installing...",
   "update.now": "Update",
   "update.later": "Later",
-  "update.check": "Check for Updates",
-  "update.checking": "Checking...",
-  "update.is_latest": "Already up to date",
-  "update.check_failed": "Failed to check for updates",
   "update.install_failed": "Failed to install update",
   "update.restart_hint": "Update installed, restart to apply",
   "update.relaunching": "Installed. Relaunching...",
@@ -973,66 +792,15 @@ export const en = {
   "settings.tab.about": "About",
 
   // ── Pet settings ──
-  "settings.pet.title": "Desktop Pet",
-  "settings.pet.desc":
-    "A floating pet on your desktop that reacts to gateway activity",
-  "settings.pet.visible": "Show Pet",
-  "settings.pet.visible_desc": "Show or hide the desktop pet",
-  "settings.pet.click_through": "Click-through",
-  "settings.pet.click_through_desc":
-    "When on, clicks pass through the pet window to the app below. The in-pet menu can't be clicked in this mode — use this toggle to recover.",
-  "settings.pet.type": "Pet Type",
-  "settings.pet.type_desc": "Choose your desktop companion",
-  "settings.pet.robot": "Gateway Bot",
-  "settings.pet.robot_desc": "A little robot with gateway arrows on its chest",
-  "settings.pet.pixel-cat": "Pixel Cat",
-  "settings.pet.pixel-cat_desc": "A cute pixel-art cat with wagging tail",
-  "settings.pet.slime": "Slime",
-  "settings.pet.slime_desc": "A bouncy jelly blob with expressive eyes",
-  "settings.pet.fox": "CEO",
-  "settings.pet.fox_desc": "The boss with a golden tie, always watching",
-  "settings.pet.octopus": "Octopus",
-  "settings.pet.octopus_desc": "A purple octopus with waving tentacles",
-  "settings.pet.ghost": "MaFan",
-  "settings.pet.ghost_desc": "A friendly ghost who floats around",
-  "settings.pet.soldier": "FenZong",
-  "settings.pet.soldier_desc": "A super soldier in full armor, unstoppable",
-  "settings.pet.coder": "ZhenZhen",
-  "settings.pet.coder_desc": "A reliable core developer, coffee & commits",
-  "settings.pet.ox": "KuiKui",
-  "settings.pet.ox_desc": "A hardworking ox that never stops",
 
   // ── Pet Chat 页面 ──
   "petchat.console": "Pet Chat Console",
-  "petchat.memory_matrix": "Memory Matrix",
-  "petchat.conversation_stream": "Conversation Stream",
-  "petchat.conversation_stream_hint":
-    "Messages are shared with the desktop pet and refreshed in real time.",
-  "petchat.title": "Pet Chat",
-  "petchat.desc":
-    "Chat history with your desktop pet, synced with the floating pet.",
-  "petchat.empty": "No messages yet. Say hi to your pet below!",
-  "petchat.placeholder": "Chat with your pet…",
-  "petchat.send": "Send",
-  "petchat.clear": "Clear",
-  "petchat.clear_confirm": "Clear all chat history?",
   "petchat.you": "You",
   "petchat.gateway_off": "Gateway is stopped — start it to chat.",
   "petchat.memory": "Memory",
-  "petchat.memory_desc": "What the pet remembers about you. Edit freely.",
-  "petchat.memory_empty": "Nothing remembered yet.",
-  "petchat.memory_key": "Field",
   "petchat.memory_value": "Value",
-  "petchat.memory_add": "Add field",
-  "petchat.memory_save": "Save memory",
-  "petchat.memory_saved": "Memory saved",
 
   // ── Pet FAQ ──
-  "settings.pet.faq.title": "FAQ",
-  "settings.pet.faq.q_windows_bg":
-    "Why does the pet show a dark card background on Windows but is transparent on macOS?",
-  "settings.pet.faq.a_windows_bg":
-    "Tauri's transparent window on Windows depends on three user-environment factors: (1) WebView2 Runtime ≥ 1.0.1466, (2) Windows Settings → Personalization → Transparency effects ON, (3) DWM compositing. If any fails, the WebView2 control paints an opaque white background. From v1.2.3, Windows uses an explicit dark card color (#1C1A18) so behavior is deterministic — it looks like a widget card, not a broken transparent window. To get true transparency on Windows: update WebView2 Runtime and enable transparency effects.",
 
   // ── Onboarding ──
   "onboarding.welcome": "Welcome to MuxLayer",
@@ -1077,80 +845,9 @@ export const en = {
   "onboarding.back_to_overview": "Back to Overview",
 
   // ── Settings about ──
-  "settings.license": "License",
 
   // ── MCP page ──
   "mcp.console": "MCP Console",
-  "mcp.server_matrix": "Server Matrix",
-  "mcp.server_matrix_hint":
-    "Filter servers by validation state and client config source.",
-  "mcp.title": "MCP Servers",
-  "mcp.subtitle_before": "Read from Codex ",
-  "mcp.subtitle_mid": " / Claude Code ",
-  "mcp.subtitle_after": ". env shows keys only, not values.",
-  "mcp.add_server": "Add server",
-  "mcp.more": "More",
-  "mcp.export_include_secrets": "Include secrets in export",
-  "mcp.export_json": "Export JSON",
-  "mcp.import_json": "Import JSON",
-  "mcp.filter_all": "All",
-  "mcp.filter_issues": "Issues",
-  "mcp.search_placeholder": "Search name / command / env",
-  "mcp.export_config": "Export MCP config",
-  "mcp.import_config": "Import MCP config",
-  "mcp.export_hint_with_value": "Current export includes env values.",
-  "mcp.export_hint_hidden": "Current export hides env values.",
-  "mcp.import_hint": "Paste JSON, then choose a target client.",
-  "mcp.import": "Import",
-  "mcp.export_result_placeholder": "Export result will appear here",
-  "mcp.import_paste_placeholder": "Paste MCP export JSON",
-  "mcp.empty_title": "No MCP servers detected",
-  "mcp.empty_desc":
-    "Once you configure an MCP server in Codex or Claude Code, it will be listed here automatically.",
-  "mcp.server": "MCP server",
-  "mcp.edit_server": "Edit MCP server",
-  "mcp.no_match": "No matching MCP server.",
-  "mcp.col_status": "Status",
-  "mcp.col_name": "Name",
-  "mcp.col_client": "Client",
-  "mcp.col_actions": "Actions",
-  "mcp.no_command": "No command",
-  "mcp.no_args": "No args",
-  "mcp.no_env": "No env",
-  "mcp.sync_to_other": "Sync to the other client",
-  "mcp.sensitive": "Sensitive",
-  "mcp.sources": "Sources",
-  "mcp.validation_issues": "Validation issues",
-  "mcp.field_client": "client",
-  "mcp.field_name": "name",
-  "mcp.field_command": "command",
-  "mcp.field_args_short": "args",
-  "mcp.field_env_short": "env",
-  "mcp.status_valid": "valid",
-  "mcp.status_warning": "warning",
-  "mcp.status_invalid": "invalid",
-  "mcp.status_unknown": "unknown",
-  "settings.pet.active": "Active",
-  "mcp.field_args": "args (one per line)",
-  "mcp.field_env":
-    "env (KEY=value; leave value empty when editing to keep the original)",
-  "mcp.missing": "missing",
-  "mcp.name_command_required": "name and command are required",
-  "mcp.name_conflict":
-    "An MCP server with this name already exists for this client",
-  "mcp.saved": "MCP server saved",
-  "mcp.deleted": "MCP server deleted",
-  "mcp.delete_confirm": "Delete {name}?",
-  "mcp.sync_confirm":
-    "Sync {name} to {target}? Configs with the same name will be overwritten.",
-  "mcp.synced_to": "Synced to {target}",
-  "mcp.export_secrets_confirm": "Export will include env values. Continue?",
-  "mcp.exported": "MCP config exported",
-  "mcp.exported_with_secrets": "MCP config exported (with secrets)",
-  "mcp.paste_json_required": "Please paste the MCP export JSON",
-  "mcp.import_confirm":
-    "Import to {target}? Configs with the same name will be overwritten.",
-  "mcp.imported_to": "Imported to {target}",
 
   // ── Logs page & subviews ──
   "logs.traffic_snapshot": "Traffic Snapshot",
@@ -1267,36 +964,6 @@ export const en = {
     "Upstream path not found. Check whether the provider's base_url is correct and whether it needs a /v1 suffix.",
 
   // ── Settings: refiner + config backup ──
-  "settings.refiner": "Gateway Refiner",
-  "settings.refiner_desc":
-    "Off by default — the gateway forwards requests as-is. When on, requests/responses are rewritten per each provider's quirks config. Each provider can still force-disable individually.",
-  "settings.body_filter": "Request field filtering",
-  "settings.body_filter_desc":
-    "Strip unsupported request fields per Quirks to avoid 400 errors",
-  "settings.thinking_rectifier": "Reasoning param correction",
-  "settings.thinking_rectifier_desc":
-    "Auto-normalize thinking.budget_tokens / reasoning.effort",
-  "settings.error_mapper": "Error response normalization",
-  "settings.error_mapper_desc":
-    "Rewrite provider error structures into the shape the client protocol expects",
-  "settings.health_probe": "Active health probing",
-  "settings.health_probe_desc":
-    "Sends a 1-token probe to enabled providers every 10 minutes; results show on provider cards (display only, does not affect routing). Consumes a small amount of quota.",
-  "settings.request_body_limit": "Request body limit",
-  "settings.request_body_limit_desc":
-    "Maximum inbound request size accepted by the gateway, capped at 128 MB. Takes effect after restarting the gateway; AGENTGATE_REQUEST_BODY_LIMIT_MB overrides this value.",
-  "settings.outbound_proxy": "Outbound HTTP proxy",
-  "settings.outbound_proxy_desc":
-    "Send provider API calls through a local HTTP/HTTPS proxy (Clash, V2Ray). Loopback stays direct. Off = use HTTP(S)_PROXY from the environment.",
-  "settings.outbound_proxy_url": "Proxy URL",
-  "settings.outbound_proxy_url_ph": "http://127.0.0.1:7890",
-  "settings.outbound_proxy_on": "Outbound proxy on. Gateway restarted.",
-  "settings.outbound_proxy_off": "Outbound proxy off. Gateway restarted.",
-  "settings.outbound_proxy_url_saved": "Proxy URL updated. Gateway restarted.",
-  "settings.outbound_proxy_need_url": "Proxy enabled. Enter an HTTP proxy URL.",
-  "settings.outbound_proxy_empty":
-    "Empty URL: the switch does nothing. Requests still use HTTP(S)_PROXY if set.",
-  "settings.outbound_proxy_need_start": "Saved. Start the gateway to apply it.",
   "logs.body_diff": "Request / response Diff",
   "logs.diff_request": "Request",
   "logs.diff_response": "Response",
@@ -1308,43 +975,17 @@ export const en = {
   "logs.export_include_bodies": "Include bodies",
   "logs.export_repro_copied": "Redacted repro package copied",
   "logs.export_repro_downloaded": "Redacted repro package downloaded",
-  "settings.cost_budget": "Daily spend budget",
-  "settings.cost_budget_desc":
-    "Hard gate after today's cost exceeds the threshold. Separate from the alert below.",
-  "settings.cost_budget_threshold": "Budget threshold (USD)",
-  "settings.cost_budget_strategy": "Over-budget strategy",
-  "settings.cost_budget_notify_only": "Notify only (no hard gate)",
-  "settings.cost_budget_block": "Block new requests",
-  "settings.cost_budget_force_cheapest": "Force cheapest routing",
   "stats.no_price_set": "Set price",
   "stats.cache_savings": "Est. cache savings",
   "stats.cache_savings_tip":
     "Shown only when real cache-read tokens exist. Uses ~90% of base input price for Anthropic-style cache hits.",
-  "gateway.connection_info": "Connection info",
-  "gateway.connection_info_hint":
-    "Point any OpenAI-compatible client at this local endpoint. Use the local token as the API key.",
-  "gateway.base_url": "Base URL",
   "gateway.copy_base_url": "Copy Base URL",
-  "gateway.copied": "Copied",
-  "gateway.base_url_chat": "Chat Completions",
-  "gateway.base_url_responses": "Responses",
-  "gateway.base_url_messages": "Messages (Anthropic)",
   "onboarding.incomplete":
     "Setup incomplete — fix the failed step before finishing.",
   "onboarding.next_retry": "Retry setup",
   "onboarding.next_providers": "Open Providers",
   "onboarding.next_clients": "Open Clients",
   "onboarding.next_logs": "Open Logs",
-  "settings.auto_compact": "Long-session auto-compact",
-  "settings.auto_compact.enabled": "Enable auto-compact",
-  "settings.auto_compact.enabled_desc":
-    "Opt-in compatibility compression (default off). When enabled and history exceeds the model window threshold, summarizes the middle (keeps system + recent turns). Visible in request logs and billed as extra usage.",
-  "settings.auto_compact.usage_percent":
-    "History threshold (% of context window)",
-  "settings.auto_compact.usage_percent_desc":
-    "Default 85 leaves room for reasoning/output. Env AGENTGATE_AUTO_COMPACT_TOKENS still overrides.",
-  "settings.wake.unsupported_short": "unsupported",
-  "settings.wake.cooldown_left": "Cooldown remaining",
   "providers.local_discover": "Local models",
   "providers.local_discover_hint":
     "Scan common ports (Ollama, LM Studio). Unreachable endpoints stay listed so you can still add them.",
@@ -1378,43 +1019,6 @@ export const en = {
     "In Settings → Gateway Refiner, enable field filtering only if the upstream returns 400 on extra request fields.",
   "providers.compat_tip.custom_openai_compatible":
     "In Settings → Gateway Refiner, try “Request field filtering” if the server rejects unknown request fields.",
-  "settings.cost_alert": "Daily cost alert",
-  "settings.cost_alert_desc":
-    "When today's total spend exceeds your threshold, send a system notification + pet bubble. At most once per day.",
-  "settings.cost_alert_threshold": "Alert threshold (USD)",
-  "settings.cost_alert_threshold_desc":
-    "Today's spend reaching this amount triggers the alert.",
-  "settings.config_backup": "Config Import / Export",
-  "settings.config_backup_desc_1":
-    "Export providers + route profiles to a JSON file for migrating machines or backup. Import will ",
-  "settings.config_backup_replace": "replace",
-  "settings.config_backup_desc_2":
-    " all current config (request logs, pricing and other history are not affected).",
-  "settings.include_secrets":
-    "Include API keys in export (for local migration only; do not share the exported file)",
-  "settings.export_config": "Export Config",
-  "settings.copy_share_code": "Copy Share Code",
-  "settings.import_from_file": "Import from File",
-  "settings.import_share_code_hint":
-    "Or paste a share code from someone else to import (no secrets; you'll need to fill in API keys after import):",
-  "settings.share_code_placeholder": "Paste share code…",
-  "settings.import": "Import",
-  "settings.import_confirm_title": "Confirm config import?",
-  "settings.import_confirm_msg":
-    "Import will clear all current providers and route profiles and restore from the file. This cannot be undone — export your current config as a backup first.",
-  "settings.importing": "Importing...",
-  "settings.import_confirm": "Confirm Import",
-  "settings.exported_with_secrets": "Exported (with secrets)",
-  "settings.exported_no_secrets": "Exported (no secrets)",
-  "settings.share_code_copied":
-    "Share code copied (no secrets) — send it for the other side to paste and import",
-  "settings.share_code_invalid": "Share code is invalid or corrupted",
-  "settings.import_invalid_json": "File is not valid JSON",
-  "settings.imported_prefix": "Imported",
-  "settings.imported_providers": "provider(s)",
-  "settings.imported_route_profiles": "route profile(s)",
-  "settings.imported_with_secrets": " (with secrets)",
-  "settings.imported_no_secrets": " (re-enter secrets)",
 
   // ── Providers: capability tooltips + speedtest ──
   "providers.cap.vision": "Vision input",
@@ -1470,7 +1074,6 @@ export const en = {
   "tools.drifted_label": "Config changed · re-apply",
 
   // ── Misc shared ──
-  "common.preview": "Preview",
   "error_boundary.title": "This page failed to render",
   "error_boundary.back": "Back to overview",
   "error_boundary.retry": "Retry",
@@ -1843,7 +1446,6 @@ export const en = {
   "sessions.availability.unsupported_schema": "Unsupported schema",
   "sessions.availability.unknown": "Unknown",
   "common.retry": "Retry",
-  "common.remove": "Remove",
   "common.dismiss": "Dismiss",
   "common.copy_failed": "Copy failed",
   "providers.field_required": "{field} is required",
@@ -1854,10 +1456,8 @@ export const en = {
   "onboarding.error_gateway_not_running": "Gateway is not running",
   "onboarding.error_client_required": "Select and apply at least one client",
   "onboarding.error_probe_failed": "Gateway or provider test failed",
-  "instructions.discard_unsaved_confirm": "Discard unsaved instruction edits?",
   "routes.rename_profile": "Rename route profile",
   "routes.delete_profile": "Delete route profile",
-  "diag.export_failed": "Diagnostics export failed",
   "agw.example.claude_code":
     "Call muxlayer's agent_list, then use agent_run with agent claude-code to run a read-only architecture audit of the current project and list main issues with code evidence; do not modify any files.",
   "agw.example.codex_native":

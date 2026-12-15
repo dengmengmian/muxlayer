@@ -8,7 +8,11 @@ import { AppShell } from "./AppShell";
 vi.mock("@/lib/bindings", () => {
   const event = { listen: vi.fn().mockResolvedValue(() => {}) };
   return {
-    events: { gatewayActivityChanged: event, petGatewayStateChanged: event },
+    events: {
+      gatewayActivityChanged: event,
+      petGatewayStateChanged: event,
+      quitRequested: event,
+    },
     commands: {},
   };
 });
@@ -16,6 +20,7 @@ vi.mock("@/lib/bindings", () => {
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   listProviders: vi.fn().mockResolvedValue([]),
+  setUnsavedChanges: vi.fn().mockResolvedValue(null),
   getGatewaySettings: vi.fn().mockResolvedValue({ port: 8080 }),
   getLineOverview: vi
     .fn()

@@ -35,12 +35,13 @@ const SECTION_KEYWORDS: Record<string, string> = {
   mcp: "mcp servers tools 工具",
   skills: "skills 技能",
   instructions: "instructions claude.md agents.md 指令 规则",
-  general: "general appearance language theme 主题 语言 开机启动",
-  gateway: "gateway port 服务 端口 代理 proxy",
-  security: "security token 安全 令牌 密钥",
-  data: "data backup import export 备份 导入 导出 清理",
+  general:
+    "general appearance language theme 主题 语言 开机启动 休眠 wake sleep",
+  gateway: "gateway port 服务 端口 预算 budget 压缩 compact 重试",
+  security: "security token network proxy 安全 令牌 密钥 代理",
+  data: "data backup logs pricing import export 备份 导入 导出 清理 价格 日志 保留",
   diagnostics: "diagnostics health 诊断 健康 检查",
-  pet: "pet 宠物",
+  pet: "pet 宠物 主动说话",
   about: "about version update 版本 更新",
 };
 
@@ -71,7 +72,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const providers = useProviders((s) => s.items);
   const running = useGatewayStatus((s) => s.value?.running ?? false);
-  const { start, stop, restart } = useGatewayControl();
+  const { start, askStop, askRestart } = useGatewayControl();
   useDialogA11y(true, onClose, panelRef);
 
   useEffect(() => {
@@ -92,7 +93,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       keywords,
       run: () => navigate(to),
     });
-    const gateway = (id: string, title: string, run: () => Promise<void>) => ({
+    const gateway = (id: string, title: string, run: Command["run"]) => ({
       id,
       group: t("cmd.gateway"),
       title,
@@ -139,8 +140,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       ),
       ...(running
         ? [
-            gateway("restart", t("gw.restart"), restart),
-            gateway("stop", t("gw.stop"), stop),
+            gateway("restart", t("gw.restart"), askRestart),
+            gateway("stop", t("gw.stop"), askStop),
           ]
         : [gateway("start", t("gw.start"), start)]),
       ...(["system", "light", "dark"] as const).map((theme) => ({
@@ -154,7 +155,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         go(t("cmd.provider"), provider.name, `/providers/${provider.id}`)
       ),
     ];
-  }, [t, navigate, providers, running, start, stop, restart]);
+  }, [t, navigate, providers, running, start, askStop, askRestart]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
