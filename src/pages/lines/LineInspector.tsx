@@ -20,7 +20,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useLines } from "@/store/lines";
-import { tileInitial, tileTone } from "@/lib/tiles";
+import { tileInitial } from "@/lib/tiles";
 import type {
   LineStatus,
   RouteProfileStats,
@@ -305,13 +305,7 @@ function OrderSection({
               <span className="w-4 flex-none text-center tabular-nums text-text-muted">
                 {index + 1}
               </span>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "tile tile-sm",
-                  `tone-${tileTone(member.provider_name)}`
-                )}
-              >
+              <span aria-hidden="true" className="tile tile-sm">
                 {tileInitial(member.provider_name)}
               </span>
               <div className="min-w-0 flex-1">

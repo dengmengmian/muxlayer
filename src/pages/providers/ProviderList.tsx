@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { tileInitial } from "@/lib/tiles";
 import type { ProviderView } from "@/lib/bindings";
-import { AVAILABILITY_TONE, matchesSearch, providerTone } from "./model";
+import { AVAILABILITY_TONE, matchesSearch } from "./model";
 
 export function ProviderList({
   items,
@@ -30,15 +30,11 @@ export function ProviderList({
   return (
     <nav
       aria-label={t("prov.list")}
-      className="flex w-[258px] flex-none flex-col border-r border-border bg-[color-mix(in_srgb,var(--color-sidebar)_45%,var(--color-bg))] max-[1130px]:w-[212px] @max-[820px]/main:w-48"
+      className="flex w-[248px] flex-none flex-col border-r border-border bg-bg max-[1130px]:w-[212px] @max-[820px]/main:w-48"
     >
-      <div className="flex items-center gap-1 px-3 pb-2 pt-4 max-[1130px]:px-2">
-        <h1 className="min-w-0 flex-1 truncate px-1 text-[14px] font-semibold leading-snug">
-          {t("shell.providers")}
-        </h1>
-        <IconButton icon={Plus} label={t("prov.add")} onClick={onAdd} />
-      </div>
-      <div className="px-3 pb-2 max-[1130px]:px-2">
+      <div className="flex items-center gap-1 px-3 pb-2 pt-4">
+        <h1 className="sr-only">{t("shell.providers")}</h1>
+
         <input
           type="search"
           className="form-input"
@@ -47,6 +43,7 @@ export function ProviderList({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
+        <IconButton icon={Plus} label={t("prov.add")} onClick={onAdd} />
       </div>
       <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         {shown.map((item) => (
@@ -57,13 +54,10 @@ export function ProviderList({
               onClick={() => onSelect(item.id)}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-hover",
-                item.id === selectedId && "bg-selected"
+                item.id === selectedId && "bg-hover shadow-hairline"
               )}
             >
-              <span
-                aria-hidden="true"
-                className={cn("tile", `tone-${providerTone(item)}`)}
-              >
+              <span aria-hidden="true" className="tile">
                 {tileInitial(item.name)}
               </span>
               <span className="flex min-w-0 flex-1 flex-col">

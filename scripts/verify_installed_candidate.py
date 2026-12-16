@@ -5,6 +5,8 @@ Never writes /Applications and never touches the user's real MuxLayer data dir
 (verified by recording the real app-data DB stat before/after).
 """
 import argparse
+import datetime
+import plistlib
 import json
 import os
 import pathlib
@@ -81,7 +83,7 @@ def main():
     for p in (mount, install, home, db_env):
         p.mkdir(parents=True, exist_ok=True)
     evidence = {
-        "date": "2026-12-15",
+        "date": datetime.date.today().isoformat(),
         "dmg": str(dmg),
         "dmg_size": dmg.stat().st_size,
         "isolated_temp": str(tmp),
@@ -102,8 +104,11 @@ def main():
         subprocess.run(["hdiutil", "detach", str(mount), "-force"], check=True, capture_output=True, text=True, timeout=60)
 
         app = install / "MuxLayer.app"
-        exe = app / "Contents/MacOS/agentgate"
         info = app / "Contents/Info.plist"
+        name = plistlib.loads(info.read_bytes())["CFBundleExecutable"]
+        if not name or pathlib.Path(name).name != name:
+            raise ValueError("invalid CFBundleExecutable")
+        exe = app / "Contents/MacOS" / name
         evidence["installed_app"] = str(app)
         evidence["executable"] = str(exe)
         evidence["executable_exists"] = exe.exists()

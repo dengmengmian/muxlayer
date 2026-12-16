@@ -114,7 +114,7 @@ export function UsagePage() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[1080px] flex-col px-[34px] pb-10 pt-6">
+      <div className="mx-auto flex w-full max-w-[1056px] flex-col px-8 pb-10 pt-6">
         <div className="flex flex-wrap items-center gap-2 pb-5">
           <Segmented
             label={t("req.filter.range")}

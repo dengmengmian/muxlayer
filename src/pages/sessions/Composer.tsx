@@ -33,7 +33,7 @@ export function Composer({
 
 function Bar({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex flex-none flex-col gap-2 border-t border-border px-5 py-3">
+    <div className="mx-auto flex w-full max-w-[760px] flex-none flex-col gap-2 px-5 pb-5 pt-2">
       {children}
     </div>
   );
@@ -152,7 +152,7 @@ function MessageBox({
         </div>
       )}
       <form
-        className="flex flex-col gap-2"
+        className="flex flex-col gap-2 rounded-xl bg-card p-3 shadow-control focus-within:ring-1 focus-within:ring-accent"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -160,7 +160,7 @@ function MessageBox({
       >
         <textarea
           rows={2}
-          className="form-input resize-none"
+          className="min-w-0 resize-none bg-transparent p-1"
           aria-label={t("sess.message")}
           placeholder={t(
             isSteering ? "sess.placeholder.running" : "sess.placeholder.idle"

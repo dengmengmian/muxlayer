@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 
 const STORAGE_KEY = "agentgate_sidebar_collapsed";
-export const NARROW_QUERY = "(max-width: 900px)";
+export const NARROW_QUERY = "(max-width: 1000px)";
 
 interface SidebarState {
   /// 没手动选过时为 null，按窗口宽度决定。

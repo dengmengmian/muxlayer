@@ -117,11 +117,11 @@ function ToastItem({
         "animate-slide-in-right relative overflow-hidden rounded-lg border px-4 py-3",
         styles[t.type]
       )}
-      style={{ boxShadow: "var(--shadow-md)" }}
+      style={{ boxShadow: "var(--shadow-pop)" }}
     >
       <div className="flex items-center gap-3">
         <Icon className={cn("h-4 w-4 shrink-0", iconColors[t.type])} />
-        <span className="text-xs text-text-primary">{t.message}</span>
+        <span className="text-sm text-text-primary">{t.message}</span>
         {t.action && (
           <button
             onClick={() => {

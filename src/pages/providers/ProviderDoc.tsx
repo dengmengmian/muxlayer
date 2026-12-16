@@ -22,7 +22,7 @@ import { HealthSection } from "./HealthSection";
 import { MappingSection } from "./MappingSection";
 import { ModelsSection } from "./ModelsSection";
 import { TestResult } from "./TestResult";
-import { AVAILABILITY_TONE, providerTone } from "./model";
+import { AVAILABILITY_TONE } from "./model";
 import type { ConnectionTest } from "./useConnectionTests";
 import { useProviderDraft, type ProviderDraftState } from "./useProviderDraft";
 
@@ -90,19 +90,13 @@ export function ProviderDoc({
     <div className="flex min-h-0 flex-1 flex-col">
       <UnsavedGuard dirty={isDirty && !isSaving} params={WATCHED_PARAMS} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="min-w-0 px-[34px] pb-10 pt-6 max-[1130px]:px-[22px]">
+        <div className="mx-auto w-full max-w-[880px] px-8 pb-10 pt-6 max-[1130px]:px-[22px]">
           <header className="flex flex-wrap items-start gap-3.5">
-            <span
-              aria-hidden="true"
-              className={cn(
-                "tile tile-lg mt-0.5",
-                `tone-${providerTone(provider)}`
-              )}
-            >
+            <span aria-hidden="true" className="tile tile-lg mt-0.5">
               {tileInitial(provider.name)}
             </span>
             <div className="min-w-0 flex-1 basis-48">
-              <h1 className="truncate text-[21px] font-semibold leading-tight tracking-[-0.02em]">
+              <h1 className="truncate text-base font-semibold leading-tight tracking-[-0.02em]">
                 {shownName}
               </h1>
               <div
@@ -154,10 +148,7 @@ export function ProviderDoc({
             )}
           </div>
 
-          <div
-            role="tablist"
-            className="mt-3 flex flex-none gap-6 border-b border-border max-[1130px]:gap-4"
-          >
+          <div role="tablist" className="segments mt-5">
             {TABS.map((key) => (
               <button
                 key={key}
@@ -166,8 +157,8 @@ export function ProviderDoc({
                 aria-selected={tab === key}
                 onClick={() => setTab(key)}
                 className={cn(
-                  "flex h-[42px] flex-none items-center border-b-2 border-transparent px-0.5 text-sm text-text-secondary hover:text-text-primary",
-                  tab === key && "border-accent font-semibold text-accent"
+                  "text-sm",
+                  tab === key && "font-medium text-accent"
                 )}
               >
                 {t(`prov.tab.${key}`)}

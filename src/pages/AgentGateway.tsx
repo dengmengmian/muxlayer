@@ -48,7 +48,7 @@ export function AgentGateway() {
 
   const head = (
     <div className="flex flex-wrap items-center gap-2.5 pb-3">
-      <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+      <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
         {t("agents.external")}
       </h2>
       <Button busy={isDetecting} onClick={() => void detect()}>
@@ -63,7 +63,7 @@ export function AgentGateway() {
   if (!overview) {
     return (
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col px-[34px] pb-10 pt-6">
+        <div className="mx-auto flex w-full max-w-[1056px] flex-col px-8 pb-10 pt-6">
           {head}
           {overviewError ? (
             <LoadFailed message={overviewError} onRetry={() => void detect()} />
@@ -128,7 +128,7 @@ export function AgentGateway() {
   return (
     <div className="flex h-full min-w-0">
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col px-[34px] pb-10 pt-6">
+        <div className="mx-auto flex w-full max-w-[1056px] flex-col px-8 pb-10 pt-6">
           {head}
           <div className="runtime mb-3">
             <Dot tone={isRunning ? "live" : managerError ? "bad" : "neutral"} />
@@ -140,10 +140,10 @@ export function AgentGateway() {
             </code>
             <Link
               to="/service"
-              className="link ml-auto inline-flex items-center gap-1 text-[13px]"
+              className="link ml-auto inline-flex items-center gap-1"
             >
               {t("agents.manage_service")}
-              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+              <ArrowRight aria-hidden className="size-3.5" />
             </Link>
           </div>
           <div className="flex flex-col gap-2 pb-3 empty:hidden">
@@ -170,7 +170,7 @@ export function AgentGateway() {
               </Notice>
             )}
           </div>
-          <div>
+          <div className="rounded-lg shadow-hairline">
             {agents.length === 0 && (
               <p className="py-2 text-text-secondary">
                 {t("agents.none_detected")}
@@ -190,11 +190,11 @@ export function AgentGateway() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pb-2 pt-6">
-            <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+            <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
               {t("agents.callers")}
             </h2>
           </div>
-          <div>
+          <div className="rounded-lg shadow-hairline">
             {clients.length === 0 && (
               <p className="py-2 text-text-secondary">
                 {t("agents.clients.none")}

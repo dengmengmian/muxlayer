@@ -98,7 +98,7 @@ describe("线路首页", () => {
     vi.mocked(api.codexDesktopAvailable).mockResolvedValue(false);
   });
 
-  it("首选是 A 但 B 在应答时，绿色标在 B 上", async () => {
+  it("首选是 A 但 B 在应答时，只标 B 正在应答", async () => {
     setup([line([member("a"), member("b")], { active: [active("b")] })]);
     await open();
     const region = await screen.findByRole("region", {
@@ -415,5 +415,87 @@ describe("线路首页", () => {
     fireEvent.click(cell.closest("tr")!);
     expect(router.state.location.pathname).toBe("/requests");
     expect(router.state.location.search).toContain("request=r1");
+  });
+
+  it("同一协议有两个工具时各有一路，静止时不画请求光点", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.listClients).mockResolvedValue([
+      codex,
+      { ...codex, id: "gemini", display_name: "Other" },
+    ]);
+    vi.mocked(api.getClientStatuses).mockResolvedValue([
+      connected,
+      { ...connected, client: "gemini" },
+    ]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(graph.querySelectorAll("svg path[data-client]")).toHaveLength(2);
+    expect(graph.querySelector("animateMotion")).toBeNull();
+    expect(within(graph).getByText("Other")).toBeVisible();
+  });
+  it("仅用今天完整的网关记录计算中位延迟和切换数", async () => {
+    setup([line([member("a")])]);
+    const timestamp = new Date().toISOString();
+    vi.mocked(api.listRequests).mockResolvedValue({
+      total: 3,
+      items: [
+        request("a", { timestamp, latency_ms: 200 }),
+        request("b", {
+          timestamp,
+          latency_ms: 400,
+          outcome: "succeeded_after_switch",
+        }),
+        request("c", { timestamp, latency_ms: null }),
+      ],
+    });
+    await open();
+    expect(
+      await screen.findByRole("region", { name: "今日转发请求" })
+    ).toHaveTextContent("中位延迟300 ms");
+    expect(screen.getByText("切换次数").parentElement).toHaveTextContent("1");
+    expect(api.listRequests).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "gateway", from: expect.any(String) })
+    );
+  });
+
+  it("固定模式不把闲置和条件分流的供应商当作自动备用", async () => {
+    setup([
+      line(
+        [member("a"), member("b"), member("c", { routing_conditions: "{}" })],
+        {},
+        { mode: "manual" }
+      ),
+    ]);
+    await open();
+    const row = await screen.findByRole("region", { name: "Responses 线路" });
+    expect(within(row).queryByText("B · C")).toBeNull();
+    expect(within(row).getByText("条件分流")).toBeVisible();
+  });
+  it("有预计模型但缺少凭证时，线路仍展示故障", async () => {
+    setup([line([member("a", { state: "missing_credential" })])]);
+    await open();
+    const row = await screen.findByRole("region", { name: "Responses 线路" });
+    expect(within(row).getByText("缺密钥")).toBeVisible();
+    expect(document.querySelector("path[data-client]")).toHaveAttribute(
+      "stroke-dasharray",
+      "3 4"
+    );
+  });
+  it("统计页被截断时不显示样本中位数，按独立查询计切换和失败总数", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.listRequests).mockImplementation(async (q) => ({
+      items: [request("r1")],
+      total:
+        q.outcome === "failed"
+          ? 31
+          : q.outcome === "succeeded_after_switch"
+            ? 11
+            : 501,
+    }));
+    await open();
+    const region = await screen.findByRole("region", { name: "今日转发请求" });
+    expect(region).not.toHaveTextContent("中位延迟");
+    expect(region).toHaveTextContent("切换次数11");
+    expect(region).toHaveTextContent("31 次失败");
   });
 });

@@ -151,8 +151,27 @@ def compare(conn, before):
             check(f"{table} 列都还在", False, missing)
             continue
         now = [tuple(r) for r in conn.execute(f"SELECT {','.join(cols)} FROM {table} ORDER BY 1")]
-        diff = [(a, b) for a, b in zip(rows, now) if a != b][:1]
-        check(f"{table} 原有 {len(rows)} 行内容不变", now == rows, diff or f"{len(rows)} → {len(now)} 行")
+        label = "内容不变"
+        if table == "providers":
+            # 2.0.13 的一次性迁移只补官方 DeepSeek 的 Responses 地址和协议。
+            # 从旧快照推导精确预期，仍逐列核对所有行，包括自定义代理与凭证。
+            expected = []
+            for row in rows:
+                provider = dict(zip(cols, row))
+                if (provider["provider_type"] == "deepseek"
+                        and provider["base_url"] == "https://api.deepseek.com"
+                        and not provider["responses_base_url"]):
+                    protocols = json.loads(provider["protocol"])
+                    if "openai_responses" not in protocols:
+                        protocols.append("openai_responses")
+                    provider["protocol"] = json.dumps(protocols, separators=(",", ":"))
+                    provider["responses_base_url"] = "https://api.deepseek.com"
+                    label = "仅按迁移契约补齐官方 DeepSeek Responses"
+                expected.append(tuple(provider[col] for col in cols))
+            rows = expected
+        changed = sorted({col for old, new in zip(rows, now)
+                          for col, a, b in zip(cols, old, new) if a != b})
+        check(f"{table} 原有 {len(rows)} 行{label}", now == rows, changed or f"{len(rows)} → {len(now)} 行")
 
 
 def seed(box, old, upstream):

@@ -1,10 +1,10 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Braces, FileCode2, Terminal, type LucideIcon } from "lucide-react";
+
 import { toast } from "@/components/common/Toast";
 import { Button, Dot, TONE_TEXT } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { tileTone } from "@/lib/tiles";
+import { ToolLogo } from "@/components/ui/ToolLogo";
 import type { AgentTest } from "@/store/agentGateway";
 import type {
   AgentGatewayAgentStatus,
@@ -28,16 +28,6 @@ function StatusLine({ status }: { status: Status }) {
     </span>
   );
 }
-
-const AGENT_ICONS: Record<string, LucideIcon> = {
-  "codex-native": FileCode2,
-  "claude-code": Braces,
-};
-
-const AGENT_TONES: Record<string, string> = {
-  "codex-native": "blue",
-  "claude-code": "orange",
-};
 
 const AGENT_HINTS = new Set([
   "unverified",
@@ -66,7 +56,7 @@ export function AgentRow({
   const { name, state } = agent;
   const status = agentStatus(agent, test);
   const guide = installGuide(agent.id);
-  const Icon = AGENT_ICONS[agent.id] ?? Terminal;
+
   const isTesting = test?.status === "running";
   const path = agent.configured_path ?? agent.executable;
   const hint =
@@ -76,24 +66,20 @@ export function AgentRow({
       t(`agents.agent_hint.${state}`, { name })
     ) : null;
   return (
-    <div role="group" aria-label={name} className="border-b border-border">
+    <div
+      role="group"
+      aria-label={name}
+      className="border-b border-border px-4 last:border-0 hover:bg-hover"
+    >
       <div className="flex min-h-[56px] flex-wrap items-center gap-x-3 gap-y-2 py-3">
-        <span
-          aria-hidden="true"
-          className={cn(
-            "tile tile-lg",
-            `tone-${AGENT_TONES[agent.id] ?? tileTone(name)}`
-          )}
-        >
-          <Icon className="h-5 w-5" />
-        </span>
+        <ToolLogo id={agent.id} name={name} />
         <button
           type="button"
           aria-label={`${name} ${t("agents.details")}`}
           onClick={onOpen}
           className="min-w-0 flex-1 text-left"
         >
-          <span className="block text-[21px] font-semibold leading-tight tracking-[-0.02em]">
+          <span className="block text-base font-semibold leading-tight tracking-[-0.02em]">
             {name}
           </span>
           <span className="mt-0.5 block font-mono text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
@@ -120,7 +106,7 @@ export function AgentRow({
         </div>
       </div>
       {hint && (
-        <div className="pb-3 pl-[56px] text-xs text-text-secondary [overflow-wrap:anywhere]">
+        <div className="pb-3 pl-9 text-xs text-text-secondary [overflow-wrap:anywhere]">
           {hint}
         </div>
       )}
@@ -145,8 +131,13 @@ export function ClientRow({
     state === "unavailable" && client.id === "pi" ? "unavailable_pi" : state;
   const showHint = CLIENT_HINTS.has(state) || client.requires_upgrade;
   return (
-    <div role="group" aria-label={name} className="border-b border-border">
+    <div
+      role="group"
+      aria-label={name}
+      className="border-b border-border px-4 last:border-0 hover:bg-hover"
+    >
       <div className="flex min-h-[56px] flex-wrap items-center gap-x-3 gap-y-2 py-3">
+        <ToolLogo name={name} id={client.id} />
         <button
           type="button"
           aria-label={`${name} ${t("agents.details")}`}

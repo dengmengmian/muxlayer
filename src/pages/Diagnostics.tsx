@@ -291,7 +291,7 @@ function Bundle() {
 export function DiagnosticsPage() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-[900px] px-[34px] py-6">
+      <div className="mx-auto w-full max-w-[900px] px-8 py-6">
         <Diagnostics />
       </div>
     </div>

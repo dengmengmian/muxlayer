@@ -32,7 +32,6 @@ import { PlacesDialog, type PlacesMode } from "./extensions/mcp/PlacesDialog";
 import { ServerFormDialog } from "./extensions/mcp/ServerFormDialog";
 import { ServerInspector } from "./extensions/mcp/ServerInspector";
 import { ExportDialog, ImportDialog } from "./extensions/mcp/TransferDialogs";
-import { sourceTone } from "./extensions/sourceTone";
 
 const POLL_INTERVAL = 30_000;
 const ALL = "all";
@@ -119,7 +118,7 @@ export function Mcp() {
 
   return (
     <>
-      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-[34px] pb-8 pt-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-8 pb-8 pt-4">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
             label={t("mcp.filter")}
@@ -185,7 +184,7 @@ export function Mcp() {
           <Blank title={t("mcp.empty")}>{t("mcp.empty_body")}</Blank>
         ) : (
           <>
-            <ul className="flex flex-col">
+            <ul className="flex flex-col rounded-lg shadow-hairline">
               {shown.map((row) => (
                 <ServerRow
                   key={row.name}
@@ -304,17 +303,11 @@ function ServerRow({
   return (
     <li
       className={cn(
-        "flex items-start gap-3 border-b border-border py-3",
+        "flex items-start gap-3 border-b border-border px-3 py-3 last:border-b-0 hover:bg-hover",
         isSelected && "bg-selected"
       )}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "tile mt-0.5",
-          `tone-${sourceTone(primary?.client ?? "")}`
-        )}
-      >
+      <span aria-hidden="true" className="tile mt-0.5">
         <Plug className="h-[18px] w-[18px]" />
       </span>
       <button

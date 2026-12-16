@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Filter, Layers, ListFilter, SlidersHorizontal, X } from "lucide-react";
+import { Filter, Layers, ListFilter, X } from "lucide-react";
 import { Button, Menu, MenuItem } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { useDebouncedValue } from "@/lib/useDebouncedValue";
@@ -30,7 +30,7 @@ const MORE_KEYS: FilterKey[] = [
 ];
 
 const TOOL_BUTTON =
-  "inline-flex h-[33px] flex-none items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium transition-colors";
+  "inline-flex h-7 flex-none items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium transition-colors";
 
 interface FilterBarProps {
   filters: Filters;
@@ -57,38 +57,49 @@ export function FilterBar({
   const { t } = useI18n();
   const isShown = (key: FilterKey) => !only || only.includes(key);
   const moreKeys = MORE_KEYS.filter(isShown);
-  const isQuickFailed = filters.outcome === "failed";
-  // 「只看失败」有自己的开关，不再额外摊开一整行筛选。
-  const activeMore = moreKeys.filter(
-    (key) => filters[key] && !(key === "outcome" && isQuickFailed)
-  ).length;
-  const [isOpen, setOpen] = useState(false);
-  // 有条件在起作用就一定摊开，不让人对着变少的列表猜原因。
-  const isExpanded = isOpen || activeMore > 0;
+  const quick = ["", "succeeded_after_switch", "failed"];
+  const [isOpen, setOpen] = useState(() =>
+    Boolean(
+      filters.q ||
+      filters.source ||
+      moreKeys.some(
+        (key) =>
+          filters[key] && !(key === "outcome" && quick.includes(filters[key]))
+      )
+    )
+  );
   const set = (key: FilterKey) => (value: string) => onChange({ [key]: value });
-  const failed = isQuickFailed;
-
+  const count =
+    moreKeys.filter(
+      (key) =>
+        filters[key] && !(key === "outcome" && quick.includes(filters[key]))
+    ).length +
+    Number(!!filters.q) +
+    Number(!!filters.source);
   return (
-    <div className="flex flex-none flex-wrap items-center gap-2 border-b border-border px-6 py-2.5">
-      <SearchBox value={filters.q} onCommit={set("q")} />
+    <div className="flex max-h-[45%] flex-none flex-wrap items-center gap-2 overflow-y-auto px-8 py-2">
       {isShown("outcome") && (
-        <button
-          type="button"
-          aria-pressed={failed}
-          onClick={() => set("outcome")(failed ? "" : "failed")}
-          className={cn(
-            TOOL_BUTTON,
-            failed
-              ? "border-transparent bg-selected text-accent"
-              : "border-border-strong bg-card text-text-primary hover:bg-hover"
-          )}
+        <div
+          className="segments mr-auto"
+          role="group"
+          aria-label={t("req.all.outcome")}
         >
-          <ListFilter className="h-4 w-4" aria-hidden="true" />
-          {t("req.failed_only")}
-        </button>
-      )}
-      {isShown("source") && (
-        <SourceMenu value={filters.source} onChange={set("source")} />
+          {quick.map((key, index) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={filters.outcome === key}
+              aria-label={key === "failed" ? t("req.failed_only") : undefined}
+              onClick={() => set("outcome")(filters.outcome === key ? "" : key)}
+            >
+              {t(
+                ["req.all_results", "req.switched_only", "req.outcome.failed"][
+                  index
+                ]
+              )}
+            </button>
+          ))}
+        </div>
       )}
       {onToggleSession && (
         <button
@@ -106,10 +117,15 @@ export function FilterBar({
           {t(isSession ? "req.by_request" : "req.by_session")}
         </button>
       )}
-      {activeMore === 0 && moreKeys.length > 0 && (
-        <Button aria-expanded={isExpanded} onClick={() => setOpen(!isOpen)}>
-          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-          {t(isExpanded ? "req.filter_less" : "req.filter_more")}
+      {moreKeys.length > 0 && (
+        <Button
+          aria-label={t(isOpen ? "req.filter_less" : "req.filter_more")}
+          aria-expanded={isOpen}
+          onClick={() => setOpen(!isOpen)}
+        >
+          <ListFilter className="size-3.5" aria-hidden />
+          {t("req.filter_button")}
+          {count > 0 && <span>{count}</span>}
         </Button>
       )}
       {filters.session && (
@@ -132,9 +148,15 @@ export function FilterBar({
           {actions}
         </div>
       )}
-      {isExpanded && moreKeys.length > 0 && (
-        <MoreFilters keys={moreKeys} filters={filters} set={set} />
-      )}
+      <div hidden={!isOpen} className="w-full rounded-lg bg-hover p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <SearchBox value={filters.q} onCommit={set("q")} />
+          {isShown("source") && (
+            <SourceMenu value={filters.source} onChange={set("source")} />
+          )}
+        </div>
+        {isOpen && <MoreFilters keys={moreKeys} filters={filters} set={set} />}
+      </div>
     </div>
   );
 }
@@ -269,7 +291,7 @@ function Choice({
       aria-label={label}
       value={value}
       onChange={(event) => onChange(event.target.value)}
-      className="form-input !h-[33px] !min-h-[33px] !w-auto max-w-44 !py-0"
+      className="form-input !h-7 !min-h-7 !w-auto max-w-44 !py-0"
     >
       <option value="">{all}</option>
       {/* 已删除的供应商、线路仍能筛旧记录。 */}
@@ -316,7 +338,7 @@ function SearchBox({
       placeholder={t("req.search")}
       value={text}
       onChange={(event) => setText(event.target.value)}
-      className="form-input !h-[33px] !min-h-[33px] min-w-[160px] max-w-[300px] flex-1 !py-0"
+      className="form-input !h-7 !min-h-7 min-w-[160px] max-w-[300px] flex-1 !py-0"
     />
   );
 }

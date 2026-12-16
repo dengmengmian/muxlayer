@@ -23,19 +23,13 @@ export function Extensions() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-none px-[34px] pt-3">
-        <nav
-          aria-label={t("shell.extensions")}
-          className="flex flex-wrap gap-x-6 border-b border-border"
-        >
+      <div className="flex-none px-8 pt-5">
+        <nav aria-label={t("shell.extensions")} className="segments">
           {EXTENSION_SECTIONS.map((key) => (
             <NavLink
               key={key}
               to={`/extensions/${key}`}
-              className={cn(
-                "flex h-[42px] flex-none items-center border-b-2 border-transparent text-sm text-text-secondary hover:text-text-primary",
-                key === section && "border-accent font-semibold text-accent"
-              )}
+              className={cn("text-sm", key === section && "font-medium")}
             >
               {t(`ext.${key}`)}
             </NavLink>

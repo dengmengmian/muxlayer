@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { IconButton, Menu, MenuDivider, MenuItem } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { tileInitial, tileTone } from "@/lib/tiles";
+import { tileInitial } from "@/lib/tiles";
 import { TONE_TEXT } from "@/components/ui";
 import type { LineStatus } from "@/lib/bindings";
 import { memberViews, type MemberView } from "./model";
@@ -11,7 +11,6 @@ import { useLineText } from "./useLineText";
 import type { LineActions } from "./useLineActions";
 
 /// 一条线路画成一根线：请求从左边进来，依次经过首选、备用。
-/// 绿色只出现在真有请求经过的那一段。
 export function LineRail({
   line,
   now,
@@ -103,10 +102,7 @@ function Stop({
         )}
       />
       <div className="flex min-w-0 items-start gap-3">
-        <span
-          aria-hidden="true"
-          className={cn("tile", `tone-${tileTone(member.provider_name)}`)}
-        >
+        <span aria-hidden="true" className="tile">
           {tileInitial(member.provider_name)}
         </span>
         <div className="min-w-0">

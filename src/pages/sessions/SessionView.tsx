@@ -47,10 +47,10 @@ export function SessionView({
   return (
     <>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex min-h-[62px] flex-none items-center gap-2 border-b border-border px-6 py-2">
+        <header className="flex min-h-[56px] flex-none items-center gap-2 border-b border-border px-6 py-2">
           <div className="min-w-0 flex-1">
             <h2
-              className="truncate text-[17px] font-semibold tracking-[-0.01em]"
+              className="truncate text-base font-semibold tracking-[-0.01em]"
               title={item.title}
             >
               {isNew
@@ -186,7 +186,7 @@ function Transcript({
           node.scrollHeight - node.scrollTop - node.clientHeight < NEAR_BOTTOM;
       }}
     >
-      <div className="mx-auto flex max-w-[760px] flex-col gap-3">
+      <div className="mx-auto flex max-w-[720px] flex-col gap-4 pt-4">
         {history.error && (
           <Notice
             tone="bad"
@@ -235,7 +235,7 @@ function Transcript({
             {t("sess.saved_history")}
           </Button>
         )}
-        <ol className="flex flex-col gap-3">
+        <ol className="flex flex-col gap-5">
           {savedRows.map((row) => (
             <MessageRow key={`saved:${row.key}`} row={row} />
           ))}

@@ -3,6 +3,9 @@ import { useNavigate } from "react-router-dom";
 import {
   EXTENSION_SECTIONS,
   PRIMARY_NAV,
+  CLIENTS_NAV,
+  USAGE_NAV,
+  ENGINE_NAV,
   SETTING_SECTIONS,
 } from "@/app/routes";
 import { ArrowUpRight, X } from "lucide-react";
@@ -104,8 +107,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       run,
     });
     return [
-      ...PRIMARY_NAV.map((item) =>
-        go(t("cmd.go"), t(item.labelKey), item.to, NAV_KEYWORDS[item.to])
+      ...[...PRIMARY_NAV, CLIENTS_NAV, USAGE_NAV, ENGINE_NAV.service].map(
+        (item) =>
+          go(t("cmd.go"), t(item.labelKey), item.to, NAV_KEYWORDS[item.to])
       ),
       ...EXTENSION_SECTIONS.map((key) =>
         go(
@@ -209,10 +213,10 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         aria-label={t("cmd.label")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="relative flex max-h-[86vh] w-full max-w-[510px] flex-col overflow-hidden rounded-xl border border-border-strong bg-card shadow-pop outline-none"
+        className="relative flex max-h-[86vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-border-strong bg-card shadow-pop outline-none"
       >
         <div className="flex flex-none items-center gap-2 px-[23px] pb-1 pt-[18px]">
-          <h2 className="min-w-0 flex-1 text-[16px] font-semibold">
+          <h2 className="min-w-0 flex-1 text-base font-semibold">
             {t("shell.search_command")}
           </h2>
           <button

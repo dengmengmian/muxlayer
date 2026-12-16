@@ -85,3 +85,18 @@ assert.ok(
 );
 
 console.log(`UI color checks passed (${PAIRS.length * 2} pairs).`);
+
+assert.equal(light.sidebar, "#f3f3f2");
+assert.equal(dark.sidebar, "#050506");
+assert.equal(light.accent, light["text-primary"]);
+assert.equal(dark.accent, dark["text-primary"]);
+assert.match(css, /@font-face\s*\{[^}]*Geist/);
+
+// Tailwind 内联阴影值。颜色常量会导致深色模式仍显示亮色描边。
+for (const shadow of ["hairline", "control", "pop", "panel"]) {
+  const value = css.match(new RegExp(`--shadow-${shadow}:([^;]+)`))?.[1];
+  assert.ok(
+    value?.includes("var("),
+    `shadow-${shadow} must follow theme changes`
+  );
+}

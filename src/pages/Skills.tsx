@@ -26,7 +26,6 @@ import type { Skill, SkillsImportResult, SkillsOverview } from "@/lib/bindings";
 import { SkillInspector } from "./extensions/skills/SkillInspector";
 import { SkillsResultDialog } from "./extensions/skills/SkillsResultDialog";
 import { ZipInstallDialog } from "./extensions/skills/ZipInstallDialog";
-import { sourceTone } from "./extensions/sourceTone";
 
 const POLL_INTERVAL = 30_000;
 const ALL = "all";
@@ -174,7 +173,7 @@ export function Skills() {
 
   return (
     <>
-      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-[34px] pb-8 pt-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-8 pb-8 pt-4">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
             label={t("skills.filter")}
@@ -278,7 +277,7 @@ export function Skills() {
           />
         ) : (
           <>
-            <ul className="flex flex-col">
+            <ul className="flex flex-col rounded-lg shadow-hairline">
               {visible.map((skill) => (
                 <SkillRow
                   key={skillKey(skill)}
@@ -384,14 +383,11 @@ function SkillRow({
   return (
     <li
       className={cn(
-        "flex items-center gap-3 border-b border-border py-3",
+        "flex items-center gap-3 border-b border-border px-3 py-3 last:border-b-0 hover:bg-hover",
         isSelected && "bg-selected"
       )}
     >
-      <span
-        aria-hidden="true"
-        className={cn("tile", `tone-${sourceTone(skill.source)}`)}
-      >
+      <span aria-hidden="true" className="tile">
         <BookOpen className="h-[18px] w-[18px]" />
       </span>
       <button

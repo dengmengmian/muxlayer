@@ -73,7 +73,7 @@ export function UpdateChecker() {
   if (!updateAvailable) return null;
 
   return (
-    <div className="fixed bottom-20 right-4 z-50 flex items-center gap-3 rounded-lg border border-accent/30 bg-card px-4 py-3 shadow-lg">
+    <div className="fixed bottom-20 right-4 z-50 flex items-center gap-3 rounded-lg max-w-[85vw] bg-card px-4 py-3 shadow-pop">
       <div className="flex flex-col">
         <span className="text-sm font-medium text-text-primary">
           {t("update.available")} v{version}
@@ -88,14 +88,14 @@ export function UpdateChecker() {
             <button
               type="button"
               onClick={() => setUpdateAvailable(false)}
-              className="rounded px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
+              className="btn"
             >
               {t("update.later")}
             </button>
             <button
               type="button"
               onClick={handleUpdate}
-              className="rounded bg-accent px-3 py-1 text-xs font-medium text-on-accent hover:bg-accent/80"
+              className="btn-primary"
             >
               {t("update.now")}
             </button>

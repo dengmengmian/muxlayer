@@ -185,7 +185,7 @@ function InstructionsEditor({
 
   if (!base) {
     return (
-      <div className="flex min-w-0 flex-1 flex-col gap-3 px-[34px] pb-8 pt-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 px-8 pb-8 pt-4">
         {toolbar}
         {file.error ? (
           <LoadFailed
@@ -201,7 +201,7 @@ function InstructionsEditor({
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-[34px] pb-8 pt-4">
+    <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-8 pb-8 pt-4">
       <UnsavedGuard dirty={isDirty} params={WATCHED_PARAMS} />
       {toolbar}
       {file.error && <Notice tone="bad">{file.error}</Notice>}
@@ -247,11 +247,11 @@ function InstructionsEditor({
             placeholder={t("instr.placeholder")}
             disabled={isSaving}
             spellCheck={false}
-            className="form-input min-h-[220px] flex-1 resize-none p-3 font-mono leading-relaxed"
+            className="form-input min-h-[220px] flex-1 resize-none rounded-lg bg-card-secondary p-4 font-mono leading-relaxed"
           />
         </div>
       ) : (
-        <div className="min-h-[220px] flex-1 overflow-y-auto rounded-md border border-border p-4">
+        <div className="min-h-[220px] flex-1 overflow-y-auto rounded-lg p-4 shadow-hairline">
           {draft.trim() ? (
             <MarkdownContent content={draft} />
           ) : (

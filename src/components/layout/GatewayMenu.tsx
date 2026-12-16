@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Copy, Radio } from "lucide-react";
+import { Copy, ChevronDown } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   Button,
-  Dot,
   Menu,
   MenuDivider,
   MenuItem,
@@ -117,23 +116,35 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
             title={`${summary.title} ${summary.detail}`.trim()}
             aria-label={`${summary.title} ${summary.detail}`.trim()}
             className={cn(
-              "side-nav-item flex h-[38px] w-full flex-none items-center gap-3 rounded-md px-3 text-left text-sm hover:bg-hover",
-              pathname === "/gateway"
-                ? "bg-selected font-semibold text-accent"
-                : "text-text-primary",
-              compact && "justify-center px-0"
+              "flex w-full items-center gap-2 rounded-[10px] bg-bg text-left shadow-hairline hover:bg-hover",
+              compact ? "h-9 justify-center" : "p-3",
+              pathname === "/gateway" && "ring ring-border-strong"
             )}
           >
-            <Radio
+            <span
+              aria-hidden
               className={cn(
-                "h-[18px] w-[18px] flex-none",
-                pathname !== "/gateway" && "text-text-secondary"
+                "size-1.5 shrink-0 rounded-full",
+                summary.tone === "live"
+                  ? "bg-gateway ring-2 ring-gateway/20"
+                  : summary.tone === "bad"
+                    ? "bg-error"
+                    : "bg-text-muted"
               )}
             />
             {!compact && (
-              <span className="min-w-0 flex-1 truncate">{t("gw.engine")}</span>
+              <>
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="truncate font-medium">{summary.title}</span>
+                  <span className="truncate font-mono text-xs text-text-muted">
+                    {running && status
+                      ? status.host + ":" + status.port
+                      : summary.detail}
+                  </span>
+                </span>
+                <ChevronDown className="size-3.5" />
+              </>
             )}
-            <Dot tone={summary.tone} />
           </button>
         )}
       >

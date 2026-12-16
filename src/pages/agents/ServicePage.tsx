@@ -48,8 +48,8 @@ export function ServicePage() {
   if (!overview) {
     return (
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col px-[34px] pb-10 pt-6">
-          <h2 className="pb-3 text-[18px] font-semibold tracking-[-0.02em]">
+        <div className="mx-auto flex w-full max-w-[1056px] flex-col px-8 pb-10 pt-6">
+          <h2 className="pb-3 text-base font-semibold tracking-[-0.02em]">
             Agent Gateway
           </h2>
           {overviewError ? (
@@ -104,9 +104,9 @@ export function ServicePage() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[1080px] flex-col px-[34px] pb-10 pt-6">
+      <div className="mx-auto flex w-full max-w-[1056px] flex-col px-8 pb-10 pt-6">
         <div className="flex flex-wrap items-center gap-2.5 pb-3">
-          <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+          <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
             Agent Gateway
           </h2>
           {isRunning ? (
@@ -218,7 +218,7 @@ export function ServicePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pb-2 pt-6">
-          <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+          <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
             {t("agents.diagnostics")}
           </h2>
           <Button busy={isCopying} onClick={() => void copyDiagnostics()}>

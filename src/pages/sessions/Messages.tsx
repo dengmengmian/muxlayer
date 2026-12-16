@@ -68,7 +68,8 @@ export const MessageRow = memo(function MessageRow({ row }: { row: Row }) {
       aria-label={role}
       className={cn(
         "min-w-0 [overflow-wrap:anywhere]",
-        isUser && "rounded-lg bg-hover px-3 py-2"
+        isUser &&
+          "ml-auto w-fit max-w-[88%] rounded-xl rounded-br-sm bg-hover px-4 py-3"
       )}
     >
       {(isUser || !ROLES.has(row.role)) && (

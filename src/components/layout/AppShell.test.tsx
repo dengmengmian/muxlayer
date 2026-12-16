@@ -1,3 +1,5 @@
+import { events } from "@/lib/bindings";
+import { getLineOverview } from "@/lib/api";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +11,7 @@ vi.mock("@/lib/bindings", () => {
   const event = { listen: vi.fn().mockResolvedValue(() => {}) };
   return {
     events: {
-      gatewayActivityChanged: event,
+      gatewayActivityChanged: { listen: vi.fn().mockResolvedValue(() => {}) },
       petGatewayStateChanged: event,
       quitRequested: event,
     },
@@ -89,5 +91,22 @@ describe("AppShell", () => {
     expect(
       screen.getByRole("link", { name: "Model paths" })
     ).toBeInTheDocument();
+  });
+  it("合并短时间内的网关事件，保留首次和最终状态", async () => {
+    vi.useFakeTimers();
+    try {
+      await renderShell("/");
+      vi.mocked(getLineOverview).mockClear();
+      const { calls } = vi.mocked(events.gatewayActivityChanged.listen).mock;
+      const emit = calls[calls.length - 1][0] as () => void;
+      for (let i = 0; i < 12; i++) await act(async () => emit());
+      expect(getLineOverview).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(getLineOverview).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

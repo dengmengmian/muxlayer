@@ -42,7 +42,7 @@ export function TaskList({
       className="mt-6 border-t border-border py-4"
     >
       <div className="flex flex-wrap items-center gap-3 pb-2">
-        <h2 className="flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+        <h2 className="flex-1 text-base font-semibold tracking-[-0.02em]">
           {t("agents.tasks")}
         </h2>
         <Segmented

@@ -78,6 +78,10 @@ const provider = {
   enabled: true,
   is_active: true,
   status: "connected",
+  availability: "verified",
+  requires_api_key: true,
+  last_verify_error_code: null,
+  last_verified_at: "2026-12-15T00:00:00Z",
   supports_vision: true,
   supports_cache: null,
   created_at: "2026-12-15T00:00:00Z",
@@ -128,6 +132,8 @@ const sessionItem = {
   source_path: "/tmp/session-running-1.jsonl",
   message_count: 2,
   bad_line_count: 0,
+  attention: [],
+  resume_command: null,
   capabilities,
 };
 const liveView = {
@@ -136,6 +142,14 @@ const liveView = {
   namespace: "ns",
   project: "/workspace/demo",
   socket: "/tmp/leveler-run.sock",
+  generation: 1,
+  reconnect_attempt: 0,
+  reconnect_limit: 8,
+  connection_error: "",
+  accepting_work: true,
+  runtime_capabilities: [],
+  capabilities,
+  unresolved_operations: [],
   connection: "synced",
   runtime_online: true,
   runtime_id: "runtime-demo",
@@ -174,7 +188,7 @@ const liveView = {
   omitted_turns: 0,
   missed_deltas: false,
   restarted: false,
-  resumable_task: true,
+  resumable_task: false,
   last_sequence: 42,
   has_sequence: true,
 };
@@ -205,11 +219,15 @@ function overrideScript(mode) {
             return Promise.resolve({
               device_id: "local",
               items: [sessionItem],
+              sort: "updated_at_desc",
+              attention: [],
+              attention_total: 0,
               next_cursor: null,
               scan,
               source_errors: [],
             });
           }
+          if (cmd === "session_leveler_operations") return Promise.resolve([]);
           if (cmd === "session_leveler_view") return Promise.resolve(liveView);
           if (cmd === "session_read") {
             return Promise.resolve({
@@ -290,7 +308,10 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(baseUrl + state.path, { waitUntil: "networkidle" });
     await page.locator("main").waitFor({ state: "visible", timeout: 10000 });
-    const waiter = page.getByText(state.waitText).first();
+    const waiter =
+      state.mode === "loading"
+        ? page.getByRole("status", { name: state.waitText }).first()
+        : page.getByText(state.waitText).first();
     await waiter.waitFor({ state: "visible", timeout: 10000 });
     if (state.select) {
       await page
@@ -304,6 +325,14 @@ try {
       await page.waitForTimeout(400);
     } else {
       await page.waitForTimeout(300);
+    }
+    if (
+      await page
+        .locator("main")
+        .getByText(/\.undefined|failed to render/i)
+        .count()
+    ) {
+      throw new Error("UI fixture contract mismatch: " + state.name);
     }
     const file = path.join(outDir, `ui-${state.name}.png`);
     await page.screenshot({ path: file, fullPage: false });

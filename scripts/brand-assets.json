@@ -1,299 +1,299 @@
 {
-  "source": "docs/logo.svg",
-  "sourceSha256": "fedb0741919963dfcee3513553d8018fd9887e4843361fd243dcc79d8124b49b",
+  "source": "src-tauri/app-icon.svg",
+  "sourceSha256": "d554a0b9241c6040999a55878ba7a13a8a84df61ac49838b2def807a5541ef04",
   "assets": {
     "128x128.png": {
-      "sha256": "f26ae48835a4d1f538c8a4ca2183fc620deca398f5b35ae45edec2dbd0fa92f5",
+      "sha256": "cc3a20ba5e039844d533c51eac51bddd9a8f8f00e832b46b174c64b24b687345",
       "type": "png",
       "width": 128,
       "height": 128
     },
     "128x128@2x.png": {
-      "sha256": "574457f06819d522e81cec588900402b904c5baa06ea81e77c965521cadf8c89",
+      "sha256": "803266600f7bc942fa5b868923be9d742890c68f8b8230791981f2a0b4d2f922",
       "type": "png",
       "width": 256,
       "height": 256
     },
     "32x32.png": {
-      "sha256": "338a32dde0342628b443775b20f2699c6f38a2894d5eb67f3ee9d3730921f8b5",
+      "sha256": "c317ab87fea35ea29037d5cb984d62fd7756440dee09988eaa612cdfc4426b90",
       "type": "png",
       "width": 32,
       "height": 32
     },
     "64x64.png": {
-      "sha256": "c00f97f7d5c4480fe32473028a34c817a4de53ffc5a2404640800300ee2e23d3",
+      "sha256": "e89f7d97040d473b9bef2042c58ac702ac3c396f5e7c60d0e8c90a88deaf55b2",
       "type": "png",
       "width": 64,
       "height": 64
     },
     "Square107x107Logo.png": {
-      "sha256": "c1bde344fd1452546a37a7d70fb8aa8f2b78fe37a100a7f34990777fa382165e",
+      "sha256": "5cd9e784ce1c71deac656787958d61a10395f3e65e0136e25edf405bea79dce9",
       "type": "png",
       "width": 107,
       "height": 107
     },
     "Square142x142Logo.png": {
-      "sha256": "0ea96808e249374f547fe81dedaf713f3ba658e1bff53797ea2adc95eb83d111",
+      "sha256": "89d126ca7416e6254ff49646acb93bb349d95e4f1d078395084aa09d09fc73f2",
       "type": "png",
       "width": 142,
       "height": 142
     },
     "Square150x150Logo.png": {
-      "sha256": "a242621c413b4d58e0cca6252edb0028b8867928f7c11c2294ecd85bebafb434",
+      "sha256": "ab4a22015279caf5c06f5ad7e844055e6173fa0284a4f0694c16a93f53ad5023",
       "type": "png",
       "width": 150,
       "height": 150
     },
     "Square284x284Logo.png": {
-      "sha256": "a8dcb7a388552dfcd8236d7dd653de2ca216ed4a62d290e5eab259dfb75198e7",
+      "sha256": "9d02d3bb8622641b08af59e9cd00e366b5ee3b3c1ddd290e7d29d3ad9716d432",
       "type": "png",
       "width": 284,
       "height": 284
     },
     "Square30x30Logo.png": {
-      "sha256": "ff624e609162fca877199c0e79bacc86cdfa710b42c82923ffd594c9909ee5d4",
+      "sha256": "30369df16174be901af7e98b624a81a0bd0192dab9962e91dc574cd1b1529c44",
       "type": "png",
       "width": 30,
       "height": 30
     },
     "Square310x310Logo.png": {
-      "sha256": "fe3980f1f309d49da22313af6fcfc733d523d0816671b34431de94d6e51585e6",
+      "sha256": "b3dc45539e8b6ac589034e649570b97bad1b099d50100fcf73979370e666d92f",
       "type": "png",
       "width": 310,
       "height": 310
     },
     "Square44x44Logo.png": {
-      "sha256": "4958f0b45b9e8d1e9c8eca2fec55f6924442a3f529cd253d8c0e3eae8dbc509d",
+      "sha256": "dfb1e464dfb856de1ea9f0a2c2f9544cb8afdb333fdbf3204f0e2553745e3e90",
       "type": "png",
       "width": 44,
       "height": 44
     },
     "Square71x71Logo.png": {
-      "sha256": "db3c5517872e6a16a45b013e7668076ce026e3d04864c7805bafabef7479e749",
+      "sha256": "d3d479d71e43f4468f726ea5771972ecc13c891016764666c5d5d2b4ca778eef",
       "type": "png",
       "width": 71,
       "height": 71
     },
     "Square89x89Logo.png": {
-      "sha256": "096f262808b677bbb0a0a504af1d5d31dafe6358942b7141e1f9777ca7aa700d",
+      "sha256": "49a8a5da4b8adb9b16c32c3eb9baeb3d2a0518ae058e8c1fd8bb0b240a6a9bdd",
       "type": "png",
       "width": 89,
       "height": 89
     },
     "StoreLogo.png": {
-      "sha256": "01bac7a97b76bf6ae033caa026e42734cad0e956c293eafec277ff9f4e2cc145",
+      "sha256": "e95fa7c49a674b29d95d6dc0ec8f96e78ae636c8a4c98918e43878bd9ab32050",
       "type": "png",
       "width": 50,
       "height": 50
     },
     "android/mipmap-hdpi/ic_launcher.png": {
-      "sha256": "0f96f5df31b57e5ee2487d84a1d91c3914b9de22f42119b47dd92bbcd5337d4a",
+      "sha256": "c796f5f0b23e23cf4f7141a0f85da18a4d7963d971a8aaf35bc49a3df9795825",
       "type": "png",
-      "width": 49,
-      "height": 49
+      "width": 72,
+      "height": 72
     },
     "android/mipmap-hdpi/ic_launcher_foreground.png": {
-      "sha256": "cf2c5e693a02d990a80382d684d5d9b1b1d6f2d7d2813742eaef25079d5fb9d6",
+      "sha256": "2198dacede9f94519cbfd7579287b8da5fc3c21ab17b4ac6e1758090809d192f",
       "type": "png",
       "width": 162,
       "height": 162
     },
     "android/mipmap-hdpi/ic_launcher_round.png": {
-      "sha256": "6f64925a62a4f65161332474b6432f7381d862f51e9dbd7aa0c5a8cd4efa4203",
+      "sha256": "80876d2abfe38fe75e6a7cb966cec3fb1b4dc664ebd6de884886af113b038eaf",
       "type": "png",
-      "width": 49,
-      "height": 49
+      "width": 72,
+      "height": 72
     },
     "android/mipmap-mdpi/ic_launcher.png": {
-      "sha256": "fcb75a501d2d9ddc49d97913f867edbd7b99294881827dba22fde637e0b234a0",
+      "sha256": "839feb3ec8e2deafe9169f3dafe8b440a9094b21bd7e6deccb7d002d95b6b449",
       "type": "png",
       "width": 48,
       "height": 48
     },
     "android/mipmap-mdpi/ic_launcher_foreground.png": {
-      "sha256": "7896f19c92033925d3a0704039418e632d92968ec3f6c9c4133c86d93af4266a",
+      "sha256": "1bc5c8fd5d5a5999f8e044cba1eab03de7fa177fa04d08c284c28a96b1490e2d",
       "type": "png",
       "width": 108,
       "height": 108
     },
     "android/mipmap-mdpi/ic_launcher_round.png": {
-      "sha256": "987269450c6262242ea5d49c5424f00207c71a1a6cd43c4dd68459c1c6c1a124",
+      "sha256": "b4b1f3e371180b6360140a65fdcfc3f2891bf7a9e81cb6c26af60bc149890f02",
       "type": "png",
       "width": 48,
       "height": 48
     },
     "android/mipmap-xhdpi/ic_launcher.png": {
-      "sha256": "089c9543af11077dc013415f5001191fdbc095e49fe4aa6e2792d7d1aba1b64e",
+      "sha256": "0eda8ecf2a8f84740c5c2d95798f2094f0ed407e9582fc08427c4e70cf9b32a7",
       "type": "png",
       "width": 96,
       "height": 96
     },
     "android/mipmap-xhdpi/ic_launcher_foreground.png": {
-      "sha256": "f20147972bb04840c2180a2434cb0c82c28ea212f7091c3870c56fcf123c8d48",
+      "sha256": "ae6e7c5da31a2a7b1075b8ac03bc1badf07b542956975dd54950c55c87769e25",
       "type": "png",
       "width": 216,
       "height": 216
     },
     "android/mipmap-xhdpi/ic_launcher_round.png": {
-      "sha256": "dd291d532d87febd306471e274accba793cda3aa1f3e72c77500aac8a98dff9d",
+      "sha256": "8a8062020e7d35f1cd0c05a7c7e4610cded1b5923b748b5ac262b7d8c321506d",
       "type": "png",
       "width": 96,
       "height": 96
     },
     "android/mipmap-xxhdpi/ic_launcher.png": {
-      "sha256": "042362b4035c0a276576a68f20bd999a2a0d7666e06dc6fdc2d2c0e9849dc93b",
+      "sha256": "126d0bb114a6b4b1c253a986dc635abf26ed9b27b54ec6267c729a90e7082efd",
       "type": "png",
       "width": 144,
       "height": 144
     },
     "android/mipmap-xxhdpi/ic_launcher_foreground.png": {
-      "sha256": "23b709d606f6780da48bca4ff633e309ab73b63d4b9f8d84d3c0e98de4caec30",
+      "sha256": "26f25a0c16a8799761cd4f8ba3ded19a4556a655a5797ad8987e0d5a556a77f9",
       "type": "png",
       "width": 324,
       "height": 324
     },
     "android/mipmap-xxhdpi/ic_launcher_round.png": {
-      "sha256": "61d04faf9a3befc00ada43eaf1f179451a1a280fbf2600791aa1056e46b821e7",
+      "sha256": "55f1746babd41c11b4751feb406c422dcc99eb6f65245cc1c59c4065c76dafee",
       "type": "png",
       "width": 144,
       "height": 144
     },
     "android/mipmap-xxxhdpi/ic_launcher.png": {
-      "sha256": "3560381f40b4bd80145204a944d713ec7468a50b1248aa69b79cc2ca202dd017",
+      "sha256": "ceb67c68da8f1a7a2197feb15e08a01b0be3011a2bacd6e788eedb3d3d96abf7",
       "type": "png",
       "width": 192,
       "height": 192
     },
     "android/mipmap-xxxhdpi/ic_launcher_foreground.png": {
-      "sha256": "f4f9c489703246f7f1e7d208233d1102107cbdd03d516a2f972044b203b4a87d",
+      "sha256": "ee3c368eee84f2ce8410bec4c1f2b16dac46a303d4081a14de1d8fc157469a63",
       "type": "png",
       "width": 432,
       "height": 432
     },
     "android/mipmap-xxxhdpi/ic_launcher_round.png": {
-      "sha256": "4f3ab4d8da5a5682af510647cf61a2dd7b2ce5aa001e2d46b9fa70d11949f40d",
+      "sha256": "462cd0918b4443a526ab3fab4320f7cc73024491b8565effff0909a017862ca4",
       "type": "png",
       "width": 192,
       "height": 192
     },
     "icon.icns": {
-      "sha256": "897354d18cfdef3d5575700a0d33586b29824bf53a7c6566ab848a197279dfc6",
+      "sha256": "56e39b3b090c0a049ba3d484cad5c9b407228d0632af30f43d28449e8834c021",
       "type": "icns"
     },
     "icon.ico": {
-      "sha256": "92f634d205a577a5318e5baca3f897876e9c2c5e1ba500c0a4b75528b1349069",
+      "sha256": "1f9a108204c0d6d0a589fd9b6ac3b25e4fa011cfcec4753b69ceabc82512aae9",
       "type": "ico"
     },
     "icon.png": {
-      "sha256": "66f4aa3b7655bb88339af54a3ff57222df9e6889249d3d32a40dfba8bc0ee13a",
+      "sha256": "2d1c3b4b84109f8ec34af8368826828e8641af7a4933b7279e363d926d57bdae",
       "type": "png",
       "width": 512,
       "height": 512
     },
     "ios/AppIcon-20x20@1x.png": {
-      "sha256": "c7d02f4e0ff3dc1205d1d8ce32847a670540afead22e54f3333baefe1d01d765",
+      "sha256": "ab3ac83fc6a9c361c221cc86138958ca5c5b3b28ce12780e24315bf3696c9533",
       "type": "png",
       "width": 20,
       "height": 20
     },
     "ios/AppIcon-20x20@2x-1.png": {
-      "sha256": "e32572e2f04187c8f56444b4248695955275bcef83e7047f32a82d4f8968e087",
+      "sha256": "010f19d00a7ed30130105a71ece73ad1f43c6b2d58cf663725f8f2c98b801ef7",
       "type": "png",
       "width": 40,
       "height": 40
     },
     "ios/AppIcon-20x20@2x.png": {
-      "sha256": "e32572e2f04187c8f56444b4248695955275bcef83e7047f32a82d4f8968e087",
+      "sha256": "010f19d00a7ed30130105a71ece73ad1f43c6b2d58cf663725f8f2c98b801ef7",
       "type": "png",
       "width": 40,
       "height": 40
     },
     "ios/AppIcon-20x20@3x.png": {
-      "sha256": "f5bd9e44eb5a2faf568403bcc715a2a7781527fec083ff4f679dee21c17ace3d",
+      "sha256": "6641d5c60137f271bf6a8f2700fcd4ab39c321c816afa03d467b6981fd82d099",
       "type": "png",
       "width": 60,
       "height": 60
     },
     "ios/AppIcon-29x29@1x.png": {
-      "sha256": "6185290b08bee10aa1f0408e63569b2bf894f5c1d3e64e5605b1b229f7fd1976",
+      "sha256": "04ac2a06802a056987f70da9c73a97d56f11c60caad9efe19865680b7c7f30e2",
       "type": "png",
       "width": 29,
       "height": 29
     },
     "ios/AppIcon-29x29@2x-1.png": {
-      "sha256": "6e832f70fe64cc80b7b33ea1788ed0f5196a6014db8e736b328ba25cfe294ec8",
+      "sha256": "7ac2a5edfc0bd0d379df6cafa7ff47a035120e985837d93b3e2270bd050f8457",
       "type": "png",
       "width": 58,
       "height": 58
     },
     "ios/AppIcon-29x29@2x.png": {
-      "sha256": "6e832f70fe64cc80b7b33ea1788ed0f5196a6014db8e736b328ba25cfe294ec8",
+      "sha256": "7ac2a5edfc0bd0d379df6cafa7ff47a035120e985837d93b3e2270bd050f8457",
       "type": "png",
       "width": 58,
       "height": 58
     },
     "ios/AppIcon-29x29@3x.png": {
-      "sha256": "d4e0dabdebe6d6f524707554eba39d57b378cb8d160a2d917b00ed8723f5d65d",
+      "sha256": "26552acf2c42d0dee009b5198be0fbfb8f448deb357eae7e4d8df51163c4d2b6",
       "type": "png",
       "width": 87,
       "height": 87
     },
     "ios/AppIcon-40x40@1x.png": {
-      "sha256": "e32572e2f04187c8f56444b4248695955275bcef83e7047f32a82d4f8968e087",
+      "sha256": "010f19d00a7ed30130105a71ece73ad1f43c6b2d58cf663725f8f2c98b801ef7",
       "type": "png",
       "width": 40,
       "height": 40
     },
     "ios/AppIcon-40x40@2x-1.png": {
-      "sha256": "ebd97896b640e813be213faf97aafb92b195cd4f8d64ebc344914e12c7267afb",
+      "sha256": "940975716596eeb3c7365a163030606f4bd394203dcf554d7d8ebf54f7983b27",
       "type": "png",
       "width": 80,
       "height": 80
     },
     "ios/AppIcon-40x40@2x.png": {
-      "sha256": "ebd97896b640e813be213faf97aafb92b195cd4f8d64ebc344914e12c7267afb",
+      "sha256": "940975716596eeb3c7365a163030606f4bd394203dcf554d7d8ebf54f7983b27",
       "type": "png",
       "width": 80,
       "height": 80
     },
     "ios/AppIcon-40x40@3x.png": {
-      "sha256": "d5efc280425f22e21fd5d7d81bbbae86dde4a1573f367c6af21dbd362195e203",
+      "sha256": "122957357357340de79509e18684c9ca54caeceaa9c5c9e16bdd7566f7e228a2",
       "type": "png",
       "width": 120,
       "height": 120
     },
     "ios/AppIcon-512@2x.png": {
-      "sha256": "94f589567ff9df158e8ff3057360716616215717e11e1dcfaa917da63ad31b37",
+      "sha256": "b53e4a83f0ad8c38744e8c48b3cb948cece55c9a7ab8d8474e85f2edc9758ffa",
       "type": "png",
       "width": 1024,
       "height": 1024
     },
     "ios/AppIcon-60x60@2x.png": {
-      "sha256": "d5efc280425f22e21fd5d7d81bbbae86dde4a1573f367c6af21dbd362195e203",
+      "sha256": "122957357357340de79509e18684c9ca54caeceaa9c5c9e16bdd7566f7e228a2",
       "type": "png",
       "width": 120,
       "height": 120
     },
     "ios/AppIcon-60x60@3x.png": {
-      "sha256": "8dd99ebd6a6c1c66075c333852e600cbcf4e6431b1bb79f761b3953caec9306e",
+      "sha256": "1b305146d7376a4fdb41421c4df75e640506d579bfb39a76ebadb601b2cf764c",
       "type": "png",
       "width": 180,
       "height": 180
     },
     "ios/AppIcon-76x76@1x.png": {
-      "sha256": "5f1eec823bad08f079b19bdc8309ea20b8b409445c262e4bb5de7cd12e790f77",
+      "sha256": "d31f5716d59a1b1e4cba830262b1ca4853478681963a5edf2d6576941a75188d",
       "type": "png",
       "width": 76,
       "height": 76
     },
     "ios/AppIcon-76x76@2x.png": {
-      "sha256": "374eaafcc826b2871fd5fca9bcdd5fe57134fd3d717f975ab24cc02703d732dd",
+      "sha256": "30c2030597dd8d638fffcf679ab03228d74033b24d5e4be7478098c5012050b1",
       "type": "png",
       "width": 152,
       "height": 152
     },
     "ios/AppIcon-83.5x83.5@2x.png": {
-      "sha256": "389b7cc77f732efa9ea55cac92fc06d2457e8051530424a941c3c1abbdee9b04",
+      "sha256": "a398621bb004550b20318a20f5e1371122f090e4be0b5e6587fc25baa268d827",
       "type": "png",
       "width": 167,
       "height": 167
