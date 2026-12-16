@@ -433,6 +433,30 @@ describe("线路首页", () => {
     expect(graph.querySelector("animateMotion")).toBeNull();
     expect(within(graph).getByText("Other")).toBeVisible();
   });
+  it("悬停或聚焦只描亮当前线路，不产生请求光点，停网时保留虚线", async () => {
+    setup([line([member("a")])]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    const row = graph.querySelector(".route-row")!;
+    const wire = graph.querySelector("path[data-client]")!;
+    const trace = () => graph.querySelector(".route-trace");
+    expect(trace()).toBeNull();
+    fireEvent.mouseEnter(row);
+    expect(trace()).toHaveAttribute("d", wire.getAttribute("d"));
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+    fireEvent.mouseLeave(row);
+    expect(trace()).toBeNull();
+    fireEvent.focus(row.querySelector("button")!);
+    expect(trace()).toBeInTheDocument();
+    act(() =>
+      useGatewayStatus.setState({
+        value: { running: false } as api.GatewayStatus,
+      })
+    );
+    expect(trace()).toBeNull();
+    expect(wire).toHaveAttribute("stroke-dasharray", "3 4");
+  });
+
   it("并发请求各自经过中枢，快速完成后仍能走完，刷新不会重播", async () => {
     const path = line([member("a")]);
     setup([path]);
@@ -538,6 +562,8 @@ describe("线路首页", () => {
       await open();
       const graph = await screen.findByRole("group", { name: "线路汇流图" });
       expect(within(graph).getByText("正在应答 · A")).toBeVisible();
+      fireEvent.mouseEnter(graph.querySelector(".route-row")!);
+      expect(graph.querySelector(".route-trace")).toBeNull();
       expect(graph.querySelector(".route-pulse")).toBeNull();
     } finally {
       vi.unstubAllGlobals();

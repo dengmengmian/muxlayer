@@ -778,6 +778,20 @@ select.form-input {
 .route-wires svg > g {
   transition: opacity 180ms ease;
 }
+.route-trace {
+  fill: none;
+  stroke: var(--color-text-muted);
+  stroke-linecap: round;
+  animation: route-trace 900ms ease-in-out;
+}
+@keyframes route-trace {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
 .route-pulse {
   fill: none;
   stroke: var(--color-text-primary);

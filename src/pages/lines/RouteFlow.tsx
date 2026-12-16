@@ -160,6 +160,9 @@ export function RouteFlow({
                 isDown(group) ||
                 !!fault ||
                 (client && client.status.state !== "connected");
+              const animate = running && !broken && !reducedMotion;
+              const width =
+                0.75 + 0.5 * Math.ceil((3 * (count ?? active.length)) / peak);
               return (
                 <g
                   key={client?.entry.id ?? group.protocol}
@@ -171,18 +174,24 @@ export function RouteFlow({
                     stroke={
                       broken
                         ? "var(--color-warning)"
-                        : highlight === index
+                        : highlight === index && !animate
                           ? "var(--color-text-muted)"
                           : "var(--color-line)"
                     }
                     fill="none"
                     strokeDasharray={!running || broken ? "3 4" : undefined}
-                    strokeWidth={
-                      0.75 +
-                      0.5 * Math.ceil((3 * (count ?? active.length)) / peak)
-                    }
+                    strokeWidth={width}
                     vectorEffect="non-scaling-stroke"
                   />
+                  {animate && highlight === index && (
+                    <path
+                      className="route-trace"
+                      d={d}
+                      pathLength="100"
+                      strokeWidth={Math.max(2, width)}
+                      strokeDasharray="100"
+                    />
+                  )}
                   {[3, 237].map((x) => (
                     <circle
                       key={x}
@@ -197,7 +206,7 @@ export function RouteFlow({
                       }
                     />
                   ))}
-                  {running && !broken && !reducedMotion && (
+                  {animate && (
                     <g key={group.current?.profile.id}>
                       <RoutePulses path={d} active={active} answer={answer} />
                       {row.anonymous && (
