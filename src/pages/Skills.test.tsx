@@ -62,7 +62,7 @@ describe("Skills", () => {
 
   it("列出技能、读不了的目录，详情显示工具和位置", async () => {
     open();
-    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "reviewer" }));
     expect(screen.getByText(/读不了 \/tmp\/gemini/)).toBeVisible();
     const detail = screen.getByRole("complementary", { name: "reviewer" });
     expect(within(detail).getByText("/tmp/codex/reviewer")).toBeVisible();
@@ -81,7 +81,7 @@ describe("Skills", () => {
     expect(screen.getByText("search")).toBeVisible();
     expect(screen.queryByText("summarize")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "从 ZIP 安装…" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入 ZIP" }));
     expect(screen.getByRole("option", { name: "OpenCode" })).toBeVisible();
     expect(screen.getByRole("option", { name: "Gemini CLI" })).toBeVisible();
   });
@@ -110,17 +110,17 @@ describe("Skills", () => {
   it("停用失败时开关保持原样并说明原因", async () => {
     vi.mocked(api.setSkillEnabled).mockRejectedValue({ message: "文件被占用" });
     open();
-    const toggle = await screen.findByRole("switch", { name: "启用 writer" });
+    const toggle = await screen.findByRole("button", { name: "停用 writer" });
     fireEvent.click(toggle);
     expect(await screen.findByText("文件被占用")).toBeVisible();
-    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(toggle).toHaveTextContent("停用");
     expect(api.setSkillEnabled).toHaveBeenCalledWith("claude", "writer", false);
   });
 
   it("删除前确认，快捷方式只删快捷方式", async () => {
     vi.mocked(api.deleteSkill).mockResolvedValue(true);
     open();
-    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "reviewer" }));
     fireEvent.click(screen.getByRole("button", { name: "删除…" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/只删除快捷方式/)).toBeVisible();
@@ -128,6 +128,21 @@ describe("Skills", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() =>
       expect(api.deleteSkill).toHaveBeenCalledWith("codex", "reviewer")
+    );
+  });
+
+  it("行上的删除也先确认", async () => {
+    vi.mocked(api.deleteSkill).mockResolvedValue(true);
+    open();
+    await screen.findByText("writer");
+    fireEvent.click(screen.getByRole("button", { name: "删除 writer" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText(/会删除 \/tmp\/claude\/writer/)
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() =>
+      expect(api.deleteSkill).toHaveBeenCalledWith("claude", "writer")
     );
   });
 });

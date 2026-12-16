@@ -35,7 +35,7 @@ export function CostSection({ trace }: { trace: RequestTrace }) {
     return basis ? [{ attempt, basis }] : [];
   });
   return (
-    <InspectorSection title={t("req.usage")}>
+    <InspectorSection flush title={t("req.usage")}>
       <dl className="grid grid-cols-3 gap-x-3 gap-y-2 tabular-nums">
         {figures.map(([key, value]) => (
           <div key={key} className="flex flex-col-reverse">

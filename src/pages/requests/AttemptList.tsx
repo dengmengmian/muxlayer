@@ -14,7 +14,7 @@ export function AttemptList({
 }) {
   const { t } = useI18n();
   return (
-    <InspectorSection title={t("req.attempts", { n: attempts.length })}>
+    <InspectorSection flush title={t("req.attempts", { n: attempts.length })}>
       <ol className="flex flex-col">
         {attempts.map((attempt, position) => (
           <li
@@ -78,7 +78,7 @@ export function InternalCalls({
 }) {
   const { t } = useI18n();
   return (
-    <InspectorSection title={t("req.internal", { n: calls.length })}>
+    <InspectorSection flush title={t("req.internal", { n: calls.length })}>
       <p className="text-xs text-text-muted">{t("req.internal_note")}</p>
       <ul className="flex flex-col">
         {calls.map((call) => (

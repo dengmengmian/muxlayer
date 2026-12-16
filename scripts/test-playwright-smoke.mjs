@@ -1,6 +1,7 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const root = new URL("..", import.meta.url).pathname;
@@ -12,10 +13,9 @@ const baseUrl = `http://${host}:${port}`;
 const useDevServer = process.env.AGENTGATE_PLAYWRIGHT_DEV === "1";
 
 const server = spawn(
-  "pnpm",
+  process.execPath,
   [
-    "exec",
-    "vite",
+    path.join(root, "node_modules/vite/bin/vite.js"),
     ...(useDevServer ? [] : ["preview"]),
     "--host",
     host,
@@ -81,6 +81,9 @@ try {
   const paths = [
     "/providers",
     "/providers/p1",
+    "/clients",
+    "/usage",
+    "/service",
     "/routes",
     "/gateway",
     "/logs",
@@ -99,6 +102,7 @@ try {
     "/extensions/skills",
     "/extensions/instructions",
     "/settings/general",
+    "/settings/rules",
     "/settings/security",
     "/settings/data",
     "/settings/pet",
@@ -360,6 +364,11 @@ function tauriMockScript() {
       total: 1,
       success: 1,
       error: 0,
+      errors: 0,
+      success_rate: 100,
+      total_input_tokens: 8,
+      total_output_tokens: 4,
+      total_cost: 0,
       avg_latency_ms: 12,
       today_total: 1,
       today_success: 1,
@@ -385,6 +394,19 @@ function tauriMockScript() {
       providers: [{ name: "Mock Provider", count: 1 }],
     };
     const scan = { status: "idle", previous_status: null, started_at: null, finished_at: null, sessions_seen: 0, source_errors: [], agents: [] };
+    const smokeClients = [{
+      id: "codex", display_name: "Codex", description: "", icon: "codex",
+      protocol: "openai_responses", connect_support: "supported",
+      config_files: [], install: { state: "installed", program_path: null },
+      supports_mcp: true,
+    }];
+    const smokeClientStatuses = [{
+      client: "codex", display_name: "Codex", state: "not_connected",
+      install: { state: "installed", program_path: null },
+      is_config_written: false, matches_current_gateway: false,
+      differences: [], base_url: null, read_failure: null,
+      last_changed_at: null, last_success: { state: "never_observed" },
+    }];
     const agentService = {
       installed: false, cli_path: null, cli_version: null, data_dir: "/tmp/agents",
       running: false, service_version: null, running_tasks: [], agents: [],
@@ -480,6 +502,17 @@ function tauriMockScript() {
       },
       list_skills: [],
       get_line_overview: { lines: [], budget: "normal", unassigned_active: [] },
+      list_clients: smokeClients,
+      get_client_statuses: smokeClientStatuses,
+      detect_client_running: [],
+      list_client_apply_history: [],
+      codex_desktop_available: false,
+      get_budget_status: { spent_today: 0, unpriced_today: 0, limit: null, strategy: "notify_only" },
+      get_request_stats_range: stats,
+      aggregate_cost_by_provider: [],
+      aggregate_cost_by_model: [],
+      aggregate_cost_by_client: [],
+      aggregate_route_profile_stats: [],
       list_requests: { items: [], total: 0 },
       session_list: {
         device_id: "d", items: [], next_cursor: null, sort: "updated_at_desc",

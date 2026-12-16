@@ -111,7 +111,7 @@ describe("CommandPalette gateway actions", () => {
     renderWithProviders(<CommandPalette onClose={onClose} />);
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "failover" } });
-    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Lines");
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Model paths");
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

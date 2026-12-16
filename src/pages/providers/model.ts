@@ -10,6 +10,7 @@ import {
 } from "@/data/providerPresets";
 import { GENERATED_PROVIDER_CATALOG } from "@/data/generatedProviderCatalog";
 import type { Tone } from "@/components/ui";
+import { tileTone } from "@/lib/tiles";
 
 export interface MappingRow {
   from: string;
@@ -288,6 +289,21 @@ export const AVAILABILITY_TONE: Record<ProviderView["availability"], Tone> = {
   missing_credentials: "warn",
   disabled: "neutral",
 };
+
+/// 常见供应商沿用原型里的色块：DeepSeek 蓝、Anthropic 橙、Kimi 紫、本机服务青。
+const TYPE_TONES: Record<string, ReturnType<typeof tileTone>> = {
+  deepseek: "blue",
+  anthropic: "orange",
+  kimi: "violet",
+  moonshot: "violet",
+  custom_openai_compatible: "teal",
+};
+
+export function providerTone(
+  provider: ProviderView
+): ReturnType<typeof tileTone> {
+  return TYPE_TONES[provider.provider_type] ?? tileTone(provider.name);
+}
 
 /// 有专门说明的测试错误码；其余用通用说明加原文。
 const EXPLAINED_CODES = [

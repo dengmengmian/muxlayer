@@ -58,8 +58,12 @@ describe("AppShell", () => {
   it("shows the page, the navigation and the live gateway state", async () => {
     await renderShell("/");
     expect(screen.getByText("Hello World")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Lines" })).toBeInTheDocument();
-    expect(await screen.findByText("Gateway running")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Model paths" })
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: /Gateway running/ })
+    ).toBeInTheDocument();
   });
 
   it("shows how many sessions wait for the user on every page", async () => {
@@ -82,6 +86,8 @@ describe("AppShell", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await renderShell("/boom");
     expect(screen.getByText("page crashed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Lines" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Model paths" })
+    ).toBeInTheDocument();
   });
 });

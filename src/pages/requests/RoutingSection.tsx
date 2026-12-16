@@ -1,6 +1,4 @@
-import { useEffect, useState } from "react";
-import * as api from "@/lib/api";
-import { InspectorSection } from "@/components/ui";
+import { Button, InspectorSection } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { extractLastSseEvent } from "@/lib/lastSseEvent";
 import type { RequestLogDetail } from "@/lib/bindings";
@@ -17,37 +15,25 @@ const MODES = ["manual", "failover"];
 
 /// 网关当时为什么选这家：方案、条件、每个候选被跳过的原因。
 export function RoutingSection({
-  logId,
+  detail,
+  error,
   isFailed,
+  onRetry,
 }: {
-  logId: string;
+  detail: RequestLogDetail | null;
+  error: string | null;
   isFailed: boolean;
+  onRetry: () => void;
 }) {
   const { t } = useI18n();
-  const [detail, setDetail] = useState<RequestLogDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let isCurrent = true;
-    setDetail(null);
-    setError(null);
-    api
-      .getRequestLogDetail(logId)
-      .then((value) => isCurrent && setDetail(value))
-      .catch((reason: api.AppError) => {
-        if (isCurrent) setError(reason.message);
-      });
-    return () => {
-      isCurrent = false;
-    };
-  }, [logId]);
 
   if (error) {
     return (
-      <InspectorSection title={t("req.routing")}>
+      <InspectorSection flush title={t("req.routing")}>
         <p role="alert" className="text-error [overflow-wrap:anywhere]">
-          {error}
+          {t("req.detail_failed", { error })}
         </p>
+        <Button onClick={onRetry}>{t("ui.retry")}</Button>
       </InspectorSection>
     );
   }
@@ -60,7 +46,7 @@ export function RoutingSection({
     return null;
   }
   return (
-    <InspectorSection title={t("req.routing")}>
+    <InspectorSection flush title={t("req.routing")}>
       {trace?.route_decision && <Decision decision={trace.route_decision} />}
       {trace && <Adjustments trace={trace} />}
       {lastEvent && (

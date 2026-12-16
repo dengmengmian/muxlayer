@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ShieldAlert } from "lucide-react";
 import { Button, Menu, MenuItem, Tag, useConfirm } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import type { ApprovalChoice, LiveApproval } from "@/lib/bindings";
@@ -40,10 +40,14 @@ export function ApprovalCard({
   return (
     <section
       aria-label={t("sess.approval.title")}
-      className="flex max-h-[50%] flex-none flex-col gap-2.5 overflow-y-auto border-t border-border bg-info-soft px-5 py-3"
+      className="flex max-h-[50%] flex-none flex-col gap-2.5 overflow-y-auto border-l-[3px] border-l-warning bg-warning-soft px-5 py-4"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="min-w-0 flex-1 font-semibold">
+        <ShieldAlert
+          aria-hidden="true"
+          className="h-4 w-4 flex-none text-warning"
+        />
+        <h2 className="min-w-0 flex-1 font-semibold text-warning">
           {what
             ? t("sess.approval.title_what", { what })
             : t("sess.approval.title")}

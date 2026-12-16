@@ -1,7 +1,7 @@
 import type { MessageTable } from "../define";
 
 export const sessions = {
-  "sess.title": ["会话", "Sessions"],
+  "sess.local_title": ["本机会话", "Local sessions"],
   "sess.rescan": ["重新扫描历史", "Rescan history"],
   "sess.new": ["新建 CodeLeveler 会话", "New CodeLeveler session"],
   "sess.search": ["搜索标题或摘要", "Search title or summary"],

@@ -9,6 +9,7 @@ import { useLines } from "@/store/lines";
 import { useSessionAttention } from "@/store/sessionAttention";
 import { QuitDialog } from "./QuitDialog";
 import { Sidebar } from "./Sidebar";
+import { TopBar } from "./TopBar";
 
 const CommandPalette = lazy(() =>
   import("@/components/common/CommandPalette").then((m) => ({
@@ -18,7 +19,7 @@ const CommandPalette = lazy(() =>
 
 const POLL_INTERVAL = 10_000;
 
-/// 常驻外壳：侧栏、命令面板，以及全应用共用的网关状态刷新。
+/// 常驻外壳：侧栏、顶栏、命令面板，以及全应用共用的网关状态刷新。
 export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
@@ -57,13 +58,16 @@ export function AppShell() {
   const section = pathname.split("/")[1];
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg">
-      <Sidebar onOpenSearch={() => setSearchOpen(true)} />
+      <Sidebar />
       <main className="app-main flex min-w-0 flex-1 flex-col overflow-hidden">
-        <ErrorBoundary key={section}>
-          <Suspense fallback={<Loading />}>
-            <Outlet />
-          </Suspense>
-        </ErrorBoundary>
+        <TopBar onOpenSearch={() => setSearchOpen(true)} />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ErrorBoundary key={section}>
+            <Suspense fallback={<Loading />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
       </main>
       <QuitDialog />
       {searchOpen && (

@@ -20,6 +20,7 @@ import { detectProviderType } from "@/lib/keyDetection";
 import {
   CUSTOM_PROVIDER,
   PROVIDER_TYPES,
+  providerTypeLabel,
   type CreateProviderInput,
 } from "@/types/provider";
 import type { LocalEndpoint, ProviderView } from "@/lib/bindings";
@@ -29,6 +30,7 @@ const DEFAULT_TIMEOUT_SECONDS = 120;
 
 interface DialogProps {
   takenNames: string[];
+  initialTab?: "key" | "local";
   onClose: () => void;
   onCreated: (created: ProviderView) => Promise<void>;
 }
@@ -36,11 +38,12 @@ interface DialogProps {
 /// 新增只登记供应商，不加入任何线路，所以不会影响正在走的请求。
 export function AddProviderDialog({
   takenNames,
+  initialTab = "key",
   onClose,
   onCreated,
 }: DialogProps) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"key" | "local">("key");
+  const [tab, setTab] = useState<"key" | "local">(initialTab);
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const create = async (input: CreateProviderInput) => {
@@ -115,11 +118,11 @@ interface TabProps {
   onCreate: (input: CreateProviderInput) => Promise<void>;
 }
 
-const labelOf = (type: string) =>
-  PROVIDER_TYPES.find((item) => item.value === type)?.label ?? type;
+const labelOf = (type: string, locale: string) =>
+  providerTypeLabel(type, locale);
 
 function KeyForm({ takenNames, isBusy, error, onCreate }: TabProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [key, setKey] = useState("");
   const [isKeyShown, setKeyShown] = useState(false);
   const [chosenType, setChosenType] = useState<string | null>(null);
@@ -133,7 +136,8 @@ function KeyForm({ takenNames, isBusy, error, onCreate }: TabProps) {
   const isCustom = type === CUSTOM_PROVIDER;
   const preset = type ? resolveProviderPresetForKey(type, key.trim()) : null;
   const shownName =
-    name ?? (type && !isCustom ? uniqueName(labelOf(type), takenNames) : "");
+    name ??
+    (type && !isCustom ? uniqueName(labelOf(type, locale), takenNames) : "");
   const shownModel = model ?? (isCustom ? "" : (preset?.defaultModel ?? ""));
   const isKeyNeeded = !isCustom || needsKey;
   const missing = {
@@ -237,7 +241,7 @@ function KeyForm({ takenNames, isBusy, error, onCreate }: TabProps) {
               <option key={item.value} value={item.value}>
                 {item.value === CUSTOM_PROVIDER
                   ? t("prov.type_custom")
-                  : item.label}
+                  : providerTypeLabel(item.value, locale)}
               </option>
             ))}
           </select>

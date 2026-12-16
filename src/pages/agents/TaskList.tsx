@@ -39,10 +39,12 @@ export function TaskList({
   return (
     <section
       aria-label={t("agents.tasks")}
-      className="border-t border-border px-6 py-4"
+      className="mt-6 border-t border-border py-4"
     >
       <div className="flex flex-wrap items-center gap-3 pb-2">
-        <h2 className="flex-1 font-semibold">{t("agents.tasks")}</h2>
+        <h2 className="flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+          {t("agents.tasks")}
+        </h2>
         <Segmented
           label={t("agents.tasks")}
           value={filter}

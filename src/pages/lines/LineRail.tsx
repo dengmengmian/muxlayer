@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { IconButton, Menu, MenuDivider, MenuItem } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { tileInitial, tileTone } from "@/lib/tiles";
 import { TONE_TEXT } from "@/components/ui";
 import type { LineStatus } from "@/lib/bindings";
 import { memberViews, type MemberView } from "./model";
@@ -48,7 +49,7 @@ export function LineRail({
           isEnd={index === views.length - 1}
         />
       ))}
-      <li className="-mt-1.5 flex-none list-none">
+      <li className="flex-none list-none pt-5">
         <AddMemberMenu line={line} actions={actions} />
       </li>
     </ol>
@@ -79,7 +80,7 @@ function Stop({
   return (
     <li
       className={cn(
-        "relative min-w-0 flex-1 list-none pr-3 pt-4",
+        "relative min-w-0 flex-1 list-none pr-4 pt-5",
         view.isIdleByMode && "opacity-55"
       )}
     >
@@ -101,27 +102,40 @@ function Stop({
           view.tone === "neutral" && "border-border-strong"
         )}
       />
-      <MemberMenu view={view} line={line} actions={actions}>
-        {(props) => (
-          <button
-            type="button"
-            {...props}
-            className="block max-w-full truncate rounded text-left font-semibold hover:underline"
+      <div className="flex min-w-0 items-start gap-3">
+        <span
+          aria-hidden="true"
+          className={cn("tile", `tone-${tileTone(member.provider_name)}`)}
+        >
+          {tileInitial(member.provider_name)}
+        </span>
+        <div className="min-w-0">
+          <MemberMenu view={view} line={line} actions={actions}>
+            {(props) => (
+              <button
+                type="button"
+                {...props}
+                className="block max-w-full truncate rounded text-left text-[15px] font-medium leading-snug tracking-[-0.01em] hover:underline"
+              >
+                {member.provider_name}
+              </button>
+            )}
+          </MemberMenu>
+          <div
+            className={cn(
+              "truncate text-xs tabular-nums",
+              TONE_TEXT[view.tone]
+            )}
           >
-            {member.provider_name}
-          </button>
-        )}
-      </MemberMenu>
-      <div
-        className={cn("truncate text-xs tabular-nums", TONE_TEXT[view.tone])}
-      >
-        {describe(view, line, now)}
-      </div>
-      {model && (
-        <div className="truncate font-mono text-xs text-text-muted">
-          {model}
+            {describe(view, line, now)}
+          </div>
+          {model && (
+            <div className="truncate font-mono text-xs text-text-muted">
+              {model}
+            </div>
+          )}
         </div>
-      )}
+      </div>
       <span className="sr-only">
         {view.isPreferred ? t("lines.member.preferred") : ""}
       </span>

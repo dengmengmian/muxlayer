@@ -80,7 +80,7 @@ describe("PetChat", () => {
 
   it("编辑记忆时保留内部字段", async () => {
     renderPage(<PetChat />);
-    fireEvent.click(await screen.findByRole("button", { name: "记忆 1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑记忆" }));
     fireEvent.change(screen.getByLabelText("内容 1"), {
       target: { value: "小王" },
     });

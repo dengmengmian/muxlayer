@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { EllipsisVertical, History, Plus } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import * as api from "@/lib/api";
 import { MarkdownContent } from "@/components/common/MarkdownContent";
@@ -6,6 +7,7 @@ import { toast } from "@/components/common/Toast";
 import {
   Button,
   Dialog,
+  IconButton,
   LoadFailed,
   Loading,
   Menu,
@@ -28,7 +30,7 @@ import {
 import { TemplatesDialog } from "./extensions/instructions/TemplatesDialog";
 import { useInstructionsFile } from "./extensions/instructions/useInstructionsFile";
 
-const SCOPES = ["claude_global", "codex_global"] as const;
+const SCOPES = ["codex_global", "claude_global"] as const;
 const WATCHED_PARAMS = ["scope"] as const;
 
 export function Instructions() {
@@ -108,6 +110,13 @@ function InstructionsEditor({
     setDialog({ kind: "restore", backup });
   };
 
+  const openHistory = () =>
+    afterDiscard(() => {
+      if (!base) return;
+      file.setDraft(base.content);
+      setDialog({ kind: "history" });
+    });
+
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2">
       <Segmented
@@ -116,15 +125,25 @@ function InstructionsEditor({
         options={SCOPES.map((key) => [key, t(`instr.scope.${key}`)] as const)}
         onChange={onScope}
       />
-      <div className="flex-1" />
       {base && (
-        <>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <Button onClick={openHistory}>
+            <History className="h-4 w-4" aria-hidden="true" />
+            {t("instr.history")}
+          </Button>
           <Button onClick={() => setDialog({ kind: "templates" })}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
             {t("instr.templates")}
           </Button>
           <Menu
             label={t("instr.more")}
-            trigger={(props) => <Button {...props}>{t("instr.more")}</Button>}
+            trigger={(props) => (
+              <IconButton
+                {...props}
+                label={t("instr.more")}
+                icon={EllipsisVertical}
+              />
+            )}
           >
             {(close) => {
               const item = (label: string, run: () => void) => (
@@ -139,13 +158,6 @@ function InstructionsEditor({
               );
               return (
                 <>
-                  {item(t("instr.history"), () =>
-                    afterDiscard(() => {
-                      file.setDraft(base.content);
-                      setDialog({ kind: "history" });
-                    })
-                  )}
-                  <MenuDivider />
                   {item(t("instr.export"), () => void exportBoth())}
                   {item(t("instr.restore"), () =>
                     afterDiscard(() => {
@@ -166,14 +178,14 @@ function InstructionsEditor({
               );
             }}
           </Menu>
-        </>
+        </div>
       )}
     </div>
   );
 
   if (!base) {
     return (
-      <div className="flex min-w-0 flex-1 flex-col px-6">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 px-[34px] pb-8 pt-4">
         {toolbar}
         {file.error ? (
           <LoadFailed
@@ -189,10 +201,9 @@ function InstructionsEditor({
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3 px-6 pb-4">
+    <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-[34px] pb-8 pt-4">
       <UnsavedGuard dirty={isDirty} params={WATCHED_PARAMS} />
       {toolbar}
-      <p className="text-text-secondary">{t("instr.about", { name })}</p>
       {file.error && <Notice tone="bad">{file.error}</Notice>}
       {newer && (
         <Notice
@@ -221,17 +232,26 @@ function InstructionsEditor({
         />
       </div>
       {mode === "edit" ? (
-        <textarea
-          aria-label={t("instr.editor")}
-          value={draft}
-          onChange={(event) => file.setDraft(event.target.value)}
-          placeholder={t("instr.placeholder")}
-          disabled={isSaving}
-          spellCheck={false}
-          className="form-input min-h-40 flex-1 resize-none p-3 font-mono leading-relaxed"
-        />
+        <div className="flex min-h-[260px] flex-1 flex-col">
+          <label
+            htmlFor="instructions-editor"
+            className="mb-1.5 text-xs text-text-secondary"
+          >
+            {t("instr.markdown")}
+          </label>
+          <textarea
+            id="instructions-editor"
+            aria-label={t("instr.editor")}
+            value={draft}
+            onChange={(event) => file.setDraft(event.target.value)}
+            placeholder={t("instr.placeholder")}
+            disabled={isSaving}
+            spellCheck={false}
+            className="form-input min-h-[220px] flex-1 resize-none p-3 font-mono leading-relaxed"
+          />
+        </div>
       ) : (
-        <div className="min-h-40 flex-1 overflow-y-auto rounded-md border border-border p-4">
+        <div className="min-h-[220px] flex-1 overflow-y-auto rounded-md border border-border p-4">
           {draft.trim() ? (
             <MarkdownContent content={draft} />
           ) : (
@@ -252,7 +272,7 @@ function InstructionsEditor({
             .join(" · ")}
         </p>
         <Button
-          disabled={!isDirty || isSaving}
+          disabled={isSaving}
           onClick={() => afterDiscard(() => file.adopt(newer ?? base))}
         >
           {t("instr.revert")}

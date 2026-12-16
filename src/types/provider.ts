@@ -3,6 +3,7 @@
 // 代码大量构造 `{ x: undefined }` 形式的 partial。这里 re-export 时用 Partial
 // 类型保持兼容(field 可以省略 = undefined)。input 类型走 Partial,output
 // 类型(View / Result)是后端给的固定 shape,保留 null。
+import { GENERATED_PROVIDER_CATALOG } from "@/data/generatedProviderCatalog";
 import type {
   ProviderView as Wide,
   CreateProviderInput as WideCreate,
@@ -94,3 +95,18 @@ export const PROTOCOLS = [
   { value: "openai_responses", label: "OpenAI Responses" },
   { value: "anthropic_messages", label: "Anthropic Messages" },
 ] as const;
+
+/// 供应商类型的显示名：中文用目录里的中文名，英文用英文名。
+export function providerTypeLabel(value: string, locale: string): string {
+  const catalog = GENERATED_PROVIDER_CATALOG as Record<
+    string,
+    { displayName?: string; displayNameZh?: string } | undefined
+  >;
+  const entry = catalog[value];
+  if (entry) {
+    return locale === "zh"
+      ? (entry.displayNameZh ?? entry.displayName ?? value)
+      : (entry.displayName ?? entry.displayNameZh ?? value);
+  }
+  return PROVIDER_TYPES.find((item) => item.value === value)?.label ?? value;
+}

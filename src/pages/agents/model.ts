@@ -62,8 +62,9 @@ export interface Status {
   key: string;
 }
 
-/// 「已接入」只说明配置写好了，没确认连上，所以不给绿色。
+/// 绿色只表示配置写入成功；运行状态在文案里单独说明。
 const CLIENT_TONE: Record<string, Tone> = {
+  configured: "live",
   stale: "warn",
   conflict: "warn",
   unavailable: "bad",
@@ -77,8 +78,9 @@ export function clientStatus(client: AgentGatewayClientStatus): Status {
   };
 }
 
+/// 检测到只能说明可以试；真跑通过一次才给绿色「已验证」。
 const AGENT_TONE: Record<string, Tone> = {
-  available: "live",
+  available: "warn",
   unverified: "warn",
   not_configured: "warn",
   not_executable: "bad",

@@ -1,12 +1,16 @@
 import type { MessageTable } from "../define";
 
 export const mcp = {
-  "mcp.summary": ["{n} 个服务器", "{n} servers"],
-  "mcp.summary_differ": ["{n} 个在各工具里不一样", "{n} differ between tools"],
-  "mcp.add": ["添加服务器", "Add server"],
+  "mcp.all": ["全部", "All"],
+  "mcp.filter": ["按工具筛选", "Filter by tool"],
+  "mcp.add": ["添加服务", "Add server"],
   "mcp.import": ["导入…", "Import…"],
-  "mcp.export": ["导出…", "Export…"],
-  "mcp.column_server": ["服务器", "Server"],
+  "mcp.export": ["备份", "Back up"],
+  "mcp.edit": ["编辑", "Edit"],
+  "mcp.sync_short": ["同步", "Sync"],
+  "mcp.delete_label": ["删除 {name}", "Delete {name}"],
+  "mcp.env_hint": ["环境变量 · {keys}", "Environment variables · {keys}"],
+  "mcp.empty_client": ["{name}里还没有服务器", "No servers in {name} yet"],
   "mcp.note": [
     "改动会写进对应工具的配置，重启那个工具后生效。写入前自动备份。",
     "Changes are written to each tool's config and apply after you restart it. A backup is made first.",
@@ -45,7 +49,6 @@ export const mcp = {
     "An environment variable is empty. A key may be missing.",
   ],
   "mcp.has_issue": ["有问题", "Problem"],
-  "mcp.summary_issue": ["{n} 个有问题", "{n} with problems"],
   "mcp.only_issues": ["只看有问题的", "Only problems"],
   "mcp.search": ["搜索服务器", "Search servers"],
   "mcp.search_none": ["没有找到「{q}」", "Nothing matches “{q}”"],
@@ -203,7 +206,7 @@ export const mcp = {
     "This was not exported from MuxLayer. Use “Add server” for other formats.",
   ],
 
-  "mcp.export_title": ["导出 MCP 服务器", "Export MCP servers"],
+  "mcp.export_title": ["备份 MCP 服务器", "Back up MCP servers"],
   "mcp.export_secrets": ["包含密钥", "Include secrets"],
   "mcp.export_without": [
     "不含密钥。别人导入后要填自己的密钥。",

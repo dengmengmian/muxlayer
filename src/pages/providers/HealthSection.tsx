@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import * as api from "@/lib/api";
-import { Cost, Button, InspectorSection, Notice } from "@/components/ui";
+import { Cost, Button, Notice } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { useClock } from "@/lib/useClock";
 import { agoMessage, untilMessage } from "@/lib/relativeTime";
@@ -19,6 +19,7 @@ import type {
   ProviderRuntimeStatus,
   ProviderView,
 } from "@/lib/bindings";
+import { ProviderSection } from "./DetailSection";
 
 const STATS_DAYS = 7;
 const RECENT_POINTS = 40;
@@ -33,10 +34,8 @@ interface Health {
 const isFailed = (status: number | null) =>
   status !== null && (status < 200 || status >= 400);
 
-/// 真实请求里的表现：现在有没有在冷却、最近多快、哪个模型在用。
-export function HealthSection({ provider }: { provider: ProviderView }) {
-  const { t } = useI18n();
-  const navigate = useNavigate();
+/// 供应商的健康、运行状态和最近用量。连接页摘要和请求记录共用同一份读法。
+export function useProviderHealth(provider: ProviderView) {
   const overview = useLines((s) => s.value);
   const [data, setData] = useState<Health | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +56,8 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
       .then(([health, stats, runtimes]) => {
         if (!isCurrent) return;
         const runtime =
-          runtimes.find((item) => item.provider_id === provider.id) ?? null;
+          (runtimes ?? []).find((item) => item.provider_id === provider.id) ??
+          null;
         setData({ health, stats, runtime });
         setError(null);
       })
@@ -69,8 +69,17 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
     };
   }, [provider.id, provider.name, overview, version]);
 
+  return { data, error, reload: () => setVersion((value) => value + 1) };
+}
+
+/// 真实请求里的表现：现在有没有在冷却、最近多快、哪个模型在用。
+export function HealthSection({ provider }: { provider: ProviderView }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const { data, error, reload } = useProviderHealth(provider);
+
   return (
-    <InspectorSection
+    <ProviderSection
       title={t("prov.usage")}
       action={
         <button
@@ -87,21 +96,14 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
       {error && (
         <Notice
           tone="bad"
-          action={
-            <Button onClick={() => setVersion(version + 1)}>
-              {t("ui.retry")}
-            </Button>
-          }
+          action={<Button onClick={reload}>{t("ui.retry")}</Button>}
         >
           {error}
         </Notice>
       )}
       {!data && !error && <p className="text-text-muted">{t("ui.loading")}</p>}
       {data?.runtime && (
-        <RuntimeNotice
-          runtime={data.runtime}
-          onReset={() => setVersion(version + 1)}
-        />
+        <RuntimeNotice runtime={data.runtime} onReset={reload} />
       )}
       {data?.runtime && <ProbeResult runtime={data.runtime} />}
       {data && data.stats.latency_points.length === 0 && (
@@ -115,7 +117,7 @@ export function HealthSection({ provider }: { provider: ProviderView }) {
           <RecentErrors health={data.health} />
         </>
       )}
-    </InspectorSection>
+    </ProviderSection>
   );
 }
 
@@ -139,7 +141,7 @@ function ProbeResult({ runtime }: { runtime: ProviderRuntimeStatus }) {
   );
 }
 
-function RuntimeNotice({
+export function RuntimeNotice({
   runtime,
   onReset,
 }: {

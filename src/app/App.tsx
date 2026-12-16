@@ -24,6 +24,23 @@ const SetupPage = lazy(() =>
 const Providers = lazy(() =>
   import("@/pages/Providers").then((m) => ({ default: m.Providers }))
 );
+const ClientsPage = lazy(() =>
+  import("@/pages/Clients").then((m) => ({ default: m.ClientsPage }))
+);
+const UsagePage = lazy(() =>
+  import("@/pages/Usage").then((m) => ({ default: m.UsagePage }))
+);
+const GatewayPage = lazy(() =>
+  import("@/pages/Gateway").then((m) => ({ default: m.GatewayPage }))
+);
+const DiagnosticsPage = lazy(() =>
+  import("@/pages/Diagnostics").then((m) => ({ default: m.DiagnosticsPage }))
+);
+const ServicePage = lazy(() =>
+  import("@/pages/agents/ServicePage").then((m) => ({
+    default: m.ServicePage,
+  }))
+);
 const Requests = lazy(() =>
   import("@/pages/Requests").then((m) => ({ default: m.Requests }))
 );
@@ -46,7 +63,7 @@ function PetNavigation() {
   useEffect(() => {
     const listeners = [
       events.petOpenSettings.listen(() => navigate("/settings/pet")),
-      events.petOpenGateway.listen(() => navigate("/settings/gateway")),
+      events.petOpenGateway.listen(() => navigate("/gateway")),
       events.petOpenLogs.listen(() => navigate("/requests?source=gateway")),
     ];
     return () => {
@@ -93,15 +110,28 @@ export const appRoutes: RouteObject[] = [
           { path: "/setup", element: <SetupPage /> },
           { path: "/providers", element: <Providers /> },
           { path: "/providers/:id", element: <ProviderRedirect /> },
+          { path: "/clients", element: <ClientsPage /> },
+          { path: "/usage", element: <UsagePage /> },
+          { path: "/gateway", element: <GatewayPage /> },
+          { path: "/diagnostics", element: <DiagnosticsPage /> },
           { path: "/requests", element: <Requests /> },
           { path: "/sessions", element: <Sessions /> },
           { path: "/agents", element: <AgentGateway /> },
+          { path: "/service", element: <ServicePage /> },
           {
             path: "/extensions",
             element: <Navigate replace to="/extensions/mcp" />,
           },
           { path: "/extensions/:section", element: <Extensions /> },
           { path: "/settings", element: <SettingsIndex /> },
+          {
+            path: "/settings/gateway",
+            element: <Navigate replace to="/gateway" />,
+          },
+          {
+            path: "/settings/diagnostics",
+            element: <Navigate replace to="/diagnostics" />,
+          },
           { path: "/settings/:section/*", element: <SettingsHome /> },
           ...Object.entries(LEGACY_ROUTES).map(([path, to]) => ({
             path,

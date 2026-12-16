@@ -1,13 +1,20 @@
 import type { MessageTable } from "../define";
 
 export const skills = {
-  "skills.summary": ["{n} 个技能，{on} 个启用", "{n} skills, {on} on"],
   "skills.all": ["全部", "All"],
   "skills.search": ["按名称查找", "Find by name"],
   "skills.filter": ["按存放位置筛选", "Filter by location"],
-  "skills.import_zip": ["从 ZIP 安装…", "Install from ZIP…"],
+  "skills.import_zip": ["导入 ZIP", "Import ZIP"],
   "skills.import_backup": ["从备份恢复…", "Restore from backup…"],
+  "skills.backup": ["备份", "Back up"],
   "skills.export": ["备份全部", "Back up all"],
+  "skills.state.on": ["启用中", "On"],
+  "skills.state.off": ["已停用", "Off"],
+  "skills.enable": ["启用", "Enable"],
+  "skills.disable": ["停用", "Disable"],
+  "skills.enable_label": ["启用 {name}", "Enable {name}"],
+  "skills.disable_label": ["停用 {name}", "Disable {name}"],
+  "skills.delete_label": ["删除 {name}", "Delete {name}"],
   "skills.empty": ["还没有技能", "No skills yet"],
   "skills.empty_body": [
     "技能是一份写好的做事方法，工具遇到对应的活会自己照着做。可以从 ZIP 安装，或直接放进下面的文件夹：",

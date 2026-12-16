@@ -5,6 +5,7 @@ import {
   PRIMARY_NAV,
   SETTING_SECTIONS,
 } from "@/app/routes";
+import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "@/components/common/Toast";
 import type { AppError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -30,6 +31,8 @@ const NAV_KEYWORDS: Record<string, string> = {
   "/sessions": "sessions history 历史 codeleveler claude codex",
   "/agents": "agent gateway 远程 remote",
   "/extensions": "extensions 扩展",
+  "/clients": "tools 客户端 接入",
+  "/usage": "usage 用量 费用 cost 预算 budget",
 };
 const SECTION_KEYWORDS: Record<string, string> = {
   mcp: "mcp servers tools 工具",
@@ -104,12 +107,6 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       ...PRIMARY_NAV.map((item) =>
         go(t("cmd.go"), t(item.labelKey), item.to, NAV_KEYWORDS[item.to])
       ),
-      go(
-        t("cmd.go"),
-        t("cmd.clients"),
-        "/?clients=1",
-        "clients tools 客户端 接入"
-      ),
       ...EXTENSION_SECTIONS.map((key) =>
         go(
           t("cmd.extension"),
@@ -125,6 +122,13 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
           `/settings/${key}`,
           SECTION_KEYWORDS[key]
         )
+      ),
+      go(t("cmd.go"), t("gw.engine"), "/gateway", "gateway 网关 端口 地址"),
+      go(
+        t("cmd.go"),
+        t("set.diagnostics"),
+        "/diagnostics",
+        "diagnostics health 自检 诊断 检查"
       ),
       go(
         t("cmd.go"),
@@ -205,56 +209,79 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         aria-label={t("cmd.label")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="relative w-full max-w-[520px] rounded-[10px] bg-card p-3 shadow-pop outline-none"
+        className="relative flex max-h-[86vh] w-full max-w-[510px] flex-col overflow-hidden rounded-xl border border-border-strong bg-card shadow-pop outline-none"
       >
-        <input
-          ref={inputRef}
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setFocused(0);
-          }}
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="command-list"
-          aria-activedescendant={
-            visible[index] ? `command-${index}` : undefined
-          }
-          aria-label={t("cmd.placeholder")}
-          placeholder={t("cmd.placeholder")}
-          className="form-input mb-2"
-        />
-        <div
-          id="command-list"
-          role="listbox"
-          aria-label={t("cmd.label")}
-          className="max-h-[min(380px,60vh)] overflow-y-auto"
-        >
-          {visible.length === 0 ? (
-            <p className="px-2.5 py-3 text-text-secondary">{t("cmd.empty")}</p>
-          ) : (
-            visible.map((command, i) => (
-              <button
-                key={command.id}
-                id={`command-${i}`}
-                type="button"
-                role="option"
-                tabIndex={-1}
-                aria-selected={i === index}
-                onMouseMove={() => setFocused(i)}
-                onClick={() => execute(command)}
-                className={cn(
-                  "flex w-full items-center gap-2.5 rounded-[5px] px-2.5 py-1.5 text-left",
-                  i === index && "bg-hover"
-                )}
-              >
-                <span className="w-16 flex-none truncate text-xs text-text-muted">
-                  {command.group}
-                </span>
-                <span className="truncate">{command.title}</span>
-              </button>
-            ))
-          )}
+        <div className="flex flex-none items-center gap-2 px-[23px] pb-1 pt-[18px]">
+          <h2 className="min-w-0 flex-1 text-[16px] font-semibold">
+            {t("shell.search_command")}
+          </h2>
+          <button
+            type="button"
+            aria-label={t("ui.close")}
+            onClick={onClose}
+            className="btn"
+            data-kind="ghost"
+            data-icon="true"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-col gap-2 px-[23px] pb-[18px] pt-2">
+          <label className="flex flex-col gap-1.5 text-[13px] text-text-secondary">
+            {t("cmd.scope")}
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setFocused(0);
+              }}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="command-list"
+              aria-activedescendant={
+                visible[index] ? `command-${index}` : undefined
+              }
+              aria-label={t("cmd.placeholder")}
+              placeholder={t("cmd.placeholder")}
+              className="form-input"
+            />
+          </label>
+          <div
+            id="command-list"
+            role="listbox"
+            aria-label={t("cmd.label")}
+            className="-mx-2 min-h-0 overflow-y-auto"
+          >
+            {visible.length === 0 ? (
+              <p className="px-2.5 py-3 text-text-secondary">
+                {t("cmd.empty")}
+              </p>
+            ) : (
+              visible.map((command, i) => (
+                <button
+                  key={command.id}
+                  id={`command-${i}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={i === index}
+                  onMouseMove={() => setFocused(i)}
+                  onClick={() => execute(command)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left",
+                    i === index && "bg-hover"
+                  )}
+                >
+                  <ArrowUpRight
+                    className="h-4 w-4 flex-none text-text-muted"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{command.title}</span>
+                </button>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </div>

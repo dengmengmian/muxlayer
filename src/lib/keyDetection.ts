@@ -84,8 +84,15 @@ export function detectProviderType(key: string): string | null {
 }
 
 /** Convenience: return `{type, label}` ready to render. */
-export function detectProvider(key: string): DetectedProvider | null {
+export function detectProvider(
+  key: string,
+  locale: string = "zh"
+): DetectedProvider | null {
   const type = detectProviderType(key);
   if (!type) return null;
-  return { type, label: LABELS[type] ?? type };
+  const label =
+    type === "mimo" && locale !== "zh"
+      ? "MiMo (Xiaomi)"
+      : (LABELS[type] ?? type);
+  return { type, label };
 }

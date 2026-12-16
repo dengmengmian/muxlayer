@@ -6,14 +6,19 @@ describe("legacy routes", () => {
     expect(legacyTarget(LEGACY_ROUTES["/logs"], "?source=gateway")).toBe(
       "/requests?source=gateway"
     );
-    expect(legacyTarget(LEGACY_ROUTES["/tools"], "")).toBe("/?clients=1");
-    expect(legacyTarget(LEGACY_ROUTES["/tools"], "?x=2")).toBe(
-      "/?clients=1&x=2"
-    );
+    expect(legacyTarget(LEGACY_ROUTES["/tools"], "")).toBe("/clients");
+    expect(legacyTarget(LEGACY_ROUTES["/tools"], "?x=2")).toBe("/clients?x=2");
   });
 
   it("covers every page address the previous version had", () => {
-    const stillServed = ["/", "/providers", "/sessions", "/settings"];
+    const stillServed = [
+      "/",
+      "/providers",
+      "/sessions",
+      "/settings",
+      "/gateway",
+      "/diagnostics",
+    ];
     const previous = [
       ...stillServed,
       "/quick-setup",

@@ -41,6 +41,10 @@ vi.mock("@/components/common/UpdateChecker", () => ({
 }));
 vi.mock("@/pages/Lines", () => ({ LinesPage: () => null }));
 vi.mock("@/pages/Requests", () => ({ Requests: () => null }));
+vi.mock("@/pages/Clients", () => ({ ClientsPage: () => null }));
+vi.mock("@/pages/Usage", () => ({ UsagePage: () => null }));
+vi.mock("@/pages/Gateway", () => ({ GatewayPage: () => null }));
+vi.mock("@/pages/Diagnostics", () => ({ DiagnosticsPage: () => null }));
 vi.mock("@/pages/AgentGateway", () => ({ AgentGateway: () => null }));
 vi.mock("@/pages/Setup", () => ({ SetupPage: () => null }));
 vi.mock("@/pages/Extensions", () => ({ Extensions: () => null }));
@@ -82,7 +86,7 @@ describe("App routes", () => {
   it("follows the pet menu", async () => {
     await open("/");
     await act(async () => listeners.petOpenGateway());
-    expect(address()).toBe("/settings/gateway");
+    expect(address()).toBe("/gateway");
     await act(async () => listeners.petOpenLogs());
     expect(address()).toBe("/requests?source=gateway");
     await act(async () => listeners.petOpenSettings());

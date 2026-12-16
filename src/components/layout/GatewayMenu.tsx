@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Copy } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { Copy, Radio } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   Button,
@@ -31,6 +31,7 @@ interface Summary {
 export function GatewayMenu({ compact }: { compact: boolean }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const status = useGatewayStatus((s) => s.value);
   const statusError = useGatewayStatus((s) => s.error);
   const { pending, startError, start, askStop, askRestart, loadStartError } =
@@ -113,26 +114,26 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
               setOpenedAt(Date.now());
               props.onClick();
             }}
-            title={compact ? `${summary.title} ${summary.detail}` : undefined}
+            title={`${summary.title} ${summary.detail}`.trim()}
             aria-label={`${summary.title} ${summary.detail}`.trim()}
             className={cn(
-              "mb-3 flex w-full items-center gap-2 rounded-md bg-hover p-2 text-left hover:bg-selected",
-              compact && "h-8 justify-center"
+              "side-nav-item flex h-[38px] w-full flex-none items-center gap-3 rounded-md px-3 text-left text-sm hover:bg-hover",
+              pathname === "/gateway"
+                ? "bg-selected font-semibold text-accent"
+                : "text-text-primary",
+              compact && "justify-center px-0"
             )}
           >
-            <Dot tone={summary.tone} />
+            <Radio
+              className={cn(
+                "h-[18px] w-[18px] flex-none",
+                pathname !== "/gateway" && "text-text-secondary"
+              )}
+            />
             {!compact && (
-              <span className="min-w-0">
-                <span className="block truncate font-semibold">
-                  {summary.title}
-                </span>
-                {summary.detail && (
-                  <span className="block truncate text-xs tabular-nums text-text-secondary">
-                    {summary.detail}
-                  </span>
-                )}
-              </span>
+              <span className="min-w-0 flex-1 truncate">{t("gw.engine")}</span>
             )}
+            <Dot tone={summary.tone} />
           </button>
         )}
       >
@@ -235,7 +236,7 @@ export function GatewayMenu({ compact }: { compact: boolean }) {
             <MenuItem
               onClick={() => {
                 close();
-                navigate("/settings/gateway");
+                navigate("/gateway");
               }}
             >
               {startError?.code === PORT_IN_USE

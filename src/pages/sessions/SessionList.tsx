@@ -42,9 +42,11 @@ export function SessionList({
   const rows = { selectedKey, onSelect };
 
   return (
-    <div className="session-list flex w-[264px] flex-none flex-col border-r border-border">
-      <div className="flex min-h-14 flex-none items-center gap-1 pl-4 pr-2">
-        <h1 className="flex-1 text-[18px] font-semibold">{t("sess.title")}</h1>
+    <div className="session-list flex w-[280px] flex-none flex-col border-r border-border bg-[color-mix(in_srgb,var(--color-sidebar)_45%,var(--color-bg))]">
+      <div className="flex min-h-[54px] flex-none items-center gap-1 pl-4 pr-2">
+        <h2 className="flex-1 text-[14px] font-semibold">
+          {t("sess.local_title")}
+        </h2>
         <IconButton
           label={t("sess.rescan")}
           icon={RefreshCcw}

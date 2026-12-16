@@ -14,7 +14,7 @@ import { useGatewayStatus } from "@/store/global";
 import { useGatewayControl } from "@/store/gatewayControl";
 import { activeRequestCount, useLines } from "@/store/lines";
 import { ClientImpact } from "./ClientImpact";
-import { SettingGroup } from "./parts";
+import { SettingGroup, SwitchSetting } from "./parts";
 import { saveSettings } from "./saveSettings";
 
 const LOCAL = "127.0.0.1";
@@ -177,6 +177,11 @@ export function ListenForm({ settings }: { settings: api.GatewaySettings }) {
           </div>
         )}
       </form>
+      <SwitchSetting
+        settings={settings}
+        field="auto_start"
+        title={t("gwset.auto_start")}
+      />
       {dialog}
     </SettingGroup>
   );

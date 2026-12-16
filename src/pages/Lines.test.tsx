@@ -22,6 +22,7 @@ import type {
 } from "@/lib/bindings";
 import { LinesPage } from "./Lines";
 import { active, line, member } from "./lines/fixtures";
+import { request } from "./requests/fixtures";
 
 vi.mock("@/lib/api");
 
@@ -100,37 +101,40 @@ describe("线路首页", () => {
   it("首选是 A 但 B 在应答时，绿色标在 B 上", async () => {
     setup([line([member("a"), member("b")], { active: [active("b")] })]);
     await open();
-    const [a, b] = within(
-      await screen.findByRole("region", { name: "Responses 线路" })
-    )
-      .getAllByRole("listitem")
-      .slice(0, 2);
-    expect(within(b).getByText("正在应答")).toBeInTheDocument();
-    expect(within(a).queryByText("正在应答")).toBeNull();
+    const region = await screen.findByRole("region", {
+      name: "Responses 线路",
+    });
+    expect(within(region).getByText("正在应答 · B")).toBeInTheDocument();
+    expect(within(region).queryByText("正在应答 · A")).toBeNull();
   });
 
-  it("线路接不了请求时，标题直接说是哪条", async () => {
+  it("线路接不了请求时，行里直接说是哪条", async () => {
     setup([
       line([member("a", { state: "missing_credential" })], { expected: null }),
     ]);
     await open();
+    const region = await screen.findByRole("region", {
+      name: "Responses 线路",
+    });
     expect(
-      await screen.findByRole("heading", { name: "Responses 现在接不了请求" })
+      within(region).getByText("Responses 现在接不了请求")
     ).toBeInTheDocument();
-    expect(screen.getByText("缺密钥")).toBeInTheDocument();
+    expect(within(region).getByText("缺密钥")).toBeInTheDocument();
   });
 
-  it("没有工具在用的线路断了，不在标题里报警", async () => {
-    setup([line([member("a")], { expected: null })], {
+  it("线路没断时不报警，只标出没有工具接入", async () => {
+    setup([line([member("a")])], {
       state: "not_connected",
     });
     vi.mocked(api.listProviders).mockResolvedValue([
       { id: "a", availability: "verified" } as ProviderView,
     ]);
     await open();
-    expect(
-      await screen.findByRole("heading", { name: "还没有工具接入" })
-    ).toBeInTheDocument();
+    const region = await screen.findByRole("region", {
+      name: "Responses 线路",
+    });
+    expect(within(region).getByText(/没有工具接入/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "开始设置" })).toBeNull();
   });
 
   it("读取失败显示原因和重试，不显示成没有线路", async () => {
@@ -154,9 +158,14 @@ describe("线路首页", () => {
       } as Awaited<ReturnType<typeof api.previewRoutePrimaryChange>>[number],
     ]);
     await open();
-    fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开 Responses 线路设置" })
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "B 的操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "设为首选" }));
-    const dialog = await screen.findByRole("dialog");
+    await screen.findByText(/会影响：Codex/);
+    const dialogs = screen.getAllByRole("dialog");
+    const dialog = dialogs[dialogs.length - 1];
     expect(dialog).toHaveTextContent("会影响：Codex");
     expect(dialog).toHaveTextContent("B 还没有验证过能不能用");
     expect(api.applyRoutePrimaryChange).not.toHaveBeenCalled();
@@ -214,7 +223,7 @@ describe("线路首页", () => {
     });
     await open("/?client=codex");
     expect(
-      await screen.findByRole("heading", { name: "Codex 连不上，要更新配置" })
+      await screen.findByText("Codex 连不上，要更新配置")
     ).toBeInTheDocument();
     expect(await screen.findAllByText("地址过期")).not.toHaveLength(0);
     fireEvent.click(await screen.findByRole("button", { name: "更新配置…" }));
@@ -254,7 +263,7 @@ describe("线路首页", () => {
   it("没装 Codex 桌面版时不显示重启按钮", async () => {
     setup([line([member("a")])]);
     await open("/?client=codex");
-    await screen.findByRole("button", { name: "测试…" });
+    await screen.findByRole("button", { name: "测试链路" });
     expect(
       screen.queryByRole("button", { name: "重启 Codex 桌面版" })
     ).toBeNull();
@@ -307,11 +316,16 @@ describe("线路首页", () => {
   it("移除首选前说明谁会接手", async () => {
     setup([line([member("a"), member("b")])]);
     await open();
-    fireEvent.click(await screen.findByRole("button", { name: "A" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开 Responses 线路设置" })
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "A 的操作" }));
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "从这条线路移除" })
     );
-    const dialog = await screen.findByRole("dialog");
+    await screen.findByText(/B 会接手/);
+    const dialogs = screen.getAllByRole("dialog");
+    const dialog = dialogs[dialogs.length - 1];
     expect(dialog).toHaveTextContent("B 会接手");
     fireEvent.click(
       within(dialog).getByRole("button", { name: "从这条线路移除" })
@@ -336,7 +350,6 @@ describe("线路首页", () => {
     expect(
       await screen.findByRole("heading", { name: "还没有能用的供应商" })
     ).toBeInTheDocument();
-    expect(screen.queryByText(/线路设置都还在/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "开始设置" }));
     expect(router.state.location.pathname).toBe("/setup");
   });
@@ -367,10 +380,10 @@ describe("线路首页", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "另有 2 次算不出花费，没算进去" })
     );
-    expect(router.state.location.search).toBe("?view=usage");
+    expect(router.state.location.pathname).toBe("/usage");
   });
 
-  it("预算拦下新请求时，标题不说线路都能用", async () => {
+  it("预算拦下新请求时，说明新请求会被拦下", async () => {
     setup([line([member("a")])]);
     vi.mocked(api.getLineOverview).mockResolvedValue({
       lines: [line([member("a")])],
@@ -379,7 +392,28 @@ describe("线路首页", () => {
     });
     await open();
     expect(
-      await screen.findByRole("heading", { name: "今天的预算用完了，请求暂停" })
+      await screen.findByText("今天的花费已到上限，新请求会被拦下。")
     ).toBeInTheDocument();
+  });
+
+  it("首页显示最近请求，点一条去请求记录", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.listRequests).mockResolvedValue({
+      items: [
+        request("r1", {
+          timestamp: new Date().toISOString(),
+          client: "Codex",
+          provider: "A",
+          model: "model-r1",
+        }),
+      ],
+      total: 1,
+    });
+    const router = await open();
+    expect(await screen.findByText("最近请求")).toBeInTheDocument();
+    const cell = await screen.findByText("model-r1");
+    fireEvent.click(cell.closest("tr")!);
+    expect(router.state.location.pathname).toBe("/requests");
+    expect(router.state.location.search).toContain("request=r1");
   });
 });

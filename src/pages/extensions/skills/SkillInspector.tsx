@@ -1,12 +1,9 @@
-import * as api from "@/lib/api";
-import { toast } from "@/components/common/Toast";
 import {
   Button,
   Inspector,
   InspectorSection,
   Notice,
   Switch,
-  useConfirm,
 } from "@/components/ui";
 import { useFiles } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
@@ -25,40 +22,18 @@ export function SkillInspector({
   sourceName,
   isBusy,
   onToggle,
-  onDeleted,
+  onDelete,
   onClose,
 }: {
   skill: Skill;
   sourceName: string;
   isBusy: boolean;
   onToggle: (isOn: boolean) => void;
-  onDeleted: () => Promise<void>;
+  onDelete: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const files = useFiles();
-  const [ask, confirmDialog] = useConfirm();
-
-  const askDelete = () =>
-    ask({
-      title: t("skills.delete_title", { name: skill.name }),
-      body: skill.link_target
-        ? t("skills.delete_link_body", {
-            path: skill.path,
-            target: skill.link_target,
-          })
-        : t("skills.delete_body", { path: skill.path }),
-      confirmLabel: t("skills.delete_run"),
-      danger: true,
-      run: async () => {
-        const isDeleted = await api.deleteSkill(skill.source, skill.id);
-        toast(
-          isDeleted ? "success" : "warning",
-          t(isDeleted ? "skills.deleted" : "skills.gone", { name: skill.name })
-        );
-        await onDeleted();
-      },
-    });
 
   return (
     <Inspector title={skill.name} subtitle={sourceName} onClose={onClose}>
@@ -103,12 +78,11 @@ export function SkillInspector({
           <Button onClick={() => void files.reveal(skill.path)}>
             {t("skills.reveal")}
           </Button>
-          <Button kind="danger" onClick={askDelete}>
+          <Button kind="danger" onClick={onDelete}>
             {t("skills.delete")}
           </Button>
         </div>
       </InspectorSection>
-      {confirmDialog}
     </Inspector>
   );
 }

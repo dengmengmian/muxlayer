@@ -1,19 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import * as api from "@/lib/api";
-import {
-  Button,
-  Field,
-  IconButton,
-  InspectorSection,
-  Menu,
-  MenuDivider,
-  MenuItem,
-  Tag,
-} from "@/components/ui";
+import { Button, Field, IconButton, Tag } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import type { CostBasis, ProviderView } from "@/lib/bindings";
 import { AddModelDialog } from "./AddModelDialog";
+import { ProviderSection } from "./DetailSection";
 import { ModelDialog } from "./ModelDialog";
 import { PriceDialog } from "./PriceDialog";
 import { ReadModelsDialog } from "./ReadModelsDialog";
@@ -46,7 +38,9 @@ function useEffectivePrices(providerId: string, models: string[]) {
       .then((list) => {
         if (!isCurrent) return;
         setPrices(
-          Object.fromEntries(list.map((item) => [item.model, item.basis]))
+          Object.fromEntries(
+            (list ?? []).map((item) => [item.model, item.basis])
+          )
         );
         setError(null);
       })
@@ -64,107 +58,113 @@ function useEffectivePrices(providerId: string, models: string[]) {
 export function ModelsSection({
   provider,
   state,
+  editing,
+  onEnterEdit,
 }: {
   provider: ProviderView;
   state: ProviderDraftState;
+  editing: boolean;
+  onEnterEdit: (after?: () => void) => void;
 }) {
   const { t } = useI18n();
-  const { draft, errors, change, update } = state;
+  const { draft, errors, change } = state;
   const [opened, setOpened] = useState<Opened | null>(null);
   const models = listedModels(draft);
   const { prices, error, reload } = useEffectivePrices(provider.id, models);
   const close = () => setOpened(null);
   const modelListId = `models-${provider.id}`;
+  const openAfterEdit = (kind: "read" | "add") => () =>
+    onEnterEdit(() => setOpened({ kind }));
 
   return (
-    <InspectorSection
-      title={t("prov.models")}
+    <ProviderSection
+      title={t("prov.models_title")}
       action={
         <>
-          <Button onClick={() => setOpened({ kind: "read" })}>
-            {t("prov.models_read")}
+          <Button onClick={openAfterEdit("read")}>
+            <RefreshCw aria-hidden="true" className="h-4 w-4" />
+            {t("prov.models_pull")}
           </Button>
-          <Button onClick={() => setOpened({ kind: "add" })}>
+          <Button kind="primary" onClick={openAfterEdit("add")}>
+            <Plus aria-hidden="true" className="h-4 w-4" />
             {t("prov.models_add")}
           </Button>
         </>
       }
     >
-      <datalist id={modelListId}>
-        {models.map((model) => (
-          <option key={model} value={model} />
-        ))}
-      </datalist>
-      <Field
-        label={t("prov.default_model")}
-        error={errors.defaultModel ? t(errors.defaultModel) : null}
-        hint={t("prov.default_model_hint")}
-      >
-        {({ id, describedBy }) => (
-          <input
-            id={id}
-            list={modelListId}
-            aria-describedby={describedBy}
-            aria-invalid={Boolean(errors.defaultModel)}
-            className="form-input"
-            value={draft.defaultModel}
-            onChange={(event) => change({ defaultModel: event.target.value })}
-          />
-        )}
-      </Field>
-      <Field
-        label={t("prov.reasoning_model")}
-        hint={t("prov.reasoning_model_hint")}
-      >
-        {({ id, describedBy }) => (
-          <input
-            id={id}
-            list={modelListId}
-            aria-describedby={describedBy}
-            className="form-input"
-            value={draft.reasoningModel}
-            placeholder={t("prov.optional")}
-            onChange={(event) => change({ reasoningModel: event.target.value })}
-          />
-        )}
-      </Field>
+      {editing && (
+        <div className="flex flex-col gap-3 pb-2 pt-1">
+          <datalist id={modelListId}>
+            {models.map((model) => (
+              <option key={model} value={model} />
+            ))}
+          </datalist>
+          <Field
+            label={t("prov.default_model")}
+            error={errors.defaultModel ? t(errors.defaultModel) : null}
+            hint={t("prov.default_model_hint")}
+          >
+            {({ id, describedBy }) => (
+              <input
+                id={id}
+                list={modelListId}
+                aria-describedby={describedBy}
+                aria-invalid={Boolean(errors.defaultModel)}
+                className="form-input"
+                value={draft.defaultModel}
+                onChange={(event) =>
+                  change({ defaultModel: event.target.value })
+                }
+              />
+            )}
+          </Field>
+          <Field
+            label={t("prov.reasoning_model")}
+            hint={t("prov.reasoning_model_hint")}
+          >
+            {({ id, describedBy }) => (
+              <input
+                id={id}
+                list={modelListId}
+                aria-describedby={describedBy}
+                className="form-input"
+                value={draft.reasoningModel}
+                placeholder={t("prov.optional")}
+                onChange={(event) =>
+                  change({ reasoningModel: event.target.value })
+                }
+              />
+            )}
+          </Field>
+        </div>
+      )}
       {error && (
-        <p role="alert" className="text-xs text-error">
+        <p role="alert" className="pb-2 text-xs text-error">
           {t("prov.price_failed", { error })}
         </p>
       )}
-      <table className="w-full table-fixed text-left">
-        <thead className="text-xs text-text-muted">
-          <tr>
-            <th className="py-1 font-normal">{t("prov.col.model")}</th>
-            <th className="w-[30%] py-1 pl-3 font-normal @max-[760px]/main:hidden">
-              {t("prov.col.capabilities")}
-            </th>
-            <th className="w-20 py-1 pl-3 text-right font-normal">
-              {t("prov.col.context")}
-            </th>
-            <th className="w-28 py-1 pl-3 text-right font-normal">
-              {t("prov.col.price")}
-            </th>
-            <th className="w-9">
-              <span className="sr-only">{t("ui.more")}</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
+      {models.length === 0 ? (
+        <p className="border-t border-border py-3 text-text-secondary">
+          {t("prov.models_none")}
+        </p>
+      ) : (
+        <ul>
           {models.map((model) => (
             <ModelRow
               key={model}
               model={model}
               state={state}
+              editing={editing}
               price={error ? undefined : prices[model]}
               onOpen={setOpened}
-              onRemove={() => update((current) => removeModel(current, model))}
+              onRemove={() => change(removeModel(draft, model))}
             />
           ))}
-        </tbody>
-      </table>
-      <p className="text-xs text-text-muted">{t("prov.price_unit_note")}</p>
+        </ul>
+      )}
+      <p className="pt-2 text-xs text-text-muted">
+        {t("prov.price_unit_note")}
+      </p>
 
       {opened?.kind === "read" && (
         <ReadModelsDialog provider={provider} state={state} onClose={close} />
@@ -184,19 +184,21 @@ export function ModelsSection({
           onClose={close}
         />
       )}
-    </InspectorSection>
+    </ProviderSection>
   );
 }
 
 function ModelRow({
   model,
   state,
+  editing,
   price,
   onOpen,
   onRemove,
 }: {
   model: string;
   state: ProviderDraftState;
+  editing: boolean;
   price: CostBasis | null | undefined;
   onOpen: (opened: Opened) => void;
   onRemove: () => void;
@@ -208,90 +210,80 @@ function ModelRow({
   const own = draft.contextWindows[model];
   const contextWindow = own ?? catalogContextWindow(draft.type, model);
   const capabilities = draft.capabilities[model] ?? [];
+  const mappedFrom = draft.mapping.find(
+    (row) => row.to.trim() === model && row.from.trim()
+  )?.from;
+  const details = [
+    contextWindow
+      ? t("prov.model_context_value", {
+          n: contextWindow.toLocaleString(),
+        })
+      : t("prov.unknown"),
+    ...capabilities.map((capability) =>
+      t(`prov.cap.${capability}`, capability)
+    ),
+    mappedFrom ? t("prov.model_mapped_from", { name: mappedFrom }) : "",
+  ].filter(Boolean);
+
   return (
-    <tr className="border-t border-border align-top">
-      <td className="py-1.5">
-        <span className="flex flex-wrap items-center gap-x-2">
-          <code className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
-            {model}
-          </code>
-          {isDefault && <Tag>{t("prov.tag.default")}</Tag>}
-          {isReasoning && <Tag>{t("prov.tag.reasoning")}</Tag>}
+    <li className="flex min-w-0 flex-col gap-1 border-t border-border py-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+          {model}
         </span>
-      </td>
-      <td className="py-1.5 pl-3 text-xs text-text-secondary @max-[760px]/main:hidden">
-        {capabilities.length > 0
-          ? capabilities
-              .map((capability) => t(`prov.cap.${capability}`, capability))
-              .join(t("prov.list_join"))
-          : t("prov.unknown")}
-      </td>
-      <td className="py-1.5 pl-3 text-right text-xs tabular-nums">
-        {contextWindow ? contextWindow.toLocaleString() : t("prov.unknown")}
-      </td>
-      <td className="py-1.5 pl-3 text-right text-xs tabular-nums">
-        {price === undefined ? (
-          "…"
-        ) : price === null ? (
-          <span className="text-warning">{t("prov.price_none")}</span>
-        ) : (
-          <>
-            {priceText(price)}
-            {price.unit === "usd_per_request" && (
-              <span className="block text-text-muted">
-                {t("prov.price_per_request")}
-              </span>
-            )}
-          </>
-        )}
-      </td>
-      <td className="text-right">
-        <Menu
-          label={t("prov.model_actions", { name: model })}
-          trigger={(props) => (
-            <IconButton
-              {...props}
-              icon={MoreHorizontal}
-              label={t("prov.model_actions", { name: model })}
-            />
+        {isDefault && <Tag tone="wait">{t("prov.tag.default")}</Tag>}
+        {isReasoning && <Tag>{t("prov.tag.reasoning")}</Tag>}
+        <span className="ml-auto flex flex-none flex-wrap items-center gap-1.5">
+          {editing && !isDefault && (
+            <button
+              type="button"
+              className="link text-xs"
+              onClick={() => change({ defaultModel: model })}
+            >
+              {t("prov.make_default")}
+            </button>
           )}
-        >
-          {(close) => {
-            const pick = (run: () => void) => () => {
-              close();
-              run();
-            };
-            return (
-              <>
-                <MenuItem
-                  disabled={isDefault}
-                  onClick={pick(() => change({ defaultModel: model }))}
-                >
-                  {t("prov.make_default")}
-                </MenuItem>
-                <MenuItem
-                  disabled={isReasoning}
-                  onClick={pick(() => change({ reasoningModel: model }))}
-                >
-                  {t("prov.make_reasoning")}
-                </MenuItem>
-                <MenuItem onClick={pick(() => onOpen({ kind: "edit", model }))}>
-                  {t("prov.edit_model")}
-                </MenuItem>
-                <MenuItem
-                  onClick={pick(() => onOpen({ kind: "price", model }))}
-                >
-                  {t("prov.edit_price")}
-                </MenuItem>
-                <MenuDivider />
-                <MenuItem danger disabled={isDefault} onClick={pick(onRemove)}>
-                  {t("prov.remove_model")}
-                </MenuItem>
-              </>
-            );
-          }}
-        </Menu>
-      </td>
-    </tr>
+          {editing && !isReasoning && (
+            <button
+              type="button"
+              className="link text-xs"
+              onClick={() => change({ reasoningModel: model })}
+            >
+              {t("prov.make_reasoning")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="link text-xs tabular-nums"
+            aria-label={t("prov.price_for", { name: model })}
+            onClick={() => onOpen({ kind: "price", model })}
+          >
+            {price === undefined ? (
+              "…"
+            ) : price === null ? (
+              <span className="text-warning">{t("prov.price_none")}</span>
+            ) : (
+              priceText(price)
+            )}
+          </button>
+          {editing && (
+            <>
+              <IconButton
+                icon={Pencil}
+                label={t("prov.edit_model")}
+                onClick={() => onOpen({ kind: "edit", model })}
+              />
+              <IconButton
+                icon={Trash2}
+                label={t("prov.remove_model")}
+                disabled={isDefault}
+                onClick={onRemove}
+              />
+            </>
+          )}
+        </span>
+      </div>
+      <div className="text-xs text-text-secondary">{details.join(" · ")}</div>
+    </li>
   );
 }

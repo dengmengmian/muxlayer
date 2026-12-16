@@ -60,9 +60,9 @@ describe("Instructions", () => {
     open();
     expect(await editor()).toHaveValue("# 规则\n旧的一行");
     expect(screen.getByText("/home/claude_global.md")).toBeVisible();
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存指令" })).toBeDisabled();
     await write("新内容");
-    click("保存");
+    click("保存指令");
     expect(await screen.findByText(/已保存/)).toBeVisible();
     expect(api.writeGlobalInstructions).toHaveBeenCalledWith(
       "claude_global",
@@ -121,7 +121,7 @@ describe("Instructions", () => {
     vi.mocked(api.readGlobalInstructions).mockResolvedValue(
       status("claude_global", "# 规则\n别人的一行", "v9")
     );
-    click("保存");
+    click("保存指令");
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("别人的一行")).toBeVisible();
     expect(within(dialog).getByText("我的一行")).toBeVisible();
@@ -166,7 +166,7 @@ describe("Instructions", () => {
   it("模板先预览、再放进编辑框，点保存才写文件", async () => {
     open();
     await editor();
-    click("套用模板…");
+    click("插入模板");
     expect(await screen.findByText("先给结论")).toBeVisible();
     click("加到末尾");
     expect(await editor()).toHaveValue("# 规则\n旧的一行\n\n---\n\n先给结论");

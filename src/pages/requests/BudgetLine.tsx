@@ -68,9 +68,8 @@ function BudgetText({ budget }: { budget: BudgetStatus }) {
   const isOver = left < 0;
   return (
     <>
-      <span>{spent}</span>
-      {unpriced}
-      <span className={cn(isOver && "text-warning")}>
+      {/* 花了多少放悬停提示，工具条留出宽度给筛选。 */}
+      <span title={spent} className={cn(isOver && "text-warning")}>
         {isOver
           ? t(`req.budget_over.${budget.strategy}`, {
               limit: formatCost(budget.limit),
@@ -80,6 +79,7 @@ function BudgetText({ budget }: { budget: BudgetStatus }) {
               limit: formatCost(budget.limit),
             })}
       </span>
+      {unpriced}
     </>
   );
 }

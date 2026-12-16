@@ -75,7 +75,7 @@ export const settingsPet = {
     "Turn on Settings → Personalization → Colors → Transparency effects and update WebView2. If it stays, your graphics setup does not support transparency. The pet still works.",
   ],
 
-  "chat.title": ["和{name}聊天", "Chat with {name}"],
+  "chat.title": ["桌宠聊天", "Pet chat"],
   "chat.back": ["返回桌宠设置", "Back to pet settings"],
   "chat.failed": ["读不到聊天记录", "Could not read the conversation"],
   "chat.empty": ["还没聊过", "No messages yet"],
@@ -97,7 +97,7 @@ export const settingsPet = {
   "chat.clear_run": ["清空", "Clear"],
 
   "memory.title": ["它记住的事", "What it remembers"],
-  "memory.count": ["记忆 {n}", "Memory {n}"],
+  "memory.edit": ["编辑记忆", "Edit memory"],
   "memory.hint": [
     "聊天时会带上这些。可以改，也可以删。",
     "These go along with each chat. Edit or delete them as you like.",
@@ -109,4 +109,5 @@ export const settingsPet = {
   "memory.remove": ["删除第 {n} 条", "Delete item {n}"],
   "memory.save": ["保存", "Save"],
   "memory.saved": ["已保存", "Saved"],
+  "pet.chat_title": ["桌宠聊天", "Pet chat"],
 } satisfies MessageTable;

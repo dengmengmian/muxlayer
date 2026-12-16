@@ -22,6 +22,11 @@ export const providers = {
   "prov.list_join": ["、", ", "],
   "prov.optional": ["可以不填", "Optional"],
   "prov.unknown": ["不知道", "Unknown"],
+  "prov.edit": ["编辑", "Edit"],
+  "prov.edit_done": ["完成", "Done"],
+  "prov.global_default": ["全局默认", "Global default"],
+  "prov.on": ["开", "On"],
+  "prov.off": ["关", "Off"],
 
   "prov.avail.verified": ["验证通过", "Verified"],
   "prov.avail.unverified": ["没验证", "Not verified"],
@@ -187,6 +192,8 @@ export const providers = {
   "prov.blocked.other": ["现在不能改（{code}）", "Cannot change now ({code})"],
 
   "prov.connection": ["连接", "Connection"],
+  "prov.connection_settings": ["连接配置", "Connection settings"],
+  "prov.kind": ["类型", "Type"],
   "prov.name": ["名称", "Name"],
   "prov.name_taken": [
     "已经有同名的，请求记录里会分不清",
@@ -230,9 +237,15 @@ export const providers = {
     "Checked protocols are forwarded as is. Others are converted.",
   ],
 
-  "prov.models": ["模型", "Models"],
-  "prov.models_read": ["从供应商读取…", "Read from provider…"],
-  "prov.models_add": ["手动添加…", "Add manually…"],
+  "prov.models_title": ["模型与能力", "Models and capabilities"],
+  "prov.models_pull": ["拉取模型", "Pull models"],
+  "prov.models_none": [
+    "还没有模型。添加一个，或从供应商读取。",
+    "No models yet. Add one, or read them from the provider.",
+  ],
+  "prov.model_context_value": ["{n} 上下文", "{n} context"],
+  "prov.model_mapped_from": ["映射自 {name}", "Mapped from {name}"],
+  "prov.models_add": ["添加模型", "Add model"],
   "prov.models_add_confirm": ["添加", "Add"],
   "prov.model_id": ["模型名", "Model ID"],
   "prov.model_id_hint": [
@@ -250,21 +263,15 @@ export const providers = {
     "需要深度思考的请求用它",
     "Used for requests that need deep reasoning",
   ],
-  "prov.col.model": ["模型名", "Model"],
-  "prov.col.capabilities": ["能力", "Capabilities"],
-  "prov.col.context": ["上下文", "Context"],
-  "prov.col.price": ["价格", "Price"],
   "prov.price_unit_note": [
     "价格是每百万 Token 的输入 / 输出，单位美元。",
     "Prices are USD per million tokens, input / output.",
   ],
   "prov.tag.default": ["默认", "Default"],
   "prov.tag.reasoning": ["推理", "Reasoning"],
-  "prov.model_actions": ["{name} 的操作", "Actions for {name}"],
-  "prov.make_default": ["设为默认模型", "Make default"],
-  "prov.make_reasoning": ["设为推理模型", "Make reasoning model"],
+  "prov.make_default": ["设为默认", "Make default"],
+  "prov.make_reasoning": ["设为推理", "Make reasoning"],
   "prov.edit_model": ["能力和上下文…", "Capabilities and context…"],
-  "prov.edit_price": ["价格…", "Price…"],
   "prov.remove_model": ["从列表移除", "Remove from list"],
 
   "prov.cap.text": ["文字", "Text"],
@@ -304,6 +311,7 @@ export const providers = {
   "prov.read_apply": ["用这 {n} 个", "Use these {n}"],
 
   "prov.price_none": ["没有价格", "No price"],
+  "prov.price_for": ["{name} 的价格…", "Price for {name}…"],
   "prov.price_per_request": ["每次", "per request"],
   "prov.price_failed": [
     "价格没读到：{error}",
@@ -377,6 +385,15 @@ export const providers = {
     "近 7 天没有请求走过它",
     "No requests in the last 7 days",
   ],
+  "prov.recent_requests": [
+    "{n} 次请求，{failed} 次失败",
+    "{n} requests, {failed} failed",
+  ],
+  "prov.recent_avg": ["平均 {ms}", "Avg {ms}"],
+  "prov.view_usage": ["查看用量", "View usage"],
+  "prov.runtime_status": ["运行状态", "Status"],
+  "prov.runtime_ok": ["无冷却", "No cooldown"],
+  "prov.reset_cooldown": ["重置冷却", "Reset cooldown"],
   "prov.usage_day": ["24 小时调用", "Calls, 24 h"],
   "prov.usage_day_ok": ["24 小时成功", "Succeeded, 24 h"],
   "prov.usage_day_avg": ["24 小时平均耗时", "Average time, 24 h"],
@@ -423,6 +440,7 @@ export const providers = {
 
   "prov.advanced": ["高级", "Advanced"],
   "prov.timeout": ["最多等多久", "Timeout"],
+  "prov.timeout_label": ["超时", "Timeout"],
   "prov.timeout_hint": [
     "单位秒。超过就算失败，自动切换的线路会换下一家。",
     "In seconds. After this the request fails, and lines that switch move on.",
@@ -494,6 +512,9 @@ export const providers = {
 
   "prov.enable": ["启用", "Enable"],
   "prov.disable": ["停用", "Disable"],
+  "prov.enabled_state": ["启用状态", "Enabled"],
+  "prov.state_enabled": ["已启用", "Enabled"],
+  "prov.global_fallback": ["全局备用", "Global fallback"],
   "prov.disable_open": ["停用…", "Disable…"],
   "prov.disable_title": ["停用 {name}？", "Disable {name}?"],
   "prov.disable_body": [
@@ -525,7 +546,7 @@ export const providers = {
   ],
 
   "prov.delete": ["删除", "Delete"],
-  "prov.delete_open": ["删除…", "Delete…"],
+  "prov.delete_provider": ["删除供应商", "Delete provider"],
   "prov.delete_title": ["删除 {name}？", "Delete {name}?"],
   "prov.delete_body": [
     "密钥和设置会一起删掉，不能恢复。请求记录保留。",
@@ -552,6 +573,7 @@ export const providers = {
   "prov.delete_pick": ["请选择", "Choose one"],
 
   "prov.speedtest": ["全部测速", "Speed test all"],
+  "prov.speedtest_short": ["测速", "Speed test"],
   "prov.speedtest_note": [
     "给每家启用的供应商发一个很短的真实请求，会花极少的钱。",
     "Sends one very short real request to every enabled provider, which costs a tiny amount.",
@@ -590,6 +612,7 @@ export const providers = {
     "查找正在运行的 Ollama、LM Studio 等服务",
     "Looks for running services such as Ollama and LM Studio",
   ],
+  "prov.local_discover": ["本地发现", "Local discovery"],
   "prov.local_scan": ["重新查找", "Scan again"],
   "prov.local_none": [
     "没找到。先启动服务，再重新查找。",
@@ -602,4 +625,7 @@ export const providers = {
   ],
   "prov.local_add": ["添加 {name}", "Add {name}"],
   "prov.local_add_short": ["添加", "Add"],
+  "prov.tab.connection": ["连接", "Connection"],
+  "prov.tab.models": ["管理模型", "Models"],
+  "prov.tab.requests": ["请求记录", "Request logs"],
 } satisfies MessageTable;

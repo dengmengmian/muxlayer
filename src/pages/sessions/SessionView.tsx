@@ -1,7 +1,15 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import { Blank, Button, IconButton, Loading, Notice } from "@/components/ui";
+import {
+  Blank,
+  Button,
+  IconButton,
+  Loading,
+  Notice,
+  TONE_TEXT,
+} from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import type { SessionListItem } from "@/lib/bindings";
 import { ApprovalCard } from "./ApprovalCard";
 import { ClarificationCard } from "./ClarificationCard";
@@ -39,9 +47,12 @@ export function SessionView({
   return (
     <>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex min-h-14 flex-none items-center gap-2 px-5 py-2">
+        <header className="flex min-h-[62px] flex-none items-center gap-2 border-b border-border px-6 py-2">
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-sm font-semibold" title={item.title}>
+            <h2
+              className="truncate text-[17px] font-semibold tracking-[-0.01em]"
+              title={item.title}
+            >
               {isNew
                 ? t("sess.unknown_creation")
                 : item.title || t("sess.untitled")}
@@ -50,15 +61,16 @@ export function SessionView({
               className="truncate text-xs text-text-secondary"
               title={item.project}
             >
-              {[
-                agentName,
-                item.project && projectName(item.project),
-                !isNew && t(state.key),
-              ]
+              {[agentName, item.project && projectName(item.project)]
                 .filter(Boolean)
                 .join(t("ui.comma"))}
             </p>
           </div>
+          {!isNew && (
+            <span className={cn("flex-none text-xs", TONE_TEXT[state.tone])}>
+              {t(state.key)}
+            </span>
+          )}
           {live?.capabilities.muxlayer_interrupt && (
             <Button
               busy={session.busy === "interrupt"}

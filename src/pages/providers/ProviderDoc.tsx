@@ -1,48 +1,36 @@
 import { useState } from "react";
-import { MoreHorizontal } from "lucide-react";
-import { useNavigate } from "react-router-dom";
-import * as api from "@/lib/api";
+import { Pencil, Zap } from "lucide-react";
 import {
   Button,
-  IconButton,
-  Menu,
-  MenuDivider,
-  MenuItem,
+  Dot,
   Notice,
-  PageHead,
   Tag,
+  TONE_TEXT,
   UnsavedGuard,
   useConfirm,
 } from "@/components/ui";
-import { useLineText } from "@/pages/lines/useLineText";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import { tileInitial } from "@/lib/tiles";
 import { useClock } from "@/lib/useClock";
-import { useLines } from "@/store/lines";
-import { useProviders } from "@/store/global";
-import type {
-  MemberState,
-  ProviderDeleteImpact,
-  ProviderView,
-  RouteDeleteImpact,
-} from "@/lib/bindings";
+import { useLineText } from "@/pages/lines/useLineText";
+import type { ProviderView } from "@/lib/bindings";
 import { AdvancedSection } from "./AdvancedSection";
 import { ConnectionSection } from "./ConnectionSection";
-import { DeleteProviderDialog } from "./DeleteProviderDialog";
+import { ConnectionView } from "./ConnectionView";
 import { HealthSection } from "./HealthSection";
-import { LinesSection } from "./LinesSection";
 import { MappingSection } from "./MappingSection";
 import { ModelsSection } from "./ModelsSection";
 import { TestResult } from "./TestResult";
-import { AVAILABILITY_TONE } from "./model";
+import { AVAILABILITY_TONE, providerTone } from "./model";
 import type { ConnectionTest } from "./useConnectionTests";
-import {
-  replaceProvider,
-  useProviderDraft,
-  type ProviderDraftState,
-} from "./useProviderDraft";
+import { useProviderDraft, type ProviderDraftState } from "./useProviderDraft";
 
 const WATCHED_PARAMS = ["id"];
+const TABS = ["connection", "models", "requests"] as const;
+type Tab = (typeof TABS)[number];
 
+/// 默认只读；点「编辑」后同一页进入可编辑表单，保存或再点一次回到只读。
 export function ProviderDoc({
   provider,
   test,
@@ -59,68 +47,164 @@ export function ProviderDoc({
   const { t } = useI18n();
   const state = useProviderDraft(provider);
   const { isDirty, isSaving, unreadable } = state;
-  const [isDeleting, setDeleting] = useState(false);
+  const [isEditing, setEditing] = useState(false);
+  const [tab, setTab] = useState<Tab>("connection");
+  const [ask, confirmDialog] = useConfirm();
 
+  const beginEdit = (after?: () => void) => {
+    setEditing(true);
+    after?.();
+  };
+  const toggleEdit = () => {
+    if (!isEditing) {
+      setEditing(true);
+      return;
+    }
+    if (!isDirty) {
+      setEditing(false);
+      return;
+    }
+    ask({
+      title: t("ui.discard_title"),
+      body: t("ui.discard_body"),
+      confirmLabel: t("ui.discard"),
+      danger: true,
+      run: () => {
+        state.discard();
+        setEditing(false);
+      },
+    });
+  };
   const save = async () => {
     const isSaved = await state.save();
-    // 测的是改之前的配置，留着会误导。
-    if (isSaved) onForgetTest();
+    if (isSaved) {
+      onForgetTest();
+      setEditing(false);
+    }
     return isSaved;
   };
+  const shownName = isEditing ? state.draft.name : provider.name;
+  const shownUrl = isEditing ? state.draft.baseUrl : provider.base_url;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <UnsavedGuard dirty={isDirty && !isSaving} params={WATCHED_PARAMS} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="max-w-[768px]">
-          <PageHead
-            title={provider.name}
-            subtitle={<Availability provider={provider} />}
-            actions={
-              <>
-                <Button
-                  busy={test?.isRunning}
-                  disabled={isDirty || !provider.enabled}
-                  title={isDirty ? t("prov.save_first") : undefined}
-                  onClick={onTest}
-                >
-                  {t("prov.test")}
-                </Button>
-                <ProviderMenu
-                  provider={provider}
-                  isDirty={isDirty}
-                  onDelete={() => setDeleting(true)}
-                />
-              </>
-            }
-          />
-          <div className="flex flex-col px-1">
-            <div className="flex flex-col gap-2 px-5 pb-3 empty:hidden">
-              {test && <TestResult test={test} onClose={onForgetTest} />}
-              {unreadable.length > 0 && (
-                <Notice tone="warn">
-                  {t("prov.unreadable", {
-                    what: unreadable
-                      .map((field) => t(`prov.field.${field}`))
-                      .join(t("prov.list_join")),
-                  })}
-                </Notice>
+        <div className="min-w-0 px-[34px] pb-10 pt-6 max-[1130px]:px-[22px]">
+          <header className="flex flex-wrap items-start gap-3.5">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "tile tile-lg mt-0.5",
+                `tone-${providerTone(provider)}`
               )}
+            >
+              {tileInitial(provider.name)}
+            </span>
+            <div className="min-w-0 flex-1 basis-48">
+              <h1 className="truncate text-[21px] font-semibold leading-tight tracking-[-0.02em]">
+                {shownName}
+              </h1>
+              <div
+                className="mt-0.5 truncate font-mono text-xs text-text-secondary"
+                title={shownUrl}
+              >
+                {shownUrl}
+              </div>
             </div>
-            <LinesSection provider={provider} />
-            <fieldset disabled={isSaving} className="contents">
-              <ConnectionSection provider={provider} state={state} />
-              <ModelsSection provider={provider} state={state} />
-              <MappingSection state={state} />
-            </fieldset>
-            <HealthSection provider={provider} />
-            <fieldset disabled={isSaving} className="contents">
-              <AdvancedSection provider={provider} state={state} />
-            </fieldset>
+            <div className="flex flex-none flex-wrap items-center gap-2">
+              <Button
+                onClick={toggleEdit}
+                aria-pressed={isEditing}
+                disabled={isSaving}
+              >
+                <Pencil aria-hidden="true" className="h-4 w-4" />
+                {t(isEditing ? "prov.edit_done" : "prov.edit")}
+              </Button>
+              <Button
+                kind="primary"
+                busy={test?.isRunning}
+                disabled={isDirty || !provider.enabled}
+                title={isDirty ? t("prov.save_first") : undefined}
+                onClick={onTest}
+              >
+                <Zap aria-hidden="true" className="h-4 w-4" />
+                {t("prov.test")}
+              </Button>
+            </div>
+          </header>
+
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+            {provider.is_active && (
+              <Tag tone="wait">{t("prov.global_default")}</Tag>
+            )}
+            <Availability provider={provider} />
+          </div>
+
+          <div className="mt-3 flex flex-col gap-2 empty:hidden">
+            {test && <TestResult test={test} onClose={onForgetTest} />}
+            {unreadable.length > 0 && (
+              <Notice tone="warn">
+                {t("prov.unreadable", {
+                  what: unreadable
+                    .map((field) => t(`prov.field.${field}`))
+                    .join(t("prov.list_join")),
+                })}
+              </Notice>
+            )}
+          </div>
+
+          <div
+            role="tablist"
+            className="mt-3 flex flex-none gap-6 border-b border-border max-[1130px]:gap-4"
+          >
+            {TABS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                onClick={() => setTab(key)}
+                className={cn(
+                  "flex h-[42px] flex-none items-center border-b-2 border-transparent px-0.5 text-sm text-text-secondary hover:text-text-primary",
+                  tab === key && "border-accent font-semibold text-accent"
+                )}
+              >
+                {t(`prov.tab.${key}`)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex min-w-0 flex-col pt-1">
+            {tab === "connection" &&
+              (isEditing ? (
+                <fieldset disabled={isSaving} className="contents">
+                  <ConnectionSection provider={provider} state={state} />
+                  <AdvancedSection provider={provider} state={state} />
+                </fieldset>
+              ) : (
+                <ConnectionView
+                  provider={provider}
+                  state={state}
+                  onDeleted={onDeleted}
+                />
+              ))}
+            {tab === "models" && (
+              <fieldset disabled={isSaving} className="contents">
+                <ModelsSection
+                  provider={provider}
+                  state={state}
+                  editing={isEditing}
+                  onEnterEdit={beginEdit}
+                />
+                <MappingSection state={state} readOnly={!isEditing} />
+              </fieldset>
+            )}
+            {tab === "requests" && <HealthSection provider={provider} />}
           </div>
         </div>
       </div>
-      {isDirty && (
+      {isEditing && isDirty && (
         <SaveBar
           state={state}
           onSave={() => void save()}
@@ -132,13 +216,7 @@ export function ProviderDoc({
           canTest={provider.enabled}
         />
       )}
-      {isDeleting && (
-        <DeleteProviderDialog
-          provider={provider}
-          onClose={() => setDeleting(false)}
-          onDeleted={onDeleted}
-        />
-      )}
+      {confirmDialog}
     </div>
   );
 }
@@ -148,18 +226,29 @@ function Availability({ provider }: { provider: ProviderView }) {
   const { t } = useI18n();
   const { ago } = useLineText();
   const { availability, last_verified_at: at } = provider;
+  const tone = AVAILABILITY_TONE[availability];
   return (
-    <span className="flex flex-wrap items-center gap-2">
-      <Tag tone={AVAILABILITY_TONE[availability]}>
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 font-medium",
+          TONE_TEXT[tone]
+        )}
+      >
+        <Dot tone={tone} />
         {t(`prov.avail.${availability}`)}
-      </Tag>
+      </span>
       {at &&
         (availability === "verified" ||
           availability === "verification_failed") && (
-          <span>{t("prov.tested_at", { time: ago(at, now) })}</span>
+          <span className="text-text-secondary">
+            {t("prov.tested_at", { time: ago(at, now) })}
+          </span>
         )}
       {availability !== "verified" && (
-        <span>{t(`prov.avail_note.${availability}`)}</span>
+        <span className="text-text-secondary">
+          {t(`prov.avail_note.${availability}`)}
+        </span>
       )}
     </span>
   );
@@ -208,172 +297,6 @@ function SaveBar({
       >
         {t("prov.save")}
       </Button>
-    </div>
-  );
-}
-
-function ProviderMenu({
-  provider,
-  isDirty,
-  onDelete,
-}: {
-  provider: ProviderView;
-  isDirty: boolean;
-  onDelete: () => void;
-}) {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const [ask, dialog] = useConfirm();
-  const [error, setError] = useState<string | null>(null);
-
-  const setEnabled = async (enabled: boolean) => {
-    replaceProvider(await api.updateProvider(provider.id, { enabled }));
-    void useLines.getState().refresh();
-  };
-  const guarded = async (run: () => Promise<void>) => {
-    setError(null);
-    try {
-      await run();
-    } catch (reason) {
-      setError((reason as api.AppError).message);
-    }
-  };
-  // 停用和删除影响的是同样的线路，用同一份影响清单。
-  const disable = () =>
-    guarded(async () => {
-      const impact = await api.previewProviderDelete(provider.id);
-      ask({
-        title: t("prov.disable_title", { name: provider.name }),
-        body: <DisableImpact impact={impact} providerId={provider.id} />,
-        confirmLabel: t("prov.disable"),
-        danger: true,
-        run: () => setEnabled(false),
-      });
-    });
-  const makeFallback = () =>
-    ask({
-      title: t("prov.fallback_title", { name: provider.name }),
-      body: t("prov.fallback_body"),
-      confirmLabel: t("prov.fallback"),
-      run: async () => {
-        await api.setActiveProvider(provider.id);
-        await useProviders.getState().refetch();
-      },
-    });
-
-  return (
-    <>
-      <Menu
-        label={t("ui.more")}
-        trigger={(props) => (
-          <IconButton {...props} icon={MoreHorizontal} label={t("ui.more")} />
-        )}
-      >
-        {(close) => {
-          const pick = (run: () => void) => () => {
-            close();
-            run();
-          };
-          return (
-            <>
-              <MenuItem
-                onClick={pick(() =>
-                  navigate(
-                    `/requests?provider=${encodeURIComponent(provider.name)}`
-                  )
-                )}
-              >
-                {t("prov.view_requests")}
-              </MenuItem>
-              <MenuItem
-                disabled={provider.is_active || !provider.enabled}
-                onClick={pick(makeFallback)}
-              >
-                {t(
-                  provider.is_active ? "prov.fallback_already" : "prov.fallback"
-                )}
-              </MenuItem>
-              <MenuItem
-                onClick={pick(
-                  () =>
-                    void (provider.enabled
-                      ? disable()
-                      : guarded(() => setEnabled(true)))
-                )}
-              >
-                {t(provider.enabled ? "prov.disable_open" : "prov.enable")}
-              </MenuItem>
-              <MenuDivider />
-              <MenuItem
-                danger
-                disabled={isDirty}
-                title={isDirty ? t("prov.save_first") : undefined}
-                onClick={pick(onDelete)}
-              >
-                {t("prov.delete_open")}
-              </MenuItem>
-            </>
-          );
-        }}
-      </Menu>
-      {error && (
-        <p role="alert" className="w-full text-error">
-          {error}
-        </p>
-      )}
-      {dialog}
-    </>
-  );
-}
-
-/// 这些状态的供应商接不了请求，停用后顶不上来。
-const UNUSABLE_STATES: MemberState[] = [
-  "disabled_in_line",
-  "provider_disabled",
-  "missing_credential",
-  "invalid_conditions",
-];
-
-function DisableImpact({
-  impact,
-  providerId,
-}: {
-  impact: ProviderDeleteImpact;
-  providerId: string;
-}) {
-  const { t } = useI18n();
-  const { lineName } = useLineText();
-  const overview = useLines((s) => s.value);
-  const inUse = impact.routes.filter((route) => route.in_effect);
-  if (inUse.length === 0) return <p>{t("prov.disable_unused")}</p>;
-  const isLeftEmpty = (route: RouteDeleteImpact) => {
-    const line = overview?.lines.find((l) => l.profile.id === route.profile_id);
-    if (route.becomes_empty || !line) return route.becomes_empty;
-    return !line.members.some(
-      (member) =>
-        member.provider_id !== providerId &&
-        !UNUSABLE_STATES.includes(member.state)
-    );
-  };
-  const effectOf = (route: RouteDeleteImpact) => {
-    if (isLeftEmpty(route)) return "prov.disable_empties";
-    return route.is_primary ? "prov.disable_primary" : "prov.disable_backup";
-  };
-  return (
-    <div className="flex flex-col gap-2">
-      <p>{t("prov.disable_body")}</p>
-      <ul className="flex flex-col gap-1">
-        {inUse.map((route) => (
-          <li key={route.profile_id}>
-            <span className="font-semibold text-text-primary">
-              {lineName(route.input_protocol)}
-            </span>{" "}
-            <span className={isLeftEmpty(route) ? "text-error" : undefined}>
-              {t(effectOf(route))}
-            </span>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

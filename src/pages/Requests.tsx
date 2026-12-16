@@ -1,14 +1,7 @@
 import { useEffect, useRef } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import {
-  Blank,
-  Button,
-  LoadFailed,
-  Loading,
-  Notice,
-  PageHead,
-  Segmented,
-} from "@/components/ui";
+import { Activity } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Blank, Button, LoadFailed, Loading, Notice } from "@/components/ui";
 import { firstRequestCommandsFor } from "@/lib/firstRequestCommands";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -17,7 +10,7 @@ import { useProviders, useRouteProfiles } from "@/store/global";
 import { useLines } from "@/store/lines";
 import { BudgetLine } from "./requests/BudgetLine";
 import { FilterBar } from "./requests/FilterBar";
-import { RequestInspector } from "./requests/RequestInspector";
+import { RequestDetail } from "./requests/RequestDetail";
 import { RequestTable } from "./requests/RequestTable";
 import { UsagePanel } from "./requests/UsagePanel";
 import { useCopy } from "./requests/useCopy";
@@ -35,7 +28,6 @@ import {
   type Filters,
 } from "./requests/model";
 
-const VIEWS = ["list", "usage"] as const;
 const SESSION_FILTERS: FilterKey[] = ["q", "provider", "client", "source"];
 
 type Patch = Record<string, string | undefined>;
@@ -59,6 +51,7 @@ export function Requests() {
   }, [refreshClients, refetchProviders, refetchProfiles]);
 
   const isUsage = params.get("view") === "usage";
+  const isBySession = isUsage && params.get("by") === "session";
   const filters = readFilters(params);
   const page = readPage(params);
   const openId = params.get("request");
@@ -88,9 +81,12 @@ export function Requests() {
       },
       { replace }
     );
-  // 换了条件就从第一页看起；一次改完网址，只触发一次查询。
+  // 换了条件就从第一页看起；已打开的详情不一定还在新条件里，一并收起。
   const filterBy = (patch: Partial<Filters>) =>
-    patchParams({ ...patch, page: undefined }, true);
+    patchParams(
+      { ...patch, page: undefined, request: undefined },
+      true
+    );
   const clearFilters = () =>
     filterBy(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""])));
   const goToPage = (next: number) => {
@@ -107,64 +103,81 @@ export function Requests() {
     if (client) target.client = clientIdOf(client, clients);
     setParams(target as Record<string, string>);
   };
+  const toggleBySession = () => {
+    if (isBySession) {
+      patchParams({ view: undefined, by: undefined, page: undefined }, true);
+    } else {
+      patchParams(
+        {
+          view: "usage",
+          by: "session",
+          request: undefined,
+          page: undefined,
+        },
+        true
+      );
+    }
+  };
 
-  const isBySession = isUsage && params.get("by") === "session";
   const selected = list.page?.items.find((item) => item.request_id === openId);
+  const actions = (
+    <>
+      <span className="text-xs text-text-secondary">
+        <BudgetLine />
+      </span>
+      <Link
+        to="/diagnostics"
+        className="link flex items-center gap-1.5 text-[13px]"
+      >
+        <Activity className="h-4 w-4" aria-hidden="true" />
+        {t("req.self_check")}
+      </Link>
+      {records.menu}
+    </>
+  );
 
   return (
-    <div className="flex h-full min-w-0">
-      <div className="@container/list flex min-w-0 flex-1 flex-col">
-        <PageHead
-          title={t("shell.requests")}
-          subtitle={<BudgetLine />}
-          actions={
-            <>
-              <Segmented
-                label={t("req.view")}
-                value={isUsage ? "usage" : "list"}
-                options={VIEWS.map((view) => [view, t(`req.view.${view}`)])}
-                onChange={(view) =>
-                  patchParams({
-                    view: view === "usage" ? view : undefined,
-                    request: undefined,
-                    page: undefined,
-                  })
-                }
-              />
-              {records.menu}
-            </>
-          }
+    <div className="@container/list flex h-full min-h-0 min-w-0 flex-col">
+      {!isUsage || isBySession ? (
+        <FilterBar
+          filters={filters}
+          onChange={filterBy}
+          onClear={clearFilters}
+          only={isBySession ? SESSION_FILTERS : undefined}
+          isSession={isBySession}
+          onToggleSession={toggleBySession}
+          actions={actions}
         />
-        {(!isUsage || isBySession) && (
-          <FilterBar
+      ) : (
+        <div className="flex flex-none flex-wrap items-center justify-end gap-x-3 gap-y-1 px-6 py-2.5">
+          {actions}
+        </div>
+      )}
+      {records.notice && <div className="px-6 pt-2">{records.notice}</div>}
+      {!isUsage && list.waiting > 0 && (
+        <div className="flex flex-none justify-center py-2">
+          <Button onClick={showLatest}>
+            {t("req.waiting", { n: list.waiting })}
+          </Button>
+        </div>
+      )}
+      {isUsage ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <UsagePanel
+            params={params}
             filters={filters}
-            onChange={filterBy}
-            onClear={clearFilters}
-            only={isBySession ? SESSION_FILTERS : undefined}
+            onParam={(patch) => patchParams(patch)}
+            onShowRequests={showRequests}
           />
-        )}
-        {records.notice && <div className="px-6 pb-3">{records.notice}</div>}
-        {!isUsage && list.waiting > 0 && (
-          <div className="flex flex-none justify-center pb-2">
-            <Button onClick={showLatest}>
-              {t("req.waiting", { n: list.waiting })}
-            </Button>
-          </div>
-        )}
-        <div
-          ref={scrollRef}
-          data-testid="request-scroll"
-          aria-busy={list.isLoading || undefined}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          {isUsage ? (
-            <UsagePanel
-              params={params}
-              filters={filters}
-              onParam={(patch) => patchParams(patch)}
-              onShowRequests={showRequests}
-            />
-          ) : (
+        </div>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={scrollRef}
+            data-testid="request-scroll"
+            aria-busy={list.isLoading || undefined}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
             <ListBody
               list={list}
               page={page}
@@ -174,17 +187,17 @@ export function Requests() {
               onClear={clearFilters}
               onPage={goToPage}
             />
+          </div>
+          {openId && (
+            <RequestDetail
+              key={openId}
+              requestId={openId}
+              revision={selected?.log_id ?? null}
+              onClose={() => patchParams({ request: undefined })}
+              onFilterSession={(session) => showRequests({ session })}
+            />
           )}
         </div>
-      </div>
-      {openId && !isUsage && (
-        <RequestInspector
-          key={openId}
-          requestId={openId}
-          revision={selected?.log_id ?? null}
-          onClose={() => patchParams({ request: undefined })}
-          onFilterSession={(session) => showRequests({ session })}
-        />
       )}
       {records.dialog}
     </div>
@@ -242,30 +255,28 @@ function ListBody({
       {total > 0 && (
         <div className={cn(list.isLoading && "opacity-50")}>
           <RequestTable items={items} selectedId={openId} onSelect={onOpen} />
-          <nav
-            aria-label={t("req.pages")}
-            className="flex items-center gap-3 border-t border-border px-6 py-3 tabular-nums text-text-secondary"
-          >
-            <span className="flex-1">
-              {t("req.total", { n: total, page, pages: pageCount })}
-            </span>
-            {pageCount > 1 && (
-              <>
-                <Button
-                  disabled={page <= 1 || list.isLoading}
-                  onClick={() => onPage(page - 1)}
-                >
-                  {t("req.page_prev")}
-                </Button>
-                <Button
-                  disabled={page >= pageCount || list.isLoading}
-                  onClick={() => onPage(page + 1)}
-                >
-                  {t("req.page_next")}
-                </Button>
-              </>
-            )}
-          </nav>
+          {pageCount > 1 && (
+            <nav
+              aria-label={t("req.pages")}
+              className="flex items-center gap-3 border-t border-border px-[26px] py-3 tabular-nums text-text-secondary"
+            >
+              <span className="flex-1">
+                {t("req.total", { n: total, page, pages: pageCount })}
+              </span>
+              <Button
+                disabled={page <= 1 || list.isLoading}
+                onClick={() => onPage(page - 1)}
+              >
+                {t("req.page_prev")}
+              </Button>
+              <Button
+                disabled={page >= pageCount || list.isLoading}
+                onClick={() => onPage(page + 1)}
+              >
+                {t("req.page_next")}
+              </Button>
+            </nav>
+          )}
         </div>
       )}
     </>

@@ -34,7 +34,7 @@ async function open(over: Partial<GatewaySettings> = {}) {
     </>,
     { path: "/settings/gateway" }
   );
-  await screen.findByRole("region", { name: "地址和端口" });
+  await screen.findByRole("region", { name: "监听与请求" });
   return view;
 }
 const click = (name: string) =>

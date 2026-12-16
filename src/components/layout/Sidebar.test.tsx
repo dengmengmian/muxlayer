@@ -8,7 +8,9 @@ import { useGatewayStatus, __resetGlobalStoresForTest } from "@/store/global";
 import { useGatewayControl } from "@/store/gatewayControl";
 import { useLines } from "@/store/lines";
 import { useSessionAttention } from "@/store/sessionAttention";
+import { useSidebar } from "@/store/sidebar";
 import { Sidebar } from "./Sidebar";
+import { TopBar } from "./TopBar";
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -24,6 +26,7 @@ const status = (running: boolean) =>
 describe("Sidebar", () => {
   beforeEach(() => {
     localStorage.clear();
+    useSidebar.setState({ choice: null });
     vi.clearAllMocks();
     __resetGlobalStoresForTest();
     useGatewayControl.setState({ pending: null, startError: null });
@@ -35,30 +38,46 @@ describe("Sidebar", () => {
     } as never);
   });
 
-  it("shows six entries plus settings, and nothing else as navigation", () => {
-    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+  it("shows eight entries plus settings, and nothing else as navigation", () => {
+    renderWithProviders(<Sidebar />);
     expect(
       screen.getAllByRole("link").map((link) => link.getAttribute("href"))
     ).toEqual([
       "/",
       "/providers",
-      "/requests",
-      "/sessions",
-      "/agents",
+      "/clients",
       "/extensions",
+      "/agents",
+      "/sessions",
+      "/requests",
+      "/usage",
       "/settings",
     ]);
   });
 
   it("collapses, keeps names for screen readers, and remembers the choice", () => {
     const { unmount } = renderWithProviders(
-      <Sidebar onOpenSearch={() => {}} />
+      <>
+        <Sidebar />
+        <TopBar onOpenSearch={() => {}} />
+      </>
     );
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
     expect(screen.queryByText("Providers")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Providers" })).toBeInTheDocument();
+    // 收起后，展开入口在顶栏，和原型一致。
+    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" })
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
     unmount();
-    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    renderWithProviders(
+      <>
+        <Sidebar />
+        <TopBar onOpenSearch={() => {}} />
+      </>
+    );
     expect(
       screen.getByRole("button", { name: "Expand sidebar" })
     ).toBeInTheDocument();
@@ -66,13 +85,11 @@ describe("Sidebar", () => {
 
   it("shows waiting sessions only when there are some", () => {
     useSessionAttention.setState({ total: 2 });
-    const { unmount } = renderWithProviders(
-      <Sidebar onOpenSearch={() => {}} />
-    );
+    const { unmount } = renderWithProviders(<Sidebar />);
     expect(screen.getByLabelText("2 sessions waiting for you")).toBeVisible();
     unmount();
     useSessionAttention.setState({ total: 0 });
-    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    renderWithProviders(<Sidebar />);
     expect(screen.queryByLabelText(/waiting for you/)).toBeNull();
   });
 
@@ -85,7 +102,7 @@ describe("Sidebar", () => {
     });
     renderWithProviders(
       <>
-        <Sidebar onOpenSearch={() => {}} />
+        <Sidebar />
         <ToastContainer />
       </>
     );
@@ -110,7 +127,7 @@ describe("Sidebar", () => {
       },
     });
     vi.mocked(api.stopGateway).mockResolvedValue(status(false));
-    renderWithProviders(<Sidebar onOpenSearch={() => {}} />);
+    renderWithProviders(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: /Gateway running/ }));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(api.stopGateway).not.toHaveBeenCalled();

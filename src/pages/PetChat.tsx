@@ -16,7 +16,6 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { parseHistory, sendPetMessage, type ChatMessage } from "@/pet/chatCore";
 import { PET_COMPONENTS } from "@/pet/petComponents";
-import { visibleEntries } from "@/pet/petMemory";
 import type { PetType } from "@/types/pet";
 import { parseMemory, PetMemory, type Memory } from "./settings/PetMemory";
 
@@ -113,12 +112,12 @@ export function PetChat() {
           icon={ArrowLeft}
           onClick={() => navigate("/settings/pet")}
         />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
-          {t("chat.title", { name })}
+        <h2 className="min-w-0 flex-1 truncate text-[17px] font-semibold">
+          {t("chat.title")}
         </h2>
         {memory && (
           <Button onClick={() => setEditingMemory(true)}>
-            {t("memory.count", { n: visibleEntries(memory).length })}
+            {t("memory.edit")}
           </Button>
         )}
         {messages && messages.length > 0 && (

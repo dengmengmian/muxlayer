@@ -4,7 +4,7 @@ version = "2.0.13"
 description = "Local gateway for AI coding agents"
 authors = ["dengmengmian"]
 edition = "2021"
-default-run = "agentgate"
+default-run = "MuxLayer"
 autobins = false
 
 [features]
@@ -29,7 +29,7 @@ name = "agentgate_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "agentgate"
+name = "MuxLayer"
 path = "src/main.rs"
 required-features = ["desktop"]
 

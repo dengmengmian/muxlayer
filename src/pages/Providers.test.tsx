@@ -87,20 +87,17 @@ async function open(path = "/providers") {
   return router;
 }
 
+const openTab = async (name: string) =>
+  act(async () => {
+    fireEvent.click(screen.getByRole("tab", { name }));
+  });
 const click = async (name: string | RegExp, role = "button") =>
   act(async () => {
     fireEvent.click(screen.getByRole(role, { name }));
   });
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openMenuItem = async (name: string) => {
-  await act(async () => {
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "更多" }).slice(-1)[0]
-    );
-  });
-  await click(name, "menuitem");
-};
+const edit = async () => click("编辑");
 
 describe("供应商页", () => {
   beforeEach(() => {
@@ -153,7 +150,9 @@ describe("供应商页", () => {
       reasoning_model: null,
     });
     await open("/providers?id=a");
+    await edit();
     type("名称", "新名字");
+    await openTab("管理模型");
     type("推理模型", "");
     await click("保存");
     expect(api.updateProvider).toHaveBeenCalledWith("a", {
@@ -162,6 +161,32 @@ describe("供应商页", () => {
     });
     expect(screen.queryByText("有没保存的修改")).toBeNull();
     expect(screen.getByRole("heading", { name: "新名字" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("名称")).toBeNull();
+  });
+
+  it("编辑中再点一次回到只读", async () => {
+    setup();
+    await open("/providers?id=a");
+    expect(screen.queryByLabelText("名称")).toBeNull();
+    await edit();
+    expect(screen.getByLabelText("名称")).toBeInTheDocument();
+    await click("完成");
+    expect(screen.queryByLabelText("名称")).toBeNull();
+    expect(screen.getByRole("heading", { name: "A" })).toBeInTheDocument();
+  });
+
+  it("编辑中有修改时再点一次，先确认再放弃", async () => {
+    setup();
+    await open("/providers?id=a");
+    await edit();
+    type("名称", "新名字");
+    await click("完成");
+    expect(
+      screen.getByRole("dialog", { name: "放弃没保存的修改？" })
+    ).toBeInTheDocument();
+    await click("放弃修改");
+    expect(screen.queryByLabelText("名称")).toBeNull();
+    expect(screen.getByRole("heading", { name: "A" })).toBeInTheDocument();
   });
 
   it("保存失败留住修改并说明原因", async () => {
@@ -171,6 +196,7 @@ describe("供应商页", () => {
       message: "写不进去",
     });
     await open("/providers?id=a");
+    await edit();
     type("名称", "新名字");
     await click("保存");
     expect(screen.getByRole("alert")).toHaveTextContent("写不进去");
@@ -180,6 +206,7 @@ describe("供应商页", () => {
   it("有没保存的修改时，切供应商和切页面都先问", async () => {
     setup();
     const router = await open("/providers?id=a");
+    await edit();
     type("名称", "新名字");
     await click(/^B/);
     expect(
@@ -202,6 +229,7 @@ describe("供应商页", () => {
       .mockResolvedValue(["k1", "k2"]);
     vi.mocked(api.updateProvider).mockResolvedValue(first);
     await open("/providers?id=a");
+    await edit();
     expect(api.getProviderKeys).not.toHaveBeenCalled();
     await click("查看和修改");
     expect(screen.getByText(/读不了/)).toBeInTheDocument();
@@ -225,8 +253,10 @@ describe("供应商页", () => {
       "model-new": ["vision"],
     });
     await open("/providers?id=a");
+    await edit();
     type("地址", "https://edited/v1");
-    await click("从供应商读取…");
+    await openTab("管理模型");
+    await click("拉取模型");
     expect(api.previewProviderModels).toHaveBeenCalledWith(
       expect.objectContaining({
         provider_id: "a",
@@ -354,7 +384,7 @@ describe("供应商页", () => {
     vi.mocked(api.previewProviderDelete).mockResolvedValue(impact);
     vi.mocked(api.deleteProvider).mockResolvedValue(true);
     const router = await open("/providers?id=a");
-    await openMenuItem("删除…");
+    await click("删除供应商");
     expect(screen.getByRole("button", { name: "删除" })).toBeDisabled();
     fireEvent.change(screen.getByRole("combobox", { name: /的新首选/ }), {
       target: { value: "b" },
@@ -382,7 +412,7 @@ describe("供应商页", () => {
       availability: "disabled",
     });
     await open("/providers?id=a");
-    await openMenuItem("停用…");
+    await click("停用…");
     expect(api.updateProvider).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toHaveTextContent("请求会失败");
     await click("停用");
@@ -426,12 +456,17 @@ describe("供应商页", () => {
       target: { value: "sk-ant-placeholder" },
     });
     await click("添加并测试");
-    expect(await screen.findByLabelText("名称")).toHaveValue("C");
+    expect(
+      await screen.findByRole("heading", { name: "C" })
+    ).toBeInTheDocument();
+    await edit();
+    expect(screen.getByLabelText("名称")).toHaveValue("C");
   });
 
   it("有没保存的修改时添加供应商，选继续编辑不会卡住也不丢修改", async () => {
     setup();
     const router = await open("/providers?id=a");
+    await edit();
     type("名称", "新名字");
     await act(async () => {
       await router.navigate("/providers?id=a&new=1");
@@ -475,9 +510,12 @@ describe("供应商页", () => {
       },
     ]);
     vi.mocked(api.createProvider).mockResolvedValue(provider("c"));
-    await open("/providers?new=1");
+    await open("/providers");
     expect(api.discoverLocalEndpoints).not.toHaveBeenCalled();
-    await click("本机模型");
+    await click("本地发现");
+    expect(
+      await screen.findByRole("button", { name: "添加 Ollama" })
+    ).toBeInTheDocument();
     await click("添加 Ollama");
     expect(api.createProvider).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -507,6 +545,7 @@ describe("供应商页", () => {
       },
     ]);
     await open("/providers?id=a");
+    await openTab("请求记录");
     expect(screen.getByText(/正在冷却，2 分钟后恢复/)).toBeInTheDocument();
     expect(screen.getByText(/HTTP 503/)).toBeInTheDocument();
     await click("现在就恢复");
@@ -532,6 +571,7 @@ describe("供应商页", () => {
     };
     vi.mocked(api.listProviderRuntimeStatus).mockResolvedValue([runtime]);
     await open("/providers?id=a");
+    await openTab("请求记录");
     const list = screen.getByRole("navigation", { name: "供应商列表" });
     expect(list).toHaveTextContent("冷却中");
     expect(
@@ -543,9 +583,9 @@ describe("供应商页", () => {
     setup();
     vi.mocked(api.listPriceHistory).mockResolvedValue([]);
     await open("/providers?id=a");
+    await openTab("管理模型");
     expect(screen.getByText("没有价格")).toBeInTheDocument();
-    await click("model-a 的操作");
-    await click("价格…", "menuitem");
+    await click("model-a 的价格…");
     type("输入", "2");
     expect(screen.getByRole("button", { name: "保存价格" })).toBeDisabled();
     type("输出", "8");
@@ -589,6 +629,7 @@ describe("供应商页", () => {
       ],
     });
     await open();
+    await openTab("请求记录");
     const cells = (name: string) =>
       screen.getByRole("cell", { name }).closest("tr")!.textContent;
     expect(cells("no-price")).toContain("没有价格");

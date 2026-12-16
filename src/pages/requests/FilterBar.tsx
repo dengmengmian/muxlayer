@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { Button } from "@/components/ui";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Filter, Layers, ListFilter, SlidersHorizontal, X } from "lucide-react";
+import { Button, Menu, MenuItem } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { useDebouncedValue } from "@/lib/useDebouncedValue";
+import { cn } from "@/lib/utils";
 import { useClients } from "@/store/clients";
 import { useProviders, useRouteProfiles } from "@/store/global";
 import { useLineText } from "../lines/useLineText";
@@ -19,13 +20,17 @@ import {
 } from "./model";
 
 const MORE_KEYS: FilterKey[] = [
+  "range",
+  "outcome",
+  "kind",
   "provider",
   "model",
   "client",
   "line",
-  "kind",
-  "source",
 ];
+
+const TOOL_BUTTON =
+  "inline-flex h-[33px] flex-none items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium transition-colors";
 
 interface FilterBarProps {
   filters: Filters;
@@ -33,6 +38,11 @@ interface FilterBarProps {
   onClear: () => void;
   /// 只显示这些条件；不给就全部显示。
   only?: readonly FilterKey[];
+  /// 是否处于按会话视图；给了切换函数就显示「按会话」。
+  isSession?: boolean;
+  onToggleSession?: () => void;
+  /// 工具条右侧的自检、预算和「…」菜单。
+  actions?: ReactNode;
 }
 
 export function FilterBar({
@@ -40,63 +50,154 @@ export function FilterBar({
   onChange,
   onClear,
   only,
+  isSession = false,
+  onToggleSession,
+  actions,
 }: FilterBarProps) {
   const { t } = useI18n();
   const isShown = (key: FilterKey) => !only || only.includes(key);
   const moreKeys = MORE_KEYS.filter(isShown);
-  const activeMore = moreKeys.filter((key) => filters[key]).length;
+  const isQuickFailed = filters.outcome === "failed";
+  // 「只看失败」有自己的开关，不再额外摊开一整行筛选。
+  const activeMore = moreKeys.filter(
+    (key) => filters[key] && !(key === "outcome" && isQuickFailed)
+  ).length;
   const [isOpen, setOpen] = useState(false);
   // 有条件在起作用就一定摊开，不让人对着变少的列表猜原因。
   const isExpanded = isOpen || activeMore > 0;
   const set = (key: FilterKey) => (value: string) => onChange({ [key]: value });
+  const failed = isQuickFailed;
 
   return (
-    <div className="flex flex-none flex-col gap-2 px-6 pb-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <SearchBox value={filters.q} onCommit={set("q")} />
-        {isShown("range") && (
-          <Choice
-            label={t("req.filter.range")}
-            all={t("req.all.range")}
-            value={filters.range}
-            options={RANGES.map((range) => [range, t(`req.range.${range}`)])}
-            onChange={set("range")}
-          />
-        )}
-        {isShown("outcome") && (
-          <Choice
-            label={t("req.filter.outcome")}
-            all={t("req.all.outcome")}
-            value={filters.outcome}
-            options={OUTCOMES.map((item) => [item, t(`req.outcome.${item}`)])}
-            onChange={set("outcome")}
-          />
-        )}
-        {activeMore === 0 && (
-          <Button aria-expanded={isExpanded} onClick={() => setOpen(!isOpen)}>
-            {t(isExpanded ? "req.filter_less" : "req.filter_more")}
-          </Button>
-        )}
-        {filters.session && (
-          <Button
-            onClick={() => onChange({ session: "" })}
-            title={filters.session}
-            aria-label={t("req.session_clear")}
-          >
-            {t("req.session_only", { id: shortId(filters.session) })}
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        )}
-        {hasFilters(filters) && (
-          <Button kind="ghost" onClick={onClear}>
-            {t("req.filter_clear")}
-          </Button>
-        )}
-      </div>
-      {isExpanded && (
+    <div className="flex flex-none flex-wrap items-center gap-2 border-b border-border px-6 py-2.5">
+      <SearchBox value={filters.q} onCommit={set("q")} />
+      {isShown("outcome") && (
+        <button
+          type="button"
+          aria-pressed={failed}
+          onClick={() => set("outcome")(failed ? "" : "failed")}
+          className={cn(
+            TOOL_BUTTON,
+            failed
+              ? "border-transparent bg-selected text-accent"
+              : "border-border-strong bg-card text-text-primary hover:bg-hover"
+          )}
+        >
+          <ListFilter className="h-4 w-4" aria-hidden="true" />
+          {t("req.failed_only")}
+        </button>
+      )}
+      {isShown("source") && (
+        <SourceMenu value={filters.source} onChange={set("source")} />
+      )}
+      {onToggleSession && (
+        <button
+          type="button"
+          aria-pressed={isSession}
+          onClick={onToggleSession}
+          className={cn(
+            TOOL_BUTTON,
+            isSession
+              ? "border-transparent bg-selected text-accent"
+              : "border-border-strong bg-card text-text-primary hover:bg-hover"
+          )}
+        >
+          <Layers className="h-4 w-4" aria-hidden="true" />
+          {t(isSession ? "req.by_request" : "req.by_session")}
+        </button>
+      )}
+      {activeMore === 0 && moreKeys.length > 0 && (
+        <Button aria-expanded={isExpanded} onClick={() => setOpen(!isOpen)}>
+          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+          {t(isExpanded ? "req.filter_less" : "req.filter_more")}
+        </Button>
+      )}
+      {filters.session && (
+        <Button
+          onClick={() => onChange({ session: "" })}
+          title={filters.session}
+          aria-label={t("req.session_clear")}
+        >
+          {t("req.session_only", { id: shortId(filters.session) })}
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      )}
+      {hasFilters(filters) && (
+        <Button kind="ghost" onClick={onClear}>
+          {t("req.filter_clear")}
+        </Button>
+      )}
+      {actions && (
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+          {actions}
+        </div>
+      )}
+      {isExpanded && moreKeys.length > 0 && (
         <MoreFilters keys={moreKeys} filters={filters} set={set} />
       )}
     </div>
+  );
+}
+
+function SourceMenu({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { t } = useI18n();
+  const known = SOURCES.some((source) => source === value);
+  const label = value
+    ? known
+      ? t(`req.source.${value}`)
+      : value
+    : t("req.all.source");
+  return (
+    <Menu
+      label={t("req.filter.source")}
+      trigger={(props) => (
+        <button
+          type="button"
+          {...props}
+          className={cn(
+            TOOL_BUTTON,
+            value
+              ? "border-transparent bg-selected text-accent"
+              : "border-border-strong bg-card text-text-primary hover:bg-hover"
+          )}
+        >
+          <Filter className="h-4 w-4" aria-hidden="true" />
+          <span className="max-w-[140px] truncate">{label}</span>
+        </button>
+      )}
+    >
+      {(close) => {
+        const pick = (source: string) => {
+          onChange(source);
+          close();
+        };
+        return (
+          <>
+            <MenuItem
+              className={cn(!value && "font-semibold text-accent")}
+              onClick={() => pick("")}
+            >
+              {t("req.all.source")}
+            </MenuItem>
+            {SOURCES.map((source) => (
+              <MenuItem
+                key={source}
+                className={cn(value === source && "font-semibold text-accent")}
+                onClick={() => pick(source)}
+              >
+                {t(`req.source.${source}`)}
+              </MenuItem>
+            ))}
+          </>
+        );
+      }}
+    </Menu>
   );
 }
 
@@ -122,6 +223,8 @@ function MoreFilters({
     ),
   ].sort();
   const options: Partial<Record<FilterKey, Options>> = {
+    range: RANGES.map((range) => [range, t(`req.range.${range}`)]),
+    outcome: OUTCOMES.map((outcome) => [outcome, t(`req.outcome.${outcome}`)]),
     provider: providers.map((item) => [item.name, item.name]),
     model: models.map((model) => [model, model]),
     client: (clients ?? []).map(({ entry }) => [entry.id, entry.display_name]),
@@ -130,10 +233,9 @@ function MoreFilters({
       `${lineName(item.input_protocol)} · ${item.name}`,
     ]),
     kind: FAILURE_KINDS.map((kind) => [kind, t(`fail.${kind}`)]),
-    source: SOURCES.map((source) => [source, t(`req.source.${source}`)]),
   };
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex w-full flex-wrap items-center gap-2 pt-1">
       {keys.map((key) => (
         <Choice
           key={key}
@@ -167,7 +269,7 @@ function Choice({
       aria-label={label}
       value={value}
       onChange={(event) => onChange(event.target.value)}
-      className="form-input !w-auto max-w-44"
+      className="form-input !h-[33px] !min-h-[33px] !w-auto max-w-44 !py-0"
     >
       <option value="">{all}</option>
       {/* 已删除的供应商、线路仍能筛旧记录。 */}
@@ -214,7 +316,7 @@ function SearchBox({
       placeholder={t("req.search")}
       value={text}
       onChange={(event) => setText(event.target.value)}
-      className="form-input !w-56"
+      className="form-input !h-[33px] !min-h-[33px] min-w-[160px] max-w-[300px] flex-1 !py-0"
     />
   );
 }

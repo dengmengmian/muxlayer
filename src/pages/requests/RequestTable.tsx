@@ -1,15 +1,8 @@
 import { Dot, TONE_TEXT } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import {
-  cn,
-  formatCost,
-  formatOptionalLatency,
-  formatTimestamp,
-} from "@/lib/utils";
+import { cn, formatTimestamp } from "@/lib/utils";
 import type { RequestSummary } from "@/lib/bindings";
-import { OUTCOME_TONE, tokenText, totalTokens } from "./model";
-
-const WIDE_ONLY = "hidden @min-[800px]/list:table-cell";
+import { OUTCOME_TONE, totalTokens } from "./model";
 
 interface RequestTableProps {
   items: RequestSummary[];
@@ -28,22 +21,28 @@ export function RequestTable({
       aria-label={t("req.list")}
       className="w-full table-fixed text-left tabular-nums"
     >
-      <thead className="sticky top-0 z-[1] bg-bg text-xs text-text-muted">
+      <thead className="sticky top-0 z-[1] bg-sheet text-xs text-text-secondary">
         <tr>
-          <th className="w-36 py-1.5 pl-6 font-normal">{t("req.col.time")}</th>
-          <th className="w-28 py-1.5 font-normal">{t("req.col.outcome")}</th>
-          <th className="py-1.5 font-normal">{t("req.col.provider")}</th>
-          <th className={cn("w-32 py-1.5 font-normal", WIDE_ONLY)}>
-            {t("req.col.client")}
+          <th className="h-[34px] w-[12%] pl-[26px] font-normal">
+            {t("req.col.time")}
           </th>
-          <th className="w-16 py-1.5 text-right font-normal">
+          <th className="h-[34px] w-[16%] pr-3 font-normal">
+            {t("lines.col.client_short")}
+          </th>
+          <th className="h-[34px] w-[13%] pr-3 font-normal">
+            {t("req.col.provider")}
+          </th>
+          <th className="h-[34px] w-[23%] pr-3 font-normal">
+            {t("req.col.model")}
+          </th>
+          <th className="h-[34px] w-[12%] pr-3 font-normal">
+            {t("lines.col.status")}
+          </th>
+          <th className="h-[34px] w-[12%] pr-2 text-right font-normal">
             {t("req.col.latency")}
           </th>
-          <th className={cn("w-20 py-1.5 text-right font-normal", WIDE_ONLY)}>
+          <th className="h-[34px] w-[12%] pr-[26px] text-right font-normal">
             {t("req.col.tokens")}
-          </th>
-          <th className="w-24 py-1.5 pr-6 text-right font-normal">
-            {t("req.col.cost")}
           </th>
         </tr>
       </thead>
@@ -73,63 +72,62 @@ function RequestRow({
   const { t, locale } = useI18n();
   const tone = OUTCOME_TONE[item.outcome];
   const isFailed = item.outcome === "failed" && item.failure_kind;
+  const fullTime = formatTimestamp(item.timestamp, locale);
   return (
     <tr
       aria-selected={isSelected}
       onClick={onSelect}
       className={cn(
-        "cursor-default border-t border-border align-top",
-        isSelected ? "bg-selected" : "hover:bg-hover"
+        "h-[38px] border-b border-border align-middle text-[13px] leading-tight",
+        isSelected
+          ? "bg-selected [&>td]:text-accent"
+          : "cursor-default hover:bg-hover"
       )}
     >
-      <td className="whitespace-nowrap py-2 pl-6">
+      <td className="whitespace-nowrap pl-[26px]">
         <button
           type="button"
-          aria-label={t("req.open", {
-            time: formatTimestamp(item.timestamp, locale),
-          })}
-          className="text-left"
+          title={fullTime}
+          aria-label={t("req.open", { time: fullTime })}
+          className="font-mono text-xs"
           onClick={(event) => {
             event.stopPropagation();
             onSelect();
           }}
         >
-          {formatTimestamp(item.timestamp, locale)}
+          {clockText(item.timestamp, locale)}
         </button>
       </td>
-      <td className="py-2 pr-2">
-        <span className="flex items-baseline gap-2">
+      <td className="truncate pr-3">{item.client ?? "—"}</td>
+      <td className="truncate pr-3" title={providerPath(item)}>
+        {providerPath(item) ||
+          (item.outcome === "blocked" ? t("req.not_sent") : "—")}
+      </td>
+      <td
+        className="truncate pr-3 font-mono text-xs"
+        title={item.model ?? undefined}
+      >
+        {item.model ?? "—"}
+      </td>
+      <td className="pr-3">
+        <span className="flex items-baseline gap-1.5 whitespace-nowrap">
           <Dot tone={tone} />
-          <span className={cn(TONE_TEXT[tone])}>
-            {isFailed
-              ? t(`fail.${item.failure_kind}`)
-              : t(`req.outcome.${item.outcome}`)}
-          </span>
+          <span className={cn(TONE_TEXT[tone])}>{statusText(item, t)}</span>
+          {isFailed && (
+            <span className="text-xs text-text-muted">
+              {t(`fail.${item.failure_kind}`)}
+            </span>
+          )}
+          {item.outcome === "succeeded_after_switch" && (
+            <span className="text-xs text-text-muted">
+              {t("lines.switched_tag")}
+            </span>
+          )}
         </span>
       </td>
-      <td className="py-2 pr-3">
-        <div className="truncate" title={providerPath(item)}>
-          {providerPath(item) ||
-            (item.outcome === "blocked" ? t("req.not_sent") : "—")}
-        </div>
-        <div
-          className="truncate text-xs text-text-muted"
-          title={item.model ?? undefined}
-        >
-          {item.model ?? "—"}
-        </div>
-      </td>
-      <td className={cn("truncate py-2 pr-3", WIDE_ONLY)}>
-        {item.client ?? "—"}
-      </td>
-      <td className="whitespace-nowrap py-2 text-right">
-        {formatOptionalLatency(item.latency_ms)}
-      </td>
-      <td className={cn("py-2 text-right", WIDE_ONLY)}>
-        {tokenText(totalTokens(item))}
-      </td>
-      <td className="whitespace-nowrap py-2 pr-6 text-right">
-        {formatCost(item.cost)}
+      <td className="whitespace-nowrap pr-2 text-right">{latencyText(item)}</td>
+      <td className="whitespace-nowrap pr-[26px] text-right">
+        {tokenCount(totalTokens(item))}
       </td>
     </tr>
   );
@@ -137,3 +135,30 @@ function RequestRow({
 
 const providerPath = (item: RequestSummary) =>
   [...item.abandoned_providers, item.provider].filter(Boolean).join(" → ");
+
+/// 表格按原型只放时刻，日期放在悬停提示和读屏标签里。
+function clockText(iso: string, locale: string): string {
+  return new Date(iso).toLocaleTimeString(locale === "zh" ? "zh-CN" : locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function latencyText(item: RequestSummary): string {
+  if (item.latency_ms === null || item.latency_ms <= 0) return "—";
+  return `${Math.round(item.latency_ms).toLocaleString("en-US")} ms`;
+}
+
+function tokenCount(value: number | null): string {
+  return value === null ? "—" : value.toLocaleString("en-US");
+}
+
+function statusText(
+  item: RequestSummary,
+  t: ReturnType<typeof useI18n>["t"]
+): string {
+  if (item.status_code !== null) return String(item.status_code);
+  return t(`req.outcome.${item.outcome}`);
+}

@@ -4,30 +4,6 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { Button, IconButton } from "./controls";
 
-export function PageHead({
-  title,
-  subtitle,
-  actions,
-}: {
-  title: ReactNode;
-  subtitle?: ReactNode;
-  actions?: ReactNode;
-}) {
-  return (
-    <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-3 gap-y-2 px-6 py-3">
-      <div className="min-w-0 flex-1">
-        <h1 className="text-[18px] font-semibold leading-snug">{title}</h1>
-        {subtitle && (
-          <div className="tabular-nums text-text-secondary">{subtitle}</div>
-        )}
-      </div>
-      {actions && (
-        <div className="flex flex-wrap items-center gap-2">{actions}</div>
-      )}
-    </header>
-  );
-}
-
 /// 右侧详情。宽窗口占一栏，窄窗口浮在内容上方；ESC 关闭。
 export function Inspector({
   title,
@@ -71,9 +47,9 @@ export function Inspector({
         narrow ? "w-[288px]" : "w-[372px]"
       )}
     >
-      <div className="sticky top-0 z-[2] flex items-start gap-2 bg-bg px-5 pb-3 pt-4">
+      <div className="sticky top-0 z-[2] flex items-start gap-2 border-b border-border bg-bg px-5 pb-3 pt-4">
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold">{title}</h2>
+          <h2 className="text-[15px] font-semibold">{title}</h2>
           {subtitle && (
             <div className="text-xs tabular-nums text-text-secondary">
               {subtitle}
@@ -92,16 +68,26 @@ export function InspectorSection({
   title,
   action,
   children,
+  flush = false,
 }: {
   title?: string;
   action?: ReactNode;
   children: ReactNode;
+  /// 放在弹窗里时由弹窗负责左右留白。
+  flush?: boolean;
 }) {
   return (
-    <section className="flex flex-col gap-2.5 border-t border-border px-5 py-3.5">
+    <section
+      className={cn(
+        "flex flex-col gap-2.5 border-t border-border py-3.5 first:border-t-0",
+        flush ? "px-0" : "px-5"
+      )}
+    >
       {(title || action) && (
         <div className="flex items-center gap-2">
-          {title && <h3 className="flex-1 font-semibold">{title}</h3>}
+          {title && (
+            <h3 className="flex-1 text-[15px] font-semibold">{title}</h3>
+          )}
           {action}
         </div>
       )}

@@ -9,7 +9,6 @@ import {
   Dot,
   Field,
   IconButton,
-  Inspector,
   InspectorSection,
   Menu,
   MenuItem,
@@ -21,6 +20,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useLines } from "@/store/lines";
+import { tileInitial, tileTone } from "@/lib/tiles";
 import type {
   LineStatus,
   RouteProfileStats,
@@ -49,18 +49,64 @@ export function LineInspector({
   onSelectPlan: (id: string) => void;
   onClose: () => void;
 }) {
-  const { lineName } = useLineText();
+  const { t } = useI18n();
+  const { protocol } = useLineText();
   const line =
     group.plans.find((p) => p.profile.id === planId) ??
     group.current ??
     group.plans[0];
+  const [name, setName] = useState(line?.profile.name ?? "");
+  useEffect(() => {
+    setName(line?.profile.name ?? "");
+  }, [line?.profile.id, line?.profile.name]);
   if (!line) return null;
+  const trimmed = name.trim();
+  const isNameDirty = trimmed !== "" && trimmed !== line.profile.name;
+  const save = async () => {
+    if (!isNameDirty) {
+      onClose();
+      return;
+    }
+    const isSaved = await actions.change(() =>
+      api.updateRouteProfile(
+        line.profile.id,
+        { name: trimmed },
+        line.profile.version
+      )
+    );
+    if (isSaved) onClose();
+  };
   return (
-    <Inspector
-      title={lineName(group.protocol)}
-      subtitle={line.profile.name}
+    <Dialog
+      open
+      wide
+      title={t("lines.editor_title", { name: protocol(group.protocol) })}
       onClose={onClose}
+      locked={actions.busy}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={actions.busy}>
+            {t("ui.cancel")}
+          </Button>
+          <Button
+            kind="primary"
+            busy={actions.busy}
+            onClick={() => void save()}
+          >
+            {t("lines.save_route")}
+          </Button>
+        </>
+      }
     >
+      <label className="flex flex-col gap-1.5 text-text-secondary">
+        {t("lines.plan_name_field")}
+        <input
+          className="form-input"
+          value={name}
+          disabled={actions.busy}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
       <NowSection line={line} now={now} />
       <ModeSection line={line} actions={actions} />
       <OrderSection line={line} now={now} actions={actions} />
@@ -71,7 +117,7 @@ export function LineInspector({
         actions={actions}
         onSelect={onSelectPlan}
       />
-    </Inspector>
+    </Dialog>
   );
 }
 
@@ -81,7 +127,7 @@ function NowSection({ line, now }: { line: LineStatus; now: number }) {
   const { ago } = useLineText();
   if (!line.is_effective) {
     return (
-      <div className="px-5 pb-3.5">
+      <div className="pt-1">
         <Notice>{t("lines.editing_inactive")}</Notice>
       </div>
     );
@@ -95,7 +141,7 @@ function NowSection({ line, now }: { line: LineStatus; now: number }) {
   const openRequest = (id: string) =>
     navigate(`/requests?request=${encodeURIComponent(id)}`);
   return (
-    <div className="flex flex-col gap-1.5 px-5 pb-3.5">
+    <div className="flex flex-col gap-1.5 pt-1">
       <p className={cn("flex items-center gap-2", TONE_TEXT[current.tone])}>
         <Dot tone={current.tone} />
         {t(...current.message)}
@@ -118,9 +164,17 @@ function NowSection({ line, now }: { line: LineStatus; now: number }) {
       </p>
       {line.expected && line.expected.reason !== "preferred" && (
         <p className="text-text-secondary">
-          {t(`lines.why.${line.expected.reason}`, {
-            preferred: line.profile.primary_provider_name ?? t("lines.nobody"),
-          })}
+          {t(
+            `lines.why.${
+              line.profile.primary_provider_id
+                ? line.expected.reason
+                : "no_preference"
+            }`,
+            {
+              preferred:
+                line.profile.primary_provider_name ?? t("lines.nobody"),
+            }
+          )}
           {t("cond.join")}
           {t("lines.now.next", { provider: line.expected.provider_name })}
         </p>
@@ -169,7 +223,7 @@ function ModeSection({
   const { profile } = line;
   const isFailover = profile.mode === "failover";
   return (
-    <InspectorSection title={t("lines.mode")}>
+    <InspectorSection title={t("lines.mode")} flush>
       <Segmented
         label={t("lines.mode")}
         value={isFailover ? "failover" : "manual"}
@@ -188,31 +242,29 @@ function ModeSection({
         {t(isFailover ? "lines.mode.failover_hint" : "lines.mode.manual_hint")}
       </p>
       {isFailover && (
-        <label className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="flex-none text-text-secondary">
             {t("lines.strategy")}
           </span>
-          <select
-            className="form-input w-40"
+          <Segmented
+            label={t("lines.strategy")}
             value={profile.selection_strategy}
             disabled={actions.busy}
-            onChange={(event) =>
+            options={["priority", "cheapest", "fastest"].map((value) => [
+              value,
+              t(`lines.strategy.${value}`),
+            ])}
+            onChange={(next) =>
               void actions.change(() =>
                 api.updateRouteProfile(
                   profile.id,
-                  { selection_strategy: event.target.value },
+                  { selection_strategy: next },
                   profile.version
                 )
               )
             }
-          >
-            {["priority", "cheapest", "fastest"].map((value) => (
-              <option key={value} value={value}>
-                {t(`lines.strategy.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
       )}
     </InspectorSection>
   );
@@ -230,9 +282,13 @@ function OrderSection({
   const { t } = useI18n();
   const { member: describe } = useLineText();
   const views = memberViews(line);
+  const missing = actions.providers.filter(
+    (provider) => !line.members.some((m) => m.provider_id === provider.id)
+  );
   return (
     <InspectorSection
       title={t("lines.order")}
+      flush
       action={<AddMemberMenu line={line} actions={actions} />}
     >
       {views.length === 0 && (
@@ -244,19 +300,36 @@ function OrderSection({
           return (
             <li
               key={member.provider_id}
-              className="flex min-h-11 items-center gap-1.5 border-b border-border last:border-0"
+              className="flex min-h-12 items-center gap-2 border-b border-border py-1.5 last:border-0"
             >
-              <span className="w-4 tabular-nums text-text-muted">
+              <span className="w-4 flex-none text-center tabular-nums text-text-muted">
                 {index + 1}
               </span>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "tile tile-sm",
+                  `tone-${tileTone(member.provider_name)}`
+                )}
+              >
+                {tileInitial(member.provider_name)}
+              </span>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-semibold">
+                <div className="truncate font-medium">
                   {member.provider_name}
                 </div>
                 <div className={cn("truncate text-xs", TONE_TEXT[view.tone])}>
                   {describe(view, line, now)}
                 </div>
               </div>
+              <Button
+                kind="ghost"
+                className="h-7 min-h-0 px-2 text-xs"
+                disabled={actions.busy}
+                onClick={() => actions.editConditions(line, member)}
+              >
+                {t("lines.condition_btn")}
+              </Button>
               <IconButton
                 icon={ChevronUp}
                 label={t("lines.move_up", { name: member.provider_name })}
@@ -284,6 +357,21 @@ function OrderSection({
           );
         })}
       </ol>
+      {missing.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          {missing.map((provider) => (
+            <Button
+              key={provider.id}
+              kind="ghost"
+              className="h-7 min-h-0 px-2 text-xs"
+              disabled={actions.busy}
+              onClick={() => void actions.addMember(line, provider.id)}
+            >
+              + {provider.name}
+            </Button>
+          ))}
+        </div>
+      )}
     </InspectorSection>
   );
 }
@@ -342,6 +430,7 @@ function WeekSection({ line }: { line: LineStatus }) {
   return (
     <InspectorSection
       title={t("lines.week")}
+      flush
       action={
         <button
           type="button"
@@ -442,7 +531,7 @@ function PlansSection({
     });
 
   return (
-    <InspectorSection title={t("lines.plans")}>
+    <InspectorSection title={t("lines.plans")} flush>
       <p className="text-xs text-text-secondary">{t("lines.plans_hint")}</p>
       <ul className="flex flex-col">
         {group.plans.map((plan) => (

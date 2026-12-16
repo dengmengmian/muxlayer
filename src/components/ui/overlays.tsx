@@ -63,12 +63,12 @@ function DialogBody({
         aria-label={title}
         tabIndex={-1}
         className={cn(
-          "relative flex max-h-full w-full flex-col rounded-[10px] bg-card shadow-pop outline-none",
+          "relative flex max-h-full w-full flex-col overflow-hidden rounded-xl border border-border-strong bg-card shadow-pop outline-none",
           wide ? "max-w-[680px]" : "max-w-[520px]"
         )}
       >
-        <div className="flex items-start gap-2 px-[22px] pb-1 pt-[18px]">
-          <h2 className="min-w-0 flex-1 text-[18px] font-semibold leading-snug">
+        <div className="flex items-start gap-2 px-[23px] pb-1 pt-[18px]">
+          <h2 className="min-w-0 flex-1 text-[16px] font-semibold leading-snug">
             {title}
           </h2>
           <IconButton
@@ -82,7 +82,7 @@ function DialogBody({
           {children}
         </div>
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-2 px-[22px] pb-[18px] pt-3">
+          <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-[23px] py-3">
             {footer}
           </div>
         )}
@@ -165,7 +165,7 @@ export function Menu({ label, trigger, children, width = 208 }: MenuProps) {
       {open &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[120]" onClick={close} />
+            <div className="fixed inset-0 z-[140]" onClick={close} />
             <div
               ref={panelRef}
               role="menu"
@@ -173,7 +173,7 @@ export function Menu({ label, trigger, children, width = 208 }: MenuProps) {
               tabIndex={-1}
               onKeyDown={onKeyDown}
               style={{ ...position, width, maxWidth: "calc(100vw - 16px)" }}
-              className="fixed z-[121] max-h-[70vh] overflow-y-auto rounded-lg bg-card p-[5px] shadow-pop outline-none"
+              className="fixed z-[141] max-h-[70vh] overflow-y-auto rounded-lg border border-border bg-card p-[5px] shadow-pop outline-none"
             >
               {children(close)}
             </div>

@@ -116,13 +116,13 @@ describe("Mcp", () => {
 
   it("同名但内容不同会标出来，读不了的工具不当成没有", async () => {
     open();
-    const github = (await screen.findByText("github")).closest("tr")!;
+    const github = (await screen.findByText("github")).closest("li")!;
     expect(within(github).getByText("内容不一样")).toBeVisible();
     expect(within(github).getByText("版本 A")).toBeVisible();
     expect(within(github).getByText("版本 B")).toBeVisible();
     expect(within(github).getByText("读不出来")).toBeVisible();
     expect(screen.getByText(/第 3 行写错了/)).toBeVisible();
-    const filesystem = screen.getByText("filesystem").closest("tr")!;
+    const filesystem = screen.getByText("filesystem").closest("li")!;
     expect(within(filesystem).queryByText("内容不一样")).toBeNull();
   });
 
@@ -152,6 +152,48 @@ describe("Mcp", () => {
     expect(screen.getByRole("button", { name: "github" })).toBeVisible();
     click("只看有问题的");
     expect(screen.getByRole("button", { name: "filesystem" })).toBeVisible();
+  });
+
+  it("按工具筛选，行上的编辑、同步、删除都还在", async () => {
+    open();
+    const row = (await screen.findByText("filesystem")).closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: "编辑" }));
+    expect(
+      await screen.findByRole("complementary", { name: "filesystem" })
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    fireEvent.click(
+      within(screen.getByText("filesystem").closest("li")!).getByRole(
+        "button",
+        { name: "同步" }
+      )
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "同步 filesystem" })
+    ).toBeVisible();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "取消" })
+    );
+
+    fireEvent.click(
+      within(screen.getByText("filesystem").closest("li")!).getByRole(
+        "button",
+        { name: "删除 filesystem" }
+      )
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "删除 filesystem" })
+    ).toBeVisible();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "取消" })
+    );
+
+    click("Claude Code");
+    expect(screen.queryByRole("button", { name: "filesystem" })).toBeNull();
+    expect(screen.getByRole("button", { name: "github" })).toBeVisible();
+    click("Gemini CLI");
+    expect(await screen.findByText("Gemini CLI里还没有服务器")).toBeVisible();
   });
 
   it("粘贴别处的配置时直接说清楚，不送去后端", async () => {
@@ -195,7 +237,7 @@ describe("Mcp", () => {
   it("添加时必须勾选工具，先看改动再写，写入带指纹", async () => {
     open();
     await screen.findByText("github");
-    click("添加服务器");
+    click("添加服务");
     type("名称", "fetch");
     type("命令", "uvx");
     click("看看会改什么");
@@ -311,7 +353,7 @@ describe("Mcp", () => {
     vi.mocked(api.saveExportFile).mockResolvedValue("/home/Downloads/x.json");
     open();
     await screen.findByText("github");
-    click("导出…");
+    click("备份");
     expect(screen.getByText(/不含密钥/)).toBeVisible();
     fireEvent.click(screen.getByRole("switch", { name: "包含密钥" }));
     expect(screen.getByText(/明文密钥/)).toBeVisible();

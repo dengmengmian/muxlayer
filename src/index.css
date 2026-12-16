@@ -6,46 +6,49 @@
    Switch themes by changing [data-theme] — zero overrides needed.
    ═══════════════════════════════════════════════════════════════ */
 
-/* 颜色只留给状态：绿 = 流量真的在走，琥珀 = 受影响但能用，红 = 失败，蓝 = 在等你。
-   其余全部黑白灰。旧名字（accent / success / info …）指向同一套值。 */
+/* 蓝 = 可操作与当前选中，绿 = 流量真的在走，琥珀 = 受影响但能用，红 = 失败。
+   旧名字（accent / success / info …）指向同一套值。 */
 @theme {
-  --color-bg: #fafafa;
-  --color-sidebar: #f1f1f2;
+  --color-bg: #ffffff;
+  --color-sidebar: #f5f6f8;
   --color-card: #ffffff;
-  --color-card-secondary: #ececee;
-  --color-hover: #ececee;
-  --color-selected: #e2e2e5;
-  --color-border: #e1e1e4;
-  --color-border-strong: #c9c9ce;
+  --color-card-secondary: #f1f3f7;
+  --color-sheet: #f8f9fb;
+  --color-hover: #eff2f6;
+  --color-selected: #e6edff;
+  --color-border: #e4e7ed;
+  --color-border-strong: #d6dbe4;
 
-  --color-text-primary: #1b1b1f;
-  --color-text-secondary: #54545d;
-  --color-text-muted: #62626b;
+  --color-text-primary: #1b2230;
+  --color-text-secondary: #525d70;
+  --color-text-muted: #5b6679;
 
-  --color-accent: #1b1b1f;
-  --color-accent-soft: #e2e2e5;
+  --color-accent: #325bd5;
+  --color-accent-soft: #e6edff;
   --color-on-accent: #ffffff;
+  --color-violet: #6d4cc4;
 
-  --color-success: #0b7a53;
-  --color-success-soft: #e1f2ea;
-  --color-warning: #875500;
-  --color-warning-soft: #f8eed9;
-  --color-error: #b92d26;
-  --color-error-soft: #fae6e4;
-  --color-info: #2a55d0;
-  --color-info-soft: #e6ecfb;
-  --color-shade: rgba(20, 20, 24, 0.32);
+  --color-success: #08775f;
+  --color-success-soft: #e2f3ed;
+  --color-warning: #9a5508;
+  --color-warning-soft: #fbf0e1;
+  --color-error: #bf3941;
+  --color-error-soft: #fbeaea;
+  --color-info: #2b52c4;
+  --color-info-soft: #e6edff;
+  --color-shade: rgba(13, 23, 52, 0.32);
 
-  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.08), 0 12px 32px rgba(0, 0, 0, 0.16);
+  --shadow-pop:
+    0 1px 2px rgba(9, 22, 51, 0.08), 0 18px 50px rgba(9, 22, 51, 0.18);
   --shadow-sm: none;
   --shadow-md: var(--shadow-pop);
   --shadow-lg: var(--shadow-pop);
 
   --font-sans:
-    system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", "Segoe UI",
-    sans-serif;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", system-ui, sans-serif;
   --font-mono:
-    ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    "SFMono-Regular", ui-monospace, Menlo, Consolas, "Cascadia Mono", monospace;
 }
 
 [data-theme="light"] {
@@ -54,31 +57,33 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: #18181b;
-  --color-sidebar: #121214;
-  --color-card: #222226;
-  --color-card-secondary: #29292e;
-  --color-hover: #29292e;
-  --color-selected: #35353b;
-  --color-border: #2e2e33;
-  --color-border-strong: #4a4a52;
+  --color-bg: #181b22;
+  --color-sidebar: #13161c;
+  --color-card: #1e222c;
+  --color-card-secondary: #232936;
+  --color-sheet: #1e222c;
+  --color-hover: #252c37;
+  --color-selected: #263453;
+  --color-border: #2e3440;
+  --color-border-strong: #404858;
 
-  --color-text-primary: #ededf0;
-  --color-text-secondary: #b0b0ba;
-  --color-text-muted: #a2a2ad;
+  --color-text-primary: #ebeff6;
+  --color-text-secondary: #a9b4c7;
+  --color-text-muted: #9aa7bc;
 
-  --color-accent: #ededf0;
-  --color-accent-soft: #35353b;
-  --color-on-accent: #18181b;
+  --color-accent: #8daaff;
+  --color-accent-soft: #263453;
+  --color-on-accent: #122041;
+  --color-violet: #c5a5ff;
 
-  --color-success: #3fcb93;
-  --color-success-soft: #16332a;
-  --color-warning: #e2ae50;
-  --color-warning-soft: #362b16;
-  --color-error: #f48880;
-  --color-error-soft: #3b2120;
-  --color-info: #8fabff;
-  --color-info-soft: #20294a;
+  --color-success: #51cfaa;
+  --color-success-soft: #17382f;
+  --color-warning: #efb467;
+  --color-warning-soft: #3a2e1a;
+  --color-error: #ff8e93;
+  --color-error-soft: #3d2224;
+  --color-info: #8daaff;
+  --color-info-soft: #222e4f;
   --color-shade: rgba(0, 0, 0, 0.55);
 
   --shadow-pop: 0 0 0 1px #3a3a41, 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -92,17 +97,24 @@ body {
   background-color: var(--color-bg);
   color: var(--color-text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+h1,
+h2,
+h3 {
+  letter-spacing: -0.01em;
+}
+
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--color-info);
-  outline-offset: 1px;
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* ── Scrollbar ── */
@@ -134,43 +146,54 @@ body {
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 28px;
-  border: 0;
+  gap: 7px;
+  min-height: 33px;
+  border: 1px solid var(--color-border-strong);
   border-radius: 6px;
-  padding: 3px 12px;
-  background-color: var(--color-card-secondary);
+  padding: 0 12px;
+  background-color: var(--color-card);
   color: var(--color-text-primary);
   font-size: 13px;
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    filter 0.12s ease;
 }
 .btn:hover,
-.btn-secondary:hover,
-.btn-danger:hover {
-  background-color: var(--color-selected);
+.btn-secondary:hover {
+  background-color: var(--color-hover);
+}
+.btn-danger:hover,
+.btn[data-kind="danger"]:hover {
+  background-color: var(--color-error-soft);
 }
 .btn-primary,
 .btn[data-kind="primary"] {
+  border-color: transparent;
   background-color: var(--color-accent);
   color: var(--color-on-accent);
+  font-weight: 550;
 }
 .btn-primary:hover,
 .btn[data-kind="primary"]:hover {
   background-color: var(--color-accent);
-  opacity: 0.86;
+  filter: brightness(0.91);
 }
 .btn-danger,
 .btn[data-kind="danger"] {
   color: var(--color-error);
 }
 .btn[data-kind="danger-solid"] {
+  border-color: transparent;
   background-color: var(--color-error);
   color: var(--color-on-accent);
 }
 .btn[data-kind="ghost"] {
+  border-color: transparent;
   background: none;
   padding-inline: 8px;
   color: var(--color-text-secondary);
@@ -180,33 +203,35 @@ body {
   color: var(--color-text-primary);
 }
 .btn[data-icon="true"] {
-  width: 28px;
+  width: 31px;
+  height: 31px;
+  min-height: 31px;
   padding: 0;
 }
 :is(.btn, .btn-primary, .btn-secondary, .btn-danger):disabled {
-  opacity: 0.42;
+  opacity: 0.48;
   cursor: default;
 }
 
 .link {
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 3px;
+  color: var(--color-accent);
+  text-decoration: none;
   cursor: pointer;
 }
 .link:hover {
-  text-decoration-color: currentColor;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* ── Form Inputs ── */
 .form-input {
   width: 100%;
   min-width: 0;
-  min-height: 30px;
+  min-height: 36px;
   border: 1px solid var(--color-border-strong);
   border-radius: 6px;
   background-color: var(--color-card);
-  padding: 4px 9px;
+  padding: 7px 10px;
   font-size: 13px;
   color: var(--color-text-primary);
 }
@@ -234,6 +259,56 @@ body {
   to {
     transform: rotate(1turn);
   }
+}
+
+/* ── Provider / client tiles：名字首字母 + 一种固定颜色 ── */
+.tile {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 35px;
+  height: 35px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.tile-lg {
+  width: 42px;
+  height: 42px;
+}
+.tile-sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 16px;
+}
+.tone-blue {
+  color: var(--color-accent);
+}
+.tone-orange {
+  color: var(--color-warning);
+}
+.tone-teal {
+  color: var(--color-success);
+}
+.tone-violet {
+  color: var(--color-violet);
+}
+
+/* ── Runtime strip：当前运行状态与地址 ── */
+.runtime {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  border-radius: 7px;
+  background-color: var(--color-card-secondary);
+  padding: 7px 16px;
+  color: var(--color-text-secondary);
 }
 
 /* ── Cards ── */
@@ -430,8 +505,8 @@ body {
 /* ── 线路首页：工具 → 协议 → 供应商，窄时上下排 ── */
 .lane {
   display: grid;
-  grid-template-columns: minmax(130px, 180px) 84px minmax(0, 1fr);
-  gap: 8px 20px;
+  grid-template-columns: minmax(150px, 200px) 90px minmax(0, 1fr);
+  gap: 8px 22px;
 }
 @container main (max-width: 720px) {
   .lane {
@@ -440,4 +515,123 @@ body {
   .lane > :last-child {
     grid-column: 1 / -1;
   }
+}
+
+/* ── 模型路径：客户端 → 供应商的连线图 ── */
+.wire {
+  position: relative;
+  height: 64px;
+  color: var(--color-accent);
+  background: radial-gradient(var(--color-border) 0.7px, transparent 0.9px)
+    center / 9px 9px;
+}
+.wire svg {
+  width: 100%;
+  height: 64px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  fill: none;
+}
+.wire path {
+  vector-effect: non-scaling-stroke;
+}
+.wire path + path {
+  stroke: var(--color-text-secondary);
+}
+.wire i,
+.wire b {
+  position: absolute;
+  left: 0;
+  top: 28px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: var(--color-bg);
+}
+.wire b {
+  left: auto;
+  right: 0;
+  top: 12px;
+  background: currentColor;
+}
+.wire .branch-dot {
+  top: 44px;
+  border-color: var(--color-text-secondary);
+  background: var(--color-bg);
+}
+
+/* ── 模型路径：流程行 ── */
+.flow,
+.flow-head {
+  display: grid;
+  grid-template-columns:
+    minmax(228px, 1.3fr) minmax(82px, 0.84fr) minmax(172px, 1.15fr)
+    minmax(124px, 0.68fr) 18px;
+  align-items: center;
+  gap: 22px;
+  padding: 0 14px;
+  text-align: left;
+  white-space: normal;
+}
+.flow {
+  width: 100%;
+  min-height: 96px;
+  padding-block: 14px;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+.flow:hover {
+  background: var(--color-hover);
+}
+.flow-head {
+  min-height: 42px;
+  margin-top: 10px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 1130px) {
+  .flow,
+  .flow-head {
+    grid-template-columns:
+      196px minmax(58px, 0.6fr) minmax(160px, 1fr) 112px
+      16px;
+    gap: 14px;
+    padding: 0 6px;
+  }
+}
+
+/* ── 矮窗口：侧栏收紧，让八个入口和底部状态都在一屏里 ── */
+@media (max-height: 700px) {
+  .side-brand {
+    height: 50px;
+  }
+  .side-nav-item {
+    height: 32px;
+  }
+  .side-group {
+    margin-top: 6px;
+  }
+  .side-group-label {
+    margin-bottom: 3px;
+  }
+}
+@media (max-width: 1130px) {
+  .side-brand {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .side-brand span {
+    font-size: 16px;
+    letter-spacing: -0.02em;
+  }
+}
+
+[role="dialog"]:focus-visible,
+[role="menu"]:focus-visible {
+  outline: none;
 }

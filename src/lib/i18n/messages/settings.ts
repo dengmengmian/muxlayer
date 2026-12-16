@@ -73,17 +73,12 @@ export const settings = {
     "Could not prevent sleep: {error}",
   ],
 
-  "gwset.status": ["运行状态", "Status"],
   "gwset.restart_needed": [
     "新地址还没生效，现在用的是 {address}。",
     "The new address is not active yet. Still using {address}.",
   ],
   "gwset.restart_to_apply": ["重启生效", "Restart to apply"],
-  "gwset.addresses": ["接口地址", "Addresses"],
-  "gwset.addresses_hint": [
-    "手动接入别的工具时用。需要访问令牌，在「网络与安全」里复制。",
-    "For connecting other tools by hand. They also need the access token from Network and security.",
-  ],
+  "gwset.addresses": ["连接地址", "Connection addresses"],
   "gwset.address.models": ["模型列表", "Model list"],
   "gwset.address.health": ["健康检查", "Health check"],
   "gwset.auto_start": [
@@ -91,7 +86,7 @@ export const settings = {
     "Start the gateway with MuxLayer",
   ],
 
-  "gwset.listen": ["地址和端口", "Address and port"],
+  "gwset.listen": ["监听与请求", "Listening & requests"],
   "gwset.host": ["谁能连接", "Who can connect"],
   "gwset.host.local": ["只有这台电脑", "This computer"],
   "gwset.host.lan": ["同一网络的设备", "Devices on this network"],
@@ -294,4 +289,5 @@ export const settings = {
   "about.source": ["源代码", "Source code"],
   "about.open_github": ["打开 GitHub", "Open GitHub"],
   "about.open_failed": ["打不开链接", "Could not open the link"],
+  "gw.view_paths": ["查看路径", "View paths"],
 } satisfies MessageTable;

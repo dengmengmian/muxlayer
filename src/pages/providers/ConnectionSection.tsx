@@ -1,15 +1,15 @@
 import { useState } from "react";
 import { Eye, EyeOff, Trash2 } from "lucide-react";
-import {
-  Button,
-  Field,
-  IconButton,
-  InspectorSection,
-  Switch,
-} from "@/components/ui";
+import { Button, Field, IconButton, Switch } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { CUSTOM_PROVIDER, PROTOCOLS, PROVIDER_TYPES } from "@/types/provider";
+import {
+  CUSTOM_PROVIDER,
+  PROTOCOLS,
+  PROVIDER_TYPES,
+  providerTypeLabel,
+} from "@/types/provider";
 import type { ProviderView } from "@/lib/bindings";
+import { ProviderSection } from "./DetailSection";
 import type { ProviderDraft } from "./model";
 import type { ProviderDraftState } from "./useProviderDraft";
 
@@ -28,80 +28,88 @@ export function ConnectionSection({
   provider: ProviderView;
   state: ProviderDraftState;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { draft, errors, change } = state;
   const errorOf = (field: keyof ProviderDraft) =>
     errors[field] ? t(errors[field]) : null;
   return (
-    <InspectorSection title={t("prov.connection")}>
-      <Field label={t("prov.name")} error={errorOf("name")}>
-        {({ id, describedBy }) => (
-          <input
-            id={id}
-            aria-describedby={describedBy}
-            aria-invalid={Boolean(errors.name)}
-            className="form-input"
-            value={draft.name}
-            onChange={(event) => change({ name: event.target.value })}
-          />
-        )}
-      </Field>
-      <Field label={t("prov.type")}>
-        {({ id }) => (
-          <select
-            id={id}
-            className="form-input"
-            value={draft.type}
-            onChange={(event) => change({ type: event.target.value })}
-          >
-            {!PROVIDER_TYPES.some((type) => type.value === draft.type) && (
-              <option value={draft.type}>{draft.type}</option>
-            )}
-            {PROVIDER_TYPES.map((type) => (
-              <option key={type.value} value={type.value}>
-                {type.value === CUSTOM_PROVIDER
-                  ? t("prov.type_custom")
-                  : type.label}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
-      <KeysField provider={provider} state={state} />
-      <Field
-        label={t("prov.base_url")}
-        error={errorOf("baseUrl")}
-        hint={t("prov.base_url_hint")}
-      >
-        {({ id, describedBy }) => (
-          <input
-            id={id}
-            aria-describedby={describedBy}
-            aria-invalid={Boolean(errors.baseUrl)}
-            className="form-input"
-            value={draft.baseUrl}
-            placeholder="https://api.example.com"
-            onChange={(event) => change({ baseUrl: event.target.value })}
-          />
-        )}
-      </Field>
-      <fieldset className="grid grid-cols-[116px_minmax(0,1fr)] gap-x-3">
-        <legend className="float-left text-text-secondary">
-          {t("prov.protocols")}
-        </legend>
-        <div className="flex flex-col gap-1.5">
-          {PROTOCOLS.map((protocol) => (
-            <ProtocolRow
-              key={protocol.value}
-              value={protocol.value}
-              label={protocol.label}
-              state={state}
+    <ProviderSection title={t("prov.connection")}>
+      <div className="flex flex-col gap-3 pt-1">
+        <Field label={t("prov.name")} error={errorOf("name")}>
+          {({ id, describedBy }) => (
+            <input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={Boolean(errors.name)}
+              className="form-input"
+              value={draft.name}
+              onChange={(event) => change({ name: event.target.value })}
             />
-          ))}
-          <p className="text-xs text-text-muted">{t("prov.protocols_hint")}</p>
+          )}
+        </Field>
+        <Field label={t("prov.type")}>
+          {({ id }) => (
+            <select
+              id={id}
+              className="form-input"
+              value={draft.type}
+              onChange={(event) => change({ type: event.target.value })}
+            >
+              {!PROVIDER_TYPES.some((type) => type.value === draft.type) && (
+                <option value={draft.type}>{draft.type}</option>
+              )}
+              {PROVIDER_TYPES.map((type) => (
+                <option key={type.value} value={type.value}>
+                  {type.value === CUSTOM_PROVIDER
+                    ? t("prov.type_custom")
+                    : providerTypeLabel(type.value, locale)}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <KeysField provider={provider} state={state} />
+        <Field
+          label={t("prov.base_url")}
+          error={errorOf("baseUrl")}
+          hint={t("prov.base_url_hint")}
+        >
+          {({ id, describedBy }) => (
+            <input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={Boolean(errors.baseUrl)}
+              className="form-input"
+              value={draft.baseUrl}
+              placeholder="https://api.example.com"
+              onChange={(event) => change({ baseUrl: event.target.value })}
+            />
+          )}
+        </Field>
+        <div
+          role="group"
+          aria-labelledby="provider-protocols-label"
+          className="grid grid-cols-[116px_minmax(0,1fr)] gap-x-3 gap-y-1"
+        >
+          <span id="provider-protocols-label" className="text-text-secondary">
+            {t("prov.protocols")}
+          </span>
+          <div className="flex min-w-0 flex-col gap-2">
+            {PROTOCOLS.map((protocol) => (
+              <ProtocolRow
+                key={protocol.value}
+                value={protocol.value}
+                label={protocol.label}
+                state={state}
+              />
+            ))}
+            <p className="text-xs text-text-muted">
+              {t("prov.protocols_hint")}
+            </p>
+          </div>
         </div>
-      </fieldset>
-    </InspectorSection>
+      </div>
+    </ProviderSection>
   );
 }
 
@@ -120,8 +128,8 @@ function ProtocolRow({
   const isLast = isOn && draft.protocols.length === 1;
   const urlField = PROTOCOL_URL[value];
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <label className="flex w-48 items-center gap-2">
+    <div className="grid grid-cols-[220px_minmax(0,1fr)] items-center gap-x-3 gap-y-1 max-[720px]:grid-cols-1">
+      <label className="flex min-w-0 items-center gap-2">
         <input
           type="checkbox"
           checked={isOn}
@@ -138,7 +146,7 @@ function ProtocolRow({
       </label>
       {isOn && urlField !== "baseUrl" && (
         <input
-          className="form-input min-w-40 flex-1 basis-40"
+          className="form-input min-w-0"
           aria-label={t("prov.protocol_url", { name: label })}
           placeholder={t("prov.protocol_url_same")}
           value={draft[urlField]}

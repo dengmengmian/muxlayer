@@ -120,7 +120,7 @@ const click = async (name: string | RegExp, role = "button") =>
   act(async () => {
     fireEvent.click(screen.getByRole(role, { name }));
   });
-const choose = async (label: string, value: string) =>
+const choose = async (label: string | RegExp, value: string) =>
   act(async () => {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   });
@@ -135,6 +135,12 @@ const rowModels = () =>
   within(screen.getByRole("table", { name: "请求列表" }))
     .getAllByText(/^model-/)
     .map((node) => node.textContent);
+const detailPanel = () => screen.getByRole("region", { name: "请求详情" });
+/// 结果、供应商等细条件收在「更多筛选」里；有条件时它本来就会展开。
+const chooseMore = async (label: string, value: string) => {
+  if (!screen.queryByLabelText(label)) await click("更多筛选");
+  await choose(label, value);
+};
 
 describe("请求页", () => {
   beforeEach(() => {
@@ -200,7 +206,7 @@ describe("请求页", () => {
     const table = screen.getByRole("table", { name: "请求列表" });
     expect(within(table).getByText("B → A")).toBeInTheDocument();
     expect(within(table).getByText("限流")).toBeInTheDocument();
-    expect(within(table).getAllByText("—").length).toBeGreaterThanOrEqual(5);
+    expect(within(table).getAllByText("—").length).toBeGreaterThanOrEqual(4);
     expect(within(table).getByText("没发给供应商")).toBeInTheDocument();
   });
 
@@ -236,7 +242,7 @@ describe("请求页", () => {
       () => new Promise((resolve) => resolvers.push(resolve))
     );
     await open();
-    await choose("结果", "failed");
+    await chooseMore("结果", "failed");
     expect(resolvers).toHaveLength(2);
     await act(async () => resolvers[1](pageOf([request("new")])));
     await act(async () => resolvers[0](pageOf([request("old")])));
@@ -254,7 +260,7 @@ describe("请求页", () => {
     );
     expect(scroller.scrollTo).toHaveBeenCalledWith({ top: 0 });
     vi.mocked(api.listRequests).mockClear();
-    await choose("结果", "failed");
+    await chooseMore("结果", "failed");
     expect(api.listRequests).toHaveBeenCalledTimes(1);
     expect(api.listRequests).toHaveBeenCalledWith(
       expect.objectContaining({ offset: 0, outcome: "failed" })
@@ -265,7 +271,7 @@ describe("请求页", () => {
   it("搜索停手后才查，并写进网址", async () => {
     setup();
     const router = await open();
-    await choose("搜编号、模型、报错", "abc");
+    await choose(/搜索模型、客户端、编号/, "abc");
     expect(api.listRequests).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(api.listRequests).toHaveBeenLastCalledWith(
@@ -308,9 +314,7 @@ describe("请求页", () => {
       await pushActivity();
       expect(rowModels()).toEqual(["model-r1-done", "model-r2"]);
       expect(router.state.location.search).toBe("?request=r2");
-      expect(
-        screen.getByRole("complementary", { name: "成功" })
-      ).toBeInTheDocument();
+      expect(detailPanel()).toHaveTextContent("成功");
     });
 
     it("刷新失败时留着旧内容并说明", async () => {
@@ -391,7 +395,7 @@ describe("请求页", () => {
       })
     );
     await open("/requests?request=r1");
-    const detail = screen.getByRole("complementary");
+    const detail = detailPanel();
     expect(detail).toHaveTextContent("B 没成功，自动换到 A 完成");
     expect(detail).toHaveTextContent("尝试过程（2 次）");
     expect(detail).toHaveTextContent("上游故障");
@@ -399,7 +403,9 @@ describe("请求页", () => {
     expect(detail).toHaveTextContent("额外调用（1 次）");
     expect(detail).toHaveTextContent("输入 $0.28、输出 $1.12");
     expect(detail).toHaveTextContent("后来补算");
-    expect(detail).toHaveTextContent("方案「默认」，失败自动切换");
+    await waitFor(() =>
+      expect(detail).toHaveTextContent("方案「默认」，失败自动切换")
+    );
     expect(detail).toHaveTextContent("冷却中");
     // 供应商没报告缓存，不能说命中 0%。
     expect(detail).not.toHaveTextContent("0%");
@@ -436,11 +442,17 @@ describe("请求页", () => {
       logDetail(id, { raw_request: '{"a":1}' })
     );
     await open("/requests?request=r1");
-    const detail = screen.getByRole("complementary");
-    const openMenu = async () =>
-      act(async () => {
+    const detail = detailPanel();
+    const openMenu = async () => {
+      await act(async () => {
         fireEvent.click(within(detail).getByRole("button", { name: "更多" }));
       });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("menuitem", { name: /复制为 cURL/ })
+        ).toBeEnabled()
+      );
+    };
     await openMenu();
     await click(/复制为 cURL/, "menuitem");
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
@@ -456,16 +468,144 @@ describe("请求页", () => {
     expect(text).not.toContain("raw_request");
   });
 
-  it("补录的记录说明没有内容，不显示尝试过程", async () => {
+  it("补录的记录说明没有网关内容，但保留用量和会话", async () => {
     setup();
     vi.mocked(api.getRequestTrace).mockResolvedValue(
-      trace(request("r1", { outcome: "imported", source: "claude_session" }))
+      trace(
+        request("r1", {
+          outcome: "imported",
+          source: "claude_session",
+          session_id: "sess-1",
+        })
+      )
     );
     await open("/requests?request=r1");
-    const detail = screen.getByRole("complementary");
-    expect(detail).toHaveTextContent("没有经过网关");
+    const detail = detailPanel();
+    expect(detail).toHaveTextContent("没有网关路由或请求体");
     expect(detail).not.toHaveTextContent("尝试过程");
+    expect(detail).toHaveTextContent("所属会话");
+    expect(
+      within(detail).getByRole("button", { name: "看对话" })
+    ).toBeInTheDocument();
     expect(api.getRequestLogDetail).not.toHaveBeenCalled();
+  });
+
+  it("详情在表格下方打开，标签页能看转换对比和响应", async () => {
+    setup();
+    vi.mocked(api.getRequestLogDetail).mockResolvedValue(
+      logDetail("log-r1", {
+        raw_request: '{"from":"tool"}',
+        converted_request: '{"to":"provider"}',
+        raw_response: '{"answer":1}',
+        converted_response: '{"answer":2}',
+      })
+    );
+    await open("/requests?request=r1");
+    const detail = detailPanel();
+    expect(
+      within(detail).getByRole("tab", { name: "路由追踪" })
+    ).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("table", { name: "请求列表" })).toBeInTheDocument();
+
+    await click("转换对比", "tab");
+    await waitFor(() => expect(detail).toHaveTextContent('"from": "tool"'));
+    expect(detail).toHaveTextContent('"to": "provider"');
+
+    await click("响应", "tab");
+    await waitFor(() => expect(detail).toHaveTextContent('"answer": 2'));
+    expect(detail).toHaveTextContent("HTTP 200");
+  });
+
+  it("失败详情底部能检查路径、修复后验证和自检", async () => {
+    setup();
+    vi.mocked(api.getRequestTrace).mockResolvedValue(
+      trace(
+        request("r1", {
+          outcome: "failed",
+          failure_kind: "rate_limited",
+          status_code: 429,
+          error_message: "rate_limit_exceeded",
+        })
+      )
+    );
+    const router = await open("/requests?request=r1");
+    const detail = detailPanel();
+    expect(
+      within(detail).getByRole("button", { name: "检查路径" })
+    ).toBeInTheDocument();
+    expect(
+      within(detail).getByRole("button", { name: "自检" })
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(
+        within(detail).getByRole("button", { name: "修复后验证" })
+      );
+    });
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("不会自动重放用户内容");
+    expect(dialog).toHaveTextContent('"request_id": "r1"');
+    await act(async () => {
+      fireEvent.click(
+        within(dialog).getAllByRole("button", { name: "关闭" }).slice(-1)[0]
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(within(detail).getByRole("button", { name: "检查路径" }));
+    });
+    expect(router.state.location.pathname).toBe("/");
+    expect(router.state.location.search).toBe("?line=openai_responses");
+  });
+
+  it("只看失败和来源筛选都写进网址，再点一次能取消", async () => {
+    setup();
+    const router = await open();
+    await click("只看失败");
+    expect(router.state.location.search).toBe("?outcome=failed");
+    expect(api.listRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "failed", offset: 0 })
+    );
+
+    await click("全部来源");
+    await click("经过网关", "menuitem");
+    expect(router.state.location.search).toBe("?outcome=failed&source=gateway");
+    expect(api.listRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "failed", source: "gateway" })
+    );
+
+    await click("只看失败");
+    expect(router.state.location.search).toBe("?source=gateway");
+    expect(api.listRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: null, source: "gateway" })
+    );
+  });
+
+  it("换筛选时收起不属于新条件的详情", async () => {
+    setup();
+    const router = await open("/requests?request=r1");
+    expect(detailPanel()).toBeInTheDocument();
+    await click("全部来源");
+    await click("经过网关", "menuitem");
+    expect(router.state.location.search).toBe("?source=gateway");
+    expect(
+      screen.queryByRole("region", { name: "请求详情" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("按会话切到聚合视图，再切回逐条请求", async () => {
+    setup();
+    vi.mocked(api.aggregateRequestLogsBySession).mockResolvedValue([]);
+    const router = await open();
+    await click("按会话");
+    expect(router.state.location.search).toBe("?view=usage&by=session");
+    expect(api.aggregateRequestLogsBySession).toHaveBeenCalled();
+
+    await click("逐条请求");
+    expect(router.state.location.search).toBe("");
+    expect(api.listRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0 })
+    );
   });
 
   it("链接里的请求已不存在时说清楚，列表照常", async () => {

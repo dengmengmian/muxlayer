@@ -1,22 +1,9 @@
 import type { MessageTable } from "../define";
 
 export const lines = {
-  "lines.all_ok": [
-    "在用的 {n} 条线路都能接请求",
-    "All {n} lines in use can take requests",
-  ],
-  "lines.unused": ["还没有工具接入", "No tools connected yet"],
-  "lines.some_down": [
-    "{names} 现在接不了请求",
-    "{names} cannot take requests right now",
-  ],
   "lines.some_stale": [
     "{names} 连不上，要更新配置",
     "{names} cannot connect until its config is updated",
-  ],
-  "lines.gateway_off": [
-    "网关没有运行，工具暂时连不上模型",
-    "The gateway is off, so tools cannot reach any model",
   ],
   "lines.gateway_off_note": [
     "线路设置都还在，启动后立即可用。",
@@ -32,7 +19,6 @@ export const lines = {
   "lines.today": ["今天 {n} 次请求", "{n} requests today"],
   "lines.today_failed": ["{n} 次失败", "{n} failed"],
   "lines.today_cost": ["花费 {cost}", "{cost} spent"],
-  "lines.add_provider": ["添加供应商", "Add provider"],
   "lines.stale": [
     "刚才的刷新失败，下面是上一次读到的状态：{error}",
     "The last refresh failed. Showing the previous state: {error}",
@@ -40,10 +26,6 @@ export const lines = {
   "lines.budget_block": [
     "今天的花费已到上限，新请求会被拦下。",
     "Today's budget is used up. New requests are blocked.",
-  ],
-  "lines.budget_stopped": [
-    "今天的预算用完了，请求暂停",
-    "Today's budget is used up, so requests are paused",
   ],
   "lines.budget_cheapest": [
     "今天的花费已到上限，所有线路改用最便宜的供应商。",
@@ -340,12 +322,10 @@ export const lines = {
     "You changed this line after applying the template. Those changes will be lost.",
   ],
 
-  "client.unconnected": ["还没接入的工具", "Tools not connected yet"],
   "client.all_connected": [
     "这台电脑上的工具都接入了",
     "Every tool on this computer is connected",
   ],
-  "client.not_installed": ["没找到，可能没装", "Not found on this computer"],
   "client.state.not_installed": ["没安装", "Not installed"],
   "client.state.not_connected": ["没接入", "Not connected"],
   "client.state.connected": ["已接入", "Connected"],
@@ -369,7 +349,6 @@ export const lines = {
   "client.read.invalid_syntax": ["格式有错", "syntax error"],
   "client.read.path_unavailable": ["找不到用户目录", "home folder unavailable"],
   "client.read.io": ["读取出错", "read error"],
-  "client.via": ["请求走 {line}", "Requests use {line}"],
   "client.will_use": [
     "接入后，请求走 {line}，预计由 {provider} 应答。",
     "Once connected, requests use {line} and should go to {provider}.",
@@ -418,8 +397,8 @@ export const lines = {
   "client.running_none": ["没在运行", "Not running"],
   "client.connect": ["接入…", "Connect…"],
   "client.rewrite": ["更新配置…", "Update config…"],
-  "client.test": ["测试…", "Test…"],
-  "client.official": ["切回官方…", "Use official service…"],
+  "client.test": ["测试链路", "Test connection"],
+  "client.official": ["恢复原配置", "Restore original config"],
   "client.restart_codex": ["重启 Codex 桌面版", "Restart Codex desktop"],
   "client.codex_restarted": ["已重启 Codex 桌面版", "Codex desktop restarted"],
   "client.third_party": [
@@ -549,8 +528,6 @@ export const lines = {
     "You will not be able to restore it.",
   ],
   "client.delete": ["删除", "Delete"],
-  "client.requests": ["它的请求", "Its requests"],
-  "client.mcp": ["它的 MCP 服务器", "Its MCP servers"],
 
   "cond.title": ["哪些请求走 {name}", "Which requests go to {name}"],
   "cond.body": [
@@ -683,4 +660,46 @@ export const lines = {
     "已复制，里面含访问令牌，别发给别人",
     "Copied. It contains your access token, so do not share it",
   ],
+  "lines.default_paths": ["默认路径", "Default paths"],
+  "lines.global_btn": ["全局 · {name}", "Global · {name}"],
+  "lines.library": ["方案库", "Plan library"],
+  "lines.col.client": ["典型客户端 · 协议", "Typical client · protocol"],
+  "lines.col.provider": ["供应商与模型", "Provider & model"],
+  "lines.col.routing": ["路由方式", "Routing"],
+  "lines.col.status": ["状态", "Status"],
+  "lines.col.client_short": ["客户端", "Client"],
+  "lines.recent": ["最近请求", "Recent requests"],
+  "lines.all_logs": ["全部记录", "All logs"],
+  "lines.recent_empty": ["还没有请求。", "No requests yet."],
+  "lines.others": ["其他候选", "Also"],
+  "lines.switched_tag": ["转移", "switched"],
+  "lines.cant_take": [
+    "{name} 现在接不了请求",
+    "{name} cannot take requests right now",
+  ],
+  "lines.editor_title": ["编辑路径 · {name}", "Edit route · {name}"],
+  "lines.library_empty": ["还没有方案。", "No plans yet."],
+  "lines.global_pick": [
+    "选择全局默认供应商",
+    "Choose the global default provider",
+  ],
+  "clients.local": ["本机客户端", "Local clients"],
+  "lines.plan_name_field": ["方案名称", "Plan name"],
+  "lines.save_route": ["保存路径", "Save route"],
+  "lines.condition_btn": ["条件", "Conditions"],
+  "lines.manage_gateway": ["管理网关", "Manage gateway"],
+  "client.connection_title": ["连接配置", "Connection"],
+  "client.target": ["当前目标", "Current target"],
+  "client.gateway": ["模型网关", "Model gateway"],
+  "client.manage": ["管理", "Manage"],
+  "client.reapply": ["重新应用", "Reapply"],
+  "client.related": ["相关配置", "Related"],
+  "client.default_line": ["默认路径 · {line}", "Default path · {line}"],
+  "client.edit_line": ["编辑此路径", "Edit this path"],
+  "client.extensions": ["扩展与指令", "Extensions & instructions"],
+  "client.sessions": ["本机会话", "Local sessions"],
+  "client.view_sessions": ["查看会话", "View sessions"],
+  "client.gateway_traffic": ["网关流量", "Gateway traffic"],
+  "client.view_logs": ["查看记录", "View logs"],
+  "client.history": ["历史", "History"],
 } satisfies MessageTable;

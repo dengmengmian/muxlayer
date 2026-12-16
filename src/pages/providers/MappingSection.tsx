@@ -1,6 +1,7 @@
 import { Trash2 } from "lucide-react";
-import { Button, IconButton, InspectorSection } from "@/components/ui";
+import { Button, IconButton } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
+import { ProviderSection, ReadRow } from "./DetailSection";
 import { listedModels, type MappingRow } from "./model";
 import type { ProviderDraftState } from "./useProviderDraft";
 
@@ -32,7 +33,13 @@ const CLIENT_MODELS = [
   "grok-4.7",
 ];
 
-export function MappingSection({ state }: { state: ProviderDraftState }) {
+export function MappingSection({
+  state,
+  readOnly = false,
+}: {
+  state: ProviderDraftState;
+  readOnly?: boolean;
+}) {
   const { t } = useI18n();
   const { draft, errors, change } = state;
   const put = (index: number, patch: Partial<MappingRow>) =>
@@ -41,8 +48,25 @@ export function MappingSection({ state }: { state: ProviderDraftState }) {
         position === index ? { ...row, ...patch } : row
       ),
     });
+  if (readOnly) {
+    return (
+      <ProviderSection title={t("prov.mapping")}>
+        {draft.mapping.length === 0 && (
+          <p className="pt-1 text-text-secondary">{t("prov.mapping_hint")}</p>
+        )}
+        {draft.mapping.map((row) => (
+          <ReadRow key={`${row.from}-${row.to}`} label={row.from}>
+            <span aria-hidden="true" className="text-text-muted">
+              →
+            </span>
+            <code className="font-mono text-xs">{row.to}</code>
+          </ReadRow>
+        ))}
+      </ProviderSection>
+    );
+  }
   return (
-    <InspectorSection
+    <ProviderSection
       title={t("prov.mapping")}
       action={
         <Button
@@ -104,6 +128,6 @@ export function MappingSection({ state }: { state: ProviderDraftState }) {
           {t(errors.mapping)}
         </p>
       )}
-    </InspectorSection>
+    </ProviderSection>
   );
 }

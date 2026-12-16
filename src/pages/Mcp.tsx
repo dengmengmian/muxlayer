@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Download, FileUp, Plug, Plus, Trash2 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import * as api from "@/lib/api";
 import {
   Blank,
   Button,
   Dot,
+  IconButton,
   LoadFailed,
   Loading,
   Notice,
+  Segmented,
   Tag,
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
@@ -29,8 +32,19 @@ import { PlacesDialog, type PlacesMode } from "./extensions/mcp/PlacesDialog";
 import { ServerFormDialog } from "./extensions/mcp/ServerFormDialog";
 import { ServerInspector } from "./extensions/mcp/ServerInspector";
 import { ExportDialog, ImportDialog } from "./extensions/mcp/TransferDialogs";
+import { sourceTone } from "./extensions/sourceTone";
 
 const POLL_INTERVAL = 30_000;
+const ALL = "all";
+/** 原型里的顺序：Codex、Claude Code、OpenCode、Gemini CLI。 */
+const CLIENT_ORDER: readonly ClientId[] = [
+  "codex",
+  "claude_code",
+  "opencode",
+  "gemini",
+];
+
+type ClientFilter = ClientId | typeof ALL;
 
 type OpenDialog =
   | { kind: "add" | "import" | "export" }
@@ -67,6 +81,7 @@ export function Mcp() {
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [change, setChange] = useState<McpChange | null>(null);
   const [query, setQuery] = useState("");
+  const [client, setClient] = useState<ClientFilter>(ALL);
   const [isOnlyIssues, setOnlyIssues] = useState(false);
 
   if (!matrix) {
@@ -88,57 +103,72 @@ export function Mcp() {
   const troubled = matrix.servers.filter(needsLook);
   // 问题都修好后开关会消失，列表也要跟着恢复。
   const isFiltered = isOnlyIssues && troubled.length > 0;
-  const shown = (isFiltered ? troubled : matrix.servers).filter((row) =>
-    [row.name, ...row.cells.map(summaryOf)].some((text) =>
-      text.toLowerCase().includes(needle)
-    )
+  const shown = (isFiltered ? troubled : matrix.servers).filter(
+    (row) =>
+      (client === ALL || row.cells.some((cell) => cell.client === client)) &&
+      [row.name, ...row.cells.map(summaryOf)].some((text) =>
+        text.toLowerCase().includes(needle)
+      )
   );
-  const broken = matrix.servers.filter(hasIssue).length;
-  const differing = matrix.servers.filter((row) => !row.is_consistent).length;
-  const clientName = (client: ClientId) =>
-    matrix.clients.find((column) => column.client === client)?.display_name ??
-    client;
+  const orderedClients = [...matrix.clients].sort(
+    (a, b) => clientRank(a.client) - clientRank(b.client)
+  );
+  const clientName = (id: ClientId) =>
+    matrix.clients.find((column) => column.client === id)?.display_name ?? id;
   const closeDialog = () => setDialog(null);
 
   return (
     <>
-      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pb-8">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-[34px] pb-8 pt-4">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="min-w-40 flex-1 text-text-secondary">
-            {t("mcp.summary", { n: matrix.servers.length })}
-            {differing > 0 && ` · ${t("mcp.summary_differ", { n: differing })}`}
-            {broken > 0 && ` · ${t("mcp.summary_issue", { n: broken })}`}
-          </p>
-          {troubled.length > 0 && (
-            <Button
-              aria-pressed={isFiltered}
-              onClick={() => setOnlyIssues(!isFiltered)}
-            >
-              {t("mcp.only_issues")}
+          <Segmented
+            label={t("mcp.filter")}
+            value={client}
+            options={[
+              [ALL, t("mcp.all")] as const,
+              ...orderedClients.map(
+                (column) => [column.client, column.display_name] as const
+              ),
+            ]}
+            onChange={setClient}
+          />
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {matrix.servers.length > 0 && (
+              <div className="w-44 flex-none">
+                <input
+                  type="search"
+                  aria-label={t("mcp.search")}
+                  placeholder={t("mcp.search")}
+                  className="form-input"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </div>
+            )}
+            {troubled.length > 0 && (
+              <Button
+                aria-pressed={isFiltered}
+                onClick={() => setOnlyIssues(!isFiltered)}
+              >
+                {t("mcp.only_issues")}
+              </Button>
+            )}
+            <Button onClick={() => setDialog({ kind: "import" })}>
+              <FileUp className="h-4 w-4" aria-hidden="true" />
+              {t("mcp.import")}
             </Button>
-          )}
-          {matrix.servers.length > 0 && (
-            <input
-              type="search"
-              aria-label={t("mcp.search")}
-              placeholder={t("mcp.search")}
-              className="form-input w-44"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          )}
-          <Button onClick={() => setDialog({ kind: "import" })}>
-            {t("mcp.import")}
-          </Button>
-          <Button
-            disabled={matrix.servers.length === 0}
-            onClick={() => setDialog({ kind: "export" })}
-          >
-            {t("mcp.export")}
-          </Button>
-          <Button kind="primary" onClick={() => setDialog({ kind: "add" })}>
-            {t("mcp.add")}
-          </Button>
+            <Button
+              disabled={matrix.servers.length === 0}
+              onClick={() => setDialog({ kind: "export" })}
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {t("mcp.export")}
+            </Button>
+            <Button kind="primary" onClick={() => setDialog({ kind: "add" })}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              {t("mcp.add")}
+            </Button>
+          </div>
         </div>
         {error && <Notice tone="warn">{t("mcp.stale", { error })}</Notice>}
         {matrix.clients
@@ -155,18 +185,34 @@ export function Mcp() {
           <Blank title={t("mcp.empty")}>{t("mcp.empty_body")}</Blank>
         ) : (
           <>
-            <MatrixTable
-              matrix={matrix}
-              rows={shown}
-              selected={selected?.name ?? null}
-              onSelect={select}
-            />
+            <ul className="flex flex-col">
+              {shown.map((row) => (
+                <ServerRow
+                  key={row.name}
+                  row={row}
+                  columns={orderedClients}
+                  clientName={clientName}
+                  isSelected={row.name === selectedName}
+                  onOpen={() => select(row.name)}
+                  onSync={() =>
+                    setDialog({ kind: "places", mode: "sync", row })
+                  }
+                  onDelete={() =>
+                    setDialog({ kind: "places", mode: "delete", row })
+                  }
+                />
+              ))}
+            </ul>
             {shown.length === 0 && (
               <p className="text-text-secondary">
-                {t("mcp.search_none", { q: query.trim() })}
+                {query.trim()
+                  ? t("mcp.search_none", { q: query.trim() })
+                  : t("mcp.empty_client", {
+                      name: client === ALL ? "" : clientName(client),
+                    })}
               </p>
             )}
-            <p className="text-xs text-text-muted">{t("mcp.note")}</p>
+            <Notice>{t("mcp.note")}</Notice>
           </>
         )}
       </div>
@@ -222,109 +268,137 @@ export function Mcp() {
   );
 }
 
+const clientRank = (client: ClientId) => {
+  const index = CLIENT_ORDER.indexOf(client);
+  return index < 0 ? CLIENT_ORDER.length : index;
+};
+
 const needsLook = (row: McpRow) => hasIssue(row) || !row.is_consistent;
 
 const hasIssue = (row: McpRow) =>
   row.cells.some((cell) => cell.issues.length > 0);
 
-function MatrixTable({
-  matrix,
-  rows,
-  selected,
-  onSelect,
+function ServerRow({
+  row,
+  columns,
+  clientName,
+  isSelected,
+  onOpen,
+  onSync,
+  onDelete,
 }: {
-  matrix: McpMatrix;
-  rows: McpRow[];
-  selected: string | null;
-  onSelect: (name: string) => void;
+  row: McpRow;
+  columns: McpClientColumn[];
+  clientName: (client: ClientId) => string;
+  isSelected: boolean;
+  onOpen: () => void;
+  onSync: () => void;
+  onDelete: () => void;
 }) {
   const { t } = useI18n();
+  const primary = row.cells[0];
+  const summary = primary ? summaryOf(primary) : "";
+  const envKeys = [
+    ...new Set(row.cells.flatMap((cell) => cell.env.map((item) => item.key))),
+  ];
   return (
-    <table className="w-full table-fixed border-collapse text-left">
-      <thead>
-        <tr className="border-b border-border text-xs text-text-secondary">
-          <th className="py-2 pl-2 font-normal">{t("mcp.column_server")}</th>
-          {matrix.clients.map((column) => (
-            <th key={column.client} className="w-[92px] px-2 py-2 font-normal">
-              {column.display_name}
-            </th>
+    <li
+      className={cn(
+        "flex items-start gap-3 border-b border-border py-3",
+        isSelected && "bg-selected"
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "tile mt-0.5",
+          `tone-${sourceTone(primary?.client ?? "")}`
+        )}
+      >
+        <Plug className="h-[18px] w-[18px]" />
+      </span>
+      <button
+        type="button"
+        aria-label={row.name}
+        aria-pressed={isSelected}
+        onClick={onOpen}
+        className="min-w-0 flex-1 rounded-sm text-left"
+      >
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="truncate font-semibold">{row.name}</span>
+          {hasIssue(row) && <Tag tone="bad">{t("mcp.has_issue")}</Tag>}
+          {!row.is_consistent && <Tag tone="warn">{t("mcp.differs")}</Tag>}
+        </span>
+        {summary && (
+          <span className="mt-0.5 block truncate text-[13px] text-text-secondary">
+            {primary && <span>{clientName(primary.client)}</span>}
+            <span className="px-2 text-text-muted">·</span>
+            <span className="font-mono text-xs">{summary}</span>
+          </span>
+        )}
+        {envKeys.length > 0 && (
+          <span className="mt-0.5 block truncate text-xs text-text-secondary">
+            {t("mcp.env_hint", { keys: envKeys.join("、") })}
+          </span>
+        )}
+        <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {columns.map((column) => (
+            <ClientState key={column.client} row={row} column={column} />
           ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr
-            key={row.name}
-            onClick={() => onSelect(row.name)}
-            className={cn(
-              "cursor-pointer border-b border-border",
-              row.name === selected ? "bg-selected" : "hover:bg-hover"
-            )}
-          >
-            <th scope="row" className="py-2 pl-2 font-normal">
-              <span className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  aria-pressed={row.name === selected}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onSelect(row.name);
-                  }}
-                  className="min-w-0 truncate text-left font-semibold"
-                >
-                  {row.name}
-                </button>
-                {hasIssue(row) && <Tag tone="bad">{t("mcp.has_issue")}</Tag>}
-                {!row.is_consistent && (
-                  <Tag tone="warn">{t("mcp.differs")}</Tag>
-                )}
-              </span>
-              <span className="block truncate font-mono text-xs text-text-secondary">
-                {summaryOf(row.cells[0])}
-              </span>
-            </th>
-            {matrix.clients.map((column) => (
-              <td
-                key={column.client}
-                className="px-2 py-2 align-middle text-xs"
-              >
-                <CellText row={row} column={column} />
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+        </span>
+      </button>
+      <span className="flex flex-none flex-wrap items-center justify-end gap-2 self-center">
+        <Button onClick={onOpen}>{t("mcp.edit")}</Button>
+        <Button onClick={onSync}>{t("mcp.sync_short")}</Button>
+        <IconButton
+          label={t("mcp.delete_label", { name: row.name })}
+          icon={Trash2}
+          onClick={onDelete}
+        />
+      </span>
+    </li>
   );
 }
 
-function CellText({ row, column }: { row: McpRow; column: McpClientColumn }) {
+function ClientState({
+  row,
+  column,
+}: {
+  row: McpRow;
+  column: McpClientColumn;
+}) {
   const { t } = useI18n();
   const state = columnState(row, column);
   if (state.kind === "unknown") {
-    return <span className="text-error">{t("mcp.cell.unknown")}</span>;
+    return (
+      <span className="inline-flex items-center gap-1.5 text-error">
+        <Dot tone="bad" />
+        <span>{column.display_name}</span>
+        <span>{t("mcp.cell.unknown")}</span>
+      </span>
+    );
   }
   if (state.kind === "none") {
-    return <span className="text-text-muted">—</span>;
+    return (
+      <span className="inline-flex items-center gap-1.5 text-text-muted">
+        <Dot tone="neutral" />
+        <span>{column.display_name}</span>
+        <span>{t("mcp.cell.none")}</span>
+      </span>
+    );
   }
   const { cell, isProjectOnly, count } = state;
-  const text = row.is_consistent
+  const base = row.is_consistent
     ? t(cell.is_enabled ? "mcp.cell.on" : "mcp.cell.off")
     : t("mcp.cell.variant", { v: variantLetter(cell.variant) });
+  const text = isProjectOnly
+    ? `${base} · ${t("mcp.cell.project", { n: count })}`
+    : base;
   return (
-    <span className="flex flex-col">
-      <span className="flex items-center gap-1.5">
-        <Dot tone={row.is_consistent ? "neutral" : "warn"} />
-        {text}
-      </span>
-      {!row.is_consistent && !cell.is_enabled && (
-        <span className="text-text-secondary">{t("mcp.cell.off")}</span>
-      )}
-      {isProjectOnly && (
-        <span className="text-text-secondary">
-          {t("mcp.cell.project", { n: count })}
-        </span>
-      )}
+    <span className="inline-flex items-center gap-1.5">
+      <Dot tone={row.is_consistent ? "neutral" : "warn"} />
+      <span className="text-text-secondary">{column.display_name}</span>
+      <span className="text-text-muted">{text}</span>
     </span>
   );
 }

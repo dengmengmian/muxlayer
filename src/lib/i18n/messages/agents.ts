@@ -1,12 +1,7 @@
 import type { MessageTable } from "../define";
 
 export const agents = {
-  "agents.title": ["Agent 互调", "Agent calls"],
-  "agents.trial": ["测试功能", "Beta"],
-  "agents.intro": [
-    "让 CodeLeveler 或 Pi 把任务交给本机的 Codex、Claude Code 去做。和模型网关是两回事：模型网关转发模型请求，这里派发任务，各自启停。",
-    "Let CodeLeveler or Pi hand tasks to Codex and Claude Code on this computer. It is separate from the model gateway, which forwards model requests. Each starts and stops on its own.",
-  ],
+  "agents.external": ["外部 Agent", "External agents"],
   "agents.detect": ["重新检测", "Detect again"],
   "agents.detecting": [
     "正在检测本机装了哪些工具…",
@@ -16,6 +11,14 @@ export const agents = {
     "刚才的检测失败，下面是上一次的结果：{error}",
     "The last check failed. Showing earlier results: {error}",
   ],
+  "agents.runtime.running": ["Agent 服务运行中", "Agent service running"],
+  "agents.runtime.stopped": ["Agent 服务已停止", "Agent service stopped"],
+  "agents.runtime.starting": ["Agent 服务正在启动…", "Agent service starting…"],
+  "agents.runtime.unknown": [
+    "Agent 服务状态未知",
+    "Agent service status unknown",
+  ],
+  "agents.manage_service": ["管理服务", "Manage service"],
   "agents.cli_missing": [
     "缺少命令行工具 agentgate-serve，Agent 互调用不了。",
     "The agentgate-serve command-line tool is missing, so this does not work yet.",
@@ -25,22 +28,20 @@ export const agents = {
   "agents.open_failed": ["打不开：{error}", "Could not open: {error}"],
   "agents.technical": ["技术详情", "Technical details"],
 
-  "agents.callers": ["谁来派任务", "Who hands out tasks"],
-  "agents.workers": ["谁来干活", "Who does the work"],
-  "agents.service": ["中间的服务", "The service between them"],
+  "agents.callers": ["调用端", "Callers"],
+  "agents.service": ["Agent 服务", "Agent service"],
   "agents.details": ["看详情", "Details"],
 
-  "agents.client.configured": ["已接入", "Connected"],
-  "agents.client.not_configured": ["没接入", "Not connected"],
+  "agents.client.configured": [
+    "已写入 · 运行状态未知",
+    "Written · runtime unknown",
+  ],
+  "agents.client.not_configured": ["未配置", "Not configured"],
   "agents.client.stale": ["指向旧的程序", "Points to an old program"],
   "agents.client.conflict": ["有同名的其他配置", "Name already in use"],
-  "agents.client.not_installed": ["没安装", "Not installed"],
+  "agents.client.not_installed": ["未安装", "Not installed"],
   "agents.client.unavailable": ["装了但运行不起来", "Installed but cannot run"],
   "agents.client.error": ["配置读不了", "Config unreadable"],
-  "agents.client_hint.configured": [
-    "配置已经写好。连没连上，要在 {name} 里看。",
-    "The config is in place. Check inside {name} whether it is connected.",
-  ],
   "agents.client_hint.stale": [
     "配置还在，但指向的程序不是现在这一个，更新一下就好。",
     "The config points to a different program. Update it to fix this.",
@@ -65,10 +66,9 @@ export const agents = {
     "{name} 版本偏旧，任务出错时它可能显示不出来。建议升级。",
     "This {name} version is old and may not show task errors. Consider upgrading.",
   ],
-  "agents.connect": ["接入…", "Connect…"],
-  "agents.update": ["更新…", "Update…"],
-  "agents.disconnect": ["断开…", "Disconnect…"],
-
+  "agents.mcp.configure": ["配置 MCP", "Configure MCP"],
+  "agents.mcp.update_config": ["更新配置", "Update config"],
+  "agents.mcp.remove": ["移除配置", "Remove config"],
   "agents.mcp.connect_title": ["接入 {name}？", "Connect {name}?"],
   "agents.mcp.update_title": [
     "更新 {name} 的配置？",
@@ -146,17 +146,17 @@ export const agents = {
     "The test could not start.",
   ],
 
-  "agents.agent.available": ["可用", "Ready"],
+  "agents.agent.available": ["待验证", "Not tested"],
   "agents.agent.unverified": ["登录状态没核实", "Sign-in not verified"],
   "agents.agent.not_configured": ["没登录", "Not signed in"],
   "agents.agent.not_executable": [
     "装了但运行不起来",
     "Installed but cannot run",
   ],
-  "agents.agent.not_installed": ["没安装", "Not installed"],
+  "agents.agent.not_installed": ["未安装", "Not installed"],
   "agents.agent.error": ["状态读不出来", "Status unavailable"],
   "agents.agent.testing": ["正在测试…", "Testing…"],
-  "agents.agent.test_passed": ["测试通过", "Test passed"],
+  "agents.agent.test_passed": ["已验证", "Verified"],
   "agents.agent.test_failed": ["测试没通过", "Test failed"],
   "agents.agent.last_test": ["上次测试", "Last test"],
   "agents.agent_hint.unverified": [
@@ -180,7 +180,8 @@ export const agents = {
     "Its status could not be confirmed. See details.",
   ],
   "agents.install": ["安装方法", "How to install"],
-  "agents.test": ["测一次…", "Test…"],
+  "agents.edit_path": ["编辑路径…", "Edit path…"],
+  "agents.test": ["测试调用…", "Test call…"],
   "agents.test.title": ["用 {name} 真跑一次？", "Run a real task with {name}?"],
   "agents.test.body": [
     "会在一个临时目录里让 {name} 回答一句话，用的是它自己的账号，会花一点额度。服务没开的话会先启动。最多等两分钟。",
@@ -219,30 +220,26 @@ export const agents = {
     "Can read files, cannot change them",
   ],
 
-  "agents.service.name": ["任务服务", "Task service"],
-  "agents.service.running": ["正在运行", "Running"],
-  "agents.service.stopped": ["没在运行", "Not running"],
+  "agents.service.running": ["运行中", "Running"],
+  "agents.service.stopped": ["已停止", "Stopped"],
   "agents.service.starting": ["正在启动…", "Starting…"],
   "agents.service.error": ["需要处理", "Needs attention"],
   "agents.service.unknown": ["正在读取状态…", "Reading status…"],
   "agents.service.unreadable": ["读不到状态", "Status unavailable"],
-  "agents.service.tasks": ["正在跑 {n} 个任务", "{n} tasks running"],
-  "agents.service.idle": ["没有在跑的任务", "No tasks running"],
   "agents.service.problem": [
-    "服务没能启动或连不上。打开「看详情」可以看到原因。",
-    "The service could not start or be reached. Open details to see why.",
-  ],
-  "agents.service.stopped_hint": [
-    "已接入的工具派任务时会自动启动它，也可以现在启动。",
-    "It starts by itself when a connected tool hands out a task. You can also start it now.",
+    "服务没能启动或连不上。下面的诊断信息里有原因。",
+    "The service could not start or be reached. The diagnostics below show why.",
   ],
   "agents.service.start": ["启动", "Start"],
   "agents.service.stop": ["停止", "Stop"],
   "agents.service.restart": ["重启", "Restart"],
-  "agents.service.auto_start": [
-    "打开 MuxLayer 时一起启动",
-    "Start with MuxLayer",
-  ],
+  "agents.service.auto_start": ["随应用启动", "Start with app"],
+  "agents.service.program": ["服务程序", "Service program"],
+  "agents.service.edit": ["编辑", "Edit"],
+  "agents.service.running_tasks": ["运行任务", "Running tasks"],
+  "agents.service.none": ["无", "None"],
+  "agents.service.no_path": ["未设置", "Not set"],
+  "agents.service.view_callers": ["查看调用端", "View callers"],
   "agents.service.started": ["服务已启动", "Service started"],
   "agents.service.stopped_done": ["服务已停止", "Service stopped"],
   "agents.service.restarted": ["服务已重启", "Service restarted"],
@@ -301,22 +298,11 @@ export const agents = {
   "agents.path.auto": ["改回自动查找", "Find automatically"],
   "agents.path.saved": ["已保存", "Saved"],
 
-  "agents.try.title": ["派一个任务试试", "Hand out a task"],
-  "agents.try.no_agent": [
-    "先让右边至少一个工具可用。",
-    "Get at least one tool on the right ready first.",
-  ],
-  "agents.try.no_client": [
-    "先在左边接入 CodeLeveler 或 Pi。",
-    "Connect CodeLeveler or Pi on the left first.",
-  ],
-  "agents.try.ready": ["在 {names} 里发这句话：", "Send this in {names}:"],
-  "agents.try.to": ["交给", "Hand to"],
+  "agents.try.title": ["只读调用示例", "Read-only call example"],
   "agents.try.prompt": [
     "请调用 muxlayer 的 agent_list，然后用 agent_run，agent 选 {agent}，对当前项目做只读审查，列出主要问题和代码证据；不要修改任何文件。",
     "Call muxlayer's agent_list, then agent_run with agent {agent}. Review this project read-only and list the main problems with evidence from the code. Do not change any files.",
   ],
-  "agents.try.copy": ["复制这句话", "Copy this"],
 
   "agents.tasks": ["任务", "Tasks"],
   "agents.tasks.all": ["全部", "All"],
@@ -406,11 +392,19 @@ export const agents = {
     "支持 MCP 的工具都能接。把下面的配置加进去就行，里面没有密钥。",
     "Any tool that supports MCP works. Add this config. It contains no keys.",
   ],
-  "agents.diagnostics": ["诊断信息", "Diagnostics"],
-  "agents.diagnostics.copy": ["复制诊断信息", "Copy diagnostics"],
+  "agents.diagnostics": ["服务诊断", "Service diagnostics"],
+  "agents.diagnostics.copy": ["复制诊断", "Copy diagnostics"],
   "agents.diagnostics.copied": [
     "已复制，里面没有密钥",
     "Copied. It contains no keys",
   ],
   "agents.open_data": ["打开数据目录", "Open data folder"],
+  "agents.none_detected": [
+    "没有检测到可用的 Agent。",
+    "No usable agents detected.",
+  ],
+  "agents.clients.none": [
+    "还没有配置任何调用端。",
+    "No callers configured yet.",
+  ],
 } satisfies MessageTable;

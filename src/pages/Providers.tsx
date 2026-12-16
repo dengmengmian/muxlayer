@@ -20,6 +20,7 @@ export function Providers() {
   const refreshLines = useLines((s) => s.refresh);
   const [hasLoaded, setLoaded] = useState(items.length > 0);
   const [isSpeedtestOpen, setSpeedtestOpen] = useState(false);
+  const [addTab, setAddTab] = useState<"key" | "local">("key");
   const connection = useConnectionTests();
   const coolingIds = useCoolingIds();
 
@@ -32,7 +33,14 @@ export function Providers() {
   const isAdding = params.has("new");
   const selected = id ? items.find((item) => item.id === id) : items[0];
 
-  const openAdd = () => setParams(id ? { id, new: "1" } : { new: "1" });
+  const openAdd = () => {
+    setAddTab("key");
+    setParams(id ? { id, new: "1" } : { new: "1" });
+  };
+  const openLocalDiscover = () => {
+    setAddTab("local");
+    setParams(id ? { id, new: "1" } : { new: "1" });
+  };
   const closeAdd = () => setParams(id ? { id } : {}, { replace: true });
 
   if (!hasLoaded) return <Loading />;
@@ -49,6 +57,7 @@ export function Providers() {
   const addDialog = isAdding && (
     <AddProviderDialog
       takenNames={items.map((item) => item.name)}
+      initialTab={addTab}
       onClose={closeAdd}
       onCreated={async (created) => {
         // 先让列表里有它，再跳过去；先关弹窗，免得跳转被未保存提醒拦下时弹窗还开着。
@@ -88,6 +97,7 @@ export function Providers() {
         selectedId={selected?.id ?? null}
         onSelect={(next) => setParams({ id: next })}
         onAdd={openAdd}
+        onLocalDiscover={openLocalDiscover}
         onSpeedtest={() => setSpeedtestOpen(true)}
       />
       <div className="flex min-w-0 flex-1 flex-col">

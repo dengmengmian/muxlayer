@@ -42,6 +42,17 @@ export function Gateway() {
   );
 }
 
+/// 独立页面：侧栏底部的「模型网关」和路径页的运行条都跳到这里。
+export function GatewayPage() {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-[1080px] px-[34px] pb-10 pt-6">
+        <Gateway />
+      </div>
+    </div>
+  );
+}
+
 function GatewaySections({ settings }: { settings: api.GatewaySettings }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -51,6 +62,7 @@ function GatewaySections({ settings }: { settings: api.GatewaySettings }) {
     <>
       <StaleClients kind="address" />
       <Status settings={settings} />
+      <Addresses settings={settings} />
       <ListenForm settings={settings} />
       <SettingGroup title={t("gwset.failures")}>
         <SettingRow title={t("gwset.retry")} hint={t("gwset.retry_hint")}>
@@ -71,57 +83,6 @@ function GatewaySections({ settings }: { settings: api.GatewaySettings }) {
           onSave={(value) => save({ request_body_limit_mb: value })}
         />
       </SettingGroup>
-      <SettingGroup title={t("gwset.compact")}>
-        <SwitchSetting
-          settings={settings}
-          field="auto_compact_enabled"
-          title={t("gwset.compact_on")}
-          hint={t("gwset.compact_hint")}
-        />
-        {settings.auto_compact_enabled && (
-          <NumberSetting
-            title={t("gwset.compact_at")}
-            unit="%"
-            value={settings.auto_compact_usage_percent}
-            problem={integer(1, 95)}
-            onSave={(value) => save({ auto_compact_usage_percent: value })}
-          />
-        )}
-        <SwitchSetting
-          settings={settings}
-          field="codex_compact_enabled"
-          title={t("gwset.codex_compact")}
-          hint={t("gwset.codex_compact_hint")}
-        />
-        {settings.codex_compact_enabled && (
-          <NumberSetting
-            title={t("gwset.codex_tokens")}
-            unit="token"
-            value={settings.codex_compact_summary_max_tokens}
-            problem={integer(1, 1_000_000)}
-            onSave={(value) =>
-              save({ codex_compact_summary_max_tokens: value })
-            }
-          />
-        )}
-      </SettingGroup>
-      <SettingGroup title={t("gwset.rewrite")} hint={t("gwset.rewrite_hint")}>
-        <SwitchSetting
-          settings={settings}
-          field="body_filter_global"
-          title={t("gwset.body_filter")}
-        />
-        <SwitchSetting
-          settings={settings}
-          field="thinking_rectifier_global"
-          title={t("gwset.thinking")}
-        />
-        <SwitchSetting
-          settings={settings}
-          field="error_mapper_global"
-          title={t("gwset.error_mapper")}
-        />
-      </SettingGroup>
       <Budget settings={settings} />
     </>
   );
@@ -129,7 +90,7 @@ function GatewaySections({ settings }: { settings: api.GatewaySettings }) {
 
 function Status({ settings }: { settings: api.GatewaySettings }) {
   const { t } = useI18n();
-  const { copy } = useFiles();
+  const navigate = useNavigate();
   const { value: status, error, fetch } = useGatewayStatus();
   const { pending, startError, start, askStop, askRestart } =
     useGatewayControl();
@@ -158,19 +119,13 @@ function Status({ settings }: { settings: api.GatewaySettings }) {
   const isOutdated =
     isRunning &&
     (status?.port !== settings.port || status.host !== settings.host);
-  const base = `http://${status?.host ?? settings.host}:${status?.port ?? settings.port}`;
-  const addresses: [string, string][] = [
-    [t("gw.base_url"), `${base}/v1`],
-    ...ENDPOINTS.map(([name, path]): [string, string] => [name, base + path]),
-    [t("gwset.address.models"), `${base}/v1/models`],
-    [t("gwset.address.health"), `${base}/health`],
-  ];
 
   return (
-    <SettingGroup title={t("gwset.status")}>
-      <div className="flex flex-wrap items-center gap-2 py-2">
-        <Dot tone={tone} />
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{text}</span>
+    <>
+      <div className="flex flex-wrap items-center gap-2 pb-3">
+        <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+          {t("gw.engine")}
+        </h2>
         {isRunning ? (
           <>
             <Button disabled={pending !== null} onClick={() => run(askRestart)}>
@@ -191,8 +146,24 @@ function Status({ settings }: { settings: api.GatewaySettings }) {
           </Button>
         )}
       </div>
+      <div className="runtime mb-4">
+        <Dot tone={tone} />
+        <span className="min-w-0 flex-1 text-text-primary">{text}</span>
+        {status && (
+          <code className="font-mono text-xs">
+            {status.host}:{status.port}
+          </code>
+        )}
+        <button
+          type="button"
+          className="link text-[13px]"
+          onClick={() => navigate("/")}
+        >
+          {t("gw.view_paths")}
+        </button>
+      </div>
       {isOutdated && !pending && (
-        <div className="mb-2">
+        <div className="pb-3">
           <Notice
             tone="warn"
             action={
@@ -207,33 +178,49 @@ function Status({ settings }: { settings: api.GatewaySettings }) {
           </Notice>
         </div>
       )}
-      <SwitchSetting
-        settings={settings}
-        field="auto_start"
-        title={t("gwset.auto_start")}
-      />
-      <details className="border-t border-border py-3">
-        <summary className="cursor-pointer">{t("gwset.addresses")}</summary>
-        <p className="mt-1 text-xs text-text-secondary">
-          {t("gwset.addresses_hint")}
-        </p>
-        <dl className="mt-2">
-          {addresses.map(([name, url]) => (
-            <div key={url} className="flex items-center gap-3 py-0.5">
-              <dt className="w-36 flex-none text-text-secondary">{name}</dt>
-              <dd className="min-w-0 flex-1 truncate font-mono text-xs">
+    </>
+  );
+}
+
+function Addresses({ settings }: { settings: api.GatewaySettings }) {
+  const { t } = useI18n();
+  const { copy } = useFiles();
+  const { value: status } = useGatewayStatus();
+  const base = `http://${status?.host ?? settings.host}:${
+    status?.port ?? settings.port
+  }`;
+  const addresses: [string, string][] = [
+    [t("gw.base_url"), `${base}/v1`],
+    ...ENDPOINTS.map(([name, path]): [string, string] => [name, base + path]),
+    [t("gwset.address.models"), `${base}/v1/models`],
+    [t("gwset.address.health"), `${base}/health`],
+  ];
+  return (
+    <section aria-label={t("gwset.addresses")} className="mb-8">
+      <h2 className="pb-2 text-[16px] font-semibold tracking-[-0.01em]">
+        {t("gwset.addresses")}
+      </h2>
+      <dl>
+        {addresses.map(([name, url]) => (
+          <div
+            key={url}
+            className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0"
+          >
+            <div className="min-w-0 flex-1">
+              <dt className="font-medium">{name}</dt>
+              <dd className="truncate font-mono text-xs text-text-secondary">
                 {url}
               </dd>
-              <IconButton
-                label={t("gw.copy", { what: name })}
-                icon={Copy}
-                onClick={() => void copy(url)}
-              />
             </div>
-          ))}
-        </dl>
-      </details>
-    </SettingGroup>
+            <IconButton
+              label={t("gw.copy", { what: name })}
+              icon={Copy}
+              onClick={() => void copy(url)}
+            />
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 

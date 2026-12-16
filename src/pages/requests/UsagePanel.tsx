@@ -8,6 +8,7 @@ import { cn, formatCost, formatLatency } from "@/lib/utils";
 import { useLines } from "@/store/lines";
 import { useProviders, useRouteProfiles } from "@/store/global";
 import type {
+  BudgetStatus,
   CostBreakdown,
   DailyStat,
   RequestStats,
@@ -18,17 +19,16 @@ import { SessionUsage } from "./SessionUsage";
 import { tokenText, type Filters } from "./model";
 
 export const DIMENSIONS = [
-  "provider",
   "model",
   "client",
+  "provider",
   "line",
   "session",
 ] as const;
 type Dimension = (typeof DIMENSIONS)[number];
-const DAYS = ["1", "7", "14", "30"] as const;
-type Days = (typeof DAYS)[number];
+export const USAGE_DAYS = ["1", "7", "30"] as const;
+type Days = (typeof USAGE_DAYS)[number];
 const ROW_LIMIT = 100;
-const BAR_PX = 48;
 
 interface Usage {
   key: string;
@@ -39,6 +39,11 @@ interface Usage {
 
 interface UsagePanelProps {
   params: URLSearchParams;
+  /// 嵌在别的页面里时不要再加左右留白。
+  flush?: boolean;
+  /// page：按原型排成趋势 + 明细；embedded：留在请求记录里的旧视图。
+  variant?: "page" | "embedded";
+  budget?: BudgetStatus | null;
   filters: Filters;
   onParam: (patch: Record<string, string>) => void;
   /// 带着一个条件跳到明细。
@@ -53,33 +58,43 @@ const readChoice = <T extends string>(
 
 export function UsagePanel({
   params,
+  flush = false,
+  variant = "embedded",
+  budget = null,
   filters,
   onParam,
   onShowRequests,
 }: UsagePanelProps) {
   const { t } = useI18n();
   const dimension = readChoice(params.get("by"), DIMENSIONS, "provider");
-  const days = readChoice(params.get("days"), DAYS, "7");
+  const days = readChoice(params.get("days"), USAGE_DAYS, "7");
   const { usage, error, reload } = useUsage(dimension, days);
+  const isPage = variant === "page";
+  const dimensionControl = (
+    <Segmented
+      label={t("req.usage_by")}
+      value={dimension}
+      options={DIMENSIONS.map((item) => [item, t(`req.by.${item}`)])}
+      onChange={(by) => onParam({ by })}
+    />
+  );
+  const rangeControl = (
+    <Segmented
+      label={t("req.filter.range")}
+      value={days}
+      options={USAGE_DAYS.map((item) => [item, t(`req.days.${item}`)])}
+      onChange={(next) => onParam({ days: next })}
+    />
+  );
 
   return (
-    <div className="flex flex-col gap-4 px-6 pb-8">
-      <div className="flex flex-wrap items-center gap-2">
-        <Segmented
-          label={t("req.usage_by")}
-          value={dimension}
-          options={DIMENSIONS.map((item) => [item, t(`req.by.${item}`)])}
-          onChange={(by) => onParam({ by })}
-        />
-        {dimension !== "session" && (
-          <Segmented
-            label={t("req.filter.range")}
-            value={days}
-            options={DAYS.map((item) => [item, t(`req.days.${item}`)])}
-            onChange={(next) => onParam({ days: next })}
-          />
-        )}
-      </div>
+    <div className={cn("flex flex-col gap-6", !flush && "px-6 pb-8")}>
+      {!isPage && (
+        <div className="flex flex-wrap items-center gap-2">
+          {dimensionControl}
+          {dimension !== "session" && rangeControl}
+        </div>
+      )}
       {error && usage && (
         <Notice tone="warn">{t("req.stale", { error })}</Notice>
       )}
@@ -93,23 +108,95 @@ export function UsagePanel({
         )
       ) : (
         <>
-          {dimension === "line" ? (
-            <LineTable
-              rows={usage.lines}
-              onPick={(line) => onShowRequests({ line })}
-            />
+          {isPage && <TrendSection daily={usage.stats.daily} />}
+          <section className="flex flex-col gap-3">
+            {isPage && (
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.01em]">
+                  {t("usage.detail")}
+                </h3>
+                {dimensionControl}
+              </div>
+            )}
+            {dimension === "line" ? (
+              <LineTable
+                rows={usage.lines}
+                onPick={(line) => onShowRequests({ line })}
+              />
+            ) : (
+              <CostTable
+                dimension={dimension}
+                rows={usage.rows}
+                onPick={(value) => onShowRequests({ [dimension]: value })}
+              />
+            )}
+          </section>
+          {isPage ? (
+            <BudgetNote budget={budget} />
           ) : (
-            <CostTable
-              dimension={dimension}
-              rows={usage.rows}
-              onPick={(value) => onShowRequests({ [dimension]: value })}
-            />
+            <>
+              {days !== "1" && <DailyBars daily={usage.stats.daily} />}
+              <Totals stats={usage.stats} />
+            </>
           )}
-          {days !== "1" && <DailyBars daily={usage.stats.daily} />}
-          <Totals stats={usage.stats} />
         </>
       )}
     </div>
+  );
+}
+
+function BudgetNote({ budget }: { budget: BudgetStatus | null }) {
+  const { t } = useI18n();
+  if (!budget) return null;
+  const strategy = ["notify_only", "block", "force_cheapest"].includes(
+    budget.strategy
+  )
+    ? budget.strategy
+    : "notify_only";
+  return (
+    <p className="border-t border-border pt-3 text-xs text-text-secondary">
+      {budget.limit === null
+        ? t("usage.budget_none")
+        : t("usage.budget_note", {
+            amount: formatCost(budget.limit),
+            strategy: t(`gwset.over.${strategy}`),
+          })}
+    </p>
+  );
+}
+
+function TrendSection({ daily }: { daily: DailyStat[] }) {
+  const { t } = useI18n();
+  const busiest = peakOf(daily, (day) => day.total);
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <h3 className="min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.01em]">
+          {t("req.daily")}
+        </h3>
+        <span className="text-xs text-text-secondary">
+          {t("usage.daily_note")}
+        </span>
+      </div>
+      {!busiest && (
+        <p className="text-xs text-text-secondary">{t("usage.no_trend")}</p>
+      )}
+      {busiest && (
+        <DailyFigure
+          showTitle={false}
+          title={t("req.daily")}
+          label={t("req.daily_label", {
+            day: busiest.date,
+            n: busiest.total,
+            failed: daily.reduce((sum, day) => sum + day.errors, 0),
+          })}
+          daily={daily}
+          highest={busiest.total}
+          valueOf={(day) => day.total}
+          failedOf={(day) => day.errors}
+        />
+      )}
+    </section>
   );
 }
 
@@ -155,8 +242,7 @@ function useUsage(dimension: Dimension, days: Days) {
   };
 }
 
-const NUMBER_HEAD = "w-20 py-1.5 text-right font-normal";
-const WIDE = "hidden @min-[760px]/main:table-cell";
+const NUMBER_HEAD = "w-24 py-2 text-right font-normal";
 
 function CostTable({
   dimension,
@@ -183,49 +269,35 @@ function CostTable({
   return (
     <div>
       <table className="w-full table-fixed text-left tabular-nums">
-        <thead className="text-xs text-text-muted">
-          <tr>
-            <th className="py-1.5 font-normal">{t(`req.by.${dimension}`)}</th>
-            <th className={NUMBER_HEAD}>{t("req.col.calls")}</th>
-            <th className={NUMBER_HEAD}>{t("req.tokens.input")}</th>
-            <th className={NUMBER_HEAD}>{t("req.tokens.output")}</th>
-            <th className={cn(NUMBER_HEAD, WIDE)}>
-              {t("req.tokens.cache_read")}
+        <thead className="text-xs text-text-secondary">
+          <tr className="border-b border-border">
+            <th className="py-2 font-normal">{t(`req.by.${dimension}`)}</th>
+            <th className={NUMBER_HEAD}>{t("usage.calls")}</th>
+            <th className="w-56 py-2 text-right font-normal">
+              {t("usage.tokens_io")}
             </th>
-            <th className={cn(NUMBER_HEAD, WIDE)}>
-              {t("req.tokens.cache_write")}
-            </th>
-            <th className="w-32 py-1.5 text-right font-normal">
-              {t("req.col.cost")}
+            <th className="w-32 py-2 text-right font-normal">
+              {t("usage.estimated_cost")}
             </th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.key} className="border-t border-border align-top">
-              <td className="py-1.5 pr-3 [overflow-wrap:anywhere]">
+            <tr key={row.key} className="border-b border-border align-middle">
+              <td className="py-2.5 pr-3 [overflow-wrap:anywhere]">
                 <button
                   type="button"
-                  className="link text-left"
+                  className="text-left font-medium hover:underline"
                   onClick={() => onPick(row.key)}
                 >
                   {row.key}
                 </button>
               </td>
-              <td className="py-1.5 text-right">{row.request_count}</td>
-              <td className="py-1.5 text-right">
-                {tokenText(row.input_tokens)}
+              <td className="py-2.5 text-right">{row.request_count}</td>
+              <td className="whitespace-nowrap py-2.5 text-right">
+                {tokenText(row.input_tokens)} / {tokenText(row.output_tokens)}
               </td>
-              <td className="py-1.5 text-right">
-                {tokenText(row.output_tokens)}
-              </td>
-              <td className={cn("py-1.5 text-right", WIDE)}>
-                {tokenText(row.cache_read_tokens)}
-              </td>
-              <td className={cn("py-1.5 text-right", WIDE)}>
-                {tokenText(row.cache_write_tokens)}
-              </td>
-              <td className="py-1.5 text-right">
+              <td className="py-2.5 text-right">
                 <Cost
                   cost={row.cost}
                   calls={row.request_count}
@@ -287,7 +359,7 @@ function LineTable({
       <thead className="text-xs text-text-muted">
         <tr>
           <th className="py-1.5 font-normal">{t("req.by.line")}</th>
-          <th className={NUMBER_HEAD}>{t("shell.requests")}</th>
+          <th className={NUMBER_HEAD}>{t("usage.requests")}</th>
           <th className={NUMBER_HEAD}>{t("req.col.success")}</th>
           <th className="w-24 py-1.5 text-right font-normal">
             {t("req.col.average")}
@@ -333,39 +405,24 @@ function LineTable({
   );
 }
 
-/// 每天的请求和花费各一排柱子；没花钱也要看得到请求和失败。
+/// 每天的请求走势；没花钱也要看得到请求和失败。
 function DailyBars({ daily }: { daily: DailyStat[] }) {
   const { t } = useI18n();
   const busiest = peakOf(daily, (day) => day.total);
-  const dearest = peakOf(daily, (day) => day.cost);
   if (!busiest) return null;
   return (
-    <>
-      <DailyFigure
-        title={t("req.daily")}
-        label={t("req.daily_label", {
-          day: busiest.date,
-          n: busiest.total,
-          failed: daily.reduce((sum, day) => sum + day.errors, 0),
-        })}
-        daily={daily}
-        highest={busiest.total}
-        valueOf={(day) => day.total}
-        failedOf={(day) => day.errors}
-      />
-      {dearest && (
-        <DailyFigure
-          title={t("req.daily_cost")}
-          label={t("req.daily_cost_label", {
-            day: dearest.date,
-            cost: formatCost(dearest.cost),
-          })}
-          daily={daily}
-          highest={dearest.cost}
-          valueOf={(day) => day.cost}
-        />
-      )}
-    </>
+    <DailyFigure
+      title={t("req.daily")}
+      label={t("req.daily_label", {
+        day: busiest.date,
+        n: busiest.total,
+        failed: daily.reduce((sum, day) => sum + day.errors, 0),
+      })}
+      daily={daily}
+      highest={busiest.total}
+      valueOf={(day) => day.total}
+      failedOf={(day) => day.errors}
+    />
   );
 }
 
@@ -383,6 +440,7 @@ function DailyFigure({
   highest,
   valueOf,
   failedOf = () => 0,
+  showTitle = true,
 }: {
   title: string;
   label: string;
@@ -390,38 +448,84 @@ function DailyFigure({
   highest: number;
   valueOf: (day: DailyStat) => number;
   failedOf?: (day: DailyStat) => number;
+  showTitle?: boolean;
 }) {
   const { t } = useI18n();
-  const heightOf = (value: number) => (value / highest) * BAR_PX;
+  const W = 600;
+  const H = 132;
+  const TOP = 12;
+  const BOTTOM = H - 12;
+  const usable = BOTTOM - TOP;
+  const xOf = (index: number) =>
+    daily.length <= 1 ? W : (index / (daily.length - 1)) * W;
+  const yOf = (value: number) => BOTTOM - (value / highest) * usable;
+  const points = daily.map((day, index) => ({
+    x: xOf(index),
+    y: yOf(valueOf(day)),
+    failed: failedOf(day),
+    day,
+  }));
+  const line = points
+    .map(
+      (point, index) =>
+        `${index === 0 ? "M" : "L"}${point.x.toFixed(1)} ${point.y.toFixed(1)}`
+    )
+    .join(" ");
+  const area = `${line} L${W} ${BOTTOM} L0 ${BOTTOM} Z`;
+  const last = points[points.length - 1];
   return (
     <figure className="flex flex-col gap-1">
-      <figcaption className="font-semibold">{title}</figcaption>
-      <div
-        role="img"
-        aria-label={label}
-        className="flex items-end gap-px"
-        style={{ height: BAR_PX }}
-      >
-        {daily.map((day) => (
-          <span
-            key={day.date}
-            title={t("req.daily_item", {
-              day: day.date,
-              n: day.total,
-              failed: day.errors,
-              cost: formatCost(day.cost),
-            })}
-            className="flex max-w-6 flex-1 flex-col justify-end bg-border-strong"
-            style={{ height: Math.max(1, heightOf(valueOf(day))) }}
-          >
-            {failedOf(day) > 0 && (
-              <span
-                className="bg-error"
-                style={{ height: Math.max(2, heightOf(failedOf(day))) }}
-              />
-            )}
-          </span>
-        ))}
+      {showTitle && <figcaption className="font-semibold">{title}</figcaption>}
+      <div role="img" aria-label={label} className="relative">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          className="h-[150px] w-full text-accent"
+        >
+          {[0.25, 0.5, 0.75].map((ratio) => (
+            <line
+              key={ratio}
+              x1="0"
+              x2={W}
+              y1={TOP + usable * ratio}
+              y2={TOP + usable * ratio}
+              stroke="var(--color-border)"
+              strokeDasharray="3 4"
+              strokeWidth="1"
+            />
+          ))}
+          <path d={area} fill="currentColor" opacity="0.12" />
+          <path
+            d={line}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+          />
+          {points.map((point) => (
+            <circle
+              key={point.day.date}
+              cx={point.x}
+              cy={point.y}
+              r="3"
+              fill={point.failed > 0 ? "var(--color-error)" : "currentColor"}
+            >
+              <title>
+                {t("req.daily_item", {
+                  day: point.day.date,
+                  n: point.day.total,
+                  failed: point.day.errors,
+                  cost: formatCost(point.day.cost),
+                })}
+              </title>
+            </circle>
+          ))}
+          {last && <circle cx={last.x} cy={last.y} r="4" fill="currentColor" />}
+        </svg>
+      </div>
+      <div className="flex justify-between text-xs tabular-nums text-text-secondary">
+        <span>{daily[0]?.date.slice(5)}</span>
+        <span>{daily[daily.length - 1]?.date.slice(5)}</span>
       </div>
       <p className="text-xs tabular-nums text-text-muted">{label}</p>
     </figure>

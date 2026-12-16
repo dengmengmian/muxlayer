@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
+import { CircleHelp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useSessionDrafts } from "@/store/sessionDrafts";
@@ -53,12 +54,16 @@ export function ClarificationCard({
     <form
       ref={rootRef}
       aria-label={t("sess.clarify.title")}
-      className="flex max-h-[58%] flex-none flex-col gap-4 overflow-y-auto border-t border-border bg-info-soft px-5 py-3"
+      className="flex max-h-[58%] flex-none flex-col gap-4 overflow-y-auto border-l-[3px] border-l-warning bg-warning-soft px-5 py-4"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
       }}
     >
+      <h2 className="flex items-center gap-2 font-semibold text-warning">
+        <CircleHelp aria-hidden="true" className="h-4 w-4" />
+        {t("sess.clarify.title")}
+      </h2>
       {questions.map((question, index) => (
         <Question
           key={index}

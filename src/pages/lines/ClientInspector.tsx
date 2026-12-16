@@ -6,6 +6,7 @@ import * as api from "@/lib/api";
 import { toast } from "@/components/common/Toast";
 import {
   Button,
+  Dot,
   IconButton,
   Inspector,
   InspectorSection,
@@ -14,6 +15,7 @@ import {
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { isConnected, lineProtocolOf, type Client } from "@/store/clients";
+import { useGatewayStatus } from "@/store/global";
 import type {
   ClientChangeRequest,
   HistoryEntry,
@@ -25,19 +27,35 @@ import { CLIENT_FILES } from "./clientFiles";
 import { ClientTestDialog } from "./ClientTestDialog";
 import { useLineText } from "./useLineText";
 
-export function ClientInspector({
-  client,
-  group,
-  now,
-  onOpenLine,
-  onClose,
-}: {
+export interface ClientDetailProps {
   client: Client;
   group: LineGroup | undefined;
   now: number;
   onOpenLine: (protocol: string) => void;
-  onClose: () => void;
-}) {
+}
+
+export function ClientInspector({
+  onClose,
+  ...props
+}: ClientDetailProps & { onClose: () => void }) {
+  const { t } = useI18n();
+  return (
+    <Inspector
+      title={props.client.entry.display_name}
+      subtitle={t(`client.state.${props.client.status.state}`)}
+      onClose={onClose}
+    >
+      <ClientDetail {...props} />
+    </Inspector>
+  );
+}
+
+export function ClientDetail({
+  client,
+  group,
+  now,
+  onOpenLine,
+}: ClientDetailProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { lineName } = useLineText();
@@ -49,6 +67,7 @@ export function ClientInspector({
   const [confirm, confirmDialog] = useConfirm();
   const protocol = lineProtocolOf(entry);
   const name = entry.display_name;
+  const gateway = useGatewayStatus((state) => state.value);
 
   const readProcesses = useCallback(async () => {
     try {
@@ -85,62 +104,60 @@ export function ClientInspector({
   const isOn = isConnected(status);
   const isStale = isOn && status.state !== "connected";
   return (
-    <Inspector
-      title={name}
-      subtitle={t(`client.state.${status.state}`)}
-      onClose={onClose}
-    >
+    <>
       <div className="flex flex-col gap-3 px-5 pb-3.5">
         <StateNotice client={client} />
-        {isOn ? (
-          <button
-            type="button"
-            className="link self-start"
-            onClick={() => onOpenLine(protocol)}
-          >
-            {t("client.via", { line: lineName(protocol) })}
-          </button>
-        ) : (
-          <p className="text-text-secondary">
-            {group?.current?.expected
-              ? t("client.will_use", {
-                  line: lineName(protocol),
-                  provider: group.current.expected.provider_name,
-                })
-              : t("client.will_use_none", { line: lineName(protocol) })}
-          </p>
-        )}
         {entry.protocol === "gemini" && (
           <div className="flex flex-col gap-1 text-xs text-text-muted">
             <p>{t("client.gemini_note")}</p>
             <p>{t("client.gemini_trust")}</p>
           </div>
         )}
-        <Facts client={client} processes={processes} now={now} />
-        {entry.id === "codex" && (
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={isLegacy}
-              onChange={(event) => setLegacy(event.target.checked)}
-            />
-            {t("client.legacy")}
-          </label>
-        )}
+      </div>
+      <InspectorSection
+        title={t("client.connection_title")}
+        action={<FileActions id={entry.id} />}
+      >
+        <Row label={t("client.config_files")}>
+          {entry.config_files.map((file) => (
+            <div key={file.path} className="text-right">
+              <code className="break-all text-xs">{file.path}</code>
+              {!file.exists && (
+                <span className="ml-2 text-xs text-text-muted">
+                  {t("client.file_missing")}
+                </span>
+              )}
+            </div>
+          ))}
+        </Row>
+        <Row label={t("client.target")}>
+          <code className="break-all text-xs">{status.base_url ?? "—"}</code>
+        </Row>
+        <Row label={t("client.gateway")}>
+          <span className="inline-flex flex-wrap items-center justify-end gap-2">
+            <Dot tone={gateway?.running ? "live" : "neutral"} />
+            <span>
+              {gateway?.running
+                ? t("gw.running")
+                : gateway
+                  ? t("gw.stopped")
+                  : t("gw.unknown")}
+            </span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => navigate("/gateway")}
+            >
+              {t("client.manage")}
+            </button>
+          </span>
+        </Row>
+        <div className="pt-2">
+          <Facts client={client} processes={processes} now={now} />
+        </div>
+      </InspectorSection>
+      <div className="flex flex-col gap-2 px-5 pb-3.5">
         <div className="flex flex-wrap gap-2">
-          <Button
-            kind={isOn && !isStale ? "default" : "primary"}
-            disabled={
-              entry.connect_support !== "supported" ||
-              status.state === "unreadable"
-            }
-            onClick={connect}
-          >
-            {t(isOn ? "client.rewrite" : "client.connect")}
-          </Button>
-          {isOn && (
-            <Button onClick={() => setTesting(true)}>{t("client.test")}</Button>
-          )}
           {isOn && (
             <Button
               onClick={() =>
@@ -150,52 +167,116 @@ export function ClientInspector({
               {t("client.official")}
             </Button>
           )}
+          <Button
+            kind={isOn && !isStale ? "default" : "primary"}
+            disabled={
+              entry.connect_support !== "supported" ||
+              status.state === "unreadable"
+            }
+            onClick={connect}
+          >
+            {t(
+              isOn
+                ? isStale
+                  ? "client.rewrite"
+                  : "client.reapply"
+                : "client.connect"
+            )}
+          </Button>
+          {isOn && (
+            <Button onClick={() => setTesting(true)}>{t("client.test")}</Button>
+          )}
           {processes && processes.length > 0 && (
             <Button onClick={() => quit(processes)}>{t("client.kill")}</Button>
           )}
           {entry.id === "codex" && isOn && <RestartCodex />}
         </div>
+        {entry.id === "codex" && (
+          <label className="flex items-center gap-2 text-text-secondary">
+            <input
+              type="checkbox"
+              checked={isLegacy}
+              onChange={(event) => setLegacy(event.target.checked)}
+            />
+            {t("client.legacy")}
+          </label>
+        )}
       </div>
-      <InspectorSection
-        title={t("client.config_files")}
-        action={<FileActions id={entry.id} />}
-      >
-        {entry.config_files.map((file) => (
-          <div key={file.path}>
-            <code className="break-all text-xs">{file.path}</code>
-            {!file.exists && (
-              <span className="ml-2 text-xs text-text-muted">
-                {t("client.file_missing")}
-              </span>
+      <InspectorSection title={t("client.related")}>
+        <Row
+          label={t("client.default_line", {
+            line: lineName(protocol),
+          })}
+        >
+          <button
+            type="button"
+            className="link"
+            onClick={() => onOpenLine(protocol)}
+          >
+            {t("client.edit_line")}
+          </button>
+        </Row>
+        <Row label={t("client.extensions")}>
+          <span className="flex flex-wrap justify-end gap-3">
+            {entry.supports_mcp && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => navigate("/extensions/mcp")}
+              >
+                {t("ext.mcp")}
+              </button>
             )}
-          </div>
-        ))}
-      </InspectorSection>
-      <Backups
-        client={client}
-        now={now}
-        onRestore={(id) => setChange({ kind: "restore", history_id: id })}
-      />
-      <InspectorSection>
-        <div className="flex flex-wrap gap-4">
+            <button
+              type="button"
+              className="link"
+              onClick={() => navigate("/extensions/skills")}
+            >
+              {t("ext.skills")}
+            </button>
+            <button
+              type="button"
+              className="link"
+              onClick={() => navigate("/extensions/instructions")}
+            >
+              {t("ext.instructions")}
+            </button>
+          </span>
+        </Row>
+        <Row label={t("client.sessions")}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => navigate("/sessions")}
+          >
+            {t("client.view_sessions")}
+          </button>
+        </Row>
+        <Row label={t("client.gateway_traffic")}>
           <button
             type="button"
             className="link"
             onClick={() => navigate(`/requests?client=${entry.id}`)}
           >
-            {t("client.requests")}
+            {t("client.view_logs")}
           </button>
-          {entry.supports_mcp && (
-            <button
-              type="button"
-              className="link"
-              onClick={() => navigate("/extensions/mcp")}
-            >
-              {t("client.mcp")}
-            </button>
-          )}
-        </div>
+        </Row>
+        <p className="pt-1 text-xs text-text-secondary">
+          {group?.current?.expected
+            ? t("client.will_use", {
+                line: lineName(protocol),
+                provider: group.current.expected.provider_name,
+              })
+            : t("client.will_use_none", { line: lineName(protocol) })}
+        </p>
       </InspectorSection>
+      <div id="client-history">
+        <Backups
+          client={client}
+          now={now}
+          onRestore={(id) => setChange({ kind: "restore", history_id: id })}
+        />
+      </div>
       {change && (
         <ClientChangeDialog
           request={change}
@@ -211,7 +292,22 @@ export function ClientInspector({
         <ClientTestDialog client={client} onClose={() => setTesting(false)} />
       )}
       {confirmDialog}
-    </Inspector>
+    </>
+  );
+}
+
+function Row({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-10 items-center gap-4 border-t border-border py-2 first:border-t-0">
+      <span className="w-44 flex-none text-text-secondary">{label}</span>
+      <div className="min-w-0 flex-1 text-right">{children}</div>
+    </div>
   );
 }
 

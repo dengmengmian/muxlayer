@@ -1,11 +1,15 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowLeftRight,
-  Cloud,
-  ListTree,
-  MessageSquare,
+  Bot,
+  ChartSpline,
+  Cpu,
+  Layers,
+  MessagesSquare,
+  Monitor,
   Puzzle,
-  Waypoints,
+  Radio,
+  Route,
+  ScrollText,
 } from "lucide-react";
 
 export interface NavEntry {
@@ -14,22 +18,53 @@ export interface NavEntry {
   icon: LucideIcon;
 }
 
-export const PRIMARY_NAV: readonly NavEntry[] = [
-  { to: "/", labelKey: "shell.lines", icon: Waypoints },
-  { to: "/providers", labelKey: "shell.providers", icon: Cloud },
-  { to: "/requests", labelKey: "shell.requests", icon: ListTree },
-  { to: "/sessions", labelKey: "shell.sessions", icon: MessageSquare },
-  { to: "/agents", labelKey: "shell.agents", icon: ArrowLeftRight },
-  { to: "/extensions", labelKey: "shell.extensions", icon: Puzzle },
+export interface NavGroup {
+  labelKey: string;
+  entries: readonly NavEntry[];
+}
+
+export const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    labelKey: "shell.group.access",
+    entries: [
+      { to: "/", labelKey: "shell.lines", icon: Route },
+      { to: "/providers", labelKey: "shell.providers", icon: Layers },
+      { to: "/clients", labelKey: "shell.clients", icon: Monitor },
+      { to: "/extensions", labelKey: "shell.extensions", icon: Puzzle },
+    ],
+  },
+  {
+    labelKey: "shell.group.agent",
+    entries: [
+      { to: "/agents", labelKey: "shell.agents", icon: Bot },
+      { to: "/sessions", labelKey: "shell.sessions", icon: MessagesSquare },
+    ],
+  },
+  {
+    labelKey: "shell.group.analysis",
+    entries: [
+      { to: "/requests", labelKey: "shell.requests", icon: ScrollText },
+      { to: "/usage", labelKey: "shell.usage", icon: ChartSpline },
+    ],
+  },
 ];
+
+export const PRIMARY_NAV: readonly NavEntry[] = NAV_GROUPS.flatMap(
+  (group) => group.entries
+);
+
+/// 侧栏底部的两个常驻服务入口。
+export const ENGINE_NAV = {
+  gateway: { to: "/gateway", labelKey: "gw.engine", icon: Radio },
+  service: { to: "/service", labelKey: "shell.service", icon: Cpu },
+} as const;
 
 export const EXTENSION_SECTIONS = ["mcp", "skills", "instructions"] as const;
 export const SETTING_SECTIONS = [
   "general",
-  "gateway",
+  "rules",
   "security",
   "data",
-  "diagnostics",
   "pet",
   "about",
 ] as const;
@@ -37,10 +72,8 @@ export const SETTING_SECTIONS = [
 /// 旧地址 → 新地址。书签、桌宠菜单、托盘和外部深链都可能还在用旧地址。
 export const LEGACY_ROUTES: Readonly<Record<string, string>> = {
   "/routes": "/",
-  "/tools": "/?clients=1",
-  "/gateway": "/settings/gateway",
+  "/tools": "/clients",
   "/logs": "/requests",
-  "/diagnostics": "/settings/diagnostics",
   "/instructions": "/extensions/instructions",
   "/mcp": "/extensions/mcp",
   "/skills": "/extensions/skills",

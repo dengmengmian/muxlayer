@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Button, Dot, InspectorSection, TONE_TEXT, Tag } from "@/components/ui";
+import { Button, Dot, TONE_TEXT, Tag } from "@/components/ui";
 import { memberViews } from "@/pages/lines/model";
 import { useLineText } from "@/pages/lines/useLineText";
 import { useI18n } from "@/lib/i18n";
@@ -8,6 +8,7 @@ import { useClock } from "@/lib/useClock";
 import { cn } from "@/lib/utils";
 import { useLines } from "@/store/lines";
 import type { ProviderView } from "@/lib/bindings";
+import { ProviderSection } from "./DetailSection";
 import { PreferredDialog } from "./PreferredDialog";
 
 export function LinesSection({ provider }: { provider: ProviderView }) {
@@ -24,7 +25,7 @@ export function LinesSection({ provider }: { provider: ProviderView }) {
     return view ? [{ line, view }] : [];
   });
   return (
-    <InspectorSection
+    <ProviderSection
       title={t("prov.lines")}
       action={
         <Button
@@ -48,7 +49,7 @@ export function LinesSection({ provider }: { provider: ProviderView }) {
         {rows.map(({ line, view }) => (
           <li
             key={line.profile.id}
-            className="flex min-h-9 flex-wrap items-center gap-x-3 border-t border-border py-1 first:border-t-0"
+            className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2.5"
           >
             <button
               type="button"
@@ -61,7 +62,7 @@ export function LinesSection({ provider }: { provider: ProviderView }) {
             >
               {lineName(line.profile.input_protocol)}
             </button>
-            <span className="min-w-0 truncate text-text-secondary">
+            <span className="min-w-0 flex-1 truncate text-text-secondary">
               {line.profile.name}
             </span>
             {!line.is_effective && <Tag>{t("prov.plan_inactive")}</Tag>}
@@ -78,7 +79,9 @@ export function LinesSection({ provider }: { provider: ProviderView }) {
         ))}
       </ul>
       {provider.is_active && (
-        <p className="text-xs text-text-secondary">{t("prov.is_fallback")}</p>
+        <p className="pt-2 text-xs text-text-secondary">
+          {t("prov.is_fallback")}
+        </p>
       )}
       {isPicking && (
         <PreferredDialog
@@ -86,6 +89,6 @@ export function LinesSection({ provider }: { provider: ProviderView }) {
           onClose={() => setPicking(false)}
         />
       )}
-    </InspectorSection>
+    </ProviderSection>
   );
 }
