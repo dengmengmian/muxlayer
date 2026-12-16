@@ -775,6 +775,42 @@ select.form-input {
 .route-wires svg {
   display: block;
 }
+.route-wires svg > g {
+  transition: opacity 180ms ease;
+}
+.route-pulse {
+  fill: none;
+  stroke: var(--color-text-primary);
+  stroke-linecap: round;
+  animation: route-transfer 1.6s cubic-bezier(0.32, 0, 0.68, 1) both;
+}
+@keyframes route-transfer {
+  0% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+  12%,
+  88% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+.route-wires:has(.route-pulse) .hub .brand-mark {
+  animation: route-receive 640ms 480ms ease-in-out;
+}
+@keyframes route-receive {
+  50% {
+    transform: scale(1.065);
+    box-shadow:
+      0 0 0 6px var(--color-bg),
+      0 0 0 7px var(--color-border-strong),
+      0 0 0 11px color-mix(in srgb, currentColor 9%, transparent),
+      0 8px 14px #0002;
+  }
+}
 .hub {
   position: absolute;
   top: 50%;

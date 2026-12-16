@@ -1,9 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Menu, MenuItem } from "@/components/ui";
 import { BrandMark, ToolLogo } from "@/components/ui/ToolLogo";
 import { useI18n } from "@/lib/i18n";
-import type { LineMember, RequestPage } from "@/lib/bindings";
+import type {
+  ActiveRequest,
+  LineMember,
+  RequestPage,
+  RequestSummary,
+} from "@/lib/bindings";
 import { isConnected, lineProtocolOf, type Client } from "@/store/clients";
 import { cn } from "@/lib/utils";
 import { isDown, memberViews, type LineGroup } from "./model";
@@ -41,6 +46,17 @@ export function RouteFlow({
   const { t } = useI18n();
   const { protocol, lineName, member: describe } = useLineText();
   const [highlight, setHighlight] = useState<number | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(
+    () =>
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
+  );
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!media) return;
+    const update = () => setReducedMotion(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
   const rows = useMemo(
     () =>
       groups.flatMap((group) => {
@@ -49,12 +65,17 @@ export function RouteFlow({
             isConnected(c.status) && lineProtocolOf(c.entry) === group.protocol
         );
         const tools: (Client | null)[] = linked.length ? linked : [null];
-        return tools.map((client) => {
-          const match = (r: { client: string | null }) =>
-            client
-              ? r.client === client.entry.id ||
-                r.client === client.entry.display_name
-              : true;
+        return tools.map((client, toolIndex) => {
+          const match = (r: { client: string | null }) => {
+            if (!client) return true;
+            const name = r.client?.split("/", 1)[0].toLowerCase();
+            return (
+              name === client.entry.id ||
+              name === client.entry.display_name.toLowerCase() ||
+              (client.entry.id === "codex" && name === "codex_exec") ||
+              (client.entry.id === "codeleveler" && name === "leveler")
+            );
+          };
           const requests =
             today && today.items.length === today.total
               ? today.items.filter(
@@ -81,6 +102,14 @@ export function RouteFlow({
             group,
             client,
             active,
+            // 未上报工具名的请求只走协议共用的出站段，每个协议画一次。
+            anonymous:
+              client && toolIndex === 0 && line
+                ? {
+                    active: line.active.filter((r) => r.client === "Generic"),
+                    answer: last?.client === "Generic" ? last : null,
+                  }
+                : null,
             fault,
             answer: last && match(last) ? last : null,
             count: requests?.length,
@@ -119,17 +148,18 @@ export function RouteFlow({
             viewBox={"0 0 240 " + height}
             preserveAspectRatio="none"
           >
-            {rows.map(({ group, client, count, active, fault }, index) => {
+            {rows.map((row, index) => {
+              const { group, client, count, active, fault, answer } = row;
               const y = index * 64 + 32;
               const hub =
                 height / 2 +
                 (rows.length < 2 ? 0 : (12 * index) / (rows.length - 1) - 6);
-              const d = `M 3 ${y} C 64 ${y} 65 ${hub} 120 ${hub} S 176 ${y} 237 ${y}`;
+              const outgoing = `C 175 ${hub} 176 ${y} 237 ${y}`;
+              const d = `M 3 ${y} C 64 ${y} 65 ${hub} 120 ${hub} ${outgoing}`;
               const broken =
                 isDown(group) ||
                 !!fault ||
                 (client && client.status.state !== "connected");
-              const event = active.find((r) => r.current);
               return (
                 <g
                   key={client?.entry.id ?? group.protocol}
@@ -167,31 +197,16 @@ export function RouteFlow({
                       }
                     />
                   ))}
-                  {running && !broken && event?.current && (
-                    <circle
-                      className="route-pulse"
-                      key={event.request_id + ":" + event.current.index}
-                      r="2.25"
-                      opacity="0"
-                      fill="currentColor"
-                    >
-                      <animateMotion
-                        begin="indefinite"
-                        ref={startPulse}
-                        path={d}
-                        dur="1.2s"
-                        calcMode="spline"
-                        keyTimes="0;1"
-                        keySplines=".42 0 .58 1"
-                      />
-                      <animate
-                        begin="indefinite"
-                        ref={startPulse}
-                        attributeName="opacity"
-                        values="0;1;1;0"
-                        dur="1.2s"
-                      />
-                    </circle>
+                  {running && !broken && !reducedMotion && (
+                    <g key={group.current?.profile.id}>
+                      <RoutePulses path={d} active={active} answer={answer} />
+                      {row.anonymous && (
+                        <RoutePulses
+                          path={`M 120 ${hub} ${outgoing}`}
+                          {...row.anonymous}
+                        />
+                      )}
+                    </g>
                   )}
                 </g>
               );
@@ -420,8 +435,85 @@ export function RouteFlow({
   );
 }
 
-// 动态插入时从请求事件开始计时，避免沿用 SVG 文档打开的时间。
-function startPulse(element: SVGElement | null) {
-  if (element && "beginElement" in element)
-    (element as SVGAnimationElement).beginElement();
+// 同一路线的并发光点错开，流量突增时限制同时绘制的数量。
+const MAX_PULSES = 4;
+
+function RoutePulses({
+  path,
+  active,
+  answer,
+}: {
+  path: string;
+  active: ActiveRequest[];
+  answer: RequestSummary | null;
+}) {
+  const [pulses, setPulses] = useState<{ id: string; delay: number }[]>([]);
+  const previousAnswer = useRef(answer?.request_id);
+  const seen = useRef(new Map<string, number>());
+
+  useEffect(() => {
+    const incoming: string[] = [];
+    for (const { request_id, current } of active) {
+      if (!current || seen.current.get(request_id) === current.index) continue;
+      seen.current.set(request_id, current.index);
+      incoming.push(request_id + ":" + current.index);
+    }
+
+    // 网关可能在两次快照之间就完成了短请求。首次加载的历史应答不播放。
+    if (
+      answer &&
+      answer.request_id !== previousAnswer.current &&
+      !seen.current.has(answer.request_id) &&
+      Date.now() - Date.parse(answer.timestamp) < 3000
+    ) {
+      incoming.push(answer.request_id);
+    }
+    previousAnswer.current = answer?.request_id;
+    if (seen.current.size > 128) {
+      const live = new Set(active.map((r) => r.request_id));
+      for (const id of seen.current.keys()) {
+        if (!live.has(id)) seen.current.delete(id);
+      }
+    }
+    if (!incoming.length) return;
+    setPulses((current) => [
+      ...current,
+      ...incoming
+        .slice(0, MAX_PULSES - current.length)
+        .map((id, i) => ({ id, delay: i * 190 })),
+    ]);
+  }, [active, answer]);
+
+  return pulses.map(({ id, delay }) => (
+    <g
+      key={id}
+      className="route-pulse"
+      style={{ animationDelay: delay + "ms" }}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget)
+          setPulses((items) => items.filter((item) => item.id !== id));
+      }}
+    >
+      <path
+        d={path}
+        pathLength="100"
+        strokeWidth="2.5"
+        strokeDasharray="0 103 7 0"
+        opacity=".32"
+      />
+      <path
+        d={path}
+        pathLength="100"
+        strokeWidth="10"
+        strokeDasharray=".1 110"
+        opacity=".12"
+      />
+      <path
+        d={path}
+        pathLength="100"
+        strokeWidth="5"
+        strokeDasharray=".1 110"
+      />
+    </g>
+  ));
 }

@@ -433,6 +433,117 @@ describe("线路首页", () => {
     expect(graph.querySelector("animateMotion")).toBeNull();
     expect(within(graph).getByText("Other")).toBeVisible();
   });
+  it("并发请求各自经过中枢，快速完成后仍能走完，刷新不会重播", async () => {
+    const path = line([member("a")]);
+    setup([path]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    const update = (patch: Partial<LineStatus>) =>
+      act(async () => {
+        useLines.setState({
+          value: {
+            lines: [{ ...path, ...patch }],
+            budget: "normal",
+            unassigned_active: [],
+          },
+        });
+      });
+    const pulses = () => graph.querySelectorAll(".route-pulse");
+    const first = active("a");
+    const second = active("a", { request_id: "r2" });
+    await update({ active: [first, second] });
+    expect(pulses()).toHaveLength(2);
+    const dot = pulses()[0];
+    const last_answer = request("r2", { timestamp: new Date().toISOString() });
+    await update({ last_answer });
+    expect(pulses()).toHaveLength(2);
+    expect(pulses()[0]).toBe(dot);
+    // jsdom 缺少 AnimationEvent 时，React 监听 WebKit 前缀事件。
+    const end =
+      "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
+    pulses().forEach((pulse) =>
+      fireEvent(pulse, new Event(end, { bubbles: true }))
+    );
+    await update({ last_answer });
+    expect(pulses()).toHaveLength(0);
+  });
+
+  it("仅在收到新应答时补画错过的短请求，停网时清除动效", async () => {
+    const path = line([member("a")], { last_answer: request("old") });
+    setup([path]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+    await act(async () => {
+      const last_answer = request("quick", {
+        client: "codex_exec/0.178",
+        timestamp: new Date().toISOString(),
+      });
+      useLines.setState({
+        value: {
+          lines: [{ ...path, last_answer }],
+          budget: "normal",
+          unassigned_active: [],
+        },
+      });
+    });
+    expect(graph.querySelector(".route-pulse")).toBeInTheDocument();
+    act(() =>
+      useGatewayStatus.setState({
+        value: { running: false } as api.GatewayStatus,
+      })
+    );
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+  });
+
+  it("匿名 Chat 请求只经过已确认的中枢到模型段，不算到 CodeLeveler 名下", async () => {
+    const chat = line(
+      [member("a")],
+      {
+        active: [
+          active("a", { client: "Generic", route: "/v1/chat/completions" }),
+        ],
+      },
+      { input_protocol: "openai_chat_completions" }
+    );
+    setup([chat]);
+    vi.mocked(api.listClients).mockResolvedValue([
+      {
+        ...codex,
+        id: "codeleveler",
+        display_name: "CodeLeveler",
+        protocol: "openai_chat_completions",
+      },
+    ]);
+    vi.mocked(api.getClientStatuses).mockResolvedValue([
+      { ...connected, client: "codeleveler" },
+    ]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(within(graph).getByText("CodeLeveler")).toBeVisible();
+    expect(graph.querySelector(".route-pulse path")?.getAttribute("d")).toMatch(
+      /^M 120 /
+    );
+    expect(within(graph).queryByText("正在应答 · A")).toBeNull();
+  });
+
+  it("系统要求减少动态效果时，保留应答文字并停用光点", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      setup([line([member("a")], { active: [active("a")] })]);
+      await open();
+      const graph = await screen.findByRole("group", { name: "线路汇流图" });
+      expect(within(graph).getByText("正在应答 · A")).toBeVisible();
+      expect(graph.querySelector(".route-pulse")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("仅用今天完整的网关记录计算中位延迟和切换数", async () => {
     setup([line([member("a")])]);
     const timestamp = new Date().toISOString();
