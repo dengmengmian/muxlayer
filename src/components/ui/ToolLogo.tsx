@@ -6,7 +6,7 @@ import { tileInitial } from "@/lib/tiles";
 export function BrandMark() {
   return (
     <span aria-hidden className="brand-mark">
-      <svg width="18" height="18" viewBox="0 0 32 32">
+      <svg width="28" height="28" viewBox="0 0 32 32">
         <path
           fill="currentColor"
           d="M2 23 9 5h6L8 23zm9 4 9-22h6l-9 22zM21 27l6-14 4 10-2 4z"
