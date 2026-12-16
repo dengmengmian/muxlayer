@@ -23,7 +23,7 @@ export function ProviderSection({
       {(title || action) && (
         <div className="flex min-h-9 flex-wrap items-center gap-2 pb-1">
           {title && (
-            <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+            <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
               {title}
             </h2>
           )}
@@ -44,7 +44,7 @@ export function ReadRow({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-14 min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-3">
+    <div className="flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-3">
       <span className="min-w-0 text-text-secondary">{label}</span>
       <span className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-right">
         {children}

@@ -1,60 +1,34 @@
-import { useEffect, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { PanelLeftClose, Settings } from "lucide-react";
-import { ENGINE_NAV, NAV_GROUPS, type NavEntry } from "@/app/routes";
-import { Dot, IconButton, type Tone } from "@/components/ui";
-import * as api from "@/lib/api";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import { PanelLeft, Settings, Plus } from "lucide-react";
+import { CLIENTS_NAV, PRIMARY_NAV, type NavEntry } from "@/app/routes";
+import { IconButton } from "@/components/ui";
+import { ToolLogo, BrandMark } from "@/components/ui/ToolLogo";
+import { useClients } from "@/store/clients";
 import { useI18n } from "@/lib/i18n";
-import { usePolling } from "@/lib/usePolling";
 import { cn } from "@/lib/utils";
 import { useSessionAttention } from "@/store/sessionAttention";
 import { useSidebarCompact, useSidebar } from "@/store/sidebar";
 import { GatewayMenu } from "./GatewayMenu";
 
-const SERVICE_POLL_MS = 12_000;
-
-function itemClass(compact: boolean, isActive: boolean) {
+function itemClass(compact: boolean, active: boolean) {
   return cn(
-    "side-nav-item relative flex h-[38px] w-full flex-none items-center gap-3 rounded-md px-3 text-sm",
-    compact && "justify-center px-0",
-    isActive
-      ? "bg-selected font-semibold text-accent"
-      : "text-text-primary hover:bg-hover"
+    "side-nav-item relative flex h-8 items-center gap-2.5 rounded-md px-2 text-sm",
+    compact ? "justify-center" : "-mx-2",
+    active
+      ? "bg-bg shadow-hairline font-medium text-text-primary"
+      : "text-text-secondary hover:bg-hover hover:text-text-primary"
   );
 }
 
 export function Sidebar() {
   const { t } = useI18n();
-  const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const current =
+    pathname === "/" ? new URLSearchParams(search).get("client") : null;
+  const clients = useClients((s) => s.value);
   const waiting = useSessionAttention((s) => s.total) ?? 0;
   const compact = useSidebarCompact();
-  const setChoice = useSidebar((state) => state.setChoice);
-  const [serviceRunning, setServiceRunning] = useState(false);
-  const toggle = () => setChoice(compact ? "0" : "1");
-
-  useEffect(() => {
-    let isCurrent = true;
-    const load = () => {
-      Promise.resolve()
-        .then(() => api.getGatewayManagerStatus())
-        .then(
-          (value) => isCurrent && setServiceRunning(!!value?.agent?.running)
-        )
-        .catch(() => {});
-    };
-    load();
-    return () => {
-      isCurrent = false;
-    };
-  }, []);
-  usePolling(() => {
-    Promise.resolve()
-      .then(() => api.getGatewayManagerStatus())
-      .then((value) => setServiceRunning(!!value?.agent?.running))
-      .catch(() => {});
-  }, SERVICE_POLL_MS);
-
+  const setChoice = useSidebar((s) => s.setChoice);
   const link = ({ to, labelKey, icon: Icon }: NavEntry) => (
     <NavLink
       key={to}
@@ -62,15 +36,20 @@ export function Sidebar() {
       end={to === "/"}
       title={compact ? t(labelKey) : undefined}
       aria-label={t(labelKey)}
-      className={({ isActive }) => itemClass(compact, isActive)}
+      className={({ isActive }) =>
+        itemClass(
+          compact,
+          (isActive && !current) ||
+            (to === "/requests" &&
+              (pathname === "/usage" || pathname === "/diagnostics")) ||
+            (to === "/agents" && pathname === "/service")
+        )
+      }
     >
       {({ isActive }) => (
         <>
           <Icon
-            className={cn(
-              "h-[18px] w-[18px] flex-none",
-              !isActive && "text-text-secondary"
-            )}
+            className={cn("size-4 flex-none", !isActive && "text-text-muted")}
           />
           {!compact && <span className="truncate">{t(labelKey)}</span>}
           {to === "/sessions" && waiting > 0 && (
@@ -92,120 +71,71 @@ export function Sidebar() {
   return (
     <aside
       className={cn(
-        "flex h-full min-h-0 flex-none flex-col border-r border-border bg-sidebar pb-3.5",
-        compact
-          ? "w-[62px] px-2"
-          : "w-[200px] px-3 max-[1130px]:w-[166px] max-[1130px]:px-1.5"
+        "flex min-h-0 flex-none flex-col bg-sidebar py-4",
+        compact ? "w-14 px-2" : "w-[240px] px-4"
       )}
     >
       <div
         className={cn(
-          "flex flex-none items-center gap-2",
-          compact ? "flex-col justify-center gap-1 py-2" : "h-[62px] px-[7px]"
+          "flex flex-none items-center gap-2.5 mb-2 h-10",
+          compact && "justify-center"
         )}
       >
-        <svg
-          width="28"
-          height="28"
-          viewBox="0 0 32 32"
-          aria-hidden="true"
-          className="flex-none text-accent"
-        >
-          <path
-            fill="currentColor"
-            d="M2 23 9 5h6L8 23zm9 4 9-22h6l-9 22zM21 27l6-14 4 10-2 4z"
-          />
-        </svg>
+        <BrandMark />
         {!compact && (
-          <span className="min-w-0 flex-1 truncate text-[18px] font-semibold tracking-[-0.03em]">
-            MuxLayer
-          </span>
-        )}
-        {!compact && (
-          <IconButton
-            label={t("shell.collapse")}
-            icon={PanelLeftClose}
-            onClick={toggle}
-          />
+          <>
+            <span className="flex-1 text-base font-semibold tracking-[-.03em]">
+              MuxLayer
+            </span>
+            <IconButton
+              label={t("shell.collapse")}
+              icon={PanelLeft}
+              onClick={() => setChoice("1")}
+            />
+          </>
         )}
       </div>
-      <nav
-        aria-label={t("shell.nav")}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        {NAV_GROUPS.map((group, index) => (
-          <section
-            key={group.labelKey}
+      <div className="min-h-0 flex-1 overflow-y-auto -mx-3 px-3 py-1">
+        <nav aria-label={t("shell.nav")}>{PRIMARY_NAV.map(link)}</nav>
+        <nav aria-label={t("shell.tools")} className="mt-5">
+          <NavLink
+            to={CLIENTS_NAV.to}
+            title={t("shell.clients")}
+            aria-label={t("shell.clients")}
             className={cn(
-              "side-group mt-4",
-              index === 0 && "mt-1",
-              compact && "border-b border-border pb-2 last:border-b-0"
+              itemClass(compact, pathname === "/clients"),
+              "text-xs"
             )}
           >
-            {!compact && (
-              <small className="side-group-label mb-[7px] block px-3 text-xs font-medium tracking-[0.05em] text-text-secondary">
-                {t(group.labelKey)}
-              </small>
-            )}
-            {group.entries.map(link)}
-          </section>
-        ))}
-      </nav>
-      <div className="flex flex-none flex-col gap-0.5 border-t border-border pt-2.5">
+            {!compact && <span className="flex-1">{t("shell.tools")}</span>}
+            <Plus className="size-4" />
+          </NavLink>
+          {clients?.map(({ entry, status }) => (
+            <Link
+              aria-current={current === entry.id ? "page" : undefined}
+              key={entry.id}
+              to={"/?client=" + encodeURIComponent(entry.id)}
+              aria-label={entry.display_name}
+              title={
+                entry.display_name + " · " + t(`client.state.${status.state}`)
+              }
+              className={itemClass(compact, current === entry.id)}
+            >
+              <ToolLogo name={entry.display_name} id={entry.id} size={20} />
+              {!compact && (
+                <span className="truncate">{entry.display_name}</span>
+              )}
+              {status.state.startsWith("stale_") && (
+                <span className="ml-auto text-warning">!</span>
+              )}
+            </Link>
+          ))}
+        </nav>
+      </div>
+      <div className="flex flex-none flex-col gap-2 pt-3">
         <GatewayMenu compact={compact} />
-        <EngineRow
-          compact={compact}
-          icon={ENGINE_NAV.service.icon}
-          label={t("shell.service")}
-          tone={serviceRunning ? "live" : "neutral"}
-          active={pathname === ENGINE_NAV.service.to}
-          onClick={() => navigate(ENGINE_NAV.service.to)}
-        />
-        {link({
-          to: "/settings",
-          labelKey: "shell.settings",
-          icon: Settings,
-        })}
+        {link({ to: "/settings", labelKey: "shell.settings", icon: Settings })}
       </div>
     </aside>
-  );
-}
-
-function EngineRow({
-  compact,
-  icon: Icon,
-  label,
-  tone,
-  active = false,
-  onClick,
-}: {
-  compact: boolean;
-  icon: typeof ENGINE_NAV.service.icon;
-  label: string;
-  tone: Tone;
-  active?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={label}
-      aria-label={label}
-      className={cn(
-        "side-nav-item flex h-[34px] w-full flex-none items-center gap-3 rounded-md px-3 text-left text-[13px] hover:bg-hover",
-        active ? "bg-selected font-semibold text-accent" : "text-text-primary",
-        compact && "justify-center px-0"
-      )}
-    >
-      <Icon
-        className={cn(
-          "h-[18px] w-[18px] flex-none",
-          !active && "text-text-secondary"
-        )}
-      />
-      {!compact && <span className="min-w-0 flex-1 truncate">{label}</span>}
-      <Dot tone={tone} />
-    </button>
   );
 }

@@ -98,7 +98,7 @@ describe("线路首页", () => {
     vi.mocked(api.codexDesktopAvailable).mockResolvedValue(false);
   });
 
-  it("首选是 A 但 B 在应答时，绿色标在 B 上", async () => {
+  it("首选是 A 但 B 在应答时，只标 B 正在应答", async () => {
     setup([line([member("a"), member("b")], { active: [active("b")] })]);
     await open();
     const region = await screen.findByRole("region", {
@@ -415,5 +415,224 @@ describe("线路首页", () => {
     fireEvent.click(cell.closest("tr")!);
     expect(router.state.location.pathname).toBe("/requests");
     expect(router.state.location.search).toContain("request=r1");
+  });
+
+  it("同一协议有两个工具时各有一路，静止时不画请求光点", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.listClients).mockResolvedValue([
+      codex,
+      { ...codex, id: "gemini", display_name: "Other" },
+    ]);
+    vi.mocked(api.getClientStatuses).mockResolvedValue([
+      connected,
+      { ...connected, client: "gemini" },
+    ]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(graph.querySelectorAll("svg path[data-client]")).toHaveLength(2);
+    expect(graph.querySelector("animateMotion")).toBeNull();
+    expect(within(graph).getByText("Other")).toBeVisible();
+  });
+  it("悬停或聚焦只描亮当前线路，不产生请求光点，停网时保留虚线", async () => {
+    setup([line([member("a")])]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    const row = graph.querySelector(".route-row")!;
+    const wire = graph.querySelector("path[data-client]")!;
+    const trace = () => graph.querySelector(".route-trace");
+    expect(trace()).toBeNull();
+    fireEvent.mouseEnter(row);
+    expect(trace()).toHaveAttribute("d", wire.getAttribute("d"));
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+    fireEvent.mouseLeave(row);
+    expect(trace()).toBeNull();
+    fireEvent.focus(row.querySelector("button")!);
+    expect(trace()).toBeInTheDocument();
+    act(() =>
+      useGatewayStatus.setState({
+        value: { running: false } as api.GatewayStatus,
+      })
+    );
+    expect(trace()).toBeNull();
+    expect(wire).toHaveAttribute("stroke-dasharray", "3 4");
+  });
+
+  it("并发请求各自经过中枢，快速完成后仍能走完，刷新不会重播", async () => {
+    const path = line([member("a")]);
+    setup([path]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    const update = (patch: Partial<LineStatus>) =>
+      act(async () => {
+        useLines.setState({
+          value: {
+            lines: [{ ...path, ...patch }],
+            budget: "normal",
+            unassigned_active: [],
+          },
+        });
+      });
+    const pulses = () => graph.querySelectorAll(".route-pulse");
+    const first = active("a");
+    const second = active("a", { request_id: "r2" });
+    await update({ active: [first, second] });
+    expect(pulses()).toHaveLength(2);
+    const dot = pulses()[0];
+    const last_answer = request("r2", { timestamp: new Date().toISOString() });
+    await update({ last_answer });
+    expect(pulses()).toHaveLength(2);
+    expect(pulses()[0]).toBe(dot);
+    // jsdom 缺少 AnimationEvent 时，React 监听 WebKit 前缀事件。
+    const end =
+      "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
+    pulses().forEach((pulse) =>
+      fireEvent(pulse, new Event(end, { bubbles: true }))
+    );
+    await update({ last_answer });
+    expect(pulses()).toHaveLength(0);
+  });
+
+  it("仅在收到新应答时补画错过的短请求，停网时清除动效", async () => {
+    const path = line([member("a")], { last_answer: request("old") });
+    setup([path]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+    await act(async () => {
+      const last_answer = request("quick", {
+        client: "codex_exec/0.178",
+        timestamp: new Date().toISOString(),
+      });
+      useLines.setState({
+        value: {
+          lines: [{ ...path, last_answer }],
+          budget: "normal",
+          unassigned_active: [],
+        },
+      });
+    });
+    expect(graph.querySelector(".route-pulse")).toBeInTheDocument();
+    act(() =>
+      useGatewayStatus.setState({
+        value: { running: false } as api.GatewayStatus,
+      })
+    );
+    expect(graph.querySelector(".route-pulse")).toBeNull();
+  });
+
+  it("匿名 Chat 请求只经过已确认的中枢到模型段，不算到 CodeLeveler 名下", async () => {
+    const chat = line(
+      [member("a")],
+      {
+        active: [
+          active("a", { client: "Generic", route: "/v1/chat/completions" }),
+        ],
+      },
+      { input_protocol: "openai_chat_completions" }
+    );
+    setup([chat]);
+    vi.mocked(api.listClients).mockResolvedValue([
+      {
+        ...codex,
+        id: "codeleveler",
+        display_name: "CodeLeveler",
+        protocol: "openai_chat_completions",
+      },
+    ]);
+    vi.mocked(api.getClientStatuses).mockResolvedValue([
+      { ...connected, client: "codeleveler" },
+    ]);
+    await open();
+    const graph = await screen.findByRole("group", { name: "线路汇流图" });
+    expect(within(graph).getByText("CodeLeveler")).toBeVisible();
+    expect(graph.querySelector(".route-pulse path")?.getAttribute("d")).toMatch(
+      /^M 120 /
+    );
+    expect(within(graph).queryByText("正在应答 · A")).toBeNull();
+  });
+
+  it("系统要求减少动态效果时，保留应答文字并停用光点", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      setup([line([member("a")], { active: [active("a")] })]);
+      await open();
+      const graph = await screen.findByRole("group", { name: "线路汇流图" });
+      expect(within(graph).getByText("正在应答 · A")).toBeVisible();
+      fireEvent.mouseEnter(graph.querySelector(".route-row")!);
+      expect(graph.querySelector(".route-trace")).toBeNull();
+      expect(graph.querySelector(".route-pulse")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("仅用今天完整的网关记录计算中位延迟和切换数", async () => {
+    setup([line([member("a")])]);
+    const timestamp = new Date().toISOString();
+    vi.mocked(api.listRequests).mockResolvedValue({
+      total: 3,
+      items: [
+        request("a", { timestamp, latency_ms: 200 }),
+        request("b", {
+          timestamp,
+          latency_ms: 400,
+          outcome: "succeeded_after_switch",
+        }),
+        request("c", { timestamp, latency_ms: null }),
+      ],
+    });
+    await open();
+    expect(
+      await screen.findByRole("region", { name: "今日转发请求" })
+    ).toHaveTextContent("中位延迟300 ms");
+    expect(screen.getByText("切换次数").parentElement).toHaveTextContent("1");
+    expect(api.listRequests).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "gateway", from: expect.any(String) })
+    );
+  });
+
+  it("固定模式不把闲置和条件分流的供应商当作自动备用", async () => {
+    setup([
+      line(
+        [member("a"), member("b"), member("c", { routing_conditions: "{}" })],
+        {},
+        { mode: "manual" }
+      ),
+    ]);
+    await open();
+    const row = await screen.findByRole("region", { name: "Responses 线路" });
+    expect(within(row).queryByText("B · C")).toBeNull();
+    expect(within(row).getByText("条件分流")).toBeVisible();
+  });
+  it("有预计模型但缺少凭证时，线路仍展示故障", async () => {
+    setup([line([member("a", { state: "missing_credential" })])]);
+    await open();
+    const row = await screen.findByRole("region", { name: "Responses 线路" });
+    expect(within(row).getByText("缺密钥")).toBeVisible();
+    expect(document.querySelector("path[data-client]")).toHaveAttribute(
+      "stroke-dasharray",
+      "3 4"
+    );
+  });
+  it("统计页被截断时不显示样本中位数，按独立查询计切换和失败总数", async () => {
+    setup([line([member("a")])]);
+    vi.mocked(api.listRequests).mockImplementation(async (q) => ({
+      items: [request("r1")],
+      total:
+        q.outcome === "failed"
+          ? 31
+          : q.outcome === "succeeded_after_switch"
+            ? 11
+            : 501,
+    }));
+    await open();
+    const region = await screen.findByRole("region", { name: "今日转发请求" });
+    expect(region).not.toHaveTextContent("中位延迟");
+    expect(region).toHaveTextContent("切换次数11");
+    expect(region).toHaveTextContent("31 次失败");
   });
 });

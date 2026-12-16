@@ -112,7 +112,7 @@ export function PetChat() {
           icon={ArrowLeft}
           onClick={() => navigate("/settings/pet")}
         />
-        <h2 className="min-w-0 flex-1 truncate text-[17px] font-semibold">
+        <h2 className="min-w-0 flex-1 truncate text-base font-semibold">
           {t("chat.title")}
         </h2>
         {memory && (

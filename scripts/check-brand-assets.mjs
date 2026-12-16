@@ -4,7 +4,7 @@ import path from "node:path";
 import process from "node:process";
 
 const root = path.resolve(new URL("..", import.meta.url).pathname);
-const sourcePath = "docs/logo.svg";
+const sourcePath = "src-tauri/app-icon.svg";
 const manifestPath = "scripts/brand-assets.json";
 const iconsDir = path.join(root, "src-tauri", "icons");
 

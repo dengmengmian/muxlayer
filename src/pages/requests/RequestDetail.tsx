@@ -142,9 +142,9 @@ export function RequestDetail({
     <section
       role="region"
       aria-label={t("req.detail")}
-      className="absolute inset-y-0 right-0 z-30 flex w-[640px] max-w-full flex-col border-l border-border-strong bg-sheet shadow-pop animate-slide-in-right"
+      className="request-detail flex min-w-0 flex-col bg-card text-left"
     >
-      <div className="flex flex-none items-center gap-2.5 px-[26px] pb-[9px] pt-3.5">
+      <div className="flex flex-none items-center gap-2.5 px-5 pb-[9px] pt-3.5">
         <span
           className="min-w-0 truncate font-mono text-xs text-text-secondary"
           title={
@@ -182,7 +182,7 @@ export function RequestDetail({
 
       {trace ? (
         isImported ? (
-          <div className="min-h-0 overflow-y-auto px-[26px] pb-3 pt-1">
+          <div className="min-w-0 px-5 pb-3 pt-1">
             <div className="flex items-start gap-2.5 rounded-md bg-info-soft px-[15px] py-3 text-[13px] leading-[1.7] text-info">
               <Info className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" />
               <p>{t("req.imported_note")}</p>
@@ -201,7 +201,7 @@ export function RequestDetail({
             <div
               role="tablist"
               aria-label={t("req.tabs")}
-              className="flex flex-none items-center px-[26px] py-2"
+              className="flex flex-none items-center px-5 py-2"
             >
               <div className="inline-flex gap-px rounded-md bg-hover p-0.5">
                 {TABS.map(([key, label]) => (
@@ -226,7 +226,7 @@ export function RequestDetail({
             <div
               role="tabpanel"
               aria-label={t(`req.tab.${tab}`)}
-              className="min-h-0 overflow-y-auto px-[26px]"
+              className="min-w-0 px-5"
             >
               {error && (
                 <div className="pt-3">
@@ -273,7 +273,7 @@ export function RequestDetail({
         </div>
       ) : (
         <div className="min-h-0 overflow-y-auto">
-          <Loading className="px-[26px]" />
+          <Loading className="px-5" />
         </div>
       )}
 
@@ -318,8 +318,8 @@ function TraceTab({
   const { summary, attempts, internal_calls: internalCalls } = trace;
   return (
     <div className="flex flex-col gap-1 py-3">
-      <Timeline trace={trace} />
       <OutcomeLine trace={trace} />
+      <Timeline trace={trace} />
       <RoutingSection
         detail={detail}
         error={detailError}
@@ -532,7 +532,7 @@ function TraceActions({
   const navigate = useNavigate();
   const protocol = PROTOCOL_OF_ROUTE[trace.summary.route ?? ""];
   return (
-    <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-[26px] py-2">
+    <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-2">
       <Button onClick={() => navigate(protocol ? `/?line=${protocol}` : "/")}>
         <RouteIcon className="h-4 w-4" aria-hidden="true" />
         {t("req.action.check_path")}

@@ -42,9 +42,9 @@ export function SessionList({
   const rows = { selectedKey, onSelect };
 
   return (
-    <div className="session-list flex w-[280px] flex-none flex-col border-r border-border bg-[color-mix(in_srgb,var(--color-sidebar)_45%,var(--color-bg))]">
+    <div className="session-list flex w-[256px] @max-[820px]/main:w-[216px] flex-none flex-col border-r border-border bg-bg">
       <div className="flex min-h-[54px] flex-none items-center gap-1 pl-4 pr-2">
-        <h2 className="flex-1 text-[14px] font-semibold">
+        <h2 className="flex-1 text-sm font-semibold">
           {t("sess.local_title")}
         </h2>
         <IconButton
@@ -234,10 +234,12 @@ function Group({
   return (
     <section aria-label={title} className="pt-2">
       <h2 className="flex gap-2 px-2 pb-1 text-xs text-text-muted">
-        <span className="flex-1">{title}</span>
+        <span className="flex-1">
+          {title} · {items.length}
+        </span>
         {note && <span>{note}</span>}
       </h2>
-      <ul className="flex flex-col gap-px">
+      <ul className="flex flex-col gap-1">
         {items.map((item) => (
           <li key={sessionKey(item)}>
             <Row
@@ -275,12 +277,12 @@ function Row({
       title={item.last_message_summary ?? undefined}
       className={cn(
         "flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left",
-        isSelected ? "bg-selected" : "hover:bg-hover"
+        isSelected ? "bg-hover shadow-hairline" : "hover:bg-hover"
       )}
     >
       <span className="flex w-full items-center gap-2">
         <Dot tone={tone} />
-        <span className="truncate font-semibold">{title}</span>
+        <span className="truncate font-medium">{title}</span>
       </span>
       <span className="flex w-full gap-2 pl-4 text-xs text-text-secondary">
         <span className="min-w-0 flex-1 truncate">

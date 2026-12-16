@@ -101,9 +101,9 @@ export function Segmented<T extends string>({
           disabled={disabled}
           onClick={() => key !== value && onChange(key)}
           className={cn(
-            "h-6 whitespace-nowrap rounded px-2.5 disabled:opacity-50",
+            "h-7 whitespace-nowrap rounded-[7px] px-3 disabled:opacity-50",
             key === value
-              ? "bg-card font-semibold text-text-primary shadow-[0_1px_2px_rgba(0,0,0,.12)]"
+              ? "bg-card font-semibold text-text-primary shadow-hairline"
               : "text-text-secondary hover:text-text-primary"
           )}
         >
@@ -213,7 +213,7 @@ export function Notice({
     <div
       role={tone === "bad" ? "alert" : "status"}
       className={cn(
-        "flex items-center gap-2.5 rounded-md px-3 py-2",
+        "flex items-center gap-2.5 rounded-[10px] px-3 py-2",
         TONE_SURFACE[tone]
       )}
     >

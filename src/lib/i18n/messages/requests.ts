@@ -41,6 +41,11 @@ export const requests = {
   ],
 
   "req.search": ["搜索模型、客户端、编号…", "Search model, client, ID…"],
+  "req.all_results": ["全部", "All"],
+  "req.switched_only": ["切换过", "Switched"],
+  "req.live": ["实时更新", "Live"],
+  "req.seconds": ["{n} 秒前", "{n}s ago"],
+  "req.filter_button": ["筛选", "Filter"],
   "req.failed_only": ["只看失败", "Failed only"],
   "req.by_session": ["按会话", "By session"],
   "req.by_request": ["逐条请求", "By request"],

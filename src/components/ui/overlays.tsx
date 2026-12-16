@@ -67,8 +67,8 @@ function DialogBody({
           wide ? "max-w-[680px]" : "max-w-[520px]"
         )}
       >
-        <div className="flex items-start gap-2 px-[23px] pb-1 pt-[18px]">
-          <h2 className="min-w-0 flex-1 text-[16px] font-semibold leading-snug">
+        <div className="flex items-start gap-2 px-6 pb-1 pt-[18px]">
+          <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">
             {title}
           </h2>
           <IconButton
@@ -78,11 +78,11 @@ function DialogBody({
             disabled={locked}
           />
         </div>
-        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-[22px] py-3">
+        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-6 py-3">
           {children}
         </div>
         {footer && (
-          <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-[23px] py-3">
+          <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-6 py-3">
             {footer}
           </div>
         )}
@@ -173,7 +173,7 @@ export function Menu({ label, trigger, children, width = 208 }: MenuProps) {
               tabIndex={-1}
               onKeyDown={onKeyDown}
               style={{ ...position, width, maxWidth: "calc(100vw - 16px)" }}
-              className="fixed z-[141] max-h-[70vh] overflow-y-auto rounded-lg border border-border bg-card p-[5px] shadow-pop outline-none"
+              className="fixed z-[141] max-h-[70vh] overflow-y-auto rounded-lg bg-card p-1 shadow-pop outline-none"
             >
               {children(close)}
             </div>

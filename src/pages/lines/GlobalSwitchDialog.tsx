@@ -3,7 +3,7 @@ import * as api from "@/lib/api";
 import { Button, Dialog, Notice, Tag } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { tileInitial, tileTone } from "@/lib/tiles";
+import { tileInitial } from "@/lib/tiles";
 import { useProviders } from "@/store/global";
 import { useLines } from "@/store/lines";
 import type { ProviderView } from "@/lib/bindings";
@@ -80,13 +80,7 @@ export function GlobalSwitchDialog({
                 disabled={!provider.enabled || busy}
                 onChange={() => setPicked(provider.id)}
               />
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "tile tile-sm",
-                  `tone-${tileTone(provider.name)}`
-                )}
-              >
+              <span aria-hidden="true" className="tile tile-sm">
                 {tileInitial(provider.name)}
               </span>
               <span className="min-w-0 flex-1">

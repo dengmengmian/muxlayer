@@ -30,12 +30,12 @@ export function SettingsHome() {
   const isPetChat = section === "pet" && params["*"] === "chat";
   const Content = isPetChat ? PetChat : CONTENT[section];
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 @max-[840px]/main:flex-col">
       {!isPetChat && (
-        <div className="flex-none px-[34px]">
+        <div className="w-44 flex-none border-r border-border px-3 py-5 @max-[840px]/main:w-full @max-[840px]/main:border-r-0 @max-[840px]/main:pb-0">
           <nav
             aria-label={t("shell.settings")}
-            className="flex flex-wrap gap-x-6 border-b border-border"
+            className="flex flex-col gap-1 @max-[840px]/main:flex-row @max-[840px]/main:flex-wrap"
           >
             {SETTING_SECTIONS.map((key) => (
               <NavLink
@@ -43,8 +43,9 @@ export function SettingsHome() {
                 to={`/settings/${key}`}
                 className={({ isActive }) =>
                   cn(
-                    "flex h-[42px] flex-none items-center border-b-2 border-transparent text-sm text-text-secondary hover:text-text-primary",
-                    isActive && "border-accent font-semibold text-accent"
+                    "flex h-8 items-center rounded-md px-3 text-sm text-text-secondary hover:bg-hover",
+                    isActive &&
+                      "bg-hover font-medium text-accent shadow-hairline"
                   )
                 }
               >
@@ -56,9 +57,15 @@ export function SettingsHome() {
       )}
       <div
         key={section}
-        className="min-w-0 flex-1 overflow-y-auto px-[34px] py-5 [scrollbar-gutter:stable]"
+        className="min-w-0 flex-1 overflow-y-auto px-8 py-6 [scrollbar-gutter:stable]"
       >
-        <div className={isPetChat ? "h-full max-w-[900px]" : "max-w-[900px]"}>
+        <div
+          className={
+            isPetChat
+              ? "h-full mx-auto w-full max-w-[800px]"
+              : "mx-auto w-full max-w-[800px]"
+          }
+        >
           <Content />
         </div>
       </div>

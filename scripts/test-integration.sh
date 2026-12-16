@@ -3,7 +3,7 @@
 # Requires: gateway running on 127.0.0.1:9090 with at least one provider configured.
 set -euo pipefail
 
-TOKEN=$(cat ~/.agentgate/token 2>/dev/null || echo "")
+TOKEN=$(cat ~/.muxlayer/token 2>/dev/null || cat ~/.agentgate/token 2>/dev/null || echo "")
 BASE="http://127.0.0.1:9090"
 DB="$HOME/Library/Application Support/com.mengmian.agentgate/agentgate.db"
 PASS=0
@@ -625,9 +625,21 @@ if [ -x "$CLI" ]; then
         FAIL=$((FAIL + 1))
     fi
 
-    # provider-remove
-    remove_output=$("$CLI" --db-path "$TMPDB" provider-remove TestGroq 2>&1)
-    if echo "$remove_output" | grep -q "removed"; then
+    # provider-add selects the new provider. Confirm the active routes are protected,
+    # then move them to a replacement before testing successful removal.
+    if remove_output=$("$CLI" --db-path "$TMPDB" provider-remove TestGroq 2>&1); then
+        red "  FAIL  Removed a route primary without a replacement"
+        FAIL=$((FAIL + 1))
+    elif [[ "$remove_output" == *"primary of some routes"* ]]; then
+        green "  PASS  Route primary deletion is blocked"
+        PASS=$((PASS + 1))
+    else
+        red "  FAIL  Unexpected primary deletion error: $remove_output"
+        FAIL=$((FAIL + 1))
+    fi
+    "$CLI" --db-path "$TMPDB" provider-add -t groq -k sk-test-key-12345678 -n TestReplacement
+    if remove_output=$("$CLI" --db-path "$TMPDB" provider-remove TestGroq 2>&1) &&
+        echo "$remove_output" | grep -q "removed"; then
         green "  PASS  provider-remove works"
         PASS=$((PASS + 1))
     else
@@ -648,7 +660,7 @@ if [ -x "$CLI" ]; then
     rm -rf "$TMPDB"
 else
     yellow "  SKIP  CLI binary not built (run: cargo build --features cli --bin agentgate-serve)"
-    SKIP=$((SKIP + 8))
+    SKIP=$((SKIP + 9))
 fi
 
 # ── Summary ──

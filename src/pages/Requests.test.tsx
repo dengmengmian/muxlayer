@@ -271,6 +271,7 @@ describe("请求页", () => {
   it("搜索停手后才查，并写进网址", async () => {
     setup();
     const router = await open();
+    await click("更多筛选");
     await choose(/搜索模型、客户端、编号/, "abc");
     expect(api.listRequests).toHaveBeenCalledTimes(1);
     await waitFor(() =>
@@ -490,7 +491,7 @@ describe("请求页", () => {
     expect(api.getRequestLogDetail).not.toHaveBeenCalled();
   });
 
-  it("详情在表格下方打开，标签页能看转换对比和响应", async () => {
+  it("详情在请求行下方打开，标签页能看转换对比和响应", async () => {
     setup();
     vi.mocked(api.getRequestLogDetail).mockResolvedValue(
       logDetail("log-r1", {
@@ -567,6 +568,7 @@ describe("请求页", () => {
       expect.objectContaining({ outcome: "failed", offset: 0 })
     );
 
+    await click("更多筛选");
     await click("全部来源");
     await click("经过网关", "menuitem");
     expect(router.state.location.search).toBe("?outcome=failed&source=gateway");
@@ -585,6 +587,7 @@ describe("请求页", () => {
     setup();
     const router = await open("/requests?request=r1");
     expect(detailPanel()).toBeInTheDocument();
+    await click("更多筛选");
     await click("全部来源");
     await click("经过网关", "menuitem");
     expect(router.state.location.search).toBe("?source=gateway");
@@ -824,5 +827,50 @@ describe("请求页", () => {
       expect(screen.getByText("读不了")).toBeInTheDocument();
       expect(screen.queryByText("这段时间没有用量")).toBeNull();
     });
+  });
+
+  it("分段只改结果条件，选中项就地展开，活动更新保留详情和滚动", async () => {
+    setup();
+    const router = await open("/requests?provider=A");
+    await click("切换过");
+    expect(api.listRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        outcome: "succeeded_after_switch",
+        provider: "A",
+      })
+    );
+    await click("全部");
+    expect(router.state.location.search).toBe("?provider=A");
+    const row = screen.getByText("model-r1").closest("tr")!;
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(row.nextElementSibling).toContainElement(detailPanel())
+    );
+    const scroll = screen.getByTestId("request-scroll");
+    scroll.scrollTop = 120;
+    await pushActivity();
+    expect(scroll.scrollTop).toBe(120);
+    expect(row.nextElementSibling).toContainElement(detailPanel());
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "请求详情" })).toBeNull()
+    );
+  });
+
+  it("输入后马上收起筛选也要提交关键字", async () => {
+    setup();
+    const router = await open();
+    await click("更多筛选");
+    await choose(/搜索模型/, "codex");
+    await click("收起筛选");
+    await waitFor(() =>
+      expect(router.state.location.search).toContain("q=codex")
+    );
+  });
+  it("列表读取失败仍能独立显示深链详情", async () => {
+    setup();
+    vi.mocked(api.listRequests).mockRejectedValue({ message: "加载失败" });
+    await open("/requests?request=r1");
+    expect(detailPanel()).toBeVisible();
   });
 });

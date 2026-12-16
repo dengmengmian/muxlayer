@@ -42,12 +42,12 @@ export function Bubble({
 
   const borderColor =
     type === "error"
-      ? "#F85149"
+      ? "var(--color-error)"
       : type === "success"
-        ? "#3FB950"
+        ? "var(--color-text-primary)"
         : type === "chat"
-          ? "#7C8CFF"
-          : "#6B7280";
+          ? "var(--color-accent)"
+          : "var(--color-text-secondary)";
 
   return (
     <div

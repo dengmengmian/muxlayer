@@ -13,6 +13,15 @@ export function AttemptList({
   onOpen: (logId: string) => void;
 }) {
   const { t } = useI18n();
+  const spans = attempts.map((a) => {
+    const end = Date.parse(a.finished_at);
+    return a.latency_ms !== null && a.latency_ms >= 0 && Number.isFinite(end)
+      ? { start: end - a.latency_ms, end }
+      : null;
+  });
+  const valid = spans.filter((span) => span !== null);
+  const origin = Math.min(...valid.map((span) => span.start));
+  const extent = Math.max(...valid.map((span) => span.end)) - origin;
   return (
     <InspectorSection flush title={t("req.attempts", { n: attempts.length })}>
       <ol className="flex flex-col">
@@ -28,6 +37,28 @@ export function AttemptList({
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {attempt.provider ?? "—"}
               </span>
+              {extent > 0 && spans[position] && (
+                <span
+                  className="h-1.5 w-[46%] rounded-full bg-hover"
+                  aria-hidden
+                >
+                  <span
+                    className={cn(
+                      "block h-full rounded-full",
+                      attempt.failure_kind ? "bg-error/60" : "bg-accent"
+                    )}
+                    style={{
+                      marginLeft:
+                        ((spans[position].start - origin) / extent) * 100 + "%",
+                      width:
+                        ((spans[position].end - spans[position].start) /
+                          extent) *
+                          100 +
+                        "%",
+                    }}
+                  />
+                </span>
+              )}
               <span
                 className={cn(
                   "flex-none",

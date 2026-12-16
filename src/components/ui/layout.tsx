@@ -43,7 +43,7 @@ export function Inspector({
       ref={ref}
       aria-label={typeof title === "string" ? title : undefined}
       className={cn(
-        "inspector flex-none overflow-y-auto border-l border-border bg-bg",
+        "inspector flex-none overflow-y-auto border-l border-border bg-card",
         narrow ? "w-[288px]" : "w-[372px]"
       )}
     >
@@ -106,8 +106,8 @@ export function Blank({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex max-w-[460px] flex-col items-start gap-2.5 px-6 py-14">
-      <h2 className="text-sm font-semibold">{title}</h2>
+    <div className="mx-auto flex max-w-[480px] flex-col items-center gap-3 px-6 py-16 text-center">
+      <h2 className="text-base font-semibold">{title}</h2>
       {children && <div className="text-text-secondary">{children}</div>}
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>

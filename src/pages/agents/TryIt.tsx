@@ -18,7 +18,7 @@ export function TryIt({ agents }: { agents: AgentGatewayAgentStatus[] }) {
     : null;
   return (
     <section aria-label={t("agents.try.title")} className="pt-6">
-      <h2 className="pb-2 text-[18px] font-semibold tracking-[-0.02em]">
+      <h2 className="pb-2 text-base font-semibold tracking-[-0.02em]">
         {t("agents.try.title")}
       </h2>
       <pre className="whitespace-pre-wrap rounded-md bg-card-secondary px-4 py-3 font-mono text-xs leading-relaxed [overflow-wrap:anywhere]">

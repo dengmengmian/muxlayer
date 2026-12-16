@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChevronRight, Moon, PanelLeft, Search, Sun } from "lucide-react";
+import { ChevronRight, Plus, Moon, PanelLeft, Search, Sun } from "lucide-react";
+import { ENGINE_NAV, USAGE_NAV } from "@/app/routes";
 import { IconButton } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { setThemePreference } from "@/lib/theme";
@@ -78,7 +79,7 @@ export function TopBar({ onOpenSearch }: { onOpenSearch: () => void }) {
   })();
 
   return (
-    <header className="flex h-[62px] flex-none items-center gap-2.5 border-b border-border bg-bg px-7">
+    <header className="top-bar flex h-12 flex-none items-center gap-2 border-b border-border pl-6 pr-4">
       {compact && (
         <IconButton
           label={t("shell.expand")}
@@ -88,7 +89,7 @@ export function TopBar({ onOpenSearch }: { onOpenSearch: () => void }) {
       )}
       {parent && (
         <>
-          <Link to={parent.to} className="link text-[16px]">
+          <Link to={parent.to} className="link text-sm">
             {parent.label}
           </Link>
           <ChevronRight
@@ -97,19 +98,29 @@ export function TopBar({ onOpenSearch }: { onOpenSearch: () => void }) {
           />
         </>
       )}
-      <h1 className="min-w-0 truncate text-[16px] font-semibold tracking-[-0.01em]">
+      <h1 className="min-w-0 truncate text-sm font-medium tracking-[-0.01em]">
         {title}
       </h1>
+      {pathname === "/requests" && (
+        <Link className="link ml-3 text-xs" to={USAGE_NAV.to}>
+          {t(USAGE_NAV.labelKey)}
+        </Link>
+      )}
+      {pathname === "/agents" && (
+        <Link className="link ml-3 text-xs" to={ENGINE_NAV.service.to}>
+          {t(ENGINE_NAV.service.labelKey)}
+        </Link>
+      )}
       <div className="flex-1" />
       <button
         type="button"
         onClick={onOpenSearch}
         aria-label={t("shell.search_command")}
-        className="flex h-[31px] w-[186px] flex-none items-center gap-2 rounded-md border border-border bg-card-secondary px-2.5 text-[13px] text-text-secondary hover:bg-hover max-[720px]:hidden"
+        className="btn text-text-secondary"
       >
         <Search className="h-[15px] w-[15px] flex-none" aria-hidden="true" />
         <span className="truncate">{t("shell.search_command")}</span>
-        <kbd className="ml-auto font-sans text-xs text-text-muted">
+        <kbd className="ml-auto font-mono text-xs text-text-muted">
           {IS_MAC ? "⌘ K" : "Ctrl K"}
         </kbd>
       </button>
@@ -118,6 +129,12 @@ export function TopBar({ onOpenSearch }: { onOpenSearch: () => void }) {
         icon={theme === "dark" ? Sun : Moon}
         onClick={toggleTheme}
       />
+      {pathname === "/" && (
+        <Link className="btn-primary" to="/clients">
+          <Plus className="size-3.5" />
+          {t("shell.connect")}
+        </Link>
+      )}
     </header>
   );
 }

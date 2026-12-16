@@ -48,14 +48,14 @@ export function SetupPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-[740px] px-8 pb-10 pt-6">
+      <div className="mx-auto w-full max-w-[760px] px-8 pb-10 pt-6">
         <div className="flex justify-end">
           <Button kind="ghost" onClick={() => navigate("/")}>
             {t(run.isDone ? "setup.see_lines" : "setup.skip")}
           </Button>
         </div>
         <Progress stage={stage} draft={draft} targets={targets} run={run} />
-        <div className="flex flex-col gap-5 pt-2">
+        <div className="flex flex-col gap-5 rounded-lg p-6 shadow-hairline">
           {stage === "key" && (
             <KeyStage
               draft={draft}
@@ -114,7 +114,7 @@ function Progress({
   return (
     <ol
       aria-label={t("setup.progress")}
-      className="mb-6 flex flex-wrap items-center gap-x-8 border-b border-border"
+      className="mb-1 flex flex-wrap items-center gap-x-6 border-b border-border"
     >
       {parts.map(([key, detail, isDone], index) => {
         const isCurrent = index === current;
@@ -221,7 +221,7 @@ function KeyStage({
         if (isReady) onNext();
       }}
     >
-      <h2 className="text-[18px] font-semibold tracking-[-0.02em]">
+      <h2 className="text-base font-semibold tracking-[-0.02em]">
         {t("setup.key_title")}
       </h2>
       {clipboardKey && !draft.apiKey && (
@@ -407,7 +407,7 @@ function ToolsStage({
   const picked = targets?.filter((x) => chosen.has(x.entry.id)) ?? [];
   return (
     <>
-      <h2 className="text-[18px] font-semibold tracking-[-0.02em]">
+      <h2 className="text-base font-semibold tracking-[-0.02em]">
         {t("setup.tools_title")}
       </h2>
       {error && <Notice tone="bad">{error}</Notice>}
@@ -501,7 +501,7 @@ function RunStage({
   return (
     <>
       <h2
-        className="text-[18px] font-semibold tracking-[-0.02em]"
+        className="text-base font-semibold tracking-[-0.02em]"
         aria-live="polite"
       >
         {t(

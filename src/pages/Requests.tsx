@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Activity } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Blank, Button, LoadFailed, Loading, Notice } from "@/components/ui";
@@ -83,10 +83,7 @@ export function Requests() {
     );
   // 换了条件就从第一页看起；已打开的详情不一定还在新条件里，一并收起。
   const filterBy = (patch: Partial<Filters>) =>
-    patchParams(
-      { ...patch, page: undefined, request: undefined },
-      true
-    );
+    patchParams({ ...patch, page: undefined, request: undefined }, true);
   const clearFilters = () =>
     filterBy(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""])));
   const goToPage = (next: number) => {
@@ -122,6 +119,13 @@ export function Requests() {
   const selected = list.page?.items.find((item) => item.request_id === openId);
   const actions = (
     <>
+      {!isUsage &&
+        page === 1 &&
+        !list.error &&
+        !list.isLoading &&
+        !list.waiting && (
+          <span className="text-xs text-text-muted">{t("req.live")}</span>
+        )}
       <span className="text-xs text-text-secondary">
         <BudgetLine />
       </span>
@@ -136,8 +140,17 @@ export function Requests() {
     </>
   );
 
+  const detail = openId && (
+    <RequestDetail
+      key={openId}
+      requestId={openId}
+      revision={selected?.log_id ?? null}
+      onClose={() => patchParams({ request: undefined })}
+      onFilterSession={(session) => showRequests({ session })}
+    />
+  );
   return (
-    <div className="@container/list flex h-full min-h-0 min-w-0 flex-col">
+    <div className="@container/list mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[880px] flex-col pt-6">
       {!isUsage || isBySession ? (
         <FilterBar
           filters={filters}
@@ -155,7 +168,7 @@ export function Requests() {
       )}
       {records.notice && <div className="px-6 pt-2">{records.notice}</div>}
       {!isUsage && list.waiting > 0 && (
-        <div className="flex flex-none justify-center py-2">
+        <div className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 shadow-pop rounded-md">
           <Button onClick={showLatest}>
             {t("req.waiting", { n: list.waiting })}
           </Button>
@@ -176,27 +189,25 @@ export function Requests() {
             ref={scrollRef}
             data-testid="request-scroll"
             aria-busy={list.isLoading || undefined}
-            className="min-h-0 flex-1 overflow-y-auto"
+            className="min-h-0 flex-1 overflow-y-auto px-8 py-2"
           >
+            {!selected && (list.page || list.error) && detail}
             <ListBody
               list={list}
               page={page}
               openId={openId}
               isFiltered={hasFilters(filters)}
-              onOpen={(id) => patchParams({ request: id }, openId !== null)}
+              detail={selected && detail}
+              onOpen={(id) =>
+                patchParams(
+                  { request: id === openId ? undefined : id },
+                  openId !== null
+                )
+              }
               onClear={clearFilters}
               onPage={goToPage}
             />
           </div>
-          {openId && (
-            <RequestDetail
-              key={openId}
-              requestId={openId}
-              revision={selected?.log_id ?? null}
-              onClose={() => patchParams({ request: undefined })}
-              onFilterSession={(session) => showRequests({ session })}
-            />
-          )}
         </div>
       )}
       {records.dialog}
@@ -208,6 +219,7 @@ function ListBody({
   list,
   page,
   openId,
+  detail,
   isFiltered,
   onOpen,
   onClear,
@@ -216,6 +228,7 @@ function ListBody({
   list: ReturnType<typeof useRequestList>;
   page: number;
   openId: string | null;
+  detail: ReactNode;
   isFiltered: boolean;
   onOpen: (id: string) => void;
   onClear: () => void;
@@ -254,7 +267,12 @@ function ListBody({
       {total === 0 && (isFiltered ? <NoMatch onClear={onClear} /> : <NoData />)}
       {total > 0 && (
         <div className={cn(list.isLoading && "opacity-50")}>
-          <RequestTable items={items} selectedId={openId} onSelect={onOpen} />
+          <RequestTable
+            items={items}
+            selectedId={openId}
+            detail={detail}
+            onSelect={onOpen}
+          />
           {pageCount > 1 && (
             <nav
               aria-label={t("req.pages")}
@@ -308,7 +326,7 @@ function NoData() {
       <Blank
         title={t("req.empty")}
         actions={
-          <Button kind="primary" onClick={() => navigate("/?clients=1")}>
+          <Button kind="primary" onClick={() => navigate("/clients")}>
             {t("req.empty_connect")}
           </Button>
         }

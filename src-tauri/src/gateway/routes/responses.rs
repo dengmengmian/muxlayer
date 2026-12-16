@@ -587,6 +587,7 @@ async fn attempt_responses_provider(
         )
         .await;
         let _refiner_log = refine_struct_body(&state.db, provider, &mut chat_req);
+        config.normalize_chat_token_limit(&mut chat_req);
         let converted_json = serde_json::to_string(&chat_req).unwrap_or_default();
         let is_stream = chat_req.stream;
         if is_stream {

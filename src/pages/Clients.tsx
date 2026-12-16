@@ -11,7 +11,7 @@ import {
 } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { tileInitial, tileTone } from "@/lib/tiles";
+import { ToolLogo } from "@/components/ui/ToolLogo";
 import { useClock } from "@/lib/useClock";
 import {
   isConnected,
@@ -79,7 +79,7 @@ export function ClientsPage() {
         aria-label={t("clients.local")}
         className="flex w-[258px] flex-none flex-col border-r border-border bg-[color-mix(in_srgb,var(--color-sidebar)_45%,var(--color-bg))]"
       >
-        <h2 className="px-4 pb-2 pt-4 text-[14px] font-semibold">
+        <h2 className="px-4 pb-2 pt-4 text-sm font-semibold">
           {t("clients.local")}
         </h2>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -104,18 +104,10 @@ export function ClientsPage() {
                     onClick={() => setParams({ client: entry.id })}
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-hover",
-                      active && "bg-selected"
+                      active && "bg-hover shadow-hairline"
                     )}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "tile",
-                        `tone-${tileTone(entry.display_name)}`
-                      )}
-                    >
-                      {tileInitial(entry.display_name)}
-                    </span>
+                    <ToolLogo name={entry.display_name} id={entry.id} />
                     <span className="min-w-0 flex-1">
                       <span
                         className={cn(
@@ -145,18 +137,13 @@ export function ClientsPage() {
           )
         ) : selected ? (
           <div className="mx-auto w-full max-w-[880px] pb-10">
-            <header className="flex flex-wrap items-center gap-3.5 px-[34px] pb-4 pt-6">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "tile tile-lg",
-                  `tone-${tileTone(selected.entry.display_name)}`
-                )}
-              >
-                {tileInitial(selected.entry.display_name)}
-              </span>
+            <header className="flex flex-wrap items-center gap-3.5 px-8 pb-4 pt-6">
+              <ToolLogo
+                name={selected.entry.display_name}
+                id={selected.entry.id}
+              />
               <div className="min-w-0 flex-1">
-                <h2 className="text-[21px] font-semibold leading-tight tracking-[-0.02em]">
+                <h2 className="text-base font-semibold leading-tight tracking-[-0.02em]">
                   {selected.entry.display_name}
                 </h2>
                 <p className="mt-1 flex items-center gap-2 text-xs text-text-secondary">

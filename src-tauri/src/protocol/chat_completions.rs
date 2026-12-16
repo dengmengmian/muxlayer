@@ -18,8 +18,7 @@ pub struct ChatCompletionsRequest {
     pub top_p: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<i64>,
-    /// OpenAI 2024-09 标准字段（thinking 模型推荐）。MiMo / DeepSeek-thinking /
-    /// GPT-5 等都接受。max_tokens 是 deprecated alias——同时填两个对老/新上游都安全。
+    /// 新版输出上限。部分上游不允许与 max_tokens 同时发送。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_completion_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

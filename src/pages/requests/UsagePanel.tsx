@@ -112,7 +112,7 @@ export function UsagePanel({
           <section className="flex flex-col gap-3">
             {isPage && (
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.01em]">
+                <h3 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.01em]">
                   {t("usage.detail")}
                 </h3>
                 {dimensionControl}
@@ -171,7 +171,7 @@ function TrendSection({ daily }: { daily: DailyStat[] }) {
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.01em]">
+        <h3 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.01em]">
           {t("req.daily")}
         </h3>
         <span className="text-xs text-text-secondary">

@@ -9,6 +9,7 @@ import { useGatewayControl } from "@/store/gatewayControl";
 import { useLines } from "@/store/lines";
 import { useSessionAttention } from "@/store/sessionAttention";
 import { useSidebar } from "@/store/sidebar";
+import { useClients } from "@/store/clients";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -38,21 +39,39 @@ describe("Sidebar", () => {
     } as never);
   });
 
-  it("shows eight entries plus settings, and nothing else as navigation", () => {
+  it("keeps six primary destinations and direct access to tools and settings", () => {
     renderWithProviders(<Sidebar />);
     expect(
       screen.getAllByRole("link").map((link) => link.getAttribute("href"))
     ).toEqual([
       "/",
       "/providers",
-      "/clients",
-      "/extensions",
-      "/agents",
-      "/sessions",
       "/requests",
-      "/usage",
+      "/sessions",
+      "/agents",
+      "/extensions",
+      "/clients",
       "/settings",
     ]);
+  });
+
+  it("links to usage and agent service from their workspaces", () => {
+    const { unmount } = renderWithProviders(
+      <TopBar onOpenSearch={() => {}} />,
+      { route: "/requests" }
+    );
+    expect(screen.getByRole("link", { name: "Usage & cost" })).toHaveAttribute(
+      "href",
+      "/usage"
+    );
+    unmount();
+    renderWithProviders(<TopBar onOpenSearch={() => {}} />, {
+      route: "/agents",
+    });
+    expect(screen.getByRole("link", { name: "Agent service" })).toHaveAttribute(
+      "href",
+      "/service"
+    );
   });
 
   it("collapses, keeps names for screen readers, and remembers the choice", () => {
@@ -139,5 +158,22 @@ describe("Sidebar", () => {
     expect(
       screen.getByRole("button", { name: /Gateway stopped/ })
     ).toBeInTheDocument();
+  });
+
+  it("opens any registered tool from the sidebar", () => {
+    useClients.setState({
+      value: [
+        {
+          entry: { id: "future", display_name: "Future CLI" },
+          status: { state: "connected" },
+        } as never,
+      ],
+    });
+    renderWithProviders(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Future CLI" })).toHaveAttribute(
+      "href",
+      "/?client=future"
+    );
+    useClients.setState({ value: null });
   });
 });

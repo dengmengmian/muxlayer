@@ -672,8 +672,8 @@ fn merge_import(
 ) -> Result<ServerConfig, AppError> {
     let mut next = merge_draft(draft, old)?;
     let is_absent = |key: &String| {
-        !next.env.get(key).is_some_and(|v| !v.is_empty())
-            && !next.headers.get(key).is_some_and(|v| !v.is_empty())
+        next.env.get(key).is_none_or(String::is_empty)
+            && next.headers.get(key).is_none_or(String::is_empty)
     };
     let absent: Vec<String> = missing_secrets
         .iter()

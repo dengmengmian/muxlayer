@@ -3,13 +3,13 @@ import {
   Bot,
   ChartSpline,
   Cpu,
-  Layers,
+  Box,
   MessagesSquare,
   Monitor,
-  Puzzle,
+  Blocks,
   Radio,
-  Route,
-  ScrollText,
+  LayoutGrid,
+  Activity,
 } from "lucide-react";
 
 export interface NavEntry {
@@ -18,42 +18,27 @@ export interface NavEntry {
   icon: LucideIcon;
 }
 
-export interface NavGroup {
-  labelKey: string;
-  entries: readonly NavEntry[];
-}
-
-export const NAV_GROUPS: readonly NavGroup[] = [
-  {
-    labelKey: "shell.group.access",
-    entries: [
-      { to: "/", labelKey: "shell.lines", icon: Route },
-      { to: "/providers", labelKey: "shell.providers", icon: Layers },
-      { to: "/clients", labelKey: "shell.clients", icon: Monitor },
-      { to: "/extensions", labelKey: "shell.extensions", icon: Puzzle },
-    ],
-  },
-  {
-    labelKey: "shell.group.agent",
-    entries: [
-      { to: "/agents", labelKey: "shell.agents", icon: Bot },
-      { to: "/sessions", labelKey: "shell.sessions", icon: MessagesSquare },
-    ],
-  },
-  {
-    labelKey: "shell.group.analysis",
-    entries: [
-      { to: "/requests", labelKey: "shell.requests", icon: ScrollText },
-      { to: "/usage", labelKey: "shell.usage", icon: ChartSpline },
-    ],
-  },
+export const PRIMARY_NAV: readonly NavEntry[] = [
+  { to: "/", labelKey: "shell.lines", icon: LayoutGrid },
+  { to: "/providers", labelKey: "shell.providers", icon: Box },
+  { to: "/requests", labelKey: "shell.requests", icon: Activity },
+  { to: "/sessions", labelKey: "shell.sessions", icon: MessagesSquare },
+  { to: "/agents", labelKey: "shell.agents", icon: Bot },
+  { to: "/extensions", labelKey: "shell.extensions", icon: Blocks },
 ];
 
-export const PRIMARY_NAV: readonly NavEntry[] = NAV_GROUPS.flatMap(
-  (group) => group.entries
-);
+export const CLIENTS_NAV = {
+  to: "/clients",
+  labelKey: "shell.clients",
+  icon: Monitor,
+};
+export const USAGE_NAV = {
+  to: "/usage",
+  labelKey: "shell.usage",
+  icon: ChartSpline,
+};
 
-/// 侧栏底部的两个常驻服务入口。
+/// 网关与 Agent 服务入口。
 export const ENGINE_NAV = {
   gateway: { to: "/gateway", labelKey: "gw.engine", icon: Radio },
   service: { to: "/service", labelKey: "shell.service", icon: Cpu },

@@ -46,7 +46,7 @@ export function Gateway() {
 export function GatewayPage() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-[1080px] px-[34px] pb-10 pt-6">
+      <div className="mx-auto w-full max-w-[1056px] px-8 pb-10 pt-6">
         <Gateway />
       </div>
     </div>
@@ -123,7 +123,7 @@ function Status({ settings }: { settings: api.GatewaySettings }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 pb-3">
-        <h2 className="min-w-0 flex-1 text-[18px] font-semibold tracking-[-0.02em]">
+        <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
           {t("gw.engine")}
         </h2>
         {isRunning ? (
@@ -197,7 +197,7 @@ function Addresses({ settings }: { settings: api.GatewaySettings }) {
   ];
   return (
     <section aria-label={t("gwset.addresses")} className="mb-8">
-      <h2 className="pb-2 text-[16px] font-semibold tracking-[-0.01em]">
+      <h2 className="pb-2 text-base font-semibold tracking-[-0.01em]">
         {t("gwset.addresses")}
       </h2>
       <dl>

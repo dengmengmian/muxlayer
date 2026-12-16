@@ -451,7 +451,7 @@ fn build_summary_request(
     model: &str,
     transcript: &str,
 ) -> ChatCompletionsRequest {
-    ChatCompletionsRequest {
+    let mut req = ChatCompletionsRequest {
         model: model.to_string(),
         messages: vec![
             ChatMessage {
@@ -488,7 +488,9 @@ fn build_summary_request(
         presence_penalty: None,
         parallel_tool_calls: None,
         diagnostic_events: Vec::new(),
-    }
+    };
+    config.normalize_chat_token_limit(&mut req);
+    req
 }
 
 /// 认识 `thinking` 字段的上游返回 `{"type":"disabled"}`,其余返回 None(不发)。
@@ -1171,6 +1173,16 @@ mod tests {
         assert!(t.contains("用户: 请读文件"));
         assert!(t.contains("[调用工具 read_file"));
         assert!(t.contains("工具结果: fn main()"));
+    }
+
+    #[test]
+    fn xfyun_summary_sends_one_output_limit() {
+        let mut config = test_config("custom", "custom_openai_compatible");
+        config.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2".into();
+        let req = build_summary_request(&config, "xopdeepseek41flash1017", "t");
+        let body = serde_json::to_value(req).unwrap();
+        assert_eq!(body["max_tokens"], SUMMARY_MAX_TOKENS);
+        assert!(body.get("max_completion_tokens").is_none());
     }
 
     #[test]
