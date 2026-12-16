@@ -383,6 +383,7 @@ async fn attempt_messages_provider(
     }
 
     let _refiner_log = refine_struct_body(&state.db, provider, &mut chat_req);
+    config.normalize_chat_token_limit(&mut chat_req);
     let mut converted_json = serde_json::to_string(&chat_req).unwrap_or_default();
 
     if want_stream {

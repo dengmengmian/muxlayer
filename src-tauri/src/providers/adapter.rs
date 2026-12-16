@@ -147,6 +147,19 @@ impl ProviderConfig {
         smart_append_path(&self.base_url, "/chat/completions")
     }
 
+    /// 讯飞 MaaS 同时收到两个输出上限会返回 400/10005。仅去掉转换生成的
+    /// 同值别名，在字段过滤后调用，保留用户选择的单个字段。
+    pub(crate) fn normalize_chat_token_limit(&self, req: &mut ChatCompletionsRequest) {
+        if req.max_tokens.is_none() || req.max_tokens != req.max_completion_tokens {
+            return;
+        }
+        if reqwest::Url::parse(&self.base_url)
+            .is_ok_and(|url| url.host_str() == Some("maas-api.cn-huabei-1.xf-yun.com"))
+        {
+            req.max_completion_tokens = None;
+        }
+    }
+
     /// Build the Claude Messages API URL.
     /// Uses `anthropic_base_url` if set, otherwise falls back to `base_url`.
     /// If the URL already ends with `/messages`, use it as-is.
@@ -1204,6 +1217,32 @@ mod tests {
             parallel_tool_calls: None,
             diagnostic_events: Vec::new(),
         }
+    }
+
+    #[test]
+    fn xfyun_only_deduplicates_equal_generated_limits_on_its_own_host() {
+        let mut config = ProviderConfig::from_provider(&test_provider()).unwrap();
+        config.provider_type = "custom_openai_compatible".into();
+        config.base_url = "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions".into();
+        let mut req = chat_req_with_tools(vec![]);
+        for (old, new, expected) in [
+            (Some(96), Some(96), None),
+            (None, Some(96), Some(96)),
+            (Some(96), None, None),
+            (Some(96), Some(128), Some(128)),
+            (None, None, None),
+        ] {
+            req.max_tokens = old;
+            req.max_completion_tokens = new;
+            config.normalize_chat_token_limit(&mut req);
+            assert_eq!((req.max_tokens, req.max_completion_tokens), (old, expected));
+        }
+
+        config.base_url = "https://maas-api.cn-huabei-1.xf-yun.com.example.org/v2".into();
+        req.max_tokens = Some(96);
+        req.max_completion_tokens = Some(96);
+        config.normalize_chat_token_limit(&mut req);
+        assert_eq!(req.max_completion_tokens, Some(96));
     }
 
     #[test]

@@ -215,8 +215,7 @@ pub fn convert_with_provider_matrix(
         temperature: req.temperature,
         top_p: req.top_p,
         max_tokens: req.max_output_tokens,
-        // C 修复：同时填 max_completion_tokens（新标准）。MiMo / DeepSeek-thinking
-        // 等都认这个；老 provider 不识别会被忽略，无副作用。两者同时填覆盖最广。
+        // 保留新旧字段供上游适配，网关在字段过滤后处理互斥限制。
         max_completion_tokens: req.max_output_tokens,
         thinking: if explicit_thinking_off {
             Some(serde_json::json!({"type": "disabled"}))
