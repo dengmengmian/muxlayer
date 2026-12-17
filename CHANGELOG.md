@@ -1,6 +1,17 @@
 # Changelog / 更新日志
 
-## [2.0.13] - 2026-12-15
+## [2.0.13] - 2026-12-17
+
+### Added / 新增
+
+- **线路图首页 / Route map home** —— The home page shows who answers for each tool from real request records, distinguishing first choice, actual responder and backups. One request is merged into a single row; details show every attempt, switch reason, usage and cost. 首页线路图按真实请求记录显示每个工具由谁应答，区分首选、实际应答和备用模型；一次请求合并成一行，详情可看每次尝试、切换原因、用量和花费。
+- **新导航与外观 / New navigation and theme** —— Six sections (Routes, Providers, Requests, Sessions, Agent Gateway, Extensions) plus Settings; unified graphite look with bundled Geist / Geist Mono fonts and system light/dark following; refined tool icons and sidebar. 导航精简为线路、供应商、请求、会话、Agent 互调、扩展加设置，统一石墨外观，随包提供 Geist / Geist Mono 字体并支持跟随系统深浅色；完善工具图标与侧栏。
+
+### Changed / 变更
+
+- **更安全的配置写入 / Safer config writes** —— Client setup/restore, MCP sync and route changes preview before writing, back up first, and can be undone; changing port, address or token no longer reports "connected"; providers need real test results to show as available and new providers are not auto-added to routes; prices are saved per provider with history and unknown cost is not shown as $0. 客户端接入与恢复、MCP 同步和线路修改先预览再写、写前备份、可撤销；改端口、地址或令牌后不再误报已接入；供应商以真实测试结果判定可用，新增供应商不自动加入线路；价格按供应商保存并保留历史，没有价格的不再显示为 $0。
+- **会话与 Agent 互调 / Sessions and Agent Gateway** —— Sessions auto-reconnect with backoff; commands are recorded before sending so unknown outcomes are never resent; multiple questions are answered one by one; Agent tasks can be queried, cancelled and given a time limit. 会话断线按退避间隔自动重连；命令发出前先记账，结果未知不自动重发；多个问题逐题回答；Agent 任务可查询、取消和设置时限。
+- **桌宠 / Desktop pet** —— Updated all nine pet looks; long replies page with tap-to-collapse; new installs hide the pet and keep auto-chat quiet, with throttling and a pause after repeated failures. 更新九款桌宠造型，长回复支持翻页和点按收起；新安装默认隐藏桌宠且不主动说话，主动调用限速并在连续失败后暂停。
 
 ### Fixed / 修复
 
@@ -12,7 +23,10 @@
 - **流式终止状态 / Streaming termination** —— Client disconnects and upstream stream failures now end with explicit failure/cancel states instead of silent success. 客户端断开与上游流失败会以明确的取消/错误状态结束，不再静默成功。
 - **自动压缩 / Auto-compact** —— New installs default to automatic compression off, qualifier model windows are resolved correctly, failover no longer duplicates summaries, and summary usage is billed and logged. 新安装默认关闭自动压缩，正确解析带后缀的模型窗口，故障切换不重复生成摘要，摘要用量计入日志与花费。
 - **会话宿主幂等与恢复 / Session host idempotency and recovery** —— Operations with the same id and different payload are rejected; unknown outcomes reconcile from snapshots without resending; stale runtime snapshots cannot overwrite newer generations; incompatible protocol majors report unsupported. 同 id 不同内容会被拒绝；未知结果通过快照核对且不重发；旧运行时的快照不会覆盖新代际；不兼容协议主版本会明确报错。
-- **进程与依赖 / Process and dependencies** —— Fixed parallel process-owner initialization race, extended bounded cleanup for loaded machines, isolated session-store tests, upgraded vulnerable dependencies, and documented updater-only audit exceptions. 修复进程 owner 并行初始化竞态，放宽高负载下的有界清理期限，隔离会话存储测试，升级有漏洞的依赖并记录仅更新器相关的审计豁免。
+- **进程与依赖 / Process and dependencies** —— Fixed parallel process-owner initialization race, extended bounded cleanup for loaded machines, isolated session-store tests, and upgraded vulnerable frontend and Rust dependencies. 修复进程 owner 并行初始化竞态，放宽高负载下的有界清理期限，隔离会话存储测试，并升级有漏洞的前端与 Rust 依赖。
+- **讯飞 MaaS 400 / iFlytek MaaS 400** —— Requests and long-session summaries to iFlytek MaaS no longer send two output-limit fields at once, fixing HTTP 400 / 10005. 转发到讯飞 MaaS 和长会话摘要不再同时发送两个输出上限字段，修复 HTTP 400 / 10005。
+- **预算拦截 / Budget stop** —— Over-budget requests return HTTP 400 so Codex does not retry repeatedly; blocked requests are logged. 超出预算的请求返回 HTTP 400，Codex 不再反复重试；拦截记录写入请求日志。
+- **客户端接入 / Client setup** —— Fixed OpenCode missing model declaration after setup and the Gemini CLI folder-trust prompt being reported as a missing key. 修复 OpenCode 接入后缺模型声明无法发请求的问题，以及 Gemini CLI 提示信任文件夹时被误报为缺密钥。
 
 ## [2.0.12] - 2026-11-12
 
