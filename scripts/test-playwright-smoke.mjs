@@ -48,7 +48,6 @@ try {
   const context = await browser.newContext({
     viewport: { width: 960, height: 600 },
   });
-  await context.addInitScript({ content: tauriMockScript() });
   // 用打包时同一份 CSP 跑页面:策略把界面拦坏时,违规会作为 console error 让冒烟失败。
   const csp = JSON.parse(
     fs.readFileSync(
@@ -66,6 +65,7 @@ try {
     });
   }
   page = await context.newPage();
+  await page.addInitScript({ content: tauriMockScript() });
   pageErrors = [];
   page.on("pageerror", (error) =>
     pageErrors.push(error.stack || error.message)
@@ -135,20 +135,36 @@ try {
     throw new Error(`Browser errors:\n${pageErrors.join("\n")}`);
   }
 
-  // 宠物窗口与主窗口共用 index.html,按 window label 分流;同样在 CSP 下渲染一遍,
-  // 只把 CSP 违规当失败(宠物窗口的 IPC 在 mock 里没覆盖全,其它报错不在这里判定)。
+  // 桌宠独立窗口按 label 分流。检查资源和点击反馈，避免空白窗口通过 CSP 检查。
   const cspViolations = [];
   const petPage = await context.newPage();
+  await petPage.setViewportSize({ width: 140, height: 200 });
   await petPage.addInitScript({
     content: tauriMockScript().replaceAll('"main"', '"pet"'),
   });
+  petPage.on("pageerror", (error) => pageErrors.push(error.message));
   petPage.on("console", (message) => {
     if (/Content Security Policy/i.test(message.text())) {
       cspViolations.push(message.text());
     }
   });
   await petPage.goto(baseUrl, { waitUntil: "networkidle" });
-  await petPage.waitForTimeout(500);
+  if (pageErrors.length) throw new Error(pageErrors.join("\n"));
+  const pet = petPage.locator(".pet-container .pet-art");
+  await pet.waitFor({ state: "visible", timeout: 5000 });
+  await pet.locator("image").evaluateAll(async (layers) => {
+    const sources = new Set(layers.map((layer) => layer.href.baseVal));
+    if (!sources.size) throw new Error("Missing pet artwork");
+    for (const src of sources) {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+    }
+  });
+  await pet.click();
+  await petPage.locator(".pet-art[data-state=poke]").waitFor({ timeout: 1500 });
+  await petPage.locator(".pet-art[data-state=idle]").waitFor({ timeout: 2000 });
+  if (pageErrors.length) throw new Error(pageErrors.join("\n"));
   if (cspViolations.length > 0) {
     throw new Error(`Pet window CSP violations:\n${cspViolations.join("\n")}`);
   }
@@ -488,6 +504,7 @@ function tauriMockScript() {
       get_gateway_auth_settings: { token_path: "/tmp/agentgate-token", masked_token: "ag_local_****" },
       get_local_access_token: "ag_local_mock_token",
       get_pet_settings: { pet_type: "robot", visible: true, pos_x: null, pos_y: null, proactive_enabled: true },
+      get_pet_gateway_state_lite: { state: "stopped", active_count: 0, last_error: null },
       get_pet_click_through: false,
       get_pet_chat_history: "[]",
       get_pet_memory: "{}",

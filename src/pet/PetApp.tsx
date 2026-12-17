@@ -19,6 +19,7 @@ import {
 import type { PetType, PetState } from "@/types/pet";
 import { PET_COMPONENTS } from "./petComponents";
 import { Bubble, type BubbleType } from "./Bubble";
+import { layoutBubble } from "./bubblePages";
 import { getGreeting } from "./greetings";
 import {
   pickPokeReaction,
@@ -51,8 +52,9 @@ const ERROR_COOLDOWN = 10000;
 const STATS_INTERVAL = 30 * 60 * 1000; // show stats every 30 min
 const DRAG_THRESHOLD = 4; // px before mousedown promotes to drag
 const POKE_DURATION = 400; // matches pet.css @keyframes poke
-// 气泡显示时窗口往上扩展,容下多行内容;消失还原。idle 时窗口保持小尺寸不挡底层。
-const BUBBLE_EXPAND = 60;
+const PET_WIN_HEIGHT = 200;
+const READING_WIDTH = 248;
+const READING_HEIGHT = 296;
 // ── 趣味行为参数 ──
 const POKE_STREAK_WINDOW = 4000; // 两次戳间隔小于这个才算"连戳"
 const ANGRY_DURATION = 1500;
@@ -70,10 +72,11 @@ const AMBIENT_TICK = 2 * 60 * 1000;
 const AMBIENT_MIN_GAP = 8 * 60 * 1000;
 
 interface BubbleData {
-  text: string;
+  text: string | string[];
   type: BubbleType;
   key: number;
   isCc?: boolean;
+  pending?: BubbleData;
 }
 
 const compactNumber = (n: number) => {
@@ -111,9 +114,11 @@ export function PetApp() {
     null
   );
   const pokeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // 当前窗口"展开偏移量"。onMoved 写 DB 时反向加回去,
-  // 保证持久化的位置永远是 idle(未扩展)窗口的左上角。
-  const expansionRef = useRef(0);
+  // 持久化时扣除气泡临时占用的空间，统一用逻辑像素。
+  const expansionRef = useRef<{ x: number; y: number } | null>(null);
+  const autoPositionRef = useRef<{ x: number; y: number } | null>(null);
+  const resizingRef = useRef(false);
+  const resizeRef = useRef(Promise.resolve());
   const sleepTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const lastErrorTsRef = useRef("");
   const bubbleKeyRef = useRef(0);
@@ -146,20 +151,39 @@ export function PetApp() {
   // ── Helpers ──
 
   const showBubble = useCallback(
-    (text: string, type: BubbleType, isCc = false) => {
+    (text: string, type: BubbleType, source?: "cc" | "reply") => {
       // 挂靠半隐时气泡会被屏幕边缘裁掉,不弹
       if (dockedRef.current) return;
+      const isCc = source === "cc";
+      const incoming = {
+        text: layoutBubble(text),
+        type,
+        key: ++bubbleKeyRef.current,
+        isCc,
+      };
       setBubble((prev) => {
+        // 等模型时到达的提醒不能挡住用户的回复。
+        if (source === "reply") {
+          const pending = prev?.isCc ? prev : prev?.pending;
+          return { ...incoming, pending };
+        }
+        if (Array.isArray(prev?.text) && prev.text.length > 1) {
+          // 阅读期间不抢页。收起后再显示最近的提醒，CC 提醒优先。
+          if (!isCc && (prev.pending?.isCc || type === "chat")) return prev;
+          return { ...prev, pending: incoming };
+        }
         // CC 提醒优先:正在显示的 CC 气泡不被普通气泡顶掉(它会自己到点消失)。
         if (!isCc && prev?.isCc) return prev;
-        bubbleKeyRef.current += 1;
-        return { text, type, key: bubbleKeyRef.current, isCc };
+        return incoming;
       });
     },
     []
   );
 
-  const dismissBubble = useCallback(() => setBubble(null), []);
+  const dismissBubble = useCallback(
+    () => setBubble((prev) => prev?.pending ?? null),
+    []
+  );
 
   // ── Init: load settings + memory + startup greeting ──
 
@@ -280,7 +304,7 @@ export function PetApp() {
         isCc
           ? "info"
           : (e.payload.type as "info" | "success" | "error" | "chat"),
-        isCc
+        isCc ? "cc" : undefined
       );
     });
     return () => {
@@ -603,12 +627,17 @@ export function PetApp() {
       }
     };
 
-    const handleUp = () => {
+    const handleUp = (e: MouseEvent) => {
       const s = dragRef.current;
-      // 挂靠时单击是"钻出来",不是戳
-      if (s && !s.dragging) {
+      if (s && !s.dragging && e.button === 0) {
         if (dockedRef.current) undock();
-        else triggerPoke();
+        else if (bubbleActiveRef.current) {
+          dismissBubble();
+          resetSleepTimer();
+        } else if (e.detail !== 2) {
+          // 双击的第二次松手留给聊天，避免刚收起气泡又戳出一句话。
+          triggerPoke();
+        }
       }
       dragRef.current = null;
     };
@@ -619,7 +648,7 @@ export function PetApp() {
       window.removeEventListener("mousemove", handleMove);
       window.removeEventListener("mouseup", handleUp);
     };
-  }, [triggerPoke, undock]);
+  }, [dismissBubble, resetSleepTimer, triggerPoke, undock]);
 
   // 同步 ref(供合并的 mousemove handler 用 — 不依赖 React state closure)
   useEffect(() => {
@@ -749,9 +778,9 @@ export function PetApp() {
     setChatLoading(false);
     setChatMode(false);
     if (result.ok) {
-      showBubble(result.reply, "chat");
+      showBubble(result.reply, "chat", "reply");
     } else {
-      showBubble(result.errorText, "error");
+      showBubble(result.errorText, "error", "reply");
     }
   }, [showBubble, locale]);
 
@@ -779,22 +808,35 @@ export function PetApp() {
   // ── Save position (debounced) ──
   //
   // 用户拖窗时 onMoved 每帧触发(60Hz),原来每帧都 IPC + SQLite write + emit。
-  // debounce 300ms,等用户停手再写一次。气泡展开/收回触发的 setPosition 也被一并吸收。
+  // debounce 300ms,等用户停手再写一次。忽略气泡开合触发的自动位移。
   useEffect(() => {
     const win = getCurrentWindow();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending: { x: number; y: number } | null = null;
-    let rawY = 0; // 物理坐标原值,贴边判定用(pending.y 混了 expansion 偏移)
     const unlisten = win.onMoved(({ payload }) => {
-      pending = { x: payload.x, y: payload.y + expansionRef.current };
-      rawY = payload.y;
+      if (resizingRef.current) return;
+      const auto = autoPositionRef.current;
+      if (
+        auto &&
+        Math.abs(auto.x - payload.x) < 1 &&
+        Math.abs(auto.y - payload.y) < 1
+      )
+        return;
+      autoPositionRef.current = null;
+      const scale = window.devicePixelRatio;
+      const offset = expansionRef.current;
+      pending = {
+        x: payload.x / scale + (offset?.x ?? 0),
+        y: payload.y / scale + (offset?.y ?? 0),
+      };
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         if (!pending) return;
         updatePetSettings({ pos_x: pending.x, pos_y: pending.y }).catch(
           () => {}
         );
-        snapToEdgeIfNear(pending.x, rawY);
+        if (!offset && !expansionRef.current)
+          snapToEdgeIfNear(pending.x * scale, pending.y * scale);
         pending = null;
       }, 300);
     });
@@ -875,32 +917,54 @@ export function PetApp() {
     return () => clearInterval(id);
   }, [locale, showBubble]);
 
-  // 气泡显示 → 窗口往上撑 BUBBLE_EXPAND;气泡消失 → 还原。
-  // 聊天 loading 三个点也是气泡形态,合并到同一开关,避免回复来时窗口"咯噔"一下。
-  const hasBubble = bubble !== null || chatLoading;
+  // 普通气泡可直接放在原窗口内。只有长文临时扩窗，翻页不移动窗口。
+  const wide = Array.isArray(bubble?.text);
   useEffect(() => {
-    const target = hasBubble ? BUBBLE_EXPAND : 0;
-    const current = expansionRef.current;
-    if (target === current) return;
-    const delta = target - current; // 正 = 扩张,负 = 收回
-    (async () => {
-      try {
+    // 串行处理快速开合，避免较晚返回的位置覆盖新窗口。
+    resizeRef.current = resizeRef.current
+      .then(async () => {
+        const previous = expansionRef.current;
+        if (!wide && !previous) return;
         const win = getCurrentWindow();
-        const scale = await win.scaleFactor();
-        const size = await win.outerSize();
-        const pos = await win.outerPosition();
-        const w = size.width / scale;
-        const h = size.height / scale;
-        const x = pos.x / scale;
-        const y = pos.y / scale;
-        expansionRef.current = target; // 先更新,再 setPosition 触发 onMoved 时反向加回正确
-        await win.setSize(new LogicalSize(w, h + delta));
-        await win.setPosition(new LogicalPosition(x, y - delta));
-      } catch {
-        /* ignore */
-      }
-    })();
-  }, [hasBubble]);
+        const [pos, scale, monitor] = await Promise.all([
+          win.outerPosition(),
+          win.scaleFactor(),
+          currentMonitor(),
+        ]);
+        const anchorX = pos.x / scale + (previous?.x ?? 0);
+        const anchorY = pos.y / scale + (previous?.y ?? 0);
+        const width = wide ? READING_WIDTH : PET_WIN_WIDTH;
+        const height = wide ? READING_HEIGHT : PET_WIN_HEIGHT;
+        let x = anchorX - (width - PET_WIN_WIDTH) / 2;
+        let y = anchorY - (height - PET_WIN_HEIGHT);
+        const area = monitor?.workArea;
+        if (wide && area) {
+          x = Math.max(
+            area.position.x / scale,
+            Math.min(x, (area.position.x + area.size.width) / scale - width)
+          );
+          y = Math.max(
+            area.position.y / scale,
+            Math.min(y, (area.position.y + area.size.height) / scale - height)
+          );
+        }
+        // 先对齐物理像素再记录偏移，避免 125% 等缩放下每次开合偏移一像素。
+        x = Math.round(x * scale) / scale;
+        y = Math.round(y * scale) / scale;
+        resizingRef.current = true;
+        try {
+          await win.setSize(new LogicalSize(width, height));
+          expansionRef.current = wide
+            ? { x: anchorX - x, y: anchorY - y }
+            : null;
+          autoPositionRef.current = { x: x * scale, y: y * scale };
+          await win.setPosition(new LogicalPosition(x, y));
+        } finally {
+          resizingRef.current = false;
+        }
+      })
+      .catch((error) => console.error("Failed to resize pet bubble", error));
+  }, [wide]);
 
   // ── Render ──
 
@@ -934,6 +998,36 @@ export function PetApp() {
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
     >
+      {bubble && !chatLoading && (
+        <Bubble
+          key={bubble.key}
+          text={bubble.text}
+          type={bubble.type}
+          locale={locale}
+          clickThrough={clickThrough}
+          onDone={dismissBubble}
+        />
+      )}
+
+      {chatLoading && (
+        <div className="bubble bubble-in">
+          <div
+            className="bubble-content"
+            style={{ borderColor: "var(--color-accent, #E89850)" }}
+          >
+            <div className="chat-loading">
+              <span />
+              <span />
+              <span />
+            </div>
+          </div>
+          <div
+            className="bubble-arrow"
+            style={{ borderTopColor: "var(--color-accent, #E89850)" }}
+          />
+        </div>
+      )}
+
       <div
         ref={petRef}
         className={wrapperClass}
@@ -944,34 +1038,6 @@ export function PetApp() {
           opacity: clickThrough ? 0.45 : mood === "sulk" ? 0.7 : 1,
         }}
       >
-        {bubble && (
-          <Bubble
-            key={bubble.key}
-            text={bubble.text}
-            type={bubble.type}
-            onDone={dismissBubble}
-          />
-        )}
-
-        {chatLoading && (
-          <div className="bubble bubble-in">
-            <div
-              className="bubble-content"
-              style={{ borderColor: "var(--color-accent, #E89850)" }}
-            >
-              <div className="chat-loading">
-                <span />
-                <span />
-                <span />
-              </div>
-            </div>
-            <div
-              className="bubble-arrow"
-              style={{ borderTopColor: "var(--color-accent, #E89850)" }}
-            />
-          </div>
-        )}
-
         <PetComponent state={petState} />
         {petState === "sleep" && !chatMode && <span className="zzz">z</span>}
         {!chatMode && ccBadge && (
