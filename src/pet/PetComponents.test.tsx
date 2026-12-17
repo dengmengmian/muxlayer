@@ -31,7 +31,26 @@ describe("pet SVG components", () => {
       for (const state of STATES) {
         it(`renders for state ${state}`, () => {
           const { container } = render(<Component state={state} />);
-          expect(container.querySelector("svg")).toBeInTheDocument();
+          const svg = container.querySelector("svg")!;
+          expect(svg).toBeInTheDocument();
+          expect(svg).toHaveAttribute("viewBox", "0 0 100 120");
+          expect(svg).toHaveAttribute("data-state", state);
+          // 桌宠窗口、设置和会话头像都要能离线加载手办素材。
+          const layers = svg.querySelectorAll("image");
+          expect(layers.length).toBeGreaterThan(0);
+          for (const layer of layers) {
+            expect(layer.getAttribute("href")).toMatch(
+              /^\/(?!\/)|^data:image\//
+            );
+          }
+          expect(svg.querySelector(".pet-eyes, .pet-shades") !== null).toBe(
+            state === "idle" || state === "active"
+          );
+          expect(svg.querySelector(".pet-alert") !== null).toBe(
+            state === "error"
+          );
+          // SVG 内置动画无法随系统的「减少动态效果」一起关闭。
+          expect(svg.querySelector("animate, animateTransform")).toBeNull();
         });
       }
     });

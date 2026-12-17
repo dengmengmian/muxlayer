@@ -12,6 +12,7 @@ body,
 }
 
 .pet-container {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -29,52 +30,156 @@ body,
 
 /* ── State Animations ── */
 
-.pet-idle {
-  animation: bob 2s ease-in-out infinite;
+.pet-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.pet-wave {
+  transform-origin: 71px 77px;
+}
+.pet-aerial {
+  transform-origin: 50px 26px;
+}
+.pet-float,
+.pet-figure,
+.pet-gel {
+  transform-origin: 50px 106px;
+}
+.pet-tail {
+  transform-origin: 74px 90px;
+}
+.pet-cape {
+  transform-origin: 50px 66px;
 }
 
-.pet-active {
-  animation: bounce 0.5s ease-in-out infinite;
-}
-
-.pet-error {
-  animation: shake 0.3s ease-in-out infinite;
-}
-
-.pet-sleep {
-  animation: sleep-breathe 3s ease-in-out infinite;
-}
-
-.pet-poke {
-  animation: poke 0.4s ease-out forwards;
-}
-
-@keyframes bob {
-  0%,
-  100% {
-    transform: translateY(0);
+@media (prefers-reduced-motion: no-preference) {
+  .pet-idle .pet-eyes {
+    animation: pet-blink 4.6s infinite;
   }
+  .pet-idle .pet-head {
+    animation: pet-nod 5.2s ease-in-out infinite;
+  }
+  .pet-idle .pet-gel,
+  .pet-sleep .pet-figure {
+    animation: pet-breathe 3.7s ease-in-out infinite;
+  }
+  .pet-idle .pet-float {
+    animation: pet-drift 4s ease-in-out infinite;
+  }
+  .pet-active .pet-aerial {
+    animation: pet-ping 1.35s ease-in-out infinite;
+  }
+  .pet-active .pet-wave {
+    animation: pet-wave 1.3s ease-in-out infinite;
+  }
+  .pet-active .pet-tail {
+    animation: pet-ping 1.5s ease-in-out infinite;
+  }
+  .pet-active .pet-figure {
+    animation: pet-breathe var(--pet-tempo, 1.35s) ease-in-out infinite;
+  }
+  .pet-active .pet-eyes {
+    animation: pet-scan 2.4s ease-in-out infinite;
+  }
+  .pet-error .pet-figure {
+    animation: pet-startle 0.55s ease-out 1;
+  }
+  .pet-poke .pet-figure {
+    animation: poke 0.4s ease-out 1;
+  }
+
+  .pet-active .pet-cape {
+    animation: pet-flutter var(--pet-tempo, 1.35s) ease-in-out infinite;
+  }
+}
+
+@keyframes pet-flutter {
   50% {
-    transform: translateY(-6px);
+    transform: rotate(-7deg);
   }
 }
-
-@keyframes bounce {
+@keyframes pet-blink {
   0%,
+  47%,
+  51%,
   100% {
-    transform: translateY(0) scale(1);
+    transform: scaleY(1);
+  }
+  49% {
+    transform: scaleY(0.07);
+  }
+}
+@keyframes pet-nod {
+  0%,
+  50%,
+  100% {
+    transform: none;
   }
   25% {
-    transform: translateY(-10px) scale(1.05, 0.95);
+    transform: translateY(-1.4px);
   }
-  50% {
-    transform: translateY(0) scale(0.95, 1.05);
-  }
-  75% {
-    transform: translateY(-5px) scale(1.02, 0.98);
+  70%,
+  79% {
+    transform: rotate(-4deg);
   }
 }
-
+@keyframes pet-drift {
+  50% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+@keyframes pet-breathe {
+  50% {
+    transform: scale(1.018, 0.968);
+  }
+}
+@keyframes pet-ping {
+  20%,
+  80% {
+    transform: rotate(-10deg);
+  }
+  50% {
+    transform: rotate(13deg);
+  }
+}
+@keyframes pet-wave {
+  0%,
+  100% {
+    transform: rotate(-35deg);
+  }
+  50% {
+    transform: rotate(-72deg);
+  }
+}
+@keyframes pet-scan {
+  20%,
+  36% {
+    transform: translateX(2px);
+  }
+  65%,
+  81% {
+    transform: translateX(-2px);
+  }
+}
+@keyframes pet-startle {
+  25% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+  62% {
+    transform: rotate(-3deg);
+  }
+}
+@keyframes poke {
+  25% {
+    transform: scale(1.08, 0.87);
+  }
+  56% {
+    transform: translateY(-6px) scale(0.95, 1.06);
+  }
+  80% {
+    transform: scale(1.04, 0.96);
+  }
+}
 @keyframes shake {
   0%,
   100% {
@@ -85,33 +190,6 @@ body,
   }
   75% {
     transform: rotate(5deg);
-  }
-}
-
-@keyframes sleep-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.8;
-  }
-  50% {
-    transform: scale(1.03);
-    opacity: 1;
-  }
-}
-
-@keyframes poke {
-  0% {
-    transform: scale(1);
-  }
-  30% {
-    transform: scale(0.85, 1.15);
-  }
-  60% {
-    transform: scale(1.1, 0.9);
-  }
-  100% {
-    transform: scale(1);
   }
 }
 
@@ -146,7 +224,8 @@ body,
 
 .bubble {
   position: absolute;
-  bottom: 100%;
+  /* 独立于宠物的摇摆和跳跃动画，按钮始终在原位。 */
+  bottom: 128px;
   left: 50%;
   transform: translateX(-50%);
   margin-bottom: 8px;
@@ -163,8 +242,6 @@ body,
   border-radius: 10px;
   padding: 6px 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  /* 窗口写死 140×200,气泡头顶只有约 64px:长回复限高滚动,
-     否则超出窗口顶部被静默裁掉。悬停气泡不消失,正好配合滚动阅读。 */
   max-height: 56px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -183,7 +260,78 @@ body,
   font-family: var(--font-sans);
   font-size: 12px;
   color: var(--color-text-primary);
-  line-height: 1.4;
+  display: block;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble-measure {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  width: 112px;
+}
+
+.bubble[data-wide="true"] .bubble-text,
+.bubble-measure[data-wide="true"] {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.bubble-measure[data-wide="true"] {
+  width: 202px;
+}
+
+.bubble[data-wide="true"] {
+  width: 230px;
+  max-width: calc(100vw - 10px);
+}
+.bubble[data-wide="true"] .bubble-content {
+  max-height: calc(100vh - 144px);
+  padding: 10px 12px;
+  border-width: 1px;
+  border-radius: 14px;
+  box-shadow: var(--surface-panel);
+}
+.bubble[data-paged="true"] .bubble-text {
+  height: 80px;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.bubble-pages {
+  cursor: default;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 5px;
+  margin-top: 6px;
+  border-top: 1px solid var(--color-border);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.bubble-pages span {
+  flex: 1;
+  text-align: center;
+}
+.bubble-pages button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--color-text-primary);
+}
+.bubble-pages button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.bubble-pages button:not(:disabled):hover {
+  background: var(--color-hover);
 }
 
 .bubble-arrow {
@@ -288,14 +436,14 @@ body,
   }
 }
 
-/* ── 活跃强度分级:并发越高跳得越欢,三档冒汗 ── */
+/* ── 活跃强度分级:并发越高动作越快,三档冒汗 ── */
 
 .pet-active-2 {
-  animation: bounce 0.35s ease-in-out infinite;
+  --pet-tempo: 0.95s;
 }
 
 .pet-active-3 {
-  animation: bounce 0.24s ease-in-out infinite;
+  --pet-tempo: 0.65s;
 }
 
 .sweat {
@@ -367,7 +515,7 @@ body,
 
 /* ── 花费拟人化:吃撑变圆(作用在 svg 上,不和 wrapper 的动画 transform 打架)── */
 
-.pet-chubby svg {
+.pet-chubby .pet-art {
   transform: scale(1.14, 1.04);
   transform-origin: bottom center;
   transition: transform 0.6s ease-out;

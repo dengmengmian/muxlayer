@@ -220,7 +220,8 @@ Rule of thumb: **protocol match decides pass-through vs conversion; Model Mappin
 **Desktop Experience**
 - System tray background operation when the window is closed
 - Auto-start on system boot, in-app updates, bilingual UI, 8 built-in themes
-- Optional desktop pet for gateway status, request stats, and error bubbles; it can be disabled in Settings
+- The optional desktop pet shows gateway status, request stats, and errors. Double-click the pet to chat. Click the pet or the message text to dismiss a bubble. When no bubble is open, clicking the pet gives it a poke. You can disable the pet in **Settings**.
+- Use the arrows or the left and right arrow keys to page through long replies. Press Esc to dismiss. Selecting text for copying keeps the bubble open. With click-through enabled, replies advance and close automatically.
 
 **Quick Setup & Diagnostics**
 - First-run onboarding: paste API key → auto-detect provider → select tools → one-click setup

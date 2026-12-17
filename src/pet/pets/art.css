@@ -1,0 +1,38 @@
+/* 桌面、设置预览、会话头像共用。动效只在桌宠窗口加载。 */
+.pet-art {
+  --pet-ink: #1e1820;
+  --pet-led: #73eaff;
+  overflow: visible;
+}
+.pet-head {
+  transform-origin: 50px 70px;
+  filter: drop-shadow(0 1.5px 1px #19162b40);
+}
+.pet-display {
+  filter: drop-shadow(0 0 2px #00bfffaa);
+}
+.pet-art[data-state="sleep"] {
+  --pet-led: #aec5df;
+}
+.pet-art[data-state="sleep"] .pet-head {
+  transform: translateY(3px) rotate(-6deg);
+}
+.pet-art[data-state="error"] {
+  --pet-led: #ff8e70;
+}
+.pet-art[data-state="error"] .pet-head {
+  transform: rotate(6deg);
+}
+.pet-art[data-state="error"] .pet-display {
+  filter: drop-shadow(0 0 2px #ff5c3099);
+}
+.pet-shades-tilted {
+  transform: rotate(10deg);
+  transform-origin: 50px 45px;
+}
+.pet-art[data-state="active"] .pet-head {
+  transform: translateY(-1.5px);
+}
+.pet-art[data-state="active"] .pet-shades {
+  transform: translateY(-3px);
+}

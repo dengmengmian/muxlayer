@@ -851,6 +851,12 @@ pub fn run() {
                     .transparent(true)
                     .background_color(tauri::window::Color(0, 0, 0, 0));
 
+                // 从其他应用点桌宠时，第一次点击也要送到气泡和宠物本体。
+                #[cfg(target_os = "macos")]
+                {
+                    builder = builder.accept_first_mouse(true);
+                }
+
                 // Windows:无边框 + 透明窗口必须显式关 DWM 阴影,否则 DWM 会给
                 // 窗口垫一层不透明底,WebView2 默认白底直接露出来。
                 //
