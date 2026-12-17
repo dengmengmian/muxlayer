@@ -3,7 +3,7 @@ import { PanelLeft, Settings, Plus } from "lucide-react";
 import { CLIENTS_NAV, PRIMARY_NAV, type NavEntry } from "@/app/routes";
 import { IconButton } from "@/components/ui";
 import { ToolLogo, BrandMark } from "@/components/ui/ToolLogo";
-import { useClients } from "@/store/clients";
+import { isConnected, useClients } from "@/store/clients";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useSessionAttention } from "@/store/sessionAttention";
@@ -26,6 +26,9 @@ export function Sidebar() {
   const current =
     pathname === "/" ? new URLSearchParams(search).get("client") : null;
   const clients = useClients((s) => s.value);
+  const activeClients = (clients ?? []).filter(({ status }) =>
+    isConnected(status)
+  );
   const waiting = useSessionAttention((s) => s.total) ?? 0;
   const compact = useSidebarCompact();
   const setChoice = useSidebar((s) => s.setChoice);
@@ -110,7 +113,7 @@ export function Sidebar() {
             {!compact && <span className="flex-1">{t("shell.tools")}</span>}
             <Plus className="size-4" />
           </NavLink>
-          {clients?.map(({ entry, status }) => (
+          {activeClients.map(({ entry, status }) => (
             <Link
               aria-current={current === entry.id ? "page" : undefined}
               key={entry.id}

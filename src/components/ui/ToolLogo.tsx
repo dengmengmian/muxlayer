@@ -1,5 +1,11 @@
+import atomcode from "@/assets/tool-atomcode.svg";
 import claude from "@/assets/tool-claude-code.svg";
+import codeleveler from "@/assets/tool-codeleveler.svg";
 import codex from "@/assets/tool-codex-openai.svg";
+import deepseek from "@/assets/tool-deepseek.svg";
+import gemini from "@/assets/tool-gemini.svg";
+import grok from "@/assets/tool-grok-build.png";
+import kimi from "@/assets/tool-kimi.svg";
 import opencode from "@/assets/tool-opencode.svg";
 import { tileInitial } from "@/lib/tiles";
 
@@ -16,6 +22,25 @@ export function BrandMark() {
   );
 }
 
+interface BrandLogo {
+  src: string;
+  brand: string;
+  /// 单色标，深色主题下反相。
+  mono?: boolean;
+}
+
+const BRANDS: readonly (readonly [RegExp, BrandLogo])[] = [
+  [/^claude(code|desktop)?$/, { src: claude, brand: "claude" }],
+  [/^codex(cli|rs|native)?$/, { src: codex, brand: "codex", mono: true }],
+  [/^opencode$/, { src: opencode, brand: "opencode", mono: true }],
+  [/^atomcode$/, { src: atomcode, brand: "atomcode" }],
+  [/^(gemini|geminicli)$/, { src: gemini, brand: "gemini" }],
+  [/^(kimi|kimicli)$/, { src: kimi, brand: "kimi", mono: true }],
+  [/^(grok|grokbuild)$/, { src: grok, brand: "grok", mono: true }],
+  [/^(deepseek|deepseekharness|dsh)$/, { src: deepseek, brand: "deepseek" }],
+  [/^codeleveler$/, { src: codeleveler, brand: "codeleveler", mono: true }],
+];
+
 export function ToolLogo({
   id,
   name,
@@ -26,13 +51,7 @@ export function ToolLogo({
   size?: 16 | 20 | 24;
 }) {
   const key = (id ?? name).toLowerCase().replace(/[ _-]/g, "");
-  const src = /^claude(code)?$/.test(key)
-    ? claude
-    : /^codex(cli|clirs|native)?$/.test(key)
-      ? codex
-      : key === "opencode"
-        ? opencode
-        : null;
+  const logo = BRANDS.find(([pattern]) => pattern.test(key))?.[1];
   return (
     <span
       className="tool-logo"
@@ -40,8 +59,13 @@ export function ToolLogo({
       style={{ width: size, height: size }}
       aria-hidden
     >
-      {src ? (
-        <img data-brand={src === claude ? "claude" : key} src={src} alt="" />
+      {logo ? (
+        <img
+          data-brand={logo.brand}
+          data-mono={logo.mono ? "true" : undefined}
+          src={logo.src}
+          alt=""
+        />
       ) : (
         tileInitial(name)
       )}

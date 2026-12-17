@@ -69,7 +69,16 @@ export function RequestTable({
               aria-selected={expanded}
               onClick={click}
             >
-              <td>
+              <td className="relative">
+                {(tone === "bad" || tone === "warn") && (
+                  <span
+                    className={cn(
+                      "absolute left-1 top-1/2 size-1.5 -translate-y-1/2 rounded-full",
+                      tone === "bad" ? "bg-error" : "bg-warning"
+                    )}
+                    aria-hidden
+                  />
+                )}
                 <button
                   type="button"
                   aria-expanded={recent ? undefined : expanded}
@@ -80,14 +89,6 @@ export function RequestTable({
                   }}
                   className="flex w-full items-center gap-2.5 text-left font-medium"
                 >
-                  <span
-                    className={cn(
-                      "size-1.5 flex-none rounded-full",
-                      tone === "bad" && "bg-error",
-                      tone === "warn" && "bg-warning"
-                    )}
-                    aria-hidden
-                  />
                   {item.client && <ToolLogo name={item.client} size={16} />}
                   <span className="truncate" title={item.client ?? undefined}>
                     {item.client ?? "—"}

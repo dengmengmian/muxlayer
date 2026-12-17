@@ -584,6 +584,11 @@ select.form-input {
 .tool-logo img {
   width: 60%;
   height: 60%;
+  object-fit: contain;
+}
+.tool-logo img[data-brand="grok"] {
+  width: 76%;
+  height: 76%;
 }
 .tool-logo[data-size="20"] {
   border-radius: 6px;
@@ -596,7 +601,7 @@ select.form-input {
   width: 14px;
   height: 14px;
 }
-[data-theme="dark"] .tool-logo img:not([data-brand="claude"]) {
+[data-theme="dark"] .tool-logo img[data-mono="true"] {
   filter: invert(1);
 }
 .side-nav-item {
@@ -651,8 +656,9 @@ select.form-input {
   color: var(--color-text-secondary);
 }
 .request-list tr:not(:has([colspan])) > :first-child {
-  width: 23%;
+  width: 28%;
   padding-left: 16px;
+  padding-right: 28px;
   color: var(--color-text-primary);
 }
 .request-list tr > :nth-child(3) {
@@ -668,9 +674,6 @@ select.form-input {
   height: 36px;
   font-size: 12px;
   font-weight: 400;
-}
-.request-list th:first-child {
-  padding-left: 36px !important;
 }
 .request-list.recent {
   box-shadow: var(--shadow-hairline);

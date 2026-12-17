@@ -160,6 +160,42 @@ describe("Sidebar", () => {
     ).toBeInTheDocument();
   });
 
+  it("only lists tools that are activated", () => {
+    useClients.setState({
+      value: [
+        {
+          entry: { id: "claude_code", display_name: "Claude Code" },
+          status: { state: "connected" },
+        },
+        {
+          entry: { id: "grok_build", display_name: "Grok Build" },
+          status: { state: "stale_token" },
+        },
+        {
+          entry: { id: "atomcode", display_name: "AtomCode" },
+          status: { state: "not_connected" },
+        },
+        {
+          entry: { id: "codeleveler", display_name: "CodeLeveler" },
+          status: { state: "not_installed" },
+        },
+      ] as never,
+    });
+    renderWithProviders(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Claude Code" })).toHaveAttribute(
+      "href",
+      "/?client=claude_code"
+    );
+    expect(screen.getByRole("link", { name: "Grok Build" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "AtomCode" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "CodeLeveler" })
+    ).not.toBeInTheDocument();
+    useClients.setState({ value: null });
+  });
+
   it("opens any registered tool from the sidebar", () => {
     useClients.setState({
       value: [
