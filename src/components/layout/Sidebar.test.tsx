@@ -186,7 +186,9 @@ describe("Sidebar", () => {
       "href",
       "/?client=claude_code"
     );
-    expect(screen.getByRole("link", { name: "Grok Build" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Grok Build" })
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: "AtomCode" })
     ).not.toBeInTheDocument();
