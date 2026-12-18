@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 export type BubbleType = "info" | "success" | "error" | "chat";
@@ -31,7 +31,8 @@ export function Bubble({
   const leavingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number } | null>(null);
 
-  useEffect(() => {
+  // 键盘翻页/收起在提交后立即生效,避免首帧渲染与按键之间出现空窗。
+  useLayoutEffect(() => {
     if (!manual) return;
     const navigate = (event: KeyboardEvent) => {
       if (
