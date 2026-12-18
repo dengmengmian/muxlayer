@@ -38,18 +38,18 @@ MuxLayer 是 AI 编程工作流的本地网关。请求先进入一个受控入�
 
 - **客户端不用换：** 继续使用 Codex、Claude Code、Gemini CLI、OpenCode 和 AtomCode，并支持一键恢复原配置。
 - **模型路径由你决定：** 按路由策略把请求发到指定 Provider 和模型，需要时自动完成协议转换。
-- **每次请求都看得见：** 本地查看路由决策、请求转换、上游错误、Token、成本、延迟和故障转移。
+- **每次请求都看得见：** 首页线路图按真实请求显示每个工具现在由谁应答；点开一条请求就能看到每次尝试、切换原因、Token、花费和上游错误。
 
 MuxLayer 不是托管 API 分发平台，也不是普通代理，而是位于 Coding Agent 与模型 API 之间的本地控制层。
 
 ## 快速开始
 
 1. [下载 MuxLayer](https://github.com/dengmengmian/muxlayer/releases) 并打开。
-2. 打开 **快速配置** 或 **供应商**，粘贴 Provider API Key。
+2. 按首次设置引导操作，或打开 **供应商**，粘贴 Provider API Key。
 3. 启动网关，默认端点是 `http://127.0.0.1:9090`。
-4. 进入 **客户端**，应用 Codex、Claude Code、OpenCode、Gemini CLI 或 AtomCode 配置。
+4. 打开 **线路**，点 **接入工具**，应用 Codex、Claude Code、OpenCode、Gemini CLI 或 AtomCode 配置。
 
-发出一条测试请求，再打开 **日志** 查看命中的 Provider、模型、路由、状态和延迟。原客户端配置随时可以恢复。
+发出一条测试请求，再打开 **请求** 查看命中的供应商、模型、状态、延迟和花费。一次请求合并成一行，行内详情可看每次尝试和切换原因。原客户端配置随时可以恢复。
 
 ## 能做什么
 
@@ -57,7 +57,7 @@ MuxLayer 不是托管 API 分发平台，也不是普通代理，而是位于 Co
 |---|---|
 | 协议转换 | 让 Responses、Chat Completions、Anthropic Messages 请求接入上游所需的协议。 |
 | 路由与故障转移 | 按路由配置、条件、健康状态、冷却状态和候选顺序选择 Provider。 |
-| 请求追踪 | 对比原始/转换后 payload，查看路由决策、上游状态、延迟、Token 和成本。 |
+| 请求追踪 | 线路图、请求和用量都来自真实流量：实际由谁应答、每次尝试、切换原因、上游错误、Token 和成本。 |
 | 会话亲和 | 让多轮对话继续使用最初命中的 Provider，必要时仍可被覆盖。 |
 | 本地模型与预算 | 发现 Ollama / LM Studio，并可选地限制每日花费。 |
 

@@ -38,18 +38,18 @@ MuxLayer is a local gateway for AI coding workflows. Requests enter through one 
 
 - **Keep your clients:** Continue using Codex, Claude Code, Gemini CLI, OpenCode, and AtomCode with one-click config restore.
 - **Choose the model path:** Route each request to the provider and model you want, with protocol conversion when needed.
-- **See every request:** Inspect route decisions, payload diffs, upstream errors, tokens, cost, latency, and failover locally.
+- **See every request:** The home route map shows who answers for each tool from real requests. Open one request to inspect every attempt, switch reason, token usage, cost, and upstream errors.
 
 MuxLayer is not a hosted API reseller or a generic proxy. It is a local control layer between your coding agents and the model APIs they use.
 
 ## Quick Start
 
 1. [Download MuxLayer](https://github.com/dengmengmian/muxlayer/releases) and open it.
-2. Open **Quick Setup** or **Providers**, then paste a provider API key.
+2. Follow the first-run setup, or open **Providers**, and paste a provider API key.
 3. Start the gateway. The default endpoint is `http://127.0.0.1:9090`.
-4. Open **Clients** and apply the Codex, Claude Code, OpenCode, Gemini CLI, or AtomCode configuration.
+4. Open **Model paths** and click **Connect tool** to apply the Codex, Claude Code, OpenCode, Gemini CLI, or AtomCode configuration.
 
-Send a test request, then open **Logs** to see the selected provider, model, route, status, and latency. The original client configuration can be restored at any time.
+Send a test request, then open **Request logs** to see the selected provider, model, status, latency, and cost. Each request is merged into a single row; its inline detail shows every attempt and switch reason. The original client configuration can be restored at any time.
 
 ## What it handles
 
@@ -57,7 +57,7 @@ Send a test request, then open **Logs** to see the selected provider, model, rou
 |---|---|
 | Protocol conversion | Responses, Chat Completions, and Anthropic Messages can meet the upstream protocol they need. |
 | Routing and failover | Select providers by route profile, conditions, health, cooldown, and fallback order. |
-| Request tracing | Compare raw and converted payloads, route decisions, upstream status, latency, tokens, and cost. |
+| Request tracing | Route map, requests, and usage built from real traffic: who actually answered, every attempt, switch reasons, upstream errors, tokens, and cost. |
 | Session affinity | Keep multi-turn conversations on the provider that started them, unless an override is required. |
 | Local models and budgets | Discover Ollama / LM Studio endpoints and optionally gate daily spend. |
 

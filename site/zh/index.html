@@ -132,6 +132,7 @@
           <span data-version class="text-faint">v2.0.13</span>
         </a>
         <nav class="flex items-center gap-5 text-ink-soft">
+          <a href="#whats-new" class="hover:text-ink">新版说明</a>
           <a
             href="https://github.com/dengmengmian/muxlayer/blob/main/docs/full-reference-zh.md"
             class="hover:text-ink"
@@ -266,6 +267,90 @@
             />
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ───────── what's new ───────── -->
+    <section id="whats-new" class="border-t border-border-soft">
+      <div class="mx-auto max-w-4xl px-6 py-24">
+        <div class="reveal">
+          <div class="prompt text-sm text-ink-soft">muxlayer --whats-new</div>
+          <h2 class="h-section zh mt-4">2.0.13 新版说明。</h2>
+          <p class="comment-zh mt-2">
+            // A major UI redesign — route map home, inline request detail and
+            one graphite look.
+          </p>
+        </div>
+
+        <div class="reveal mt-12 frame rounded p-6 md:p-8">
+          <p class="zh text-base leading-relaxed text-ink">
+            这是一次重大界面重构。首页变成线路图，按真实请求记录显示每个工具当前由谁应答，区分首选、实际应答和备用；一次请求合并成一行，行内详情可看每次尝试、切换原因、用量和花费；导航精简为六个入口加设置，界面统一为石墨外观，九款桌宠造型也全部更新。
+          </p>
+          <div class="mt-8 grid gap-4 text-sm text-ink-soft sm:grid-cols-2">
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span>
+                <span class="zh">线路图首页</span>
+              </div>
+              <p class="zh mt-2">
+                首页直接回答每个工具现在由谁应答，同时展示今日转发请求、花费、切换次数和中位延迟。
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span>
+                <span class="zh">请求合并成一行</span>
+              </div>
+              <p class="zh mt-2">
+                一次请求一行，每次尝试、错误、用量、花费依据和切换原因都在行内；查看详情时有新请求也不打断阅读位置。
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span>
+                <span class="zh">六个入口，统一外观</span>
+              </div>
+              <p class="zh mt-2">
+                线路、供应商、请求、会话、Agent 互调、扩展加设置，统一石墨外观，随包提供 Geist 字体并支持跟随系统深浅色。
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span>
+                <span class="zh">配置与计费更可靠</span>
+              </div>
+              <p class="zh mt-2">
+                客户端接入、线路和 MCP 修改先预览再写，写前备份可撤销；价格按供应商保留历史；超出预算返回 HTTP 400，Codex 不再反复重试。
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="reveal mt-10 frame-glow rounded-lg">
+          <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
+            <span class="h-2.5 w-2.5 rounded-full bg-[#ff5f56]"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e]"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-[#27c93f]"></span>
+            <span class="ml-3 text-xs text-muted">muxlayer · 2.0.13</span>
+          </div>
+          <div class="p-4">
+            <img
+              src="../assets/whats-new-2.0.13-zh.png"
+              alt="MuxLayer 2.0.13 线路首页"
+              loading="lazy"
+              class="w-full rounded"
+            />
+          </div>
+        </div>
+
+        <p class="reveal mt-6 text-sm text-ink-soft">
+          <span class="zh">完整更新说明：</span>
+          <a
+            class="text-cyan hover:text-amber"
+            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.13"
+            >MuxLayer 2.0.13 ↗</a
+          >
+        </p>
       </div>
     </section>
 
@@ -595,7 +680,7 @@
           </a>
           <a
             class="hover-prompt block py-1 text-ink-soft hover:text-ink"
-            href="https://github.com/dengmengmian/muxlayer/blob/main/README_ZH.md#5-%E5%88%86%E9%92%9F%E8%B7%91%E9%80%9A"
+            href="https://github.com/dengmengmian/muxlayer/blob/main/README_ZH.md#%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B"
           >
             <span class="zh">5 分钟跑通</span>
             <span class="text-faint zh">— 下载 → 配 key → 启动 → apply</span>

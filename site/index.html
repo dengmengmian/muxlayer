@@ -132,6 +132,7 @@
           <span data-version class="text-faint">v2.0.13</span>
         </a>
         <nav class="flex items-center gap-5 text-ink-soft">
+          <a href="#whats-new" class="hover:text-ink">what's new</a>
           <a
             href="https://github.com/dengmengmian/muxlayer/blob/main/docs/full-reference.md"
             class="hover:text-ink"
@@ -274,6 +275,99 @@
             />
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ───────── what's new ───────── -->
+    <section id="whats-new" class="border-t border-border-soft">
+      <div class="mx-auto max-w-4xl px-6 py-24">
+        <div class="reveal">
+          <div class="prompt text-sm text-ink-soft">muxlayer --whats-new</div>
+          <h2 class="h-section mt-4">What's new in 2.0.13.</h2>
+          <p class="comment-zh zh mt-2">
+            // 重大界面重构：线路图首页、行内请求详情与统一石墨外观。
+          </p>
+        </div>
+
+        <div class="reveal mt-12 frame rounded p-6 md:p-8">
+          <p class="text-base leading-relaxed text-ink">
+            A major UI redesign. The home page is now a route map that shows,
+            for each tool, who answers from real request records — preferred,
+            actual responder and backups. One request is merged into one row;
+            its inline detail shows every attempt, switch reason, usage and
+            cost. Navigation is simplified to six sections plus Settings, the
+            interface moves to a unified graphite look, and all nine desktop
+            pets have new looks.
+          </p>
+          <div class="mt-8 grid gap-4 text-sm text-ink-soft sm:grid-cols-2">
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span> route map home
+              </div>
+              <p class="mt-2">
+                The home page answers who answers for each tool right now,
+                with today's forwarded requests, cost, switches and median
+                latency.
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span> requests in one row
+              </div>
+              <p class="mt-2">
+                Each request is a single row with attempts, errors, usage,
+                cost basis and switch reasons inline; reading position is kept
+                while new requests arrive.
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span> six sections, one theme
+              </div>
+              <p class="mt-2">
+                Model paths, Providers, Request logs, Sessions, Agent calls and
+                Extensions plus Settings, with a unified graphite look, bundled
+                Geist fonts and system light/dark following.
+              </p>
+            </div>
+            <div class="border-l-2 border-amber/40 pl-4">
+              <div class="text-xs uppercase tracking-wider text-amber">
+                <span class="text-faint">#</span> safer config and billing
+              </div>
+              <p class="mt-2">
+                Preview before writing client, route and MCP changes, with
+                backup and undo; per-provider price history; over-budget
+                requests return HTTP 400 so Codex stays quiet.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="reveal mt-10 frame-glow rounded-lg">
+          <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
+            <span class="h-2.5 w-2.5 rounded-full bg-[#ff5f56]"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e]"></span>
+            <span class="h-2.5 w-2.5 rounded-full bg-[#27c93f]"></span>
+            <span class="ml-3 text-xs text-muted">muxlayer · 2.0.13</span>
+          </div>
+          <div class="p-4">
+            <img
+              src="./assets/whats-new-2.0.13-en.png"
+              alt="MuxLayer 2.0.13 Model paths home"
+              loading="lazy"
+              class="w-full rounded"
+            />
+          </div>
+        </div>
+
+        <p class="reveal mt-6 text-sm text-ink-soft">
+          Full release notes:
+          <a
+            class="text-cyan hover:text-amber"
+            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.13"
+            >MuxLayer 2.0.13 ↗</a
+          >
+        </p>
       </div>
     </section>
 
@@ -619,7 +713,7 @@
           </a>
           <a
             class="hover-prompt block py-1 text-ink-soft hover:text-ink"
-            href="https://github.com/dengmengmian/muxlayer#5-minute-quick-start"
+            href="https://github.com/dengmengmian/muxlayer#quick-start"
           >
             5-minute quick start
             <span class="text-faint">— 下载 → 配 key → 启动 → apply</span>
