@@ -7,7 +7,7 @@ describe("escapeActionForPanel", () => {
       escapeActionForPanel({
         windowFocused: false,
         previewOpen: false,
-        searchFocused: false,
+        fieldFocused: false,
         pickedCount: 0,
         search: "",
       })
@@ -19,7 +19,7 @@ describe("escapeActionForPanel", () => {
       escapeActionForPanel({
         windowFocused: true,
         previewOpen: true,
-        searchFocused: true,
+        fieldFocused: true,
         pickedCount: 2,
         search: "x",
       })
@@ -31,7 +31,7 @@ describe("escapeActionForPanel", () => {
       escapeActionForPanel({
         windowFocused: true,
         previewOpen: false,
-        searchFocused: false,
+        fieldFocused: false,
         pickedCount: 1,
         search: "q",
       })
@@ -43,7 +43,7 @@ describe("escapeActionForPanel", () => {
       escapeActionForPanel({
         windowFocused: true,
         previewOpen: false,
-        searchFocused: false,
+        fieldFocused: false,
         pickedCount: 0,
         search: "q",
       })
@@ -55,7 +55,7 @@ describe("escapeActionForPanel", () => {
       escapeActionForPanel({
         windowFocused: true,
         previewOpen: false,
-        searchFocused: false,
+        fieldFocused: false,
         pickedCount: 0,
         search: "",
       })

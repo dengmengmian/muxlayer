@@ -489,6 +489,7 @@ function ShortcutTable() {
       [
         ["搜索", cmd + "F / 直接输入"],
         ["退出搜索编辑，保留结果", "Esc"],
+        ["退出类型选择，保留筛选", "Esc"],
         [
           "搜索框与卡片切换",
           windows ? "F6 / Shift+F6" : "F6（部分键盘需按 fn）",

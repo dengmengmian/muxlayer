@@ -327,10 +327,13 @@ export function PanelApp() {
     session.current = crypto.randomUUID();
     void settings();
     const parkPanel = () => {
-      // The WebView preserves the active input across hide/show.
-      panelRef.current
-        ?.querySelector<HTMLInputElement>(".clipboard-search")
-        ?.blur();
+      // The WebView preserves the active control across hide/show.
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active.matches(".clipboard-search, .clipboard-select")
+      )
+        active.blur();
       // A warm WebView still contains the last session's cards.
       // Commit before a second focus callback can coalesce hide and show.
       flushSync(() => {
@@ -891,6 +894,12 @@ export function PanelApp() {
   }, []);
 
   const shortcutCount = Math.min(9, columns * rows);
+  const leaveField = useCallback((field: HTMLElement) => {
+    field.blur();
+    rail.current
+      ?.querySelector<HTMLElement>('article[aria-current="true"]')
+      ?.focus({ preventScroll: true });
+  }, []);
   // Commit keyboard handlers with the visible results, before the first keystroke.
   useLayoutEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -967,9 +976,11 @@ export function PanelApp() {
         }
         return;
       }
-      const source = ev.target === window ? document.activeElement : ev.target;
+      const source =
+        ev.target instanceof HTMLElement ? ev.target : document.activeElement;
       const target = source instanceof HTMLElement ? source : null;
       const searchField = target?.matches(".clipboard-search");
+      const typeFilter = target?.matches(".clipboard-select");
       const arrowShortcut =
         !ev.shiftKey &&
         !ev.ctrlKey &&
@@ -996,6 +1007,7 @@ export function PanelApp() {
       if (
         editing &&
         !groupShortcut &&
+        !(typeFilter && ev.key === "Escape") &&
         !(
           searchField &&
           (ev.key === "Escape" ||
@@ -1075,7 +1087,7 @@ export function PanelApp() {
         const action = escapeActionForPanel({
           windowFocused: windowFocusedRef.current,
           previewOpen: previewState != null,
-          searchFocused: !!searchField,
+          fieldFocused: !!(searchField || typeFilter),
           pickedCount: picked.size,
           search,
         });
@@ -1086,11 +1098,8 @@ export function PanelApp() {
           setPreviewState(null);
           return;
         }
-        if (action === "leave-search") {
-          target?.blur();
-          rail.current
-            ?.querySelector<HTMLElement>('article[aria-current="true"]')
-            ?.focus({ preventScroll: true });
+        if (action === "leave-field" && target) {
+          leaveField(target);
           return;
         }
         if (action === "clear-selection") {
@@ -1233,6 +1242,7 @@ export function PanelApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, [
     columns,
+    leaveField,
     deleteSelected,
     undoDelete,
     shortcutStart,
@@ -1567,6 +1577,16 @@ export function PanelApp() {
               className="clipboard-select"
               aria-label="按类型筛选"
               value={filter}
+              onKeyUp={(e) => {
+                // A native picker can consume Escape keydown while closing.
+                if (
+                  e.key === "Escape" &&
+                  !e.nativeEvent.isComposing &&
+                  windowFocusedRef.current &&
+                  document.activeElement === e.currentTarget
+                )
+                  leaveField(e.currentTarget);
+              }}
               onChange={(e) => {
                 setFilter(e.target.value);
                 resetScroll();

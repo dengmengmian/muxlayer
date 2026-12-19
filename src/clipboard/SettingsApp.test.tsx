@@ -113,6 +113,7 @@ it("lists the macOS action key and submenu controls", async () => {
   render(<SettingsApp />);
   fireEvent.click(await screen.findByText("键盘快捷键"));
   expect(screen.getByText("退出搜索编辑，保留结果")).toBeVisible();
+  expect(screen.getByText("退出类型选择，保留筛选")).toBeVisible();
   expect(screen.getByText(/⌘←.*⌘→/)).toBeVisible();
   expect(screen.getByText("⌃1 – ⌃9")).toBeVisible();
   expect(screen.queryByText(/⌥1/)).toBeNull();

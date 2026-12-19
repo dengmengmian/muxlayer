@@ -73,7 +73,8 @@ const cards = ["first", "second"].map((id) => ({
   preview: id,
   meta_line: "",
   kind: "plain_text",
-  source_app: "Editor",
+  // Keep the shared fixture from scheduling a delayed native icon lookup.
+  source_app: "Editor.exe",
   copied_at: new Date().toISOString(),
 }));
 const page = {
@@ -119,9 +120,9 @@ beforeEach(async () => {
 });
 it("gives each source a stable header color across names and card order", async () => {
   const sources = [
-    "ChatGPT",
+    "Chrome",
     "MuxLayer",
-    "chatgpt.app",
+    "chrome.app",
     "MuxLayer.exe",
     "编辑器",
     "编辑器",
@@ -199,7 +200,7 @@ it("keeps source names and icons hidden in preview when disabled", async () => {
   await screen.findByText("first");
   fireEvent.keyDown(window, { key: " " });
   await screen.findByRole("dialog", { name: "内容预览" });
-  expect(screen.queryByText("Editor")).toBeNull();
+  expect(screen.queryByText("Editor.exe")).toBeNull();
   expect(document.querySelector(".clipboard-app-avatar")).toBeNull();
 });
 
@@ -546,6 +547,46 @@ it("returns to history from a focused filter", () => {
   fireEvent.change(menu, { target: { value: "code" } });
   fireEvent.keyDown(menu, { key: "1", metaKey: true });
   expect(menu).toHaveValue("all");
+});
+it("leaves the type filter on Escape without clearing it or hiding the panel", async () => {
+  const filter = screen.getByLabelText("按类型筛选");
+  filter.focus();
+  fireEvent.change(filter, { target: { value: "code" } });
+  const first = (await screen.findByText("first")).closest("article");
+  expect(fireEvent.keyDown(filter, { key: "ArrowDown" })).toBe(true);
+  expect(filter).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(first).toHaveFocus();
+  expect(filter).toHaveValue("code");
+  expect(ipc.hide).not.toHaveBeenCalled();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(screen.getByText("second").closest("article")).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(ipc.hide).toHaveBeenCalledTimes(1);
+});
+it("releases the filter even when the native picker consumes Escape keydown", () => {
+  fireEvent.click(screen.getByText("second"));
+  const filter = screen.getByLabelText("按类型筛选");
+  filter.focus();
+  fireEvent.keyUp(filter, { key: "Escape" });
+  expect(screen.getByText("second").closest("article")).toHaveFocus();
+  expect(ipc.hide).not.toHaveBeenCalled();
+});
+it("leaves an empty type filter on Escape and does not refocus it on reopen", async () => {
+  const filter = screen.getByLabelText("按类型筛选");
+  ipc.query.mockResolvedValueOnce({ ...page, items: [], total_estimate: 0 });
+  filter.focus();
+  fireEvent.change(filter, { target: { value: "image" } });
+  await screen.findByText(/暂无记录/);
+  fireEvent.keyDown(filter, { key: "Escape" });
+  expect(filter).not.toHaveFocus();
+  expect(filter).toHaveValue("image");
+  expect(ipc.hide).not.toHaveBeenCalled();
+  filter.focus();
+  await act(async () => ipc.focus({ payload: false }));
+  await act(async () => ipc.focus({ payload: true }));
+  await screen.findByText("first");
+  expect(filter).not.toHaveFocus();
 });
 it("animates cards after reopening from an empty view", async () => {
   ipc.query.mockResolvedValueOnce({ ...page, items: [], total_estimate: 0 });
