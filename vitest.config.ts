@@ -2,6 +2,11 @@ import { defineConfig } from "vitest/config";
 import path from "path";
 
 export default defineConfig({
+  define: {
+    __CLIPBOARD_HISTORY_ENABLED__: JSON.stringify(
+      process.env.VITE_CLIPBOARD_HISTORY !== "0",
+    ),
+  },
   test: {
     globals: true,
     environment: "jsdom",

@@ -9,6 +9,8 @@
 pub mod agent_gateway;
 #[cfg(feature = "desktop")]
 mod app;
+#[cfg(feature = "desktop")]
+pub mod clipboard;
 pub mod compat;
 // diagnostics 里 speedtest / test_failure 被网关和模型层使用(cli 也需要);
 // 自检 / 诊断包 / 后台探测只服务桌面命令,在 diagnostics/mod.rs 内按 desktop 门控。
@@ -143,6 +145,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             PetOpenGateway,
             PetOpenLogs,
             app::events::QuitRequested,
+            ClipboardHistoryChanged,
+            ClipboardStateChanged,
+            ClipboardPreferencesChanged,
         ])
         .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
@@ -365,6 +370,28 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_pet_click_through,
             commands::set_pet_click_through,
             commands::show_pet_context_menu,
+            // Clipboard history
+            commands::clipboard_status,
+            commands::clipboard_settings_read,
+            commands::clipboard_pick_application,
+            commands::clipboard_ignored_app_icons,
+            commands::clipboard_source_icons,
+            commands::clipboard_settings_apply,
+            commands::clipboard_history_page,
+            commands::clipboard_perform,
+            commands::clipboard_storage_stats,
+            commands::clipboard_open_settings,
+            commands::clipboard_open_panel,
+            commands::clipboard_panel_chrome,
+            commands::clipboard_sync_panel_geometry,
+            commands::clipboard_history_preview,
+            commands::clipboard_groups_list,
+            commands::clipboard_mutate,
+            commands::clipboard_cleanup_preview,
+            commands::clipboard_cleanup_confirm,
+            commands::clipboard_request_paste_accessibility,
+            commands::clipboard_open_accessibility_settings,
+            commands::clipboard_reset_history,
             // Config Import / Export
             commands::export_config_json,
             commands::import_config_json,
@@ -451,6 +478,7 @@ mod specta_export_tests {
         // 代表性 types(每个域至少 1 个)
         for ty in [
             "PetSettings",
+            "ClipboardSettings",
             "ProviderView",
             "GatewaySettings",
             "RouteProfileView",
@@ -480,6 +508,7 @@ mod specta_export_tests {
         // 代表性 commands
         for cmd in [
             "getPetSettings",
+            "clipboardStatus",
             "listProviders",
             "startGateway",
             "listRouteProfiles",
@@ -527,6 +556,8 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(|app| app::quit::app_menu(app, is_chinese_locale()));
+    #[cfg(feature = "clipboard-history")]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     builder
         // 宠物原生右键菜单(show_pet_context_menu)的事件走全局 handler。
         // tray menu 的事件被 TrayIconBuilder::on_menu_event 优先接走,
@@ -667,6 +698,33 @@ pub fn run() {
                 Ok(dir) => dir,
                 Err(e) => fatal_startup_error(app, "resolve app data directory", &e.to_string()),
             };
+
+            #[cfg(feature = "clipboard-history")]
+            {
+                use std::sync::Arc;
+                let clipboard_dir = app_data_dir.join("clipboard");
+                match clipboard::ClipboardRuntime::new(clipboard_dir) {
+                    Ok(runtime) => {
+                        let shared = Arc::new(runtime);
+                        app.manage(shared.clone());
+                        if let Err(e) = shared.start(app.handle()) {
+                            eprintln!(
+                                "[clipboard] failed to start: {} {}",
+                                e.message,
+                                e.detail.unwrap_or_default()
+                            );
+                        }
+
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[clipboard] init failed: {} {}",
+                            e.message,
+                            e.detail.unwrap_or_default()
+                        );
+                    }
+                }
+            }
 
             let pool = match storage::db::init_database(&app_data_dir) {
                 Ok(pool) => pool,
@@ -894,10 +952,25 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Hide window instead of closing (for both main and pet windows)
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let label = window.label();
+                    if label == "clipboard-settings" {
+                        return;
+                    }
+                    if label == "clipboard" {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        return;
+                    }
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                #[cfg(feature = "clipboard-history")]
+                tauri::WindowEvent::Focused(false) if window.label() == "clipboard" => {
+                    let _ = clipboard::window::hide_panel_if_not_pinned(window.app_handle());
+                }
+                _ => {}
             }
         })
         // 命令清单只维护一份(build_specta 的 collect_commands!),同时驱动
@@ -909,6 +982,10 @@ pub fn run() {
             if let tauri::RunEvent::Exit = _event {
                 // 只关掉本客户端的订阅。不取消用户的 CodeLeveler 任务，也不停 Runtime。
                 let _ = crate::session_host::leveler_shared().shutdown();
+                #[cfg(feature = "clipboard-history")]
+                if let Some(runtime) = _app.try_state::<std::sync::Arc<clipboard::ClipboardRuntime>>() {
+                    runtime.stop_all();
+                }
             }
             // Re-show window when clicking Dock icon on macOS
             #[cfg(target_os = "macos")]
@@ -1114,6 +1191,46 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "toggle_wake_enabled" | "toggle_wake_request_control" | "toggle_wake_display" => {
                     app::tray::handle_wake_toggle(app, &id);
+                }
+                #[cfg(feature = "clipboard-history")]
+                "clipboard_panel" => {
+                    if let Some(runtime) =
+                        app.try_state::<std::sync::Arc<clipboard::ClipboardRuntime>>()
+                    {
+                        runtime.toggle_panel(app);
+                    }
+                }
+                #[cfg(feature = "clipboard-history")]
+                "clipboard_pause" => {
+                    if let Some(runtime) =
+                        app.try_state::<std::sync::Arc<clipboard::ClipboardRuntime>>()
+                    {
+                        let result = runtime.read_settings().and_then(|s| {
+                            runtime.apply_settings(
+                                clipboard::ClipboardSettingsPatch {
+                                    expected_revision: Some(s.revision),
+                                    pause_until: Some(if s.pause_until.is_some() {
+                                        None
+                                    } else {
+                                        Some("manual".into())
+                                    }),
+                                    ..Default::default()
+                                },
+                                app,
+                            )
+                        });
+                        if let Err(e) = result {
+                            eprintln!("[clipboard] pause failed: {}", e.message)
+                        }
+                    }
+                }
+                #[cfg(feature = "clipboard-history")]
+                "clipboard_settings" => {
+                    if let Some(runtime) =
+                        app.try_state::<std::sync::Arc<clipboard::ClipboardRuntime>>()
+                    {
+                        let _ = runtime.open_settings(app);
+                    }
                 }
                 "toggle_pet" => {
                     if let Some(pet_win) = app.get_webview_window("pet") {

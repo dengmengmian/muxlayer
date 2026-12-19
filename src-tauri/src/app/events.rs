@@ -69,3 +69,21 @@ pub struct PetOpenLogs;
 /// 用户要退出应用,但界面上还有没保存的修改。主窗口收到后询问是否放弃。
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct QuitRequested;
+
+/// 剪贴板历史版本变化——仅向面板/设置窗口推送版本号,不含正文。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ClipboardHistoryChanged {
+    pub revision: String,
+}
+
+/// 剪贴板模块运行态变化(暂停/恢复/停用等)。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ClipboardStateChanged {
+    pub mode: String,
+}
+
+/// 剪贴板偏好 revision 变化。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct ClipboardPreferencesChanged {
+    pub revision: u64,
+}

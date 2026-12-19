@@ -4,6 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PetChat } from "@/pages/PetChat";
 import { About } from "@/pages/settings/About";
+import { ClipboardSettings } from "@/pages/settings/ClipboardSettings";
 import { Data } from "@/pages/settings/Data";
 import { General } from "@/pages/settings/General";
 import { PetSettings } from "@/pages/settings/PetSettings";
@@ -18,6 +19,7 @@ const CONTENT: Record<Section, () => React.ReactNode> = {
   security: Security,
   data: Data,
   pet: PetSettings,
+  clipboard: ClipboardSettings,
   about: About,
 };
 

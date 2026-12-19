@@ -60,6 +60,9 @@ Send a test request, then open **Request logs** to see the selected provider, mo
 | Request tracing | Route map, requests, and usage built from real traffic: who actually answered, every attempt, switch reasons, upstream errors, tokens, and cost. |
 | Session affinity | Keep multi-turn conversations on the provider that started them, unless an override is required. |
 | Local models and budgets | Discover Ollama / LM Studio endpoints and optionally gate daily spend. |
+| Clipboard history | Press `⌃⌘V` on macOS or `Ctrl+Alt+V` on Windows to search, favorite, and paste previous clips. |
+
+Clipboard history is on by default. Clips are stored unencrypted on this device and may include copied passwords and API keys. Go to **Settings → Clipboard → Open clipboard settings** to turn off recording, exclude apps, or clear history. Automatic paste on macOS requires Accessibility permission.
 
 ## Screenshots
 

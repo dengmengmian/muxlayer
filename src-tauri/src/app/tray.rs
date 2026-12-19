@@ -364,6 +364,27 @@ fn build_menu(
         },
     )
     .build(app)?;
+    #[cfg(feature = "clipboard-history")]
+    let clipboard_panel = MenuItemBuilder::with_id(
+        "clipboard_panel",
+        if zh {
+            "剪贴板历史"
+        } else {
+            "Clipboard history"
+        },
+    )
+    .build(app)?;
+    #[cfg(feature = "clipboard-history")]
+    let clipboard_settings = MenuItemBuilder::with_id(
+        "clipboard_settings",
+        if zh {
+            "剪贴板设置"
+        } else {
+            "Clipboard settings"
+        },
+    )
+    .build(app)?;
+
     let quit = MenuItemBuilder::with_id("quit", if zh { "退出" } else { "Quit" }).build(app)?;
 
     let menu = MenuBuilder::new(app)
@@ -385,9 +406,30 @@ fn build_menu(
         .separator()
         .item(&toggle_pet)
         .item(&toggle_pet_click_through)
-        .separator()
-        .item(&quit)
-        .build()?;
+        .separator();
+    #[cfg(feature = "clipboard-history")]
+    let menu = {
+        let settings = app
+            .try_state::<std::sync::Arc<crate::clipboard::ClipboardRuntime>>()
+            .and_then(|r| r.read_settings().ok());
+        let paused = settings.as_ref().is_some_and(|s| s.pause_until.is_some());
+        let pause = MenuItemBuilder::with_id(
+            "clipboard_pause",
+            match (zh, paused) {
+                (true, true) => "恢复剪贴板记录",
+                (true, false) => "暂停剪贴板记录",
+                (false, true) => "Resume clipboard history",
+                (false, false) => "Pause clipboard history",
+            },
+        )
+        .enabled(settings.is_some_and(|s| s.recording_enabled))
+        .build(app)?;
+        menu.item(&clipboard_panel)
+            .item(&pause)
+            .item(&clipboard_settings)
+            .separator()
+    };
+    let menu = menu.item(&quit).build()?;
     Ok(menu)
 }
 
