@@ -1641,9 +1641,10 @@ mod tests {
             0
         );
         let order = s.page("", &group, 2, None).unwrap();
-        for i in 0..2 {
+        assert_eq!(order.items.len(), 2);
+        for (i, item) in order.items.iter().enumerate() {
             let p = s.page("查找", &group, 1, Some(&i.to_string())).unwrap();
-            assert_eq!(p.items[0].id, order.items[i].id);
+            assert_eq!(p.items[0].id, item.id);
             assert_eq!(p.items[0].group_ids, std::slice::from_ref(&group_id));
         }
     }
