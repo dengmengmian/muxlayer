@@ -3,18 +3,30 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 const PANEL_LABEL: &str = "clipboard";
 const SETTINGS_LABEL: &str = "clipboard-settings";
 
+/// 全局快捷键可能在非 UI 线程触发，窗口创建必须切回主线程。
 pub fn toggle_clipboard_panel(app: &AppHandle) {
+    let app = app.clone();
+    if let Err(e) = app.clone().run_on_main_thread(move || {
+        if let Err(err) = toggle_clipboard_panel_on_main(&app) {
+            eprintln!("[clipboard] toggle panel failed: {err}");
+        }
+    }) {
+        eprintln!("[clipboard] run_on_main_thread failed: {e}");
+    }
+}
+
+fn toggle_clipboard_panel_on_main(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(PANEL_LABEL) {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
             schedule_destroy(app, PANEL_LABEL);
-            return;
+            return Ok(());
         }
         let _ = win.show();
         let _ = win.set_focus();
-        return;
+        return Ok(());
     }
-    let _ = open_clipboard_panel(app);
+    open_clipboard_panel(app)
 }
 
 pub fn open_clipboard_panel(app: &AppHandle) -> Result<(), String> {

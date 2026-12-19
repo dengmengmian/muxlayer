@@ -285,12 +285,15 @@ impl ClipboardRuntime {
     }
 
     fn register_shortcuts(self: &Arc<Self>, app: &AppHandle) -> Result<(), AppError> {
+        if !clipboard_supported() {
+            return Ok(());
+        }
         let settings = self.read_settings()?;
         let shortcuts = app.global_shortcut();
         shortcuts
             .unregister_all()
             .map_err(|e| AppError::new("clipboard_shortcut", e.to_string()))?;
-        if !settings.recording_enabled || settings.invoke_shortcut.is_empty() {
+        if settings.invoke_shortcut.is_empty() {
             return Ok(());
         }
         let shortcut: Shortcut = settings
@@ -306,6 +309,10 @@ impl ClipboardRuntime {
                 runtime.toggle_panel(app);
             })
             .map_err(|e| AppError::new("clipboard_shortcut", e.to_string()))?;
+        eprintln!(
+            "[clipboard] global shortcut active: {} (recording={})",
+            settings.invoke_shortcut, settings.recording_enabled
+        );
         Ok(())
     }
 }
@@ -362,7 +369,15 @@ fn lock_err<T: std::fmt::Display>(_e: T) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri_plugin_global_shortcut::Shortcut;
     use tempfile::TempDir;
+
+    #[test]
+    fn default_invoke_shortcut_parses() {
+        let s = crate::clipboard::types::default_invoke_shortcut();
+        assert!(!s.is_empty());
+        let _: Shortcut = s.parse().expect("invoke shortcut must parse for global-hotkey");
+    }
 
     #[test]
     fn runtime_starts_off_by_default() {
