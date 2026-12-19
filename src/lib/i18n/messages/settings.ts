@@ -25,6 +25,12 @@ export const settings = {
     "Walk through adding a provider and connecting a tool again.",
   ],
   "general.setup_open": ["打开引导", "Open setup"],
+  "general.clipboard_history": ["剪贴板历史", "Clipboard history"],
+  "general.clipboard_settings": ["打开剪贴板设置", "Open clipboard settings"],
+  "general.clipboard_settings_hint": [
+    "管理记录、快捷键、规则与本地存储。",
+    "Manage capture, shortcuts, rules, and local storage.",
+  ],
 
   "wake.title": ["不让电脑休眠", "Keep the computer awake"],
   "wake.enabled": ["阻止自动休眠", "Prevent sleep"],

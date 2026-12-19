@@ -11,6 +11,19 @@ const PetApp = lazy(() =>
   import("./pet/PetApp").then((m) => ({ default: m.PetApp }))
 );
 
+const ClipboardPanelApp = __CLIPBOARD_HISTORY_ENABLED__
+  ? lazy(() =>
+      import("./clipboard/PanelApp").then((m) => ({ default: m.PanelApp }))
+    )
+  : null;
+const ClipboardSettingsApp = __CLIPBOARD_HISTORY_ENABLED__
+  ? lazy(() =>
+      import("./clipboard/SettingsApp").then((m) => ({
+        default: m.SettingsApp,
+      }))
+    )
+  : null;
+
 // Keep one brand palette with system-like light/dark appearance. Older named
 // palettes are migrated once so stale storage cannot resurrect retired colors.
 applyStoredTheme();
@@ -18,14 +31,33 @@ watchSystemTheme();
 
 const label = getCurrentWindow().label;
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    {label === "pet" ? (
+function Root() {
+  if (label === "pet") {
+    return (
       <Suspense fallback={null}>
         <PetApp />
       </Suspense>
-    ) : (
-      <App />
-    )}
+    );
+  }
+  if (label === "clipboard" && ClipboardPanelApp) {
+    return (
+      <Suspense fallback={null}>
+        <ClipboardPanelApp />
+      </Suspense>
+    );
+  }
+  if (label === "clipboard-settings" && ClipboardSettingsApp) {
+    return (
+      <Suspense fallback={null}>
+        <ClipboardSettingsApp />
+      </Suspense>
+    );
+  }
+  return <App />;
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <Root />
   </React.StrictMode>
 );
