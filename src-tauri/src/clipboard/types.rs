@@ -37,13 +37,35 @@ pub struct ClipboardStatus {
     pub history_revision: String,
     pub paused_until: Option<String>,
     pub capabilities: ClipboardCapabilities,
+    // Enter 后能否向原应用自动派发粘贴（macOS 依赖辅助功能）。
+    pub paste_auto_available: bool,
+    pub paste_auto_hint: Option<String>,
+}
+
+fn default_card_size() -> u8 {
+    4
+}
+fn default_card_width() -> u16 {
+    232
+}
+fn default_card_height() -> u16 {
+    140
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ClipboardSettings {
     pub revision: u64,
     pub recording_enabled: bool,
+    // Older settings only contain panel_rows. A zero height keeps that preference.
     pub panel_rows: u8,
+    #[serde(default)]
+    pub panel_height: u32,
+    #[serde(default = "default_card_size")]
+    pub card_size: u8,
+    #[serde(default = "default_card_width")]
+    pub card_width: u16,
+    #[serde(default = "default_card_height")]
+    pub card_height: u16,
     pub theme: String,
     pub show_source: bool,
     pub record_images: bool,
@@ -68,8 +90,12 @@ impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
             revision: 1,
-            recording_enabled: false,
-            panel_rows: 4,
+            recording_enabled: true,
+            panel_rows: 1,
+            panel_height: 329,
+            card_size: default_card_size(),
+            card_width: default_card_width(),
+            card_height: default_card_height(),
             theme: "system".into(),
             show_source: true,
             record_images: true,
@@ -112,6 +138,10 @@ pub struct ClipboardSettingsPatch {
     pub expected_revision: Option<u64>,
     pub recording_enabled: Option<bool>,
     pub panel_rows: Option<u8>,
+    pub panel_height: Option<u32>,
+    pub card_size: Option<u8>,
+    pub card_width: Option<u16>,
+    pub card_height: Option<u16>,
     pub theme: Option<String>,
     pub show_source: Option<bool>,
     pub record_images: Option<bool>,
@@ -140,6 +170,7 @@ pub struct HistoryCard {
     pub preview: String,
     pub source_app: Option<String>,
     pub favorite: bool,
+    pub group_ids: Vec<String>,
     pub created_at: String,
     pub copied_at: String,
     pub size_bytes: u64,
@@ -153,6 +184,8 @@ pub struct HistoryPage {
     pub items: Vec<HistoryCard>,
     pub next_cursor: Option<String>,
     pub total_estimate: u64,
+    // 因预览内容损坏而跳过的条目数。
+    pub skipped_corrupt: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -202,9 +235,147 @@ pub struct PerformResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct PanelChrome {
+    pub columns: u32,
+    pub row_height: f64,
+    pub panel_rows: u8,
+    pub visible_rows: u8,
+    pub panel_width: f64,
+    pub panel_height: f64,
+    pub min_height: f64,
+    pub max_height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct PanelChromeQuery {
+    pub visible_items: Option<u32>,
+    pub card_size: Option<u8>,
+    pub card_width: Option<u16>,
+    pub card_height: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct StorageStats {
     pub entry_count: u64,
     pub favorite_count: u64,
     pub billed_bytes: u64,
     pub disk_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct HistoryPreviewQuery {
+    pub id: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct HistoryPreview {
+    pub id: String,
+    pub revision: u64,
+    pub kind: EntryKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct ClipboardGroupView {
+    pub id: String,
+    pub color: Option<u8>,
+    pub name: String,
+    pub rank: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MutateOp {
+    EditEntry {
+        entry_id: String,
+        revision: u64,
+        text: String,
+    },
+    ToggleFavorite {
+        entry_ids: Vec<String>,
+    },
+    DeleteEntries {
+        entry_ids: Vec<String>,
+    },
+    UndoDelete,
+    CreateGroup {
+        name: String,
+    },
+    RenameGroup {
+        group_id: String,
+        name: String,
+    },
+    SetGroupColor {
+        group_id: String,
+        color: u8,
+    },
+    DeleteGroup {
+        group_id: String,
+    },
+    AddToGroup {
+        group_id: String,
+        entry_ids: Vec<String>,
+    },
+    MoveToGroup {
+        entry_id: String,
+        group_id: Option<String>,
+    },
+    RemoveFromGroup {
+        group_id: String,
+        entry_ids: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MutateRequest {
+    pub expected_history_revision: Option<String>,
+    pub body: MutateOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MutateResult {
+    pub history_revision: String,
+    pub undo_token: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupScope {
+    #[serde(rename = "older_than_10m")]
+    OlderThan10m,
+    #[serde(rename = "older_than_1h")]
+    OlderThan1h,
+    BeforeToday,
+    #[serde(rename = "older_than_5d")]
+    OlderThan5d,
+    #[serde(rename = "older_than_15d")]
+    OlderThan15d,
+    #[serde(rename = "older_than_30d")]
+    OlderThan30d,
+    #[serde(rename = "last_10m")]
+    Last10m,
+    #[serde(rename = "last_1h")]
+    Last1h,
+    Today,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct CleanupPreviewRequest {
+    pub scope: CleanupScope,
+    pub include_favorites: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct CleanupPreview {
+    pub token: String,
+    pub affected_entries: u64,
+    pub affected_favorites: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct CleanupConfirmRequest {
+    pub token: String,
 }

@@ -30,6 +30,10 @@ applyStoredTheme();
 watchSystemTheme();
 
 const label = getCurrentWindow().label;
+// Apply before the lazy panel chunk loads to avoid a white frame on cold opens.
+if (__CLIPBOARD_HISTORY_ENABLED__ && label === "clipboard") {
+  document.documentElement.classList.add("clipboard-panel-window");
+}
 
 function Root() {
   if (label === "pet") {

@@ -15,10 +15,9 @@ cli = []
 clipboard-history = [
     "desktop",
     "dep:tauri-plugin-global-shortcut",
-    "dep:chacha20poly1305",
-    "dep:keyring",
+    "dep:image",
+    "dep:arboard",
     "dep:hex",
-    "dep:hmac",
 ]
 desktop = [
     "dep:tauri",
@@ -104,10 +103,8 @@ tauri-plugin-notification = { version = "2", optional = true }
 # permission / plugin failure is silent — never blocks the form.
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-global-shortcut = { version = "2", optional = true }
-chacha20poly1305 = { version = "0.10", optional = true }
-keyring = { version = "3", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "tiff"] }
 hex = { version = "0.4", optional = true }
-hmac = { version = "0.12", optional = true }
 clap = { version = "4", features = ["derive", "env"] }
 # 结构化日志：CLI/headless 用 JSON 输出到 stdout（给 journalctl / docker logs 抓）。
 # GUI 模式不强制初始化。env: AGENTGATE_LOG（env-filter syntax）。
@@ -121,18 +118,24 @@ tower_governor = "0.4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray"] }
-objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
+arboard = { version = "3.6", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Power",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_DataExchange",
 ] }
 
@@ -149,6 +152,8 @@ codegen-units = 1
 strip = true
 
 [dev-dependencies]
+# 用 SQLite 指令预算验证翻页不重复扫描历史，避免依赖测试机速度。
+rusqlite = { version = "0.43", features = ["hooks"] }
 # 离线 fixture 测试用：本地起 mock 上游，断言 AgentGate 转换后的请求体。
 # 不依赖真实 provider key、不依赖网络。
 wiremock = "0.6"

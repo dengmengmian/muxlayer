@@ -1890,6 +1890,30 @@ async clipboardSettingsRead() : Promise<Result<ClipboardSettings, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async clipboardPickApplication() : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_pick_application") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardIgnoredAppIcons() : Promise<Result<Partial<{ [key in string]: string }>, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_ignored_app_icons") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardSourceIcons(names: string[]) : Promise<Result<Partial<{ [key in string]: string }>, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_source_icons", { names }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardSettingsApply(patch: ClipboardSettingsPatch) : Promise<Result<ClipboardSettings, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_settings_apply", { patch }) };
@@ -1933,6 +1957,86 @@ async clipboardOpenSettings() : Promise<Result<null, AppError>> {
 async clipboardOpenPanel() : Promise<Result<null, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_open_panel") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardPanelChrome(query: PanelChromeQuery | null) : Promise<Result<PanelChrome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_panel_chrome", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardSyncPanelGeometry(visibleItems: number, previewHeight: number | null) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_sync_panel_geometry", { visibleItems, previewHeight }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardHistoryPreview(query: HistoryPreviewQuery) : Promise<Result<HistoryPreview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_history_preview", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardGroupsList() : Promise<Result<ClipboardGroupView[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_groups_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardMutate(request: MutateRequest) : Promise<Result<MutateResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_mutate", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardCleanupPreview(request: CleanupPreviewRequest) : Promise<Result<CleanupPreview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_cleanup_preview", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardCleanupConfirm(request: CleanupConfirmRequest) : Promise<Result<MutateResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_cleanup_confirm", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardRequestPasteAccessibility() : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_request_paste_accessibility") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardOpenAccessibilitySettings() : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_open_accessibility_settings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardResetHistory() : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_reset_history") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2345,6 +2449,9 @@ async sessionLevelerAddSocket(socket: string, workspace: string) : Promise<Resul
 
 
 export const events = __makeEvents__<{
+clipboardHistoryChanged: ClipboardHistoryChanged,
+clipboardPreferencesChanged: ClipboardPreferencesChanged,
+clipboardStateChanged: ClipboardStateChanged,
 gatewayActivityChanged: GatewayActivityChanged,
 petBubble: PetBubble,
 petChatUpdated: PetChatUpdated,
@@ -2358,6 +2465,9 @@ petOpenSettings: PetOpenSettings,
 petSettingsChanged: PetSettingsChanged,
 quitRequested: QuitRequested
 }>({
+clipboardHistoryChanged: "clipboard-history-changed",
+clipboardPreferencesChanged: "clipboard-preferences-changed",
+clipboardStateChanged: "clipboard-state-changed",
 gatewayActivityChanged: "gateway-activity-changed",
 petBubble: "pet-bubble",
 petChatUpdated: "pet-chat-updated",
@@ -2515,6 +2625,10 @@ applied_profile_id: string | null;
  * 当前 deploymentMode（"1p" / "3p" / None）
  */
 deployment_mode: string | null }
+export type CleanupConfirmRequest = { token: string }
+export type CleanupPreview = { token: string; affected_entries: number; affected_favorites: number }
+export type CleanupPreviewRequest = { scope: CleanupScope; include_favorites: boolean }
+export type CleanupScope = "older_than_10m" | "older_than_1h" | "before_today" | "older_than_5d" | "older_than_15d" | "older_than_30d" | "last_10m" | "last_1h" | "today" | "all"
 export type ClientChangePreview = { 
 /**
  * 历史记录里的 client_id(全局指令与 MCP 也有自己的 id)。
@@ -2585,10 +2699,23 @@ base_url: string | null;
  */
 model: string; tested_at: string }
 export type ClipboardCapabilities = { supported: boolean; platform_reason: string | null }
+export type ClipboardGroupView = { id: string; color: number | null; name: string; rank: number }
+/**
+ * 剪贴板历史版本变化——仅向面板/设置窗口推送版本号,不含正文。
+ */
+export type ClipboardHistoryChanged = { revision: string }
 export type ClipboardMode = "off" | "running" | "paused" | "suspended" | "faulted"
-export type ClipboardSettings = { revision: number; recording_enabled: boolean; panel_rows: number; theme: string; show_source: boolean; record_images: boolean; record_file_paths: boolean; dedupe_enabled: boolean; pin_after_use: boolean; collapse_after_paste: boolean; remember_last_group: boolean; plain_text_default: boolean; ignore_concealed: boolean; ignore_transient: boolean; ignored_apps: string[]; max_entries: number; max_bytes_mb: number; retention_days: number; pause_until: string | null; invoke_shortcut: string; pinned_panel: boolean }
-export type ClipboardSettingsPatch = { expected_revision: number | null; recording_enabled: boolean | null; panel_rows: number | null; theme: string | null; show_source: boolean | null; record_images: boolean | null; record_file_paths: boolean | null; dedupe_enabled: boolean | null; pin_after_use: boolean | null; collapse_after_paste: boolean | null; remember_last_group: boolean | null; plain_text_default: boolean | null; ignore_concealed: boolean | null; ignore_transient: boolean | null; ignored_apps: string[] | null; max_entries: number | null; max_bytes_mb: number | null; retention_days: number | null; pause_until: string | null; invoke_shortcut: string | null; pinned_panel: boolean | null }
-export type ClipboardStatus = { mode: ClipboardMode; recording_enabled: boolean; failure_reason: string | null; history_revision: string; paused_until: string | null; capabilities: ClipboardCapabilities }
+/**
+ * 剪贴板偏好 revision 变化。
+ */
+export type ClipboardPreferencesChanged = { revision: number }
+export type ClipboardSettings = { revision: number; recording_enabled: boolean; panel_rows: number; panel_height?: number; card_size?: number; card_width?: number; card_height?: number; theme: string; show_source: boolean; record_images: boolean; record_file_paths: boolean; dedupe_enabled: boolean; pin_after_use: boolean; collapse_after_paste: boolean; remember_last_group: boolean; plain_text_default: boolean; ignore_concealed: boolean; ignore_transient: boolean; ignored_apps: string[]; max_entries: number; max_bytes_mb: number; retention_days: number; pause_until: string | null; invoke_shortcut: string; pinned_panel: boolean }
+export type ClipboardSettingsPatch = { expected_revision: number | null; recording_enabled: boolean | null; panel_rows: number | null; panel_height: number | null; card_size: number | null; card_width: number | null; card_height: number | null; theme: string | null; show_source: boolean | null; record_images: boolean | null; record_file_paths: boolean | null; dedupe_enabled: boolean | null; pin_after_use: boolean | null; collapse_after_paste: boolean | null; remember_last_group: boolean | null; plain_text_default: boolean | null; ignore_concealed: boolean | null; ignore_transient: boolean | null; ignored_apps: string[] | null; max_entries: number | null; max_bytes_mb: number | null; retention_days: number | null; pause_until: string | null; invoke_shortcut: string | null; pinned_panel: boolean | null }
+/**
+ * 剪贴板模块运行态变化(暂停/恢复/停用等)。
+ */
+export type ClipboardStateChanged = { mode: string }
+export type ClipboardStatus = { mode: ClipboardMode; recording_enabled: boolean; failure_reason: string | null; history_revision: string; paused_until: string | null; capabilities: ClipboardCapabilities; paste_auto_available: boolean; paste_auto_hint: string | null }
 export type CodelevelerApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type CodelevelerConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type CodexApplyConfigResult = { success: boolean; config_path: string; auth_json_path: string; backup_path: string | null; auth_backup_path: string | null; token_path: string; changed_keys: string[]; warnings: string[] }
@@ -2860,7 +2987,7 @@ export type GeminiCliConfigStatus = { config_path: string; exists: boolean; has_
 export type GeminiCliToggleResult = { success: boolean; new_provider: string; config_path: string }
 export type GrokBuildApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type GrokBuildConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
-export type HistoryCard = { id: string; revision: number; kind: EntryKind; preview: string; source_app: string | null; favorite: boolean; created_at: string; copied_at: string; size_bytes: number; thumb_ref: string | null; meta_line: string }
+export type HistoryCard = { id: string; revision: number; kind: EntryKind; preview: string; source_app: string | null; favorite: boolean; group_ids: string[]; created_at: string; copied_at: string; size_bytes: number; thumb_ref: string | null; meta_line: string }
 /**
  * 一条历史条目的可序列化形态。`snapshot_json` 是 `ClientSnapshot` 序列化
  * 后的字符串，反序列化交给 caller —— 5 个客户端各自知道怎么 restore。
@@ -2887,8 +3014,10 @@ is_initial: boolean; agentgate_version: string;
  */
 created_at: string }
 export type HistoryMessage = { id: string; role: string; kind: string; text: string; text_truncated: boolean; tool_name: string | null; tool_detail: string | null; tool_detail_truncated: boolean; created_at: string | null; auxiliary: boolean }
-export type HistoryPage = { revision: string; items: HistoryCard[]; next_cursor: string | null; total_estimate: number }
+export type HistoryPage = { revision: string; items: HistoryCard[]; next_cursor: string | null; total_estimate: number; skipped_corrupt: number }
 export type HistoryPageQuery = { session: string; query_id: number; group: string; search: string; kind_filter: string; cursor: string | null; limit: number; revision: string | null }
+export type HistoryPreview = { id: string; revision: number; kind: EntryKind; text: string }
+export type HistoryPreviewQuery = { id: string; revision: number }
 export type ImportSummary = { providers_imported: number; route_profiles_imported: number; members_imported: number; 
 /**
  * API keys 是否随导入回填了：true = 导入文件携带了密钥并写入；
@@ -3235,6 +3364,9 @@ provider: string;
  * 自定义价所属的供应商;内置价为 null。
  */
 provider_id: string | null; model_pattern: string; input_price: number; output_price: number; is_custom: boolean; updated_at: string }
+export type MutateOp = { op: "edit_entry"; entry_id: string; revision: number; text: string } | { op: "toggle_favorite"; entry_ids: string[] } | { op: "delete_entries"; entry_ids: string[] } | { op: "undo_delete" } | { op: "create_group"; name: string } | { op: "rename_group"; group_id: string; name: string } | { op: "set_group_color"; group_id: string; color: number } | { op: "delete_group"; group_id: string } | { op: "add_to_group"; group_id: string; entry_ids: string[] } | { op: "move_to_group"; entry_id: string; group_id: string | null } | { op: "remove_from_group"; group_id: string; entry_ids: string[] }
+export type MutateRequest = { expected_history_revision: string | null; body: MutateOp }
+export type MutateResult = { history_revision: string; undo_token: string | null; message: string | null }
 export type OpenCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type OpenCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null }
 export type OperationKind = "create_session" | "open_session" | "send" | "resume_task" | "interrupt" | "approval" | "clarification"
@@ -3255,6 +3387,8 @@ export type OperationState =
  * 可能执行了也可能没有。不会自动重发。
  */
 "unknown"
+export type PanelChrome = { columns: number; row_height: number; panel_rows: number; visible_rows: number; panel_width: number; panel_height: number; min_height: number; max_height: number }
+export type PanelChromeQuery = { visible_items: number | null; card_size: number | null; card_width: number | null; card_height: number | null }
 export type PerformAction = "paste" | "paste_plain" | "copy_only"
 export type PerformOutcome = "copied" | "dispatched" | "changed" | "unavailable" | "failed"
 export type PerformRequest = { session: string; write_id: string; entry_ids: string[]; revisions: number[]; action: PerformAction; draft: string | null }

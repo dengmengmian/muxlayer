@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { Button, Segmented, SettingRow, Switch } from "@/components/ui";
-import { commands } from "@/lib/bindings";
 import { toast } from "@/components/common/Toast";
 import { useI18n } from "@/lib/i18n";
 import { readStoredTheme, setThemePreference } from "@/lib/theme";
@@ -45,7 +44,6 @@ export function General() {
           />
         </SettingRow>
       </SettingGroup>
-      {__CLIPBOARD_HISTORY_ENABLED__ ? <ClipboardSettingsEntry /> : null}
       <SettingGroup title={t("general.start")}>
         <LaunchAtLogin />
         <SettingRow title={t("general.setup")} hint={t("general.setup_hint")}>
@@ -58,26 +56,6 @@ export function General() {
         {(settings) => <WakeSettings settings={settings} />}
       </WithSettings>
     </>
-  );
-}
-
-function ClipboardSettingsEntry() {
-  const { t } = useI18n();
-  return (
-    <SettingGroup title={t("general.clipboard_history")}>
-      <SettingRow
-        title={t("general.clipboard_settings")}
-        hint={t("general.clipboard_settings_hint")}
-      >
-        <Button
-          onClick={() => {
-            void commands.clipboardOpenSettings();
-          }}
-        >
-          {t("general.clipboard_settings")}
-        </Button>
-      </SettingRow>
-    </SettingGroup>
   );
 }
 

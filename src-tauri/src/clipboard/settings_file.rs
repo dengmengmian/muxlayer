@@ -41,9 +41,11 @@ mod tests {
     #[test]
     fn roundtrip_settings_json() {
         let dir = TempDir::new().unwrap();
-        let mut settings = ClipboardSettings::default();
-        settings.recording_enabled = true;
-        settings.revision = 2;
+        let settings = ClipboardSettings {
+            recording_enabled: true,
+            revision: 2,
+            ..Default::default()
+        };
         save_settings(dir.path(), &settings).unwrap();
         let loaded = load_settings(dir.path()).unwrap();
         assert_eq!(loaded.revision, 2);

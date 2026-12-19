@@ -48,6 +48,7 @@ const SECTION_KEYWORDS: Record<string, string> = {
   data: "data backup logs pricing import export 备份 导入 导出 清理 价格 日志 保留",
   diagnostics: "diagnostics health 诊断 健康 检查",
   pet: "pet 宠物 主动说话",
+  clipboard: "clipboard history 剪切板 剪贴板历史",
   about: "about version update 版本 更新",
 };
 

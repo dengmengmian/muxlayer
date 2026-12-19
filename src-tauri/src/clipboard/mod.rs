@@ -3,7 +3,13 @@
 pub mod types;
 
 #[cfg(feature = "clipboard-history")]
-pub mod crypto;
+pub mod images;
+#[cfg(feature = "clipboard-history")]
+pub mod layout;
+#[cfg(feature = "clipboard-history")]
+pub mod notify;
+#[cfg(feature = "clipboard-history")]
+pub mod paste_session;
 #[cfg(feature = "clipboard-history")]
 pub mod platform;
 #[cfg(feature = "clipboard-history")]
