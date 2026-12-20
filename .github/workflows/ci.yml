@@ -231,7 +231,7 @@ jobs:
 
       # 预编译二进制,秒级安装,不用每次 cargo install 编译。
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-audit
 
