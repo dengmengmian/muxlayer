@@ -480,8 +480,8 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
       setLoading(false);
       return;
     }
-    // Wait for the native dimensions instead of briefly painting a guessed grid.
-    if (!pageSize) return;
+    // Prewarm the WebView only. Hidden group resets must not fetch history.
+    if (!open || !pageSize) return;
     let cancelled = false;
     const id = ++epoch.current;
     const key = JSON.stringify([group, filter, search, pageSize, rows]);
@@ -589,6 +589,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
     error,
     filter,
     group,
+    open,
     requestedOffset,
     pageSize,
     recording,

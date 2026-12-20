@@ -7,8 +7,15 @@ import { PanelApp } from "./PanelApp";
 applyStoredTheme();
 watchSystemTheme();
 
+// Native sliding only runs when the panel is created, never on an idle reload.
+const navigation = performance.getEntriesByType("navigation")[0] as
+  | PerformanceNavigationTiming
+  | undefined;
+const nativeSlide =
+  "__MUX_CLIPBOARD_SLIDE__" in window && navigation?.type !== "reload";
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <PanelApp nativeSlide={"__MUX_CLIPBOARD_SLIDE__" in window} />
+    <PanelApp nativeSlide={nativeSlide} />
   </StrictMode>
 );

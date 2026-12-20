@@ -21,6 +21,7 @@ const ipc = vi.hoisted(() => ({
   status: vi.fn(),
   geometry: vi.fn(),
   visible: vi.fn(),
+  focused: vi.fn(),
   hide: vi.fn(),
   layout: vi.fn(),
   readPrefs: vi.fn(),
@@ -41,7 +42,7 @@ vi.mock("@/lib/bindings", () => ({
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    isFocused: async () => true,
+    isFocused: ipc.focused,
     isVisible: ipc.visible,
     hide: ipc.hide,
     onFocusChanged: async (fn: typeof ipc.focus) => {
@@ -93,6 +94,7 @@ beforeEach(async () => {
   localStorage.removeItem("agentgate_clipboard_quick_cleanup_range");
   ipc.icons.mockResolvedValue({});
   ipc.visible.mockResolvedValue(true);
+  ipc.focused.mockResolvedValue(true);
   ipc.geometry.mockResolvedValue(undefined);
   ipc.readPrefs.mockResolvedValue({
     panel_rows: 2,
@@ -1501,6 +1503,33 @@ it("does not reveal an empty loading frame before the first page arrives", async
   await act(async () => finish(page));
   expect(await screen.findByText("first")).toBeVisible();
   expect(root).toHaveAttribute("data-open", "true");
+});
+
+it("defers history queries while the prewarmed panel is hidden", async () => {
+  cleanup();
+  ipc.query.mockClear();
+  ipc.focused.mockResolvedValueOnce(false);
+  await act(async () => {
+    render(<PanelApp />);
+  });
+  expect(ipc.query).not.toHaveBeenCalled();
+  await act(async () => ipc.focus({ payload: true }));
+  expect(await screen.findByText("first")).toBeVisible();
+  expect(ipc.query).toHaveBeenCalledTimes(1);
+});
+
+it("waits for the next wake to refresh history after leaving a group", async () => {
+  fireEvent.keyDown(window, { key: "3", code: "Digit3", metaKey: true });
+  await waitFor(() =>
+    expect(ipc.query.mock.lastCall?.[0].group).toBe("group:work")
+  );
+  ipc.query.mockClear();
+  await act(async () => ipc.focus({ payload: false }));
+  await act(async () => ipc.changed());
+  expect(ipc.query).not.toHaveBeenCalled();
+  await act(async () => ipc.focus({ payload: true }));
+  expect(ipc.query).toHaveBeenCalledTimes(1);
+  expect(ipc.query.mock.lastCall?.[0].group).toBe("history");
 });
 
 it("keeps stale cards parked and non-actionable until a warm wake refreshes", async () => {

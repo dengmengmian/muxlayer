@@ -33,8 +33,9 @@ pub(super) fn release_panel(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// A single cancellable timer bounds the lifetime of the hidden WebView.
-pub fn schedule_reclaim(app: &AppHandle) {
+// Reclaim the hidden page once per idle period. Keep the macOS WebView
+// warm so its next opening slide does not wait for a new WebKit process.
+fn schedule_reclaim(app: &AppHandle) {
     let handle = app.clone();
     if let Ok(mut slot) = RECLAIM.lock() {
         if let Some(old) = slot.take() {
@@ -47,6 +48,11 @@ pub fn schedule_reclaim(app: &AppHandle) {
                 if let Some(win) = app.get_webview_window(PANEL_LABEL) {
                     if matches!(panel_state(&win), Ok(state) if !state.visible) {
                         paste_session::clear_armed_target();
+                        #[cfg(target_os = "macos")]
+                        match win.reload() {
+                            Ok(()) => return,
+                            Err(e) => eprintln!("[clipboard] reload hidden panel failed: {e}"),
+                        }
                         if let Err(e) = destroy_panel(&win) {
                             eprintln!("[clipboard] release panel failed: {e}")
                         }
@@ -313,8 +319,10 @@ fn create_clipboard_panel(app: &AppHandle, _cold: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos::build_panel(app, builder, layout, _cold)?;
     #[cfg(not(target_os = "macos"))]
-    builder.build().map_err(|e| e.to_string())?;
-    schedule_reclaim(app);
+    {
+        builder.build().map_err(|e| e.to_string())?;
+        schedule_reclaim(app);
+    }
     Ok(())
 }
 
