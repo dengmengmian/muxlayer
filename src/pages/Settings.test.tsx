@@ -9,6 +9,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { check } from "@tauri-apps/plugin-updater";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
+import { openClipboardSettings } from "@/clipboard/api";
 import { renderPage } from "@/components/test-utils";
 import type { GatewaySettings, WakeStatus } from "@/lib/bindings";
 import { useClients } from "@/store/clients";
@@ -23,6 +24,9 @@ import {
 import { SettingsHome } from "./SettingsHome";
 
 vi.mock("@/lib/api");
+vi.mock("@/clipboard/api", () => ({
+  openClipboardSettings: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@tauri-apps/plugin-autostart", () => ({
   isEnabled: vi.fn(),
   enable: vi.fn(),
@@ -92,6 +96,26 @@ beforeEach(() => {
 });
 
 describe("通用与外观", () => {
+  it("剪贴板历史从通用移到桌宠下方的剪切板菜单", async () => {
+    open("general");
+    await screen.findByText(/正在阻止休眠，有 2 个请求/);
+    expect(screen.queryByText("剪贴板历史")).toBeNull();
+    const pet = screen.getByRole("link", { name: "桌宠" });
+    const clipboard = screen.queryByRole("link", { name: "剪切板" });
+    if (!__CLIPBOARD_HISTORY_ENABLED__) {
+      expect(clipboard).toBeNull();
+      return;
+    }
+    expect(pet.nextElementSibling).toBe(clipboard);
+    fireEvent.click(clipboard!);
+    expect(
+      await screen.findByRole("heading", { name: "剪贴板历史" })
+    ).toBeVisible();
+    expect(clipboard).toHaveAttribute("aria-current", "page");
+    click("打开剪贴板设置");
+    expect(openClipboardSettings).toHaveBeenCalledTimes(1);
+  });
+
   it("外观只有跟随系统、浅色、深色，默认跟随系统", async () => {
     open("general");
     const themes = within(await screen.findByRole("group", { name: "外观" }));

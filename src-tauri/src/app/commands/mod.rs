@@ -2,6 +2,7 @@ use crate::errors::AppError;
 
 pub mod agent_gateway;
 pub mod clients;
+pub mod clipboard;
 pub mod config;
 pub mod diagnostics;
 pub mod gateway;
@@ -18,6 +19,7 @@ pub mod window;
 
 pub use agent_gateway::*;
 pub use clients::*;
+pub use clipboard::*;
 pub use config::*;
 pub use diagnostics::*;
 pub use gateway::*;

@@ -138,6 +138,10 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+html.clipboard-panel-window body {
+  background: transparent;
+}
+
 h1,
 h2,
 h3 {
