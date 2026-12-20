@@ -1882,6 +1882,14 @@ async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async clipboardSetEnabled(enabled: boolean) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_set_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardSettingsRead() : Promise<Result<ClipboardSettings, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_settings_read") };
@@ -1965,6 +1973,14 @@ async clipboardOpenPanel() : Promise<Result<null, AppError>> {
 async clipboardPanelState() : Promise<Result<PanelState, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_panel_state") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardPanelDiagnostics() : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_panel_diagnostics") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

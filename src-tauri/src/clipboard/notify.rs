@@ -15,6 +15,7 @@ pub fn history_changed(app: &AppHandle, revision: &str) {
 
 pub fn preferences_changed(app: &AppHandle, revision: u64) {
     let payload = ClipboardPreferencesChanged { revision };
+    let _ = payload.emit_to(app, "main");
     let _ = payload.emit_to(app, "clipboard");
     let _ = payload.emit_to(app, "clipboard-settings");
 }

@@ -32,6 +32,10 @@ export async function fetchClipboardStatus(): Promise<ClipboardStatus> {
   return unwrap(await commands.clipboardStatus());
 }
 
+export async function setClipboardEnabled(enabled: boolean): Promise<boolean> {
+  return unwrap(await commands.clipboardSetEnabled(enabled));
+}
+
 export async function fetchIgnoredAppIcons() {
   return unwrap(await commands.clipboardIgnoredAppIcons());
 }

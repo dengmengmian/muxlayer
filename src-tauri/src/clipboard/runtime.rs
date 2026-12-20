@@ -215,6 +215,13 @@ impl ClipboardRuntime {
         if current.recording_enabled && !next.recording_enabled {
             window::release_panel(app).map_err(|e| AppError::new("clipboard_window", e))?;
         }
+        #[cfg(target_os = "macos")]
+        if !current.recording_enabled && next.recording_enabled {
+            // Recording is already active. A failed prewarm can retry on first use.
+            if let Err(e) = window::prewarm_clipboard_panel(app) {
+                eprintln!("[clipboard] prewarm after enabling failed: {e}");
+            }
+        }
         if (current.recording_enabled != next.recording_enabled
             || current.pause_until != next.pause_until)
             && app.try_state::<crate::app::state::AppState>().is_some()

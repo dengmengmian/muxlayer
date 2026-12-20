@@ -6,8 +6,7 @@ static ARMED: Mutex<Option<PasteTarget>> = Mutex::new(None);
 static LAST_WRITE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// 面板即将显示前调用，记录唤起前的外部前台应用。
-pub fn arm_paste_target() {
-    let target = super::platform::capture_paste_target();
+pub fn arm_paste_target(target: Option<PasteTarget>) {
     if let Ok(mut slot) = ARMED.lock() {
         *slot = target;
     }

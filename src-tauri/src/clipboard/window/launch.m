@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <stdatomic.h>
 
 // WebKit is a transparent child, so the placeholder and the real cards
 // ride the same compositor animation.
@@ -117,4 +118,42 @@ void mux_clipboard_dismiss(NSPanel *panel, void (*didHide)(NSPanel *)) {
     [CATransaction setCompletionBlock:finish];
     [root.layer addAnimation:slide forKey:@"clipboard-slide"];
     [CATransaction commit];
+}
+
+// Only queried on a multi-display toggle. WindowServer orders on-screen
+// windows front to back. Do not request accessibility access or read titles.
+static CGRect frontWindowBounds(pid_t pid) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid ||
+            [window[(__bridge NSString *)kCGWindowLayer] intValue] != kCGNormalWindowLevel ||
+            [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0) continue;
+        CGRect bounds;
+        NSDictionary *value = window[(__bridge NSString *)kCGWindowBounds];
+        if (value && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)value, &bounds)
+            && !CGRectIsEmpty(bounds)) return bounds;
+    }
+    return CGRectNull;
+}
+
+// Never queue lookups behind a slow WindowServer. A late result cannot move
+// the panel or access the caller's stack. -1 = unavailable, 0 = no window.
+int mux_clipboard_front_window(pid_t pid, CGRect *bounds) {
+    static atomic_flag busy = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&busy)) return -1;
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC);
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block CGRect result;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool {
+            result = frontWindowBounds(pid);
+        }
+        atomic_flag_clear(&busy);
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, deadline)) return -1;
+    if (CGRectIsNull(result)) return 0;
+    *bounds = result;
+    return 1;
 }

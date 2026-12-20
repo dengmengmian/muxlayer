@@ -26,11 +26,15 @@ export const settings = {
   ],
   "general.setup_open": ["打开引导", "Open setup"],
 
-  "clipboard.history": ["剪贴板历史", "Clipboard history"],
-  "clipboard.open_settings": ["打开剪贴板设置", "Open clipboard settings"],
+  "clipboard.enabled": ["启用剪贴板", "Enable clipboard"],
+  "clipboard.enabled_hint": [
+    "关闭后停止记录，释放运行资源，保留已有记录。",
+    "Turning this off stops recording and frees up resources. Existing history is kept.",
+  ],
+  "clipboard.open_settings": ["剪贴板设置", "Clipboard settings"],
   "clipboard.settings_hint": [
-    "管理记录、快捷键、规则与本地存储。",
-    "Manage capture, shortcuts, rules, and local storage.",
+    "自定义快捷键、卡片外观、记录规则和存储策略。",
+    "Customize shortcuts, card appearance, capture rules, and storage settings.",
   ],
 
   "wake.title": ["不让电脑休眠", "Keep the computer awake"],

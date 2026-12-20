@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::panel_diagnostics;
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -128,31 +130,42 @@ pub fn release_panel_for_system_ui(app: &AppHandle) {
 }
 
 fn toggle_clipboard_panel_on_main(app: &AppHandle) -> Result<(), String> {
-    if !preferences(app)?.recording_enabled {
+    let prefs = preferences(app)?;
+    if !prefs.recording_enabled {
         return open_clipboard_settings(app);
     }
     let existing = app.get_webview_window(PANEL_LABEL);
-    if let Some(ref win) = existing {
-        #[cfg(target_os = "macos")]
-        let visible = macos::should_hide()?;
-        #[cfg(not(target_os = "macos"))]
-        let visible = win.is_visible().map_err(|e| e.to_string())?;
-        if visible {
-            return hide_panel(win);
-        }
-    }
-    paste_session::arm_paste_target();
-    if existing.is_none() {
-        create_clipboard_panel(app, true)?;
-    }
-    let win = app
-        .get_webview_window(PANEL_LABEL)
-        .ok_or("clipboard panel unavailable")?;
-    apply_panel_geometry_once(app, &win, 0, None)?;
     #[cfg(target_os = "macos")]
-    macos::show(existing.is_none())?;
+    {
+        // Take one snapshot before Wry can activate our own application.
+        let target = super::platform::capture_paste_target();
+        let (screen, hide) = macos::toggle_destination(target.as_ref().map(|app| app.pid))?;
+        if let Some(win) = &existing {
+            if hide {
+                return hide_panel(win);
+            }
+            macos::resize(&prefs, 0, screen)?;
+        } else {
+            create_clipboard_panel(app, true, screen)?;
+        }
+        paste_session::arm_paste_target(target);
+        macos::show(existing.is_none())?;
+    }
     #[cfg(not(target_os = "macos"))]
     {
+        if let Some(win) = &existing {
+            if win.is_visible().map_err(|e| e.to_string())? {
+                return hide_panel(win);
+            }
+        }
+        paste_session::arm_paste_target(super::platform::capture_paste_target());
+        if existing.is_none() {
+            create_clipboard_panel(app, true)?;
+        }
+        let win = app
+            .get_webview_window(PANEL_LABEL)
+            .ok_or("clipboard panel unavailable")?;
+        apply_panel_geometry_once(app, &win, 0, None)?;
         win.set_always_on_top(true).map_err(|e| e.to_string())?;
         win.show().map_err(|e| e.to_string())?;
         win.set_focus().map_err(|e| e.to_string())?;
@@ -168,7 +181,12 @@ pub fn prewarm_clipboard_panel(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(PANEL_LABEL).is_some() {
         return Ok(());
     }
-    create_clipboard_panel(app, false)
+    create_clipboard_panel(
+        app,
+        false,
+        #[cfg(target_os = "macos")]
+        macos::target_screen(None)?,
+    )
 }
 
 pub fn prepare_panel_for_paste(app: &AppHandle, collapse: bool, pinned: bool) {
@@ -189,6 +207,7 @@ pub fn prepare_panel_for_paste(app: &AppHandle, collapse: bool, pinned: bool) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn monitor_at_cursor(app: &AppHandle) -> Result<tauri::Monitor, String> {
     if let Ok(pos) = app.cursor_position() {
         if let Ok(Some(m)) = app.monitor_from_point(pos.x, pos.y) {
@@ -206,6 +225,7 @@ fn monitor_at_cursor(app: &AppHandle) -> Result<tauri::Monitor, String> {
         .ok_or_else(|| "no monitor".to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn screen_logical(m: &tauri::Monitor) -> (f64, f64, f64, f64) {
     let s = m.scale_factor().max(1.0);
     let pos = m.position();
@@ -230,7 +250,10 @@ pub fn panel_chrome_for_app(
         prefs.card_width = q.card_width.unwrap_or(prefs.card_width);
         prefs.card_height = q.card_height.unwrap_or(prefs.card_height);
     }
+    #[cfg(not(target_os = "macos"))]
     let (sx, sy, sw, sh) = screen_logical(&monitor_at_cursor(app)?);
+    #[cfg(target_os = "macos")]
+    let (sx, sy, sw, sh) = macos::panel_screen()?.logical();
     let layout = compute_panel_layout(sx, sy, sw, sh, &prefs, visible_items);
     Ok(PanelChrome {
         columns: layout.columns,
@@ -268,7 +291,7 @@ fn apply_panel_geometry_once(
         prefs.panel_height = height;
     }
     #[cfg(target_os = "macos")]
-    macos::resize(&prefs, visible_items, preview_height.is_some())?;
+    macos::resize(&prefs, visible_items, macos::panel_screen()?)?;
     #[cfg(not(target_os = "macos"))]
     {
         let win = _win;
@@ -300,8 +323,15 @@ fn apply_panel_geometry_once(
     Ok(())
 }
 
-fn create_clipboard_panel(app: &AppHandle, _cold: bool) -> Result<(), String> {
+fn create_clipboard_panel(
+    app: &AppHandle,
+    _cold: bool,
+    #[cfg(target_os = "macos")] screen: macos::Screen,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let (sx, sy, sw, sh) = screen.logical();
     let prefs = preferences(app)?;
+    #[cfg(not(target_os = "macos"))]
     let (sx, sy, sw, sh) = screen_logical(&monitor_at_cursor(app)?);
     let layout = compute_panel_layout(sx, sy, sw, sh, &prefs, 0);
     let url = WebviewUrl::App("clipboard.html".into());
@@ -317,7 +347,7 @@ fn create_clipboard_panel(app: &AppHandle, _cold: bool) -> Result<(), String> {
         .position(layout.x, layout.y)
         .background_color(tauri::window::Color(0, 0, 0, 0));
     #[cfg(target_os = "macos")]
-    macos::build_panel(app, builder, layout, _cold)?;
+    macos::build_panel(app, builder, layout, _cold, screen)?;
     #[cfg(not(target_os = "macos"))]
     {
         builder.build().map_err(|e| e.to_string())?;
