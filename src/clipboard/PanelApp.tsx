@@ -127,6 +127,8 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<HistoryCard[]>([]);
   const [selected, setSelected] = useState(0);
+  const followLatest = useRef(true);
+  const pendingPaste = useRef<{ plain: boolean } | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [total, setTotal] = useState(0);
   const [historyRevision, setHistoryRevision] = useState<string | null>(null);
@@ -172,6 +174,8 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
   const [shortcutStart, setShortcutStart] = useState(0);
   const jumpTo = useRef<number | null>(null);
   const resetScroll = useCallback(() => {
+    followLatest.current = true;
+    pendingPaste.current = null;
     requestOffset(0);
     firstVisible.current = 0;
     setShortcutStart(0);
@@ -333,6 +337,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
     session.current = crypto.randomUUID();
     void settings();
     const parkPanel = () => {
+      lastQuery.current = "";
       // The WebView preserves the active control across hide/show.
       const active = document.activeElement;
       if (
@@ -362,6 +367,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
       setMenu(null);
       setPreviewState(null);
       if (!focused) {
+        pendingPaste.current = null;
         setCleanupOpen(false);
         setHints(null);
         epoch.current++;
@@ -486,7 +492,9 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
     const id = ++epoch.current;
     const key = JSON.stringify([group, filter, search, pageSize, rows]);
     const changed = lastQuery.current !== key;
-    if (changed) setLoading(true);
+    // Keep the parked cards mounted for the entrance animation. pageReady
+    // prevents acting on them until the new session's first query resolves.
+    if (changed && lastQuery.current) setLoading(true);
     const run = async () => {
       try {
         const query = {
@@ -536,9 +544,12 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
         }
         lastQuery.current = key;
         const current = selection.current;
-        const anchor = changed
-          ? undefined
-          : current.items[current.selected]?.id;
+        // The default selection follows the head. Only an explicit choice
+        // should follow its card when a newly captured item is prepended.
+        const anchor =
+          changed || followLatest.current
+            ? undefined
+            : current.items[current.selected]?.id;
         const keep = new Set(
           changed ? [] : [...current.picked].map((i) => current.items[i]?.id)
         );
@@ -568,6 +579,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
         if (page.skipped_corrupt) setStatusLine("部分记录的预览损坏，已跳过。");
       } catch (e) {
         if (!cancelled && id === epoch.current) {
+          pendingPaste.current = null;
           error(e);
           if (changed) setItems([]);
         }
@@ -718,6 +730,13 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
     [activeCards, pasteCards]
   );
 
+  useLayoutEffect(() => {
+    if (!pageReady || loading || !pendingPaste.current) return;
+    const { plain } = pendingPaste.current;
+    pendingPaste.current = null;
+    if (windowFocusedRef.current) void onPaste(plain);
+  }, [loading, onPaste, pageReady]);
+
   const toggleFavorite = useCallback(
     async (cards = activeCards()) => {
       if (loading || !cards.length) return;
@@ -802,6 +821,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
   const openPreview = useCallback(
     async (card = activeCards()[0]) => {
       if (!card) return;
+      followLatest.current = false;
       try {
         const data = await fetchHistoryPreview({
           id: card.id,
@@ -832,6 +852,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
   const stepSelection = useCallback(
     (delta: number, extend = false) => {
       if (!slice.length || loading) return;
+      followLatest.current = false;
       if (!extend && picked.size) setPicked(new Set());
       const index = selected + delta;
       const target = Math.max(0, Math.min(total - 1, offset + index));
@@ -1089,6 +1110,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
         return;
       }
       if (ev.key === "Escape") {
+        pendingPaste.current = null;
         const action = escapeActionForPanel({
           windowFocused: windowFocusedRef.current,
           previewOpen: previewState != null,
@@ -1119,6 +1141,17 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
         void panelWindow().hide();
         return;
       }
+      if (
+        !pageReady &&
+        ev.key === "Enter" &&
+        windowFocusedRef.current &&
+        !mod &&
+        !ev.altKey
+      ) {
+        ev.preventDefault();
+        pendingPaste.current ??= { plain: ev.shiftKey };
+        return;
+      }
       if ((!pageReady || loading) && !groupShortcut) return;
       if (
         mod &&
@@ -1138,6 +1171,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
       }
       if (!previewState && selected >= 0 && menuShortcut) {
         ev.preventDefault();
+        followLatest.current = false;
         const trigger = rail.current?.querySelector(
           'article[aria-current="true"] .clipboard-more'
         );
@@ -1155,6 +1189,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
       }
       if (ev.shiftKey && ev.key === " " && selected >= 0) {
         ev.preventDefault();
+        followLatest.current = false;
         setPicked((prev) => {
           const n = new Set(prev);
           if (n.has(selected)) n.delete(selected);
@@ -1219,6 +1254,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
         const card = slice[idx];
         if (card) {
           ev.preventDefault();
+          followLatest.current = false;
           setPicked(new Set());
           setSelected(idx);
           void pasteCards([card], false);
@@ -1350,6 +1386,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
     picked.has(index) ? activeCards().map((c) => c.id) : [slice[index]!.id];
   const showMenu = (x: number, y: number, index: number) => {
     // The ellipsis and right click always act on the indicated card.
+    followLatest.current = false;
     setPicked(new Set());
     setSelected(index);
     setMenu({ x, y, ids: [slice[index]!.id], single: true });
@@ -1707,6 +1744,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
             const pos = e.currentTarget.scrollTop;
             const first = Math.max(0, Math.round(pos / stride)) * columns;
             if (first === firstVisible.current) return;
+            followLatest.current = false;
             firstVisible.current = first;
             setShortcutStart(first);
             // A wheel gesture can leave the selected card outside the viewport.
@@ -1780,6 +1818,7 @@ export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
                   }}
                   tabIndex={selected === index ? 0 : -1}
                   onClick={(ev) => {
+                    followLatest.current = false;
                     ev.currentTarget.focus({ preventScroll: true });
                     if (ev.shiftKey) {
                       selectRange(index);

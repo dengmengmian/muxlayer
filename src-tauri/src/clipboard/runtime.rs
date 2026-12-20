@@ -29,6 +29,7 @@ pub struct ClipboardRuntime {
     shutdown: AtomicBool,
     generation: AtomicU64,
     wake: tokio::sync::Notify,
+    capture: tokio::sync::Mutex<()>,
 }
 
 struct RuntimeState {
@@ -77,6 +78,7 @@ impl ClipboardRuntime {
             shutdown: AtomicBool::new(false),
             generation: AtomicU64::new(1),
             wake: tokio::sync::Notify::new(),
+            capture: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -238,7 +240,15 @@ impl ClipboardRuntime {
         Ok(next)
     }
 
-    pub fn history_page(&self, query: HistoryPageQuery) -> Result<HistoryPage, AppError> {
+    pub async fn history_page(
+        &self,
+        query: HistoryPageQuery,
+        app: &AppHandle,
+    ) -> Result<HistoryPage, AppError> {
+        // The first page must include a copy made immediately before the shortcut.
+        // Later searches and scrolls in this session only read the store.
+        let opening = self.inner.lock().map_err(lock_err)?.panel_session != query.session;
+        let captured = opening && self.tick_capture().await?;
         let mut state = self.inner.lock().map_err(lock_err)?;
         state.panel_session = query.session;
         let store = state
@@ -247,13 +257,17 @@ impl ClipboardRuntime {
             .ok_or_else(|| AppError::new("clipboard_off", "history not available"))?;
         let store = Arc::clone(store);
         drop(state);
-        store.filtered_page(
+        let page = store.filtered_page(
             query.search.trim(),
             &query.group,
             &query.kind_filter,
             query.limit.min(64),
             query.cursor.as_deref(),
-        )
+        )?;
+        if captured {
+            notify::history_changed_in_settings(app, &page.revision);
+        }
+        Ok(page)
     }
 
     pub fn history_preview(&self, query: HistoryPreviewQuery) -> Result<HistoryPreview, AppError> {
@@ -532,10 +546,6 @@ impl ClipboardRuntime {
         }
     }
 
-    pub fn refresh_capture(&self) {
-        self.wake.notify_one();
-    }
-
     pub fn ensure_poll(self: &Arc<Self>, app: &AppHandle) {
         let gen = {
             let Ok(mut state) = self.inner.lock() else {
@@ -566,7 +576,7 @@ impl ClipboardRuntime {
                 if runtime.generation.load(Ordering::SeqCst) != gen {
                     break;
                 }
-                match runtime.tick_capture(&app) {
+                match runtime.tick_capture().await {
                     Ok(true) => runtime.maybe_emit_capture(&app),
                     Ok(false) => {}
                     Err(e) => eprintln!("[clipboard] capture failed: {}", e.message),
@@ -575,7 +585,10 @@ impl ClipboardRuntime {
         });
     }
 
-    fn tick_capture(&self, _app: &AppHandle) -> Result<bool, AppError> {
+    async fn tick_capture(&self) -> Result<bool, AppError> {
+        // last_sequence is claimed before decoding. Wait for an in-flight poll
+        // to commit without holding the runtime state lock or blocking the UI.
+        let _capture = self.capture.lock().await;
         let (settings, current, store) = {
             let mut state = self.inner.lock().map_err(lock_err)?;
             if state.mode != ClipboardMode::Running || is_paused(&state.settings) {

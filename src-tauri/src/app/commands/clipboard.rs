@@ -158,11 +158,12 @@ pub fn clipboard_settings_apply(
 #[cfg(feature = "clipboard-history")]
 pub async fn clipboard_history_page(
     webview: Webview,
+    app: AppHandle,
     query: HistoryPageQuery,
     runtime: State<'_, Arc<ClipboardRuntime>>,
 ) -> Result<HistoryPage, AppError> {
     assert_clipboard_caller(webview, &["clipboard"])?;
-    runtime.history_page(query)
+    runtime.history_page(query, &app).await
 }
 
 #[tauri::command]

@@ -170,9 +170,6 @@ fn toggle_clipboard_panel_on_main(app: &AppHandle) -> Result<(), String> {
         win.show().map_err(|e| e.to_string())?;
         win.set_focus().map_err(|e| e.to_string())?;
     }
-    if let Some(runtime) = app.try_state::<Arc<ClipboardRuntime>>() {
-        runtime.refresh_capture();
-    }
     Ok(())
 }
 

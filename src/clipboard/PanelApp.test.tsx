@@ -465,6 +465,82 @@ it("pauses without closing history", async () => {
   expect(ipc.patch).toHaveBeenCalledWith({ pause_until: "manual" });
   expect(screen.getByText("first")).toBeVisible();
 });
+const freshPage = {
+  ...page,
+  items: [
+    { ...cards[0], id: "fresh", preview: "fresh", kind: "rich_text" },
+    ...cards,
+  ],
+  total_estimate: 3,
+  revision: "2",
+};
+
+it.each(["before", "after"])(
+  "Shift+Enter targets the newest copy when it arrives %s the wake query",
+  async (when) => {
+    fireEvent.click(screen.getByText("second"));
+    await act(async () => ipc.focus({ payload: false }));
+    if (when === "before") ipc.query.mockResolvedValue(freshPage);
+    await act(async () => ipc.focus({ payload: true }));
+    if (when === "after") {
+      ipc.query.mockResolvedValue(freshPage);
+      await act(async () => ipc.changed());
+    }
+    expect(screen.getByText("fresh").closest("article")).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+    expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "paste_plain", entry_ids: ["fresh"] })
+    );
+  }
+);
+
+it("accepts one early Shift+Enter without pasting the parked card", async () => {
+  await act(async () => ipc.focus({ payload: false }));
+  let finish!: (value: typeof freshPage) => void;
+  ipc.query.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  await act(async () => ipc.focus({ payload: true }));
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true, repeat: true });
+  expect(ipc.perform).not.toHaveBeenCalled();
+  await act(async () => finish(freshPage));
+  expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: "paste_plain", entry_ids: ["fresh"] })
+  );
+});
+
+it("discards an early paste if the panel loses focus before the query finishes", async () => {
+  await act(async () => ipc.focus({ payload: false }));
+  let finish!: (value: typeof freshPage) => void;
+  ipc.query.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  await act(async () => ipc.focus({ payload: true }));
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  await act(async () => ipc.focus({ payload: false }));
+  await act(async () => finish(freshPage));
+  await act(async () => ipc.focus({ payload: true }));
+  expect(ipc.perform).not.toHaveBeenCalled();
+});
+
+it("respects a deliberate first-card selection when a new copy arrives", async () => {
+  fireEvent.click(screen.getByText("first"));
+  ipc.query.mockResolvedValue(freshPage);
+  await act(async () => ipc.changed());
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: "paste_plain", entry_ids: ["first"] })
+  );
+});
+
 it("keeps selection by id across new captures", async () => {
   fireEvent.click(screen.getByText("second"));
   ipc.query.mockResolvedValue({
