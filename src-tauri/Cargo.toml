@@ -124,7 +124,7 @@ core-foundation = "0.10"
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray"] }
-objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep", "NSWindow", "NSPanel"] }
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.6", optional = true }

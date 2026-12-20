@@ -235,6 +235,12 @@ pub struct PerformResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct PanelState {
+    pub visible: bool,
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct PanelChrome {
     pub columns: u32,
     pub row_height: f64,
@@ -347,6 +353,12 @@ pub enum CleanupScope {
     OlderThan10m,
     #[serde(rename = "older_than_1h")]
     OlderThan1h,
+    #[serde(rename = "older_than_3h")]
+    OlderThan3h,
+    #[serde(rename = "older_than_6h")]
+    OlderThan6h,
+    #[serde(rename = "older_than_1d")]
+    OlderThan1d,
     BeforeToday,
     #[serde(rename = "older_than_5d")]
     OlderThan5d,

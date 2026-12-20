@@ -382,6 +382,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::clipboard_storage_stats,
             commands::clipboard_open_settings,
             commands::clipboard_open_panel,
+            commands::clipboard_panel_state,
+            commands::clipboard_hide_panel,
             commands::clipboard_panel_chrome,
             commands::clipboard_sync_panel_geometry,
             commands::clipboard_history_preview,
@@ -966,7 +968,7 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                #[cfg(feature = "clipboard-history")]
+                #[cfg(all(feature = "clipboard-history", not(target_os = "macos")))]
                 tauri::WindowEvent::Focused(false) if window.label() == "clipboard" => {
                     let _ = clipboard::window::hide_panel_if_not_pinned(window.app_handle());
                 }

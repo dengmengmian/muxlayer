@@ -301,17 +301,22 @@ impl ClipboardRuntime {
         Ok(result)
     }
 
-    pub fn cleanup_preview(&self, req: CleanupPreviewRequest) -> Result<CleanupPreview, AppError> {
+    pub fn cleanup_preview(
+        &self,
+        caller: &str,
+        req: CleanupPreviewRequest,
+    ) -> Result<CleanupPreview, AppError> {
         let state = self.inner.lock().map_err(lock_err)?;
         let store = state
             .store
             .as_ref()
             .ok_or_else(|| AppError::new("clipboard_off", "history not available"))?;
-        store.cleanup_preview(req.scope, req.include_favorites)
+        store.cleanup_preview(caller, req.scope, req.include_favorites)
     }
 
     pub fn cleanup_confirm(
         &self,
+        caller: &str,
         req: CleanupConfirmRequest,
         app: &AppHandle,
     ) -> Result<MutateResult, AppError> {
@@ -320,7 +325,7 @@ impl ClipboardRuntime {
             .store
             .as_ref()
             .ok_or_else(|| AppError::new("clipboard_off", "history not available"))?;
-        let result = store.cleanup_confirm(&req.token)?;
+        let result = store.cleanup_confirm(caller, &req.token)?;
         drop(state);
         notify::history_changed(app, &result.history_revision);
         Ok(result)

@@ -6,8 +6,9 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { panelWindow } from "./panelWindow";
 import {
+  BrushCleaning,
   Check,
   ChevronDown,
   ChevronRight,
@@ -68,6 +69,7 @@ import { GroupName, GroupActions, defaultGroupName } from "./GroupControls";
 import { PanelResize } from "./PanelResize";
 import { GRID_GAP } from "./panelLayout";
 import { PreviewOverlay } from "./PreviewOverlay";
+import { QuickCleanupDialog } from "./QuickCleanupDialog";
 import "./clipboard.css";
 
 const windows = /Win/.test(navigator.platform);
@@ -81,7 +83,7 @@ function numberShortcut(ev: KeyboardEvent) {
   if (windows && ev.altKey && !ev.ctrlKey && !ev.metaKey) return "cards";
   return null;
 }
-const kinds = {
+const kinds: Record<string, string> = {
   all: "全部类型",
   plain_text: "文本",
   rich_text: "富文本",
@@ -110,7 +112,7 @@ function menuAnchor(target: Element) {
   return { left, right, bottom: bottom - top };
 }
 
-export function PanelApp() {
+export function PanelApp({ nativeSlide = false }: { nativeSlide?: boolean }) {
   const [chrome, setChrome] = useState<PanelChrome>();
   const [layoutError, setLayoutError] = useState("");
   const rows = chrome?.visible_rows ?? 1;
@@ -130,6 +132,7 @@ export function PanelApp() {
   const [historyRevision, setHistoryRevision] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusLine, setStatusLine] = useState("");
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [previewState, setPreviewState] = useState<{
     card: HistoryCard;
@@ -160,6 +163,7 @@ export function PanelApp() {
     groupsOpen?: boolean;
     keyboard?: boolean;
     tab?: ClipboardGroupView;
+    typeFilter?: boolean;
   } | null>(null);
   const [offset, setOffset] = useState(0);
   const [requestedOffset, requestOffset] = useState(0);
@@ -276,13 +280,15 @@ export function PanelApp() {
     // so the visible part of the slide is not reduced to the last few pixels.
     const cold = firstSlide.current;
     firstSlide.current = false;
+    // On a cold macOS launch the native container is already sliding in.
+    if (cold && nativeSlide) return;
     const slide = surface.current?.animate?.(
       [{ transform: "translateY(100%)" }, { transform: "translateY(0)" }],
       {
-        duration: cold ? 160 : 100,
+        duration: 150,
         easing: cold
           ? "cubic-bezier(0.55, 0.25, 0.2, 1)"
-          : "cubic-bezier(0.22, 0.75, 0.3, 1)",
+          : "cubic-bezier(0.25, 0.55, 0.32, 1)",
         fill: "backwards",
       }
     );
@@ -299,14 +305,14 @@ export function PanelApp() {
       });
     });
     return () => slide.cancel?.();
-  }, [shown]);
+  }, [shown, nativeSlide]);
 
   const prefsRef = useRef(prefs);
   useEffect(() => {
     prefsRef.current = prefs;
   }, [prefs]);
   useEffect(() => {
-    const w = getCurrentWindow();
+    const w = panelWindow();
     applyStoredTheme();
     let live = true;
     let prefsFailed = false;
@@ -356,6 +362,7 @@ export function PanelApp() {
       setMenu(null);
       setPreviewState(null);
       if (!focused) {
+        setCleanupOpen(false);
         setHints(null);
         epoch.current++;
         accessRequest.current++;
@@ -680,7 +687,7 @@ export function PanelApp() {
           setDraft(null);
         if (copyOnly && result.outcome === "copied") {
           setStatusLine("已复制到系统剪贴板");
-          if (!pinnedPanel) await getCurrentWindow().hide();
+          if (!pinnedPanel) await panelWindow().hide();
           return;
         }
         if (result.outcome !== "dispatched") {
@@ -692,7 +699,7 @@ export function PanelApp() {
         }
         setPreviewState(null);
         if (!pinnedPanel && prefs?.collapse_after_paste !== false) {
-          await getCurrentWindow().hide();
+          await panelWindow().hide();
         }
       } catch (e) {
         setStatusLine(formatInvokeError(e));
@@ -894,14 +901,15 @@ export function PanelApp() {
   }, []);
 
   const shortcutCount = Math.min(9, columns * rows);
-  const leaveField = useCallback((field: HTMLElement) => {
-    field.blur();
+  const returnToCards = useCallback((field?: HTMLElement) => {
+    field?.blur();
     rail.current
       ?.querySelector<HTMLElement>('article[aria-current="true"]')
       ?.focus({ preventScroll: true });
   }, []);
   // Commit keyboard handlers with the visible results, before the first keystroke.
   useLayoutEffect(() => {
+    if (cleanupOpen) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === "Escape" && ev.repeat) return;
@@ -967,10 +975,7 @@ export function PanelApp() {
       if (editor || menu) {
         if (ev.key === "Escape") {
           ev.preventDefault();
-          if (menu && !menu.tab)
-            rail.current
-              ?.querySelector<HTMLElement>('article[aria-current="true"]')
-              ?.focus({ preventScroll: true });
+          if (menu && !menu.tab) returnToCards();
           setEditor(null);
           setMenu(null);
         }
@@ -1007,7 +1012,6 @@ export function PanelApp() {
       if (
         editing &&
         !groupShortcut &&
-        !(typeFilter && ev.key === "Escape") &&
         !(
           searchField &&
           (ev.key === "Escape" ||
@@ -1099,7 +1103,7 @@ export function PanelApp() {
           return;
         }
         if (action === "leave-field" && target) {
-          leaveField(target);
+          returnToCards(target);
           return;
         }
         if (action === "clear-selection") {
@@ -1111,7 +1115,7 @@ export function PanelApp() {
           setSearch("");
           return;
         }
-        void getCurrentWindow().hide();
+        void panelWindow().hide();
         return;
       }
       if ((!pageReady || loading) && !groupShortcut) return;
@@ -1241,8 +1245,9 @@ export function PanelApp() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    cleanupOpen,
     columns,
-    leaveField,
+    returnToCards,
     deleteSelected,
     undoDelete,
     shortcutStart,
@@ -1394,11 +1399,20 @@ export function PanelApp() {
     }
     const activeMenu = sub ?? node;
     if (!activeMenu.contains(menuItem.current) || menuItem.current?.disabled) {
-      activeMenu
-        .querySelector<HTMLButtonElement>("button:enabled")
-        ?.focus({ preventScroll: true });
+      const item = activeMenu.querySelector<HTMLButtonElement>(
+        menu.typeFilter ? 'button[aria-checked="true"]' : "button:enabled"
+      );
+      item?.focus({ preventScroll: true });
+      if (menu.typeFilter) item?.scrollIntoView?.({ block: "nearest" });
     }
   }, [menu, missingCard, groups]);
+
+  const selectType = (event: React.MouseEvent<HTMLButtonElement>) => {
+    setFilter(event.currentTarget.value);
+    resetScroll();
+    setMenu(null);
+    returnToCards();
+  };
 
   const multi = picked.size > 0;
   const before = (offset / columns) * stride;
@@ -1429,7 +1443,7 @@ export function PanelApp() {
       data-open={shown}
       aria-label="剪贴板历史"
     >
-      <section className="clipboard-panel" ref={panelRef}>
+      <section className="clipboard-panel" ref={panelRef} inert={cleanupOpen}>
         {chrome && (
           <PanelResize
             layout={chrome}
@@ -1571,36 +1585,53 @@ export function PanelApp() {
             </button>
           )}
           <div className="clipboard-toolbar-sep" aria-hidden />
-          <label className="clipboard-filter">
+          <button
+            type="button"
+            className="clipboard-filter clipboard-select"
+            aria-label="按类型筛选"
+            aria-haspopup="menu"
+            aria-expanded={!!menu?.typeFilter}
+            title={kinds[filter]}
+            onClick={(e) => {
+              // WebKit consumes outside clicks when closing a native select.
+              const { right, bottom } = menuAnchor(e.currentTarget);
+              setMenu({ typeFilter: true, x: right, y: bottom, ids: [] });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                e.currentTarget.click();
+              }
+            }}
+            onKeyUp={(e) => {
+              if (
+                e.key === "Escape" &&
+                !e.nativeEvent.isComposing &&
+                windowFocusedRef.current &&
+                document.activeElement === e.currentTarget
+              )
+                returnToCards(e.currentTarget);
+            }}
+          >
             <SlidersHorizontal size={16} aria-hidden />
-            <select
-              className="clipboard-select"
-              aria-label="按类型筛选"
-              value={filter}
-              onKeyUp={(e) => {
-                // A native picker can consume Escape keydown while closing.
-                if (
-                  e.key === "Escape" &&
-                  !e.nativeEvent.isComposing &&
-                  windowFocusedRef.current &&
-                  document.activeElement === e.currentTarget
-                )
-                  leaveField(e.currentTarget);
-              }}
-              onChange={(e) => {
-                setFilter(e.target.value);
-                resetScroll();
-              }}
-            >
-              {Object.entries(kinds).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span>{kinds[filter]}</span>
             <ChevronDown size={13} aria-hidden />
-          </label>
+          </button>
           <div className="clipboard-toolbar-sep" aria-hidden />
+          <button
+            type="button"
+            className="clipboard-icon-btn"
+            title="快速清理"
+            aria-label="快速清理"
+            aria-haspopup="dialog"
+            disabled={!recording || saving}
+            onClick={() => {
+              setMenu(null);
+              setCleanupOpen(true);
+            }}
+          >
+            <BrushCleaning className="size-4" />
+          </button>
           <button
             type="button"
             className="clipboard-icon-btn"
@@ -1885,11 +1916,17 @@ export function PanelApp() {
           <div
             className="clipboard-popover-bg"
             onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setMenu(null);
+              if (e.target !== e.currentTarget) return;
+              if (menu.typeFilter) {
+                e.preventDefault();
+                returnToCards();
+              }
+              setMenu(null);
             }}
           >
             <div
               className="clipboard-menu"
+              data-filter-menu={menu.typeFilter}
               ref={menuRef}
               onMouseMove={(e) => {
                 // Opening a keyboard menu under a stationary pointer also fires mouseover.
@@ -1911,13 +1948,33 @@ export function PanelApp() {
                 if (menu.groupsOpen) setMenu({ ...menu, groupsOpen: false });
               }}
               role="menu"
-              aria-label={menu.tab ? "管理分组" : "卡片操作"}
+              aria-label={
+                menu.typeFilter
+                  ? "按类型筛选"
+                  : menu.tab
+                    ? "管理分组"
+                    : "卡片操作"
+              }
               onFocus={(e) => {
                 if (e.target instanceof HTMLButtonElement)
                   menuItem.current = e.target;
               }}
             >
-              {menu.tab ? (
+              {menu.typeFilter ? (
+                Object.entries(kinds).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="menuitemradio"
+                    value={key}
+                    aria-checked={filter === key}
+                    onClick={selectType}
+                  >
+                    {label}
+                    {filter === key && <Check className="clipboard-checked" />}
+                  </button>
+                ))
+              ) : menu.tab ? (
                 <GroupActions
                   group={menu.tab}
                   onEdit={(remove) => {
@@ -2162,6 +2219,16 @@ export function PanelApp() {
         ) : null}
       </section>
 
+      {cleanupOpen && (
+        <QuickCleanupDialog
+          onClose={() => setCleanupOpen(false)}
+          onDone={(count) => {
+            setCleanupOpen(false);
+            setStatusLine(`已删除 ${count} 条记录`);
+            reload();
+          }}
+        />
+      )}
       {previewState ? (
         <PreviewOverlay
           card={previewState.card}

@@ -199,6 +199,28 @@ pub fn clipboard_open_panel(
 #[tauri::command]
 #[specta::specta]
 #[cfg(feature = "clipboard-history")]
+pub fn clipboard_panel_state(
+    webview: Webview,
+    window: tauri::WebviewWindow,
+) -> Result<crate::clipboard::types::PanelState, AppError> {
+    assert_clipboard_caller(webview, &["clipboard"])?;
+    crate::clipboard::window::panel_state(&window).map_err(|e| AppError::new("clipboard_window", e))
+}
+
+#[tauri::command]
+#[specta::specta]
+#[cfg(feature = "clipboard-history")]
+pub fn clipboard_hide_panel(
+    webview: Webview,
+    window: tauri::WebviewWindow,
+) -> Result<(), AppError> {
+    assert_clipboard_caller(webview, &["clipboard"])?;
+    crate::clipboard::window::hide_panel(&window).map_err(|e| AppError::new("clipboard_window", e))
+}
+
+#[tauri::command]
+#[specta::specta]
+#[cfg(feature = "clipboard-history")]
 pub fn clipboard_panel_chrome(
     webview: Webview,
     app: AppHandle,
@@ -267,8 +289,13 @@ pub fn clipboard_cleanup_preview(
     request: CleanupPreviewRequest,
     runtime: State<'_, Arc<ClipboardRuntime>>,
 ) -> Result<CleanupPreview, AppError> {
-    assert_clipboard_caller(webview, &["clipboard-settings"])?;
-    runtime.cleanup_preview(request)
+    let allowed: &[&str] = if request.include_favorites {
+        &["clipboard-settings"]
+    } else {
+        &["clipboard", "clipboard-settings"]
+    };
+    assert_clipboard_caller(webview.clone(), allowed)?;
+    runtime.cleanup_preview(webview.label(), request)
 }
 
 #[tauri::command]
@@ -280,8 +307,8 @@ pub fn clipboard_cleanup_confirm(
     app: AppHandle,
     runtime: State<'_, Arc<ClipboardRuntime>>,
 ) -> Result<MutateResult, AppError> {
-    assert_clipboard_caller(webview, &["clipboard-settings"])?;
-    runtime.cleanup_confirm(request, &app)
+    assert_clipboard_caller(webview.clone(), &["clipboard", "clipboard-settings"])?;
+    runtime.cleanup_confirm(webview.label(), request, &app)
 }
 
 #[tauri::command]
@@ -450,6 +477,30 @@ mod disabled {
     #[tauri::command]
     #[specta::specta]
     pub fn clipboard_open_panel(_webview: Webview, _app: AppHandle) -> Result<(), AppError> {
+        Err(AppError::new(
+            "clipboard_disabled",
+            "clipboard module disabled",
+        ))
+    }
+
+    #[tauri::command]
+    #[specta::specta]
+    pub fn clipboard_panel_state(
+        _webview: Webview,
+        _window: tauri::WebviewWindow,
+    ) -> Result<crate::clipboard::types::PanelState, AppError> {
+        Err(AppError::new(
+            "clipboard_disabled",
+            "clipboard module disabled",
+        ))
+    }
+
+    #[tauri::command]
+    #[specta::specta]
+    pub fn clipboard_hide_panel(
+        _webview: Webview,
+        _window: tauri::WebviewWindow,
+    ) -> Result<(), AppError> {
         Err(AppError::new(
             "clipboard_disabled",
             "clipboard module disabled",

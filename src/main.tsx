@@ -11,11 +11,6 @@ const PetApp = lazy(() =>
   import("./pet/PetApp").then((m) => ({ default: m.PetApp }))
 );
 
-const ClipboardPanelApp = __CLIPBOARD_HISTORY_ENABLED__
-  ? lazy(() =>
-      import("./clipboard/PanelApp").then((m) => ({ default: m.PanelApp }))
-    )
-  : null;
 const ClipboardSettingsApp = __CLIPBOARD_HISTORY_ENABLED__
   ? lazy(() =>
       import("./clipboard/SettingsApp").then((m) => ({
@@ -30,23 +25,11 @@ applyStoredTheme();
 watchSystemTheme();
 
 const label = getCurrentWindow().label;
-// Apply before the lazy panel chunk loads to avoid a white frame on cold opens.
-if (__CLIPBOARD_HISTORY_ENABLED__ && label === "clipboard") {
-  document.documentElement.classList.add("clipboard-panel-window");
-}
-
 function Root() {
   if (label === "pet") {
     return (
       <Suspense fallback={null}>
         <PetApp />
-      </Suspense>
-    );
-  }
-  if (label === "clipboard" && ClipboardPanelApp) {
-    return (
-      <Suspense fallback={null}>
-        <ClipboardPanelApp />
       </Suspense>
     );
   }

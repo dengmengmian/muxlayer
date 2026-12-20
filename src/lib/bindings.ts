@@ -1962,6 +1962,22 @@ async clipboardOpenPanel() : Promise<Result<null, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async clipboardPanelState() : Promise<Result<PanelState, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_panel_state") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clipboardHidePanel() : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clipboard_hide_panel") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardPanelChrome(query: PanelChromeQuery | null) : Promise<Result<PanelChrome, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_panel_chrome", { query }) };
@@ -2628,7 +2644,7 @@ deployment_mode: string | null }
 export type CleanupConfirmRequest = { token: string }
 export type CleanupPreview = { token: string; affected_entries: number; affected_favorites: number }
 export type CleanupPreviewRequest = { scope: CleanupScope; include_favorites: boolean }
-export type CleanupScope = "older_than_10m" | "older_than_1h" | "before_today" | "older_than_5d" | "older_than_15d" | "older_than_30d" | "last_10m" | "last_1h" | "today" | "all"
+export type CleanupScope = "older_than_10m" | "older_than_1h" | "older_than_3h" | "older_than_6h" | "older_than_1d" | "before_today" | "older_than_5d" | "older_than_15d" | "older_than_30d" | "last_10m" | "last_1h" | "today" | "all"
 export type ClientChangePreview = { 
 /**
  * 历史记录里的 client_id(全局指令与 MCP 也有自己的 id)。
@@ -3389,6 +3405,7 @@ export type OperationState =
 "unknown"
 export type PanelChrome = { columns: number; row_height: number; panel_rows: number; visible_rows: number; panel_width: number; panel_height: number; min_height: number; max_height: number }
 export type PanelChromeQuery = { visible_items: number | null; card_size: number | null; card_width: number | null; card_height: number | null }
+export type PanelState = { visible: boolean; focused: boolean }
 export type PerformAction = "paste" | "paste_plain" | "copy_only"
 export type PerformOutcome = "copied" | "dispatched" | "changed" | "unavailable" | "failed"
 export type PerformRequest = { session: string; write_id: string; entry_ids: string[]; revisions: number[]; action: PerformAction; draft: string | null }

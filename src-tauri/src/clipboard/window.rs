@@ -1,8 +1,11 @@
-use tauri::{AppHandle, Manager, Position, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+mod macos;
+
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use super::layout::compute_panel_layout;
 use super::paste_session;
-use super::types::{PanelChrome, PanelChromeQuery};
+use super::types::{PanelChrome, PanelChromeQuery, PanelState};
 use super::{ClipboardRuntime, ClipboardSettings};
 use std::sync::Arc;
 
@@ -25,7 +28,7 @@ pub(super) fn release_panel(app: &AppHandle) -> Result<(), String> {
     }
     paste_session::clear_armed_target();
     if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-        win.destroy().map_err(|e| e.to_string())?;
+        destroy_panel(&win)?;
     }
     Ok(())
 }
@@ -42,9 +45,9 @@ pub fn schedule_reclaim(app: &AppHandle) {
             let app = handle.clone();
             if let Err(e) = handle.run_on_main_thread(move || {
                 if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-                    if matches!(win.is_visible(), Ok(false)) {
+                    if matches!(panel_state(&win), Ok(state) if !state.visible) {
                         paste_session::clear_armed_target();
-                        if let Err(e) = win.destroy() {
+                        if let Err(e) = destroy_panel(&win) {
                             eprintln!("[clipboard] release panel failed: {e}")
                         }
                     }
@@ -68,22 +71,29 @@ pub fn toggle_clipboard_panel(app: &AppHandle) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn raise_panel(win: &WebviewWindow) -> Result<(), String> {
-    // Tao queues set_always_on_top on the main thread and would reset our level
-    // to NSFloatingWindowLevel after this call. Use only AppKit on macOS.
-    let ptr = win.ns_window().map_err(|e| e.to_string())?;
-    // Called on the main thread with a live window, before showing it.
-    let ns = unsafe { ptr.cast::<objc2_app_kit::NSWindow>().as_ref() }
-        .ok_or("clipboard NSWindow unavailable")?;
-    ns.setHidesOnDeactivate(false);
-    ns.setLevel(objc2_app_kit::NSStatusWindowLevel);
-    Ok(())
+fn destroy_panel(win: &WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    macos::detach(win)?;
+    win.destroy().map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
-fn raise_panel(win: &WebviewWindow) -> Result<(), String> {
-    win.set_always_on_top(true).map_err(|e| e.to_string())
+pub fn panel_state(_win: &WebviewWindow) -> Result<PanelState, String> {
+    #[cfg(target_os = "macos")]
+    return macos::state();
+    #[cfg(not(target_os = "macos"))]
+    Ok(PanelState {
+        visible: _win.is_visible().map_err(|e| e.to_string())?,
+        focused: _win.is_focused().map_err(|e| e.to_string())?,
+    })
+}
+
+pub fn hide_panel(win: &WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    macos::hide()?;
+    #[cfg(not(target_os = "macos"))]
+    win.hide().map_err(|e| e.to_string())?;
+    schedule_reclaim(win.app_handle());
+    Ok(())
 }
 
 /// 非固定面板：失焦或点击其它应用时收起（ui.md）。
@@ -92,10 +102,9 @@ pub fn hide_panel_if_not_pinned(app: &AppHandle) -> Result<(), String> {
     if !settings.recording_enabled {
         return Ok(());
     }
-    schedule_reclaim(app);
     if !settings.pinned_panel {
         if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-            let _ = win.hide();
+            hide_panel(&win)?;
         }
     }
     Ok(())
@@ -104,10 +113,11 @@ pub fn hide_panel_if_not_pinned(app: &AppHandle) -> Result<(), String> {
 /// 系统授权弹窗 / 系统设置页需要用户操作：先取消置顶并隐藏，且勿立刻再 show。
 pub fn release_panel_for_system_ui(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-        schedule_reclaim(app);
         #[cfg(not(target_os = "macos"))]
         let _ = win.set_always_on_top(false);
-        let _ = win.hide();
+        if let Err(e) = hide_panel(&win) {
+            eprintln!("[clipboard] hide panel: {e}");
+        }
     }
 }
 
@@ -115,21 +125,32 @@ fn toggle_clipboard_panel_on_main(app: &AppHandle) -> Result<(), String> {
     if !preferences(app)?.recording_enabled {
         return open_clipboard_settings(app);
     }
-    if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-        if win.is_visible().map_err(|e| e.to_string())? {
-            schedule_reclaim(app);
-            return win.hide().map_err(|e| e.to_string());
+    let existing = app.get_webview_window(PANEL_LABEL);
+    if let Some(ref win) = existing {
+        #[cfg(target_os = "macos")]
+        let visible = macos::should_hide()?;
+        #[cfg(not(target_os = "macos"))]
+        let visible = win.is_visible().map_err(|e| e.to_string())?;
+        if visible {
+            return hide_panel(win);
         }
     }
     paste_session::arm_paste_target();
-    prewarm_clipboard_panel(app)?;
+    if existing.is_none() {
+        create_clipboard_panel(app, true)?;
+    }
     let win = app
         .get_webview_window(PANEL_LABEL)
         .ok_or("clipboard panel unavailable")?;
     apply_panel_geometry_once(app, &win, 0, None)?;
-    raise_panel(&win)?;
-    win.show().map_err(|e| e.to_string())?;
-    win.set_focus().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    macos::show(existing.is_none())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        win.set_always_on_top(true).map_err(|e| e.to_string())?;
+        win.show().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+    }
     if let Some(runtime) = app.try_state::<Arc<ClipboardRuntime>>() {
         runtime.refresh_capture();
     }
@@ -141,13 +162,23 @@ pub fn prewarm_clipboard_panel(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(PANEL_LABEL).is_some() {
         return Ok(());
     }
-    open_clipboard_panel_hidden(app)
+    create_clipboard_panel(app, false)
 }
 
 pub fn prepare_panel_for_paste(app: &AppHandle, collapse: bool, pinned: bool) {
     if collapse && !pinned {
         if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-            let _ = win.hide();
+            let hide = move || {
+                if let Err(e) = hide_panel(&win) {
+                    eprintln!("[clipboard] hide before paste: {e}");
+                }
+            };
+            #[cfg(target_os = "macos")]
+            if let Err(e) = app.run_on_main_thread(hide) {
+                eprintln!("[clipboard] hide dispatch: {e}");
+            }
+            #[cfg(not(target_os = "macos"))]
+            hide();
         }
     }
 }
@@ -213,7 +244,7 @@ pub fn sync_panel_geometry_with_items(
     preview_height: Option<u32>,
 ) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(PANEL_LABEL) {
-        if win.is_visible().map_err(|e| e.to_string())? {
+        if panel_state(&win)?.visible {
             apply_panel_geometry_once(app, &win, visible_items, preview_height)?;
         }
     }
@@ -222,75 +253,53 @@ pub fn sync_panel_geometry_with_items(
 
 fn apply_panel_geometry_once(
     app: &AppHandle,
-    win: &WebviewWindow,
+    _win: &WebviewWindow,
     visible_items: u32,
     preview_height: Option<u32>,
-) -> Result<super::layout::PanelLayout, String> {
+) -> Result<(), String> {
     let mut prefs = preferences(app)?;
-    let monitor = if let Some(height) = preview_height {
+    if let Some(height) = preview_height {
         prefs.panel_height = height;
-        win.current_monitor()
-            .map_err(|e| e.to_string())?
-            .ok_or("clipboard monitor unavailable")?
-    } else {
-        monitor_at_cursor(app)?
-    };
-    let (sx, sy, sw, sh) = screen_logical(&monitor);
-    let layout = compute_panel_layout(sx, sy, sw, sh, &prefs, visible_items);
-    // AppKit uses a bottom-left origin. Change only the height in a single
-    // frame transaction so the bottom edge never moves during a drag.
+    }
     #[cfg(target_os = "macos")]
-    if preview_height.is_some() {
-        let _main =
-            objc2::MainThreadMarker::new().ok_or("clipboard resize requires main thread")?;
-        let ptr = win.ns_window().map_err(|e| e.to_string())?;
-        // Synchronous panel command on the main thread, with a live NSWindow.
-        let ns = unsafe { ptr.cast::<objc2_app_kit::NSWindow>().as_ref() }
-            .ok_or("clipboard NSWindow unavailable")?;
-        let mut frame = ns.frame();
-        if frame.size.height != layout.height {
-            frame.size.height = layout.height;
-            ns.setFrame_display(frame, true);
+    macos::resize(&prefs, visible_items, preview_height.is_some())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let win = _win;
+        let monitor = if preview_height.is_some() {
+            win.current_monitor()
+                .map_err(|e| e.to_string())?
+                .ok_or("clipboard monitor unavailable")?
+        } else {
+            monitor_at_cursor(app)?
+        };
+        let (sx, sy, sw, sh) = screen_logical(&monitor);
+        let layout = compute_panel_layout(sx, sy, sw, sh, &prefs, visible_items);
+        use tauri::{LogicalPosition, LogicalSize, Position, Size};
+        let size = LogicalSize::new(layout.width, layout.height);
+        if win.inner_size().map_err(|e| e.to_string())?
+            != size.to_physical::<u32>(monitor.scale_factor())
+        {
+            win.set_size(Size::Logical(size))
+                .map_err(|e| e.to_string())?;
         }
-        return Ok(layout);
+        let pos = LogicalPosition::new(layout.x, layout.y);
+        if win.outer_position().map_err(|e| e.to_string())?
+            != pos.to_physical::<i32>(monitor.scale_factor())
+        {
+            win.set_position(Position::Logical(pos))
+                .map_err(|e| e.to_string())?;
+        }
     }
-    use tauri::{LogicalPosition, LogicalSize, Size};
-    let size = LogicalSize::new(layout.width, layout.height);
-    if win.inner_size().map_err(|e| e.to_string())?
-        != size.to_physical::<u32>(monitor.scale_factor())
-    {
-        win.set_size(Size::Logical(size))
-            .map_err(|e| e.to_string())?;
-    }
-    let pos = LogicalPosition::new(layout.x, layout.y);
-    if win.outer_position().map_err(|e| e.to_string())?
-        != pos.to_physical::<i32>(monitor.scale_factor())
-    {
-        win.set_position(Position::Logical(pos))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(layout)
+    Ok(())
 }
 
-pub fn open_clipboard_panel_hidden(app: &AppHandle) -> Result<(), String> {
+fn create_clipboard_panel(app: &AppHandle, _cold: bool) -> Result<(), String> {
     let prefs = preferences(app)?;
     let (sx, sy, sw, sh) = screen_logical(&monitor_at_cursor(app)?);
     let layout = compute_panel_layout(sx, sy, sw, sh, &prefs, 0);
-    let url = WebviewUrl::App("index.html".into());
+    let url = WebviewUrl::App("clipboard.html".into());
     let builder = WebviewWindowBuilder::new(app, PANEL_LABEL, url)
-        // The base stylesheet can paint an opaque body before the JS bundle runs.
-        .initialization_script(
-            r#"(() => {
-              const markPanel = () => document.documentElement.classList.add("clipboard-panel-window");
-              if (document.documentElement) return markPanel();
-              const observer = new MutationObserver(() => {
-                if (!document.documentElement) return;
-                observer.disconnect();
-                markPanel();
-              });
-              observer.observe(document, { childList: true });
-            })()"#,
-        )
         .title("")
         .decorations(false)
         .transparent(true)
@@ -302,7 +311,8 @@ pub fn open_clipboard_panel_hidden(app: &AppHandle) -> Result<(), String> {
         .position(layout.x, layout.y)
         .background_color(tauri::window::Color(0, 0, 0, 0));
     #[cfg(target_os = "macos")]
-    let builder = builder.accept_first_mouse(true);
+    macos::build_panel(app, builder, layout, _cold)?;
+    #[cfg(not(target_os = "macos"))]
     builder.build().map_err(|e| e.to_string())?;
     schedule_reclaim(app);
     Ok(())

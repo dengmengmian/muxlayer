@@ -14,6 +14,13 @@ export default defineConfig(async () => ({
     ),
   },
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      input: process.env.VITE_CLIPBOARD_HISTORY === "0"
+        ? ["index.html"]
+        : ["index.html", "clipboard.html"],
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
