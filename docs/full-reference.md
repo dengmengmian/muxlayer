@@ -28,11 +28,11 @@
 
 | Your machine | Download |
 |---|---|
-| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_aarch64.dmg) |
-| 🍎 macOS — Intel | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64.dmg) |
-| 🪟 Windows 10 / 11 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64-setup.exe) |
-| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.deb) |
-| 🐧 Linux — other distros | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.AppImage) |
+| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_aarch64.dmg) |
+| 🍎 macOS — Intel | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64.dmg) |
+| 🪟 Windows 10 / 11 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64-setup.exe) |
+| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.deb) |
+| 🐧 Linux — other distros | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.AppImage) |
 
 On macOS you can also install with Homebrew:
 
@@ -222,6 +222,7 @@ Rule of thumb: **protocol match decides pass-through vs conversion; Model Mappin
 - Auto-start on system boot, in-app updates, bilingual UI, 8 built-in themes
 - The optional desktop pet shows gateway status, request stats, and errors. Double-click the pet to chat. Click the pet or the message text to dismiss a bubble. When no bubble is open, clicking the pet gives it a poke. You can disable the pet in **Settings**.
 - Use the arrows or the left and right arrow keys to page through long replies. Press Esc to dismiss. Selecting text for copying keeps the bubble open. With click-through enabled, replies advance and close automatically.
+- Clipboard history (macOS and Windows): press `⌃⌘V` on macOS or `Ctrl+Alt+V` on Windows to open a searchable card panel over the current app. Filter by content type, favorite or organize clips into groups, and paste back into the previous app; clips are stored in plain text locally and may include copied passwords. Pause recording, exclude apps, set count / size / retention limits, or reset history from **Settings → Clipboard → Open clipboard settings**. Automatic paste on macOS requires Accessibility permission.
 
 **Quick Setup & Diagnostics**
 - First-run onboarding: paste API key → auto-detect provider → select tools → one-click setup

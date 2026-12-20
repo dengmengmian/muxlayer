@@ -30,11 +30,11 @@ English: [Main Reference](./full-reference.md)
 
 | 你的机器 | 下载 |
 |---|---|
-| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_aarch64.dmg) |
-| 🍎 macOS — Intel | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64.dmg) |
-| 🪟 Windows 10 / 11 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64-setup.exe) |
-| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.deb) |
-| 🐧 Linux — 其他发行版 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.AppImage) |
+| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_aarch64.dmg) |
+| 🍎 macOS — Intel | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64.dmg) |
+| 🪟 Windows 10 / 11 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64-setup.exe) |
+| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.deb) |
+| 🐧 Linux — 其他发行版 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.AppImage) |
 
 macOS 也可以用 Homebrew 安装：
 
@@ -224,6 +224,7 @@ MuxLayer 的事就一句话：**让官方客户端的入口在本地可控**—�
 - 开机自启、应用内更新、中英双语 UI、8 个内建主题
 - 桌面宠物显示网关状态、请求统计和错误气泡，可在 **设置** 中关闭。双击宠物打开聊天，单击宠物或气泡正文收起消息。没有气泡时，单击会戳一下宠物。
 - 长回复可用左右箭头翻页，按 Esc 收起。拖选文字时气泡会保留，方便复制。开启鼠标穿透后，长回复会自动翻页并收起。
+- 剪贴板历史（macOS / Windows）：按 `⌃⌘V`（macOS）或 `Ctrl+Alt+V`（Windows）在当前应用上方打开可搜索的卡片面板，按内容类型筛选、收藏或整理到分组，并粘贴回刚才的应用。内容以明文保存在本机，可能包含复制的密码；可在 **设置 → 剪贴板 → 打开剪贴板设置** 中暂停记录、排除应用、设置数量 / 容量 / 保留天数或重置历史。macOS 自动粘贴需要辅助功能权限。
 
 **快速配置 & 诊断**
 - 首次启动引导：粘贴 API Key → 自动识别 Provider → 选工具 → 一键配置

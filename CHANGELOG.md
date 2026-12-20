@@ -1,5 +1,11 @@
 # Changelog / 更新日志
 
+## [2.0.14] - 2026-12-20
+
+### Added / 新增
+
+- **桌面剪贴板历史 / Desktop clipboard history** —— On macOS and Windows, press `⌃⌘V` (macOS) or `Ctrl+Alt+V` (Windows) to open a searchable clipboard panel over the current app. Filter by type, search history, star favorites, organize clips into groups, and paste back into the previous app; macOS automatic paste requires Accessibility permission. Recording can be paused from the tray, apps excluded, transient or concealed content ignored, and count / size / retention limits configured. Clips are stored in plain text in the local app data directory; manage recording, rules and cleanup in **Settings → Clipboard → Open clipboard settings**. 在 macOS 和 Windows 上，按 `⌃⌘V`（macOS）或 `Ctrl+Alt+V`（Windows）可在当前应用上方打开可搜索的剪贴板面板：按类型筛选、搜索历史、收藏、分组，并粘贴回刚才的应用；macOS 自动粘贴需要辅助功能权限。可从托盘暂停记录、排除应用、忽略瞬时或机密内容，并设置数量 / 容量 / 保留天数；内容以明文保存在本机应用数据目录。可在「设置 → 剪贴板 → 打开剪贴板设置」中管理记录、规则和清理。
+
 ## [2.0.13] - 2026-12-17
 
 ### Added / 新增

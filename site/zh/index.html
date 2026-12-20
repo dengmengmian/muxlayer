@@ -100,7 +100,7 @@
         "url": "https://dengmengmian.github.io/muxlayer/zh/",
         "sameAs": "https://github.com/dengmengmian/muxlayer",
         "downloadUrl": "https://github.com/dengmengmian/muxlayer/releases",
-        "softwareVersion": "2.0.13",
+        "softwareVersion": "2.0.14",
         "license": "https://github.com/dengmengmian/muxlayer/blob/main/LICENSE",
         "author": {
           "@type": "Person",
@@ -129,7 +129,7 @@
         <a href="./" class="flex items-center gap-2 text-ink">
           <span class="text-amber">▲</span>
           <span class="font-medium">muxlayer</span>
-          <span data-version class="text-faint">v2.0.13</span>
+          <span data-version class="text-faint">v2.0.14</span>
         </a>
         <nav class="flex items-center gap-5 text-ink-soft">
           <a href="#whats-new" class="hover:text-ink">新版说明</a>
@@ -170,7 +170,7 @@
           <span class="text-ink-soft">运行中</span>
           <span class="text-cyan">127.0.0.1:9090</span>
           <span class="text-faint">·</span>
-          <span data-version class="text-ink-soft">v2.0.13</span>
+          <span data-version class="text-ink-soft">v2.0.14</span>
           <span class="text-faint">·</span>
           <span class="text-ink-soft zh">25+ 家模型供应商</span>
         </div>
@@ -275,71 +275,55 @@
       <div class="mx-auto max-w-4xl px-6 py-24">
         <div class="reveal">
           <div class="prompt text-sm text-ink-soft">muxlayer --whats-new</div>
-          <h2 class="h-section zh mt-4">2.0.13 新版说明。</h2>
+          <h2 class="h-section zh mt-4">2.0.14 新版说明。</h2>
           <p class="comment-zh mt-2">
-            // A major UI redesign — route map home, inline request detail and
-            one graphite look.
+            // Desktop clipboard history — quick invoke, search, groups and paste.
           </p>
         </div>
 
         <div class="reveal mt-12 frame rounded p-6 md:p-8">
           <p class="zh text-base leading-relaxed text-ink">
-            这是一次重大界面重构。首页变成线路图，按真实请求记录显示每个工具当前由谁应答，区分首选、实际应答和备用；一次请求合并成一行，行内详情可看每次尝试、切换原因、用量和花费；导航精简为六个入口加设置，界面统一为石墨外观，九款桌宠造型也全部更新。
+            MuxLayer 现在在 macOS 和 Windows 上提供可搜索的剪贴板历史。按
+            <code class="text-cyan">⌃⌘V</code>（macOS）或
+            <code class="text-cyan">Ctrl+Alt+V</code>（Windows）即可在当前应用上方唤起面板：搜索历史内容、整理到分组，并直接粘贴回原来的窗口。记录开关、规则和存储管理都在独立的剪贴板设置窗口里。
           </p>
           <div class="mt-8 grid gap-4 text-sm text-ink-soft sm:grid-cols-2">
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">线路图首页</span>
+                <span class="zh">快捷唤起</span>
               </div>
               <p class="zh mt-2">
-                首页直接回答每个工具现在由谁应答，同时展示今日转发请求、花费、切换次数和中位延迟。
+                全局快捷键在当前应用上方打开卡片面板，按 Enter 粘贴回去；无法自动粘贴时仍可只复制。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">请求合并成一行</span>
+                <span class="zh">搜索、筛选与分组</span>
               </div>
               <p class="zh mt-2">
-                一次请求一行，每次尝试、错误、用量、花费依据和切换原因都在行内；查看详情时有新请求也不打断阅读位置。
+                按文本、富文本、代码、链接、颜色、图片或文件路径筛选；支持搜索历史、收藏，并用带颜色的分组整理内容。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">六个入口，统一外观</span>
+                <span class="zh">记录由你掌控</span>
               </div>
               <p class="zh mt-2">
-                线路、供应商、请求、会话、Agent 互调、扩展加设置，统一石墨外观，随包提供 Geist 字体并支持跟随系统深浅色。
+                可从托盘暂停记录、排除应用、忽略瞬时或机密内容，并设置数量、容量和保留天数。内容以明文保存在本机。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">配置与计费更可靠</span>
+                <span class="zh">安心粘贴</span>
               </div>
               <p class="zh mt-2">
-                客户端接入、线路和 MCP 修改先预览再写，写前备份可撤销；价格按供应商保留历史；超出预算返回 HTTP 400，Codex 不再反复重试。
+                自动粘贴会发回原来的应用；macOS 需要辅助功能权限，没有权限时仍会复制到剪贴板，可手动粘贴。
               </p>
             </div>
-          </div>
-        </div>
-
-        <div class="reveal mt-10 frame-glow rounded-lg">
-          <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
-            <span class="h-2.5 w-2.5 rounded-full bg-[#ff5f56]"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e]"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-[#27c93f]"></span>
-            <span class="ml-3 text-xs text-muted">muxlayer · 2.0.13</span>
-          </div>
-          <div class="p-4">
-            <img
-              src="../assets/whats-new-2.0.13-zh.png"
-              alt="MuxLayer 2.0.13 线路首页"
-              loading="lazy"
-              class="w-full rounded"
-            />
           </div>
         </div>
 
@@ -347,8 +331,8 @@
           <span class="zh">完整更新说明：</span>
           <a
             class="text-cyan hover:text-amber"
-            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.13"
-            >MuxLayer 2.0.13 ↗</a
+            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.14"
+            >MuxLayer 2.0.14 ↗</a
           >
         </p>
       </div>
@@ -422,6 +406,22 @@
             </p>
           </article>
 
+          <!-- card 5 -->
+          <article class="reveal frame rounded p-6 md:p-8">
+            <div class="text-xs uppercase tracking-wider text-amber">
+              <span class="text-faint">#</span>
+              <span class="zh">剪贴板历史</span>
+            </div>
+            <p class="zh mt-4 text-base text-ink">
+              在 macOS 按 <code class="text-cyan">⌃⌘V</code>，或在 Windows 按
+              <code class="text-cyan">Ctrl+Alt+V</code>，即可在任意应用上方打开可搜索的剪贴板面板。历史内容可搜索、收藏、分组，并直接粘贴回原应用；记录只保存在本机，可在剪贴板设置中暂停、排除应用或清理。
+            </p>
+            <p class="comment-zh mt-3">
+              // Clipboard history on macOS and Windows — search, groups and paste.
+            </p>
+          </article>
+
+          <!-- card 6 -->
           <article class="reveal frame rounded p-6 md:p-8">
             <div class="text-xs uppercase tracking-wider text-amber">
               <span class="text-faint">#</span>
@@ -468,7 +468,7 @@
           </p>
           <p class="mt-3 text-xs text-muted">
             <span class="text-faint zh"># 最新版本 </span>
-            <span data-version class="text-cyan">v2.0.13</span>
+            <span data-version class="text-cyan">v2.0.14</span>
             <span class="text-faint">·</span>
             <span data-released class="text-ink-soft zh">最近</span>
           </p>
@@ -723,7 +723,7 @@
           <span class="text-faint">·</span>
           <span class="text-muted">MIT</span>
           <span class="text-faint">·</span>
-          <span data-version class="text-muted">v2.0.13</span>
+          <span data-version class="text-muted">v2.0.14</span>
         </div>
         <nav class="flex items-center gap-5 text-ink-soft">
           <a

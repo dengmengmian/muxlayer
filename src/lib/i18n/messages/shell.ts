@@ -111,6 +111,6 @@ export const shell = {
   "set.data": ["数据", "Data"],
   "set.diagnostics": ["自检", "Diagnostics"],
   "set.pet": ["桌宠", "Desktop pet"],
-  "set.clipboard": ["剪切板", "Clipboard"],
+  "set.clipboard": ["剪贴板", "Clipboard"],
   "set.about": ["关于", "About"],
 } satisfies MessageTable;

@@ -96,12 +96,12 @@ beforeEach(() => {
 });
 
 describe("通用与外观", () => {
-  it("剪贴板历史从通用移到桌宠下方的剪切板菜单", async () => {
+  it("剪贴板历史从通用移到桌宠下方的剪贴板菜单", async () => {
     open("general");
     await screen.findByText(/正在阻止休眠，有 2 个请求/);
     expect(screen.queryByText("剪贴板历史")).toBeNull();
     const pet = screen.getByRole("link", { name: "桌宠" });
-    const clipboard = screen.queryByRole("link", { name: "剪切板" });
+    const clipboard = screen.queryByRole("link", { name: "剪贴板" });
     if (!__CLIPBOARD_HISTORY_ENABLED__) {
       expect(clipboard).toBeNull();
       return;

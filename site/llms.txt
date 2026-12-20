@@ -57,3 +57,4 @@ Sitemap: https://dengmengmian.github.io/muxlayer/sitemap.xml
 - MuxLayer is designed for AI apps and clients, not only coding tools.
 - Supported workflows include Codex, Claude Code, Gemini CLI, OpenCode, AtomCode, and OpenAI-compatible, Anthropic-compatible, or Gemini-compatible model requests.
 - Keep-awake is supported on macOS and Windows. Linux desktop and tray controls are available, but keep-awake is not supported in v1.5.0.
+- Clipboard history is supported on macOS and Windows. Press ⌃⌘V on macOS or Ctrl+Alt+V on Windows to search, favorite, group and paste clips; recording, app exclusions and storage controls are in the clipboard settings window.

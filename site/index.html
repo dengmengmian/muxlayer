@@ -100,7 +100,7 @@
         "url": "https://dengmengmian.github.io/muxlayer/",
         "sameAs": "https://github.com/dengmengmian/muxlayer",
         "downloadUrl": "https://github.com/dengmengmian/muxlayer/releases",
-        "softwareVersion": "2.0.13",
+        "softwareVersion": "2.0.14",
         "license": "https://github.com/dengmengmian/muxlayer/blob/main/LICENSE",
         "author": {
           "@type": "Person",
@@ -129,7 +129,7 @@
         <a href="./" class="flex items-center gap-2 text-ink">
           <span class="text-amber">▲</span>
           <span class="font-medium">muxlayer</span>
-          <span data-version class="text-faint">v2.0.13</span>
+          <span data-version class="text-faint">v2.0.14</span>
         </a>
         <nav class="flex items-center gap-5 text-ink-soft">
           <a href="#whats-new" class="hover:text-ink">what's new</a>
@@ -171,7 +171,7 @@
           <span class="text-ink-soft">running on</span>
           <span class="text-cyan">127.0.0.1:9090</span>
           <span class="text-faint">·</span>
-          <span data-version class="text-ink-soft">v2.0.13</span>
+          <span data-version class="text-ink-soft">v2.0.14</span>
           <span class="text-faint">·</span>
           <span class="text-ink-soft">25+ model providers</span>
         </div>
@@ -283,80 +283,63 @@
       <div class="mx-auto max-w-4xl px-6 py-24">
         <div class="reveal">
           <div class="prompt text-sm text-ink-soft">muxlayer --whats-new</div>
-          <h2 class="h-section mt-4">What's new in 2.0.13.</h2>
+          <h2 class="h-section mt-4">What's new in 2.0.14.</h2>
           <p class="comment-zh zh mt-2">
-            // 重大界面重构：线路图首页、行内请求详情与统一石墨外观。
+            // 桌面剪贴板历史：快捷唤起、搜索、分组和粘贴。
           </p>
         </div>
 
         <div class="reveal mt-12 frame rounded p-6 md:p-8">
           <p class="text-base leading-relaxed text-ink">
-            A major UI redesign. The home page is now a route map that shows,
-            for each tool, who answers from real request records — preferred,
-            actual responder and backups. One request is merged into one row;
-            its inline detail shows every attempt, switch reason, usage and
-            cost. Navigation is simplified to six sections plus Settings, the
-            interface moves to a unified graphite look, and all nine desktop
-            pets have new looks.
+            MuxLayer now keeps a searchable clipboard history on macOS and
+            Windows. Press <code class="text-cyan">⌃⌘V</code> on macOS or
+            <code class="text-cyan">Ctrl+Alt+V</code> on Windows to open a
+            panel over the app you are in: search past clips, organize them
+            into groups, and paste straight back into the window you came
+            from. Recording, rules and storage live in a dedicated clipboard
+            settings window.
           </p>
           <div class="mt-8 grid gap-4 text-sm text-ink-soft sm:grid-cols-2">
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
-                <span class="text-faint">#</span> route map home
+                <span class="text-faint">#</span> quick invoke
               </div>
               <p class="mt-2">
-                The home page answers who answers for each tool right now,
-                with today's forwarded requests, cost, switches and median
-                latency.
+                A global shortcut opens the card panel over the current app.
+                Press Enter to paste back, or copy only when automatic paste
+                is unavailable.
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
-                <span class="text-faint">#</span> requests in one row
+                <span class="text-faint">#</span> search, filter and groups
               </div>
               <p class="mt-2">
-                Each request is a single row with attempts, errors, usage,
-                cost basis and switch reasons inline; reading position is kept
-                while new requests arrive.
+                Filter by text, rich text, code, links, colors, images or file
+                paths; search history, star favorites and keep clips in
+                color-coded groups.
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
-                <span class="text-faint">#</span> six sections, one theme
+                <span class="text-faint">#</span> recording under your control
               </div>
               <p class="mt-2">
-                Model paths, Providers, Request logs, Sessions, Agent calls and
-                Extensions plus Settings, with a unified graphite look, bundled
-                Geist fonts and system light/dark following.
+                Pause from the tray, exclude apps, ignore transient or
+                concealed content, and set count, size and retention limits.
+                Clips are stored in plain text locally on this device.
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
-                <span class="text-faint">#</span> safer config and billing
+                <span class="text-faint">#</span> paste with confidence
               </div>
               <p class="mt-2">
-                Preview before writing client, route and MCP changes, with
-                backup and undo; per-provider price history; over-budget
-                requests return HTTP 400 so Codex stays quiet.
+                Automatic paste sends to the app you came from; on macOS it
+                needs Accessibility permission. Without it, clips are still
+                copied for a manual paste.
               </p>
             </div>
-          </div>
-        </div>
-
-        <div class="reveal mt-10 frame-glow rounded-lg">
-          <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
-            <span class="h-2.5 w-2.5 rounded-full bg-[#ff5f56]"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-[#ffbd2e]"></span>
-            <span class="h-2.5 w-2.5 rounded-full bg-[#27c93f]"></span>
-            <span class="ml-3 text-xs text-muted">muxlayer · 2.0.13</span>
-          </div>
-          <div class="p-4">
-            <img
-              src="./assets/whats-new-2.0.13-en.png"
-              alt="MuxLayer 2.0.13 Model paths home"
-              loading="lazy"
-              class="w-full rounded"
-            />
           </div>
         </div>
 
@@ -364,8 +347,8 @@
           Full release notes:
           <a
             class="text-cyan hover:text-amber"
-            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.13"
-            >MuxLayer 2.0.13 ↗</a
+            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.14"
+            >MuxLayer 2.0.14 ↗</a
           >
         </p>
       </div>
@@ -449,6 +432,24 @@
           <!-- card 5 -->
           <article class="reveal frame rounded p-6 md:p-8">
             <div class="text-xs uppercase tracking-wider text-amber">
+              <span class="text-faint">#</span> clipboard history
+            </div>
+            <p class="mt-4 text-base text-ink">
+              Press <code class="text-cyan">⌃⌘V</code> on macOS or
+              <code class="text-cyan">Ctrl+Alt+V</code> on Windows to open a
+              searchable clipboard panel over any app. Favorite, group and
+              paste clips back where you came from; history stays on your
+              device and can be paused, filtered by app, or cleared in
+              clipboard settings.
+            </p>
+            <p class="comment-zh zh mt-3">
+              按 ⌃⌘V / Ctrl+Alt+V 唤起剪贴板历史，搜索、收藏、分组并粘贴回原应用。
+            </p>
+          </article>
+
+          <!-- card 6 -->
+          <article class="reveal frame rounded p-6 md:p-8">
+            <div class="text-xs uppercase tracking-wider text-amber">
               <span class="text-faint">#</span> automatic legacy adoption · v2.0.0
             </div>
             <p class="mt-4 text-base text-ink">
@@ -496,7 +497,7 @@
           </p>
           <p class="mt-3 text-xs text-muted">
             <span class="text-faint"># latest </span>
-            <span data-version class="text-cyan">v2.0.13</span>
+            <span data-version class="text-cyan">v2.0.14</span>
             <span class="text-faint">·</span>
             <span data-released class="text-ink-soft">recently</span>
           </p>
@@ -756,7 +757,7 @@
           <span class="text-faint">·</span>
           <span class="text-muted">MIT</span>
           <span class="text-faint">·</span>
-          <span data-version class="text-muted">v2.0.13</span>
+          <span data-version class="text-muted">v2.0.14</span>
         </div>
         <nav class="flex items-center gap-5 text-ink-soft">
           <a

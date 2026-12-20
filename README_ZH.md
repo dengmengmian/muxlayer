@@ -62,7 +62,7 @@ MuxLayer 不是托管 API 分发平台，也不是普通代理，而是位于 Co
 | 本地模型与预算 | 发现 Ollama / LM Studio，并可选地限制每日花费。 |
 | 剪贴板历史 | 按 `⌃⌘V`（macOS）或 `Ctrl+Alt+V`（Windows）搜索、收藏和粘贴历史内容。 |
 
-剪贴板历史默认开启，内容以明文保存在本机，可能包含复制的密码和密钥。可在「设置 → 剪切板 → 打开剪贴板设置」中关闭记录、排除应用或清理历史。macOS 自动粘贴需要辅助功能权限。
+剪贴板历史默认开启，内容以明文保存在本机，可能包含复制的密码和密钥。可在「设置 → 剪贴板 → 打开剪贴板设置」中关闭记录、排除应用或清理历史。macOS 自动粘贴需要辅助功能权限。
 
 ## 截图
 
@@ -129,11 +129,11 @@ OrcaRouter 是一级 Provider，不需要按自定义端点手动配。
 
 | 平台 | 安装包 |
 |---|---|
-| macOS Apple 芯片 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_aarch64.dmg) |
-| macOS Intel 芯片 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64.dmg) |
-| Windows 10 / 11 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_x64-setup.exe) |
-| Debian / Ubuntu | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.deb) |
-| 其他 Linux 发行版 | [MuxLayer 2.0.13](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.13/MuxLayer_2.0.13_amd64.AppImage) |
+| macOS Apple 芯片 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_aarch64.dmg) |
+| macOS Intel 芯片 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64.dmg) |
+| Windows 10 / 11 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_x64-setup.exe) |
+| Debian / Ubuntu | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.deb) |
+| 其他 Linux 发行版 | [MuxLayer 2.0.14](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.14/MuxLayer_2.0.14_amd64.AppImage) |
 
 macOS 也可以用 Homebrew：
 
