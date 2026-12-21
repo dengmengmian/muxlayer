@@ -1,0 +1,19 @@
+[package]
+name = "meshvia-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+meshvia-types.workspace = true
+serde.workspace = true
+tokio = { workspace = true }
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

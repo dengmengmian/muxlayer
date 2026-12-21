@@ -1,0 +1,49 @@
+# MeshVia dependency policy (P0). Run: cargo deny check
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# RUSTSEC-2026-0543: `chrono` is unmaintained. It is a transitive dependency of
+# `russh-util` (used by `russh` for the desktop SSH terminal and SFTP). No
+# release of russh currently removes it. MeshVia does not parse untrusted dates
+# with chrono and all SSH/SFTP traffic is inside the authenticated encrypted
+# channel. This exception is tracked for replacement before a production
+# release; remove it when russh or russh-util drops chrono.
+ignore = ["RUSTSEC-2026-0543"]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "NCSA",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

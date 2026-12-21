@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/meshvia-types",
+    "crates/meshvia-protocol",
+    "crates/meshvia-platform",
+    "crates/meshvia-core",
+    "crates/meshvia-testkit",
+    "crates/meshvia-control",
+    "crates/meshvia-ffi",
+    "crates/meshvia-jni",
+    "crates/meshvia-agent",
+    "crates/meshvia-connect",
+    "crates/meshvia-session",
+    "crates/meshvia-gateway",
+    "crates/meshvia-desktop",
+    "crates/meshvia-p1-node",
+    "native/windows/meshvia-windows-host",
+    "native/macos/meshvia-macos-utun",
+    "native/macos/meshvia-utun-helper",
+    "native/macos/meshvia-macos-exit-harness",
+    "native/macos/meshvia-dev-host",
+    "native/linux/meshvia-linux-tun",
+    "services/controller",
+    "services/relay",
+    "services/edge",
+]
+# MeshVia 迁移组件统一工作区（UNLICENSED，非 MIT；来源与许可见 MESHVIA-PROVENANCE.md）。
+# MuxLayer 的 Tauri 外壳仍作为独立包保留现有构建路径，待后续单独评估是否并入。
+exclude = ["src-tauri", "apps/client/src-tauri", "fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+async-trait = "0.1.89"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.145"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util", "signal", "fs"] }
+tokio-util = { version = "0.7.18", features = ["rt"] }
+tracing = "0.1.44"
+libc = "0.2"
+zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
+axum = "0.8"
+base64 = "0.22"
+ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+x509-parser = "0.18.1"
+if-addrs = "0.15.0"
+hex = "0.4.3"
+mdns-sd = "0.22"
+russh = { version = "0.65.4", default-features = false, features = ["ring"] }
+russh-sftp = "4.0.0"
+getrandom = { version = "0.4.3", features = ["std", "sys_rng"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "socks"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.5"
+rustls-pki-types = { version = "1", features = ["std"] }
+sha2 = "0.10.9"
+shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher"] }
+snow = "0.10.3"
+subtle = "2.6"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+url = "2.5.9"
+security-framework = "3.7.0"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize", "getrandom"] }
+meshvia-types = { path = "crates/meshvia-types" }
+meshvia-protocol = { path = "crates/meshvia-protocol" }
+meshvia-platform = { path = "crates/meshvia-platform" }
+meshvia-core = { path = "crates/meshvia-core" }
+meshvia-control = { path = "crates/meshvia-control" }
+meshvia-testkit = { path = "crates/meshvia-testkit" }
+meshvia-connect = { path = "crates/meshvia-connect" }
+meshvia-session = { path = "crates/meshvia-session" }
+meshvia-gateway = { path = "crates/meshvia-gateway" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+todo = "warn"

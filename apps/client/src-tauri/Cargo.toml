@@ -1,0 +1,36 @@
+[package]
+name = "meshvia-client"
+version = "0.1.0"
+description = "MeshVia cross-platform application shell (P0)"
+authors = ["MeshVia contributors"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "meshvia_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# `custom-protocol` is what makes Tauri embed `frontendDist` into the binary and
+# serve it over the internal protocol. Without it, `tauri::is_dev()` is true even
+# in a release build, so the WebView tries to load `devUrl`
+# (http://localhost:1420) and renders a blank window when no dev server runs.
+# Keeping it in `default` means a plain `cargo build --release` produces a real
+# app instead of a shell that only works alongside `npm run dev`.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+meshvia-connect = { path = "../../../crates/meshvia-connect" }
+meshvia-desktop = { path = "../../../crates/meshvia-desktop" }
+meshvia-gateway = { path = "../../../crates/meshvia-gateway" }
+meshvia-types = { path = "../../../crates/meshvia-types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }

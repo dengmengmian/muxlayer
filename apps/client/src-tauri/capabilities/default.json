@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "Desktop client: typed commands, events, native windows and file dialogs",
+  "windows": ["main", "terminal-*", "files-*"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-set-size",
+    "core:window:allow-inner-size",
+    "core:window:allow-scale-factor",
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "core:window:allow-destroy"
+  ]
+}

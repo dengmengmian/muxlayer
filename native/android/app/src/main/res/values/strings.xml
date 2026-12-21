@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MeshVia P0</string>
+    <string name="vpn_notification_channel">MeshVia VPN</string>
+    <string name="vpn_notification_title">MeshVia 本地测试隧道</string>
+    <string name="vpn_notification_text">虚拟网卡运行中</string>
+    <string name="vpn_notification_stop">停止</string>
+</resources>

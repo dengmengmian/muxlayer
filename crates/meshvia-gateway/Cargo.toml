@@ -1,0 +1,40 @@
+[package]
+name = "meshvia-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "MeshVia unified gateway: network inspection, outbound registry, native proxy engine and exit-node contracts"
+
+[lib]
+name = "meshvia_gateway"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+rcgen.workspace = true
+rquickjs.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
+x509-parser.workspace = true
+meshvia-connect.workspace = true
+meshvia-core.workspace = true
+meshvia-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shadowsocks.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true

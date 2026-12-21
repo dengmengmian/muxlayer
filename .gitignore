@@ -7,9 +7,28 @@ dist-ssr
 
 # Rust build
 src-tauri/target/
+/target/
+**/target/
 
 # Tauri generated
 src-tauri/gen/schemas
+apps/client/src-tauri/gen/
+
+# MeshVia native build output / local config (generated locally; never commit)
+native/apple/build/
+native/android/.gradle/
+native/android/build/
+native/android/app/build/
+native/android/local.properties
+native/android/app/src/main/jniLibs/
+native/windows/**/wintun.dll
+*.p12
+*.p8
+*.mobileprovision
+*.keystore
+*.jks
+*.key
+__pycache__/
 
 # Logs
 /logs

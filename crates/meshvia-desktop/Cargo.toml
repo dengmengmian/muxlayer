@@ -1,0 +1,43 @@
+[package]
+name = "meshvia-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "MeshVia desktop user agent: identity, configuration, controller membership and authorized sessions"
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+libc.workspace = true
+if-addrs.workspace = true
+mdns-sd.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+meshvia-connect.workspace = true
+meshvia-core.workspace = true
+meshvia-gateway.workspace = true
+meshvia-platform.workspace = true
+meshvia-session.workspace = true
+meshvia-types.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+hex.workspace = true
+meshvia-connect.workspace = true
+meshvia-gateway.workspace = true
+meshvia-types.workspace = true
+meshvia-controller = { path = "../../services/controller" }
+tokio = { workspace = true, features = ["full"] }

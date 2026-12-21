@@ -1,0 +1,856 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		10720ACF75227418A77330CA /* MeshViaIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 880F89D7C8C0A5E9263FC92F /* MeshViaIOSApp.swift */; };
+		16C973B079210CB015E212D5 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8854C249BCB6288E73D75DD /* Network.framework */; };
+		1EB3498C40F91E1E7D60458F /* MeshViaMacTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 3DCC0EA5A771FE12E2369AC1 /* MeshViaMacTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		3B772D3BC2C1D73195B05E60 /* MeshViaIOSTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 79A8714E643E9789FF886141 /* MeshViaIOSTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		3BB1AD9A7B9A28CEB98054B3 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0790FC4D90EC38C15BDF823A /* Security.framework */; };
+		3E12628BD696B6A37FD36018 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ADA9C13ADABF34AD488017E /* PacketTunnelProvider.swift */; };
+		493FEF3E7BFAD6BDAA244756 /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B795E998331DB6A14A41A083 /* TunnelManager.swift */; };
+		4D2C7B79B2E7776A51033B91 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1C66A46C697502A3563AD01 /* Security.framework */; };
+		4FBC1B7027E5490950CB7C9B /* MeshViaCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC836BFB9181AD5E90B12C2 /* MeshViaCore.swift */; };
+		5F0A00EBB5A91F5023018CFF /* ControlServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CA3F360FB0F26A9E1E61EB5 /* ControlServer.swift */; };
+		64EA00EC6256DC382EB68199 /* ControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */; };
+		72D402A1DD47B5B99DAE52B6 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1C66A46C697502A3563AD01 /* Security.framework */; };
+		74274D3BD92BA8CF723DBCDA /* MeshViaCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC836BFB9181AD5E90B12C2 /* MeshViaCore.swift */; };
+		7D04D26497B7B8DD00C66CB6 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8455A4C799C36943C2E1825A /* Network.framework */; };
+		844D1D4E1C1EDEE23DC84824 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 89F2720130476D7AD800C897 /* Foundation.framework */; };
+		858088C09A146538B8AD155C /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AE739010D1B4B6C993F87B9 /* NetworkExtension.framework */; };
+		9B87B00DAF90DD009037617E /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B795E998331DB6A14A41A083 /* TunnelManager.swift */; };
+		A0489F36E7099BF405D6F93C /* ControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */; };
+		A2B01DB094707225DD197C73 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C01F8FA464C6691A551D9C1 /* AppDelegate.swift */; };
+		A947D41D019B48E58591F9BF /* ControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */; };
+		AA626B23B7B5A88D2E073A8A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 89F2720130476D7AD800C897 /* Foundation.framework */; };
+		B2BC6E4778C325238D5349A6 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0790FC4D90EC38C15BDF823A /* Security.framework */; };
+		BC72470F31845806489EA912 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6ADEB36FC965DBC3D04AE4D4 /* Cocoa.framework */; };
+		CC76403F16B553E8E9E29E0E /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ADA9C13ADABF34AD488017E /* PacketTunnelProvider.swift */; };
+		D63916C414E64243A628F65F /* ControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */; };
+		E59ABB51A89D4DAEFA544CF2 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CCA067A9398E0923263D6F26 /* NetworkExtension.framework */; };
+		EC02A8FDFA84090460673805 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6ADEB36FC965DBC3D04AE4D4 /* Cocoa.framework */; };
+		F12220D52F5958EA1D9E4C61 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CCA067A9398E0923263D6F26 /* NetworkExtension.framework */; };
+		FE9F0A69BC31DDDC4BC1C3A0 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AE739010D1B4B6C993F87B9 /* NetworkExtension.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1F4D9F3D228F5D1EB2061E66 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DCE62438DF78EB393959D8EC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F1FA3D80934B2EE30C83E96E;
+			remoteInfo = MeshViaMacTunnel;
+		};
+		C3D47C70B0E04AE9DC6074AA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DCE62438DF78EB393959D8EC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 003CC3A4BDACB08693899976;
+			remoteInfo = MeshViaIOSTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		7A7C511C9CF6B371677384ED /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				1EB3498C40F91E1E7D60458F /* MeshViaMacTunnel.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D7601232128C6CF28A856D86 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				3B772D3BC2C1D73195B05E60 /* MeshViaIOSTunnel.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		00CF59CA81494834A35FE25C /* MeshViaTunnel-Bridging-Header.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = "MeshViaTunnel-Bridging-Header.h"; path = "FFI/include/MeshViaTunnel-Bridging-Header.h"; sourceTree = "<group>"; };
+		04BBCFFDDFB326F7B137823B /* MeshViaMacHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MeshViaMacHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0790FC4D90EC38C15BDF823A /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Security.framework; sourceTree = DEVELOPER_DIR; };
+		0C35C4734D92519369CAC672 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = macos/MeshViaMacTunnel/Info.plist; sourceTree = "<group>"; };
+		1A3274349DAF8E868DFC6C75 /* meshvia_ffi.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; name = meshvia_ffi.h; path = FFI/include/meshvia_ffi.h; sourceTree = "<group>"; };
+		1AFD353BBF989219199DE02D /* MeshViaIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MeshViaIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1DABB36DB4510AB2624AD40A /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = ios/MeshViaIOS/Info.plist; sourceTree = "<group>"; };
+		25B26A84E8E3939C767393F2 /* MeshViaMacHost.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = MeshViaMacHost.entitlements; path = macos/MeshViaMacHost/MeshViaMacHost.entitlements; sourceTree = "<group>"; };
+		2CA3F360FB0F26A9E1E61EB5 /* ControlServer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ControlServer.swift; path = Shared/ControlServer.swift; sourceTree = "<group>"; };
+		3AE739010D1B4B6C993F87B9 /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/NetworkExtension.framework; sourceTree = DEVELOPER_DIR; };
+		3DCC0EA5A771FE12E2369AC1 /* MeshViaMacTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MeshViaMacTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ControlProtocol.swift; path = Shared/ControlProtocol.swift; sourceTree = "<group>"; };
+		6795F7A1ED952E27863AA4D6 /* MeshViaMacTunnel.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = MeshViaMacTunnel.entitlements; path = macos/MeshViaMacTunnel/MeshViaMacTunnel.entitlements; sourceTree = "<group>"; };
+		6ADEB36FC965DBC3D04AE4D4 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
+		79A8714E643E9789FF886141 /* MeshViaIOSTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MeshViaIOSTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7ADA9C13ADABF34AD488017E /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PacketTunnelProvider.swift; path = Shared/PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		8455A4C799C36943C2E1825A /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Network.framework; sourceTree = DEVELOPER_DIR; };
+		880F89D7C8C0A5E9263FC92F /* MeshViaIOSApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MeshViaIOSApp.swift; path = ios/MeshViaIOS/MeshViaIOSApp.swift; sourceTree = "<group>"; };
+		89F2720130476D7AD800C897 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		8B30287637354F06AD47B050 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = ios/MeshViaIOSTunnel/Info.plist; sourceTree = "<group>"; };
+		9C01F8FA464C6691A551D9C1 /* AppDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = macos/MeshViaMacHost/AppDelegate.swift; sourceTree = "<group>"; };
+		A11B0943EAF96587CFCA5A23 /* MeshViaIOSTunnel.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = MeshViaIOSTunnel.entitlements; path = ios/MeshViaIOSTunnel/MeshViaIOSTunnel.entitlements; sourceTree = "<group>"; };
+		A8854C249BCB6288E73D75DD /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Network.framework; sourceTree = DEVELOPER_DIR; };
+		B06560AEDB78115967662550 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = macos/MeshViaMacHost/Info.plist; sourceTree = "<group>"; };
+		B795E998331DB6A14A41A083 /* TunnelManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TunnelManager.swift; path = Shared/TunnelManager.swift; sourceTree = "<group>"; };
+		C1C66A46C697502A3563AD01 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Security.framework; sourceTree = DEVELOPER_DIR; };
+		CCA067A9398E0923263D6F26 /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/NetworkExtension.framework; sourceTree = DEVELOPER_DIR; };
+		D85F2ECDBC05854AC0D74E29 /* MeshViaIOS.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = MeshViaIOS.entitlements; path = ios/MeshViaIOS/MeshViaIOS.entitlements; sourceTree = "<group>"; };
+		DAC836BFB9181AD5E90B12C2 /* MeshViaCore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MeshViaCore.swift; path = Shared/MeshViaCore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7C3F95528CB3656CC4595D57 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BC72470F31845806489EA912 /* Cocoa.framework in Frameworks */,
+				F12220D52F5958EA1D9E4C61 /* NetworkExtension.framework in Frameworks */,
+				16C973B079210CB015E212D5 /* Network.framework in Frameworks */,
+				B2BC6E4778C325238D5349A6 /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9BFB6075AD78ECC76B6FB480 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				844D1D4E1C1EDEE23DC84824 /* Foundation.framework in Frameworks */,
+				FE9F0A69BC31DDDC4BC1C3A0 /* NetworkExtension.framework in Frameworks */,
+				7D04D26497B7B8DD00C66CB6 /* Network.framework in Frameworks */,
+				72D402A1DD47B5B99DAE52B6 /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1042C81F704AB43C15BF6F6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC02A8FDFA84090460673805 /* Cocoa.framework in Frameworks */,
+				E59ABB51A89D4DAEFA544CF2 /* NetworkExtension.framework in Frameworks */,
+				3BB1AD9A7B9A28CEB98054B3 /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C052BCE21A8170B0C803D869 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA626B23B7B5A88D2E073A8A /* Foundation.framework in Frameworks */,
+				858088C09A146538B8AD155C /* NetworkExtension.framework in Frameworks */,
+				4D2C7B79B2E7776A51033B91 /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		12FD753FEE77078DD9764FAB /* macOS */ = {
+			isa = PBXGroup;
+			children = (
+				9C01F8FA464C6691A551D9C1 /* AppDelegate.swift */,
+				B06560AEDB78115967662550 /* Info.plist */,
+				25B26A84E8E3939C767393F2 /* MeshViaMacHost.entitlements */,
+				0C35C4734D92519369CAC672 /* Info.plist */,
+				6795F7A1ED952E27863AA4D6 /* MeshViaMacTunnel.entitlements */,
+			);
+			name = macOS;
+			sourceTree = "<group>";
+		};
+		1D35083A939432013191A878 /* OS X */ = {
+			isa = PBXGroup;
+			children = (
+				6ADEB36FC965DBC3D04AE4D4 /* Cocoa.framework */,
+				CCA067A9398E0923263D6F26 /* NetworkExtension.framework */,
+				0790FC4D90EC38C15BDF823A /* Security.framework */,
+				A8854C249BCB6288E73D75DD /* Network.framework */,
+			);
+			name = "OS X";
+			sourceTree = "<group>";
+		};
+		31CC9BB2CDF866776552C7BD /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				1D35083A939432013191A878 /* OS X */,
+				66577ABF51560B790815AFCA /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		33040F9DB57D1672D3E2DDA3 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				5B4128E3BF1E3E37A2E32CBD /* ControlProtocol.swift */,
+				DAC836BFB9181AD5E90B12C2 /* MeshViaCore.swift */,
+				B795E998331DB6A14A41A083 /* TunnelManager.swift */,
+				7ADA9C13ADABF34AD488017E /* PacketTunnelProvider.swift */,
+				2CA3F360FB0F26A9E1E61EB5 /* ControlServer.swift */,
+			);
+			name = Shared;
+			sourceTree = "<group>";
+		};
+		34DFB9984E1A37FBDAB4A88F /* FFI */ = {
+			isa = PBXGroup;
+			children = (
+				00CF59CA81494834A35FE25C /* MeshViaTunnel-Bridging-Header.h */,
+				1A3274349DAF8E868DFC6C75 /* meshvia_ffi.h */,
+			);
+			name = FFI;
+			sourceTree = "<group>";
+		};
+		582500F1BE5E41D65CA64387 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				880F89D7C8C0A5E9263FC92F /* MeshViaIOSApp.swift */,
+				1DABB36DB4510AB2624AD40A /* Info.plist */,
+				D85F2ECDBC05854AC0D74E29 /* MeshViaIOS.entitlements */,
+				8B30287637354F06AD47B050 /* Info.plist */,
+				A11B0943EAF96587CFCA5A23 /* MeshViaIOSTunnel.entitlements */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		66577ABF51560B790815AFCA /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				89F2720130476D7AD800C897 /* Foundation.framework */,
+				3AE739010D1B4B6C993F87B9 /* NetworkExtension.framework */,
+				C1C66A46C697502A3563AD01 /* Security.framework */,
+				8455A4C799C36943C2E1825A /* Network.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		B9C8F0BEA347BEBF09938F56 = {
+			isa = PBXGroup;
+			children = (
+				DD7E7EB1D430E4C0BED82C39 /* Products */,
+				31CC9BB2CDF866776552C7BD /* Frameworks */,
+				33040F9DB57D1672D3E2DDA3 /* Shared */,
+				12FD753FEE77078DD9764FAB /* macOS */,
+				582500F1BE5E41D65CA64387 /* iOS */,
+				34DFB9984E1A37FBDAB4A88F /* FFI */,
+			);
+			sourceTree = "<group>";
+		};
+		DD7E7EB1D430E4C0BED82C39 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				04BBCFFDDFB326F7B137823B /* MeshViaMacHost.app */,
+				3DCC0EA5A771FE12E2369AC1 /* MeshViaMacTunnel.appex */,
+				1AFD353BBF989219199DE02D /* MeshViaIOS.app */,
+				79A8714E643E9789FF886141 /* MeshViaIOSTunnel.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		003CC3A4BDACB08693899976 /* MeshViaIOSTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28949EB535C1A94E6253B6B0 /* Build configuration list for PBXNativeTarget "MeshViaIOSTunnel" */;
+			buildPhases = (
+				80B930158761E618A418CA85 /* Sources */,
+				9BFB6075AD78ECC76B6FB480 /* Frameworks */,
+				A54FED040350B9725DCF784D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MeshViaIOSTunnel;
+			productName = MeshViaIOSTunnel;
+			productReference = 79A8714E643E9789FF886141 /* MeshViaIOSTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		0FFC28D0632FE8739F9830C4 /* MeshViaIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5D1518E50566E3FD3F71E138 /* Build configuration list for PBXNativeTarget "MeshViaIOS" */;
+			buildPhases = (
+				D3092875976D49496E58FE1B /* Sources */,
+				C052BCE21A8170B0C803D869 /* Frameworks */,
+				E48350FA86B16C0193C35930 /* Resources */,
+				D7601232128C6CF28A856D86 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3B3A7BBDCAD11331342F6566 /* PBXTargetDependency */,
+			);
+			name = MeshViaIOS;
+			productName = MeshViaIOS;
+			productReference = 1AFD353BBF989219199DE02D /* MeshViaIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D616C3F34C42372D7BC2E60A /* MeshViaMacHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5CC879C0E17A06FC1543B9D8 /* Build configuration list for PBXNativeTarget "MeshViaMacHost" */;
+			buildPhases = (
+				DC59907834946D5C7DBF32F0 /* Sources */,
+				A1042C81F704AB43C15BF6F6 /* Frameworks */,
+				36887A30FE1C6F678950C94C /* Resources */,
+				7A7C511C9CF6B371677384ED /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3AEEB224A2C27D2E36023B4B /* PBXTargetDependency */,
+			);
+			name = MeshViaMacHost;
+			productName = MeshViaMacHost;
+			productReference = 04BBCFFDDFB326F7B137823B /* MeshViaMacHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F1FA3D80934B2EE30C83E96E /* MeshViaMacTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C6319B2F75C8CFEC9AD74198 /* Build configuration list for PBXNativeTarget "MeshViaMacTunnel" */;
+			buildPhases = (
+				8FE2AB8D99DE340E3956B0EB /* Sources */,
+				7C3F95528CB3656CC4595D57 /* Frameworks */,
+				59DA470C8781322148CD42FD /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MeshViaMacTunnel;
+			productName = MeshViaMacTunnel;
+			productReference = 3DCC0EA5A771FE12E2369AC1 /* MeshViaMacTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DCE62438DF78EB393959D8EC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+			};
+			buildConfigurationList = 040497C3DE478BD67B7444E2 /* Build configuration list for PBXProject "MeshViaApple" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = B9C8F0BEA347BEBF09938F56;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 100;
+			productRefGroup = DD7E7EB1D430E4C0BED82C39 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D616C3F34C42372D7BC2E60A /* MeshViaMacHost */,
+				F1FA3D80934B2EE30C83E96E /* MeshViaMacTunnel */,
+				0FFC28D0632FE8739F9830C4 /* MeshViaIOS */,
+				003CC3A4BDACB08693899976 /* MeshViaIOSTunnel */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		36887A30FE1C6F678950C94C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		59DA470C8781322148CD42FD /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A54FED040350B9725DCF784D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E48350FA86B16C0193C35930 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		80B930158761E618A418CA85 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				74274D3BD92BA8CF723DBCDA /* MeshViaCore.swift in Sources */,
+				D63916C414E64243A628F65F /* ControlProtocol.swift in Sources */,
+				3E12628BD696B6A37FD36018 /* PacketTunnelProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8FE2AB8D99DE340E3956B0EB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4FBC1B7027E5490950CB7C9B /* MeshViaCore.swift in Sources */,
+				64EA00EC6256DC382EB68199 /* ControlProtocol.swift in Sources */,
+				CC76403F16B553E8E9E29E0E /* PacketTunnelProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D3092875976D49496E58FE1B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				493FEF3E7BFAD6BDAA244756 /* TunnelManager.swift in Sources */,
+				A947D41D019B48E58591F9BF /* ControlProtocol.swift in Sources */,
+				10720ACF75227418A77330CA /* MeshViaIOSApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DC59907834946D5C7DBF32F0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9B87B00DAF90DD009037617E /* TunnelManager.swift in Sources */,
+				A0489F36E7099BF405D6F93C /* ControlProtocol.swift in Sources */,
+				5F0A00EBB5A91F5023018CFF /* ControlServer.swift in Sources */,
+				A2B01DB094707225DD197C73 /* AppDelegate.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3AEEB224A2C27D2E36023B4B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = MeshViaMacTunnel;
+			target = F1FA3D80934B2EE30C83E96E /* MeshViaMacTunnel */;
+			targetProxy = 1F4D9F3D228F5D1EB2061E66 /* PBXContainerItemProxy */;
+		};
+		3B3A7BBDCAD11331342F6566 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = MeshViaIOSTunnel;
+			target = 003CC3A4BDACB08693899976 /* MeshViaIOSTunnel */;
+			targetProxy = C3D47C70B0E04AE9DC6074AA /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1A10A4BAFBC8CE0504B61723 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = macos/MeshViaMacTunnel/MeshViaMacTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/FFI/include";
+				INFOPLIST_FILE = macos/MeshViaMacTunnel/Info.plist;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/build/macos";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmeshvia_ffi",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.host.tunnel;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/FFI/include/MeshViaTunnel-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		1B8024D4E60371BB762CCC53 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ios/MeshViaIOS/MeshViaIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ios/MeshViaIOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		1DD29DD572C3CBE8E950B77A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ios/MeshViaIOSTunnel/MeshViaIOSTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/FFI/include";
+				INFOPLIST_FILE = ios/MeshViaIOSTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/build/ios-device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/build/ios-sim";
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmeshvia_ffi",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.ios.tunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/FFI/include/MeshViaTunnel-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		2735DD168A908E40EEBA03FE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ios/MeshViaIOSTunnel/MeshViaIOSTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/FFI/include";
+				INFOPLIST_FILE = ios/MeshViaIOSTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/build/ios-device";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/build/ios-sim";
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmeshvia_ffi",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.ios.tunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/FFI/include/MeshViaTunnel-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		385820E31A85077D2E4068B1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ios/MeshViaIOS/MeshViaIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ios/MeshViaIOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		4FB7205A2CC581207BC84122 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = macos/MeshViaMacHost/MeshViaMacHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/MeshViaMacHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.host;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5265E46D81902C38B1FB4055 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = macos/MeshViaMacHost/MeshViaMacHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/MeshViaMacHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.host;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		59D2A3A4642C1F23321D43BD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5DEF7952AD898FD16FC9109E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		DA7BBFBFCE32398F0732CF48 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = macos/MeshViaMacTunnel/MeshViaMacTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/FFI/include";
+				INFOPLIST_FILE = macos/MeshViaMacTunnel/Info.plist;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/build/macos";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmeshvia_ffi",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meshvia.app.host.tunnel;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/FFI/include/MeshViaTunnel-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		040497C3DE478BD67B7444E2 /* Build configuration list for PBXProject "MeshViaApple" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59D2A3A4642C1F23321D43BD /* Debug */,
+				5DEF7952AD898FD16FC9109E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		28949EB535C1A94E6253B6B0 /* Build configuration list for PBXNativeTarget "MeshViaIOSTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1DD29DD572C3CBE8E950B77A /* Release */,
+				2735DD168A908E40EEBA03FE /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5CC879C0E17A06FC1543B9D8 /* Build configuration list for PBXNativeTarget "MeshViaMacHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5265E46D81902C38B1FB4055 /* Release */,
+				4FB7205A2CC581207BC84122 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5D1518E50566E3FD3F71E138 /* Build configuration list for PBXNativeTarget "MeshViaIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1B8024D4E60371BB762CCC53 /* Release */,
+				385820E31A85077D2E4068B1 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C6319B2F75C8CFEC9AD74198 /* Build configuration list for PBXNativeTarget "MeshViaMacTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A10A4BAFBC8CE0504B61723 /* Release */,
+				DA7BBFBFCE32398F0732CF48 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = DCE62438DF78EB393959D8EC /* Project object */;
+}

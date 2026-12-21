@@ -1,0 +1,25 @@
+[package]
+name = "meshvia-macos-exit-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Isolated macOS Exit Node data-plane harness (real helper, real utun, real PF/NAT)"
+
+[[bin]]
+name = "meshvia-macos-exit-harness"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+hex.workspace = true
+meshvia-connect.workspace = true
+meshvia-core.workspace = true
+meshvia-gateway.workspace = true
+meshvia-platform.workspace = true
+meshvia-session.workspace = true
+meshvia-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
