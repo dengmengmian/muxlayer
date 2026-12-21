@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use meshvia_types::{ErrorCode, MeshError};
@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::connections::{
     ConnectionFailure, ConnectionHandle, ConnectionMeta, ConnectionProtocol, ConnectionStatus,
-    ConnectionTracker, FailureCategory, OutboundRef, RuleRef,
+    ConnectionTracker, FailureCategory, IngressTag, OutboundRef, RuleRef,
 };
 use crate::outbound::OutboundId;
 use crate::proxy::{self, NativeProxyConfig, ProxyCredentials, ProxyTarget};
@@ -274,14 +274,14 @@ impl InboundOutbound for NativeProxyOutbound {
     }
 
     async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
-        proxy::connect_with_credentials(
+        proxy::connect_tunnel_with_credentials(
             &self.config,
             self.credentials.as_ref(),
+            None,
             target,
             self.timeout,
         )
         .await
-        .map(|stream| Box::pin(stream) as ProxyStream)
     }
 
     fn udp_supported(&self) -> bool {
@@ -305,15 +305,124 @@ impl InboundOutbound for NativeProxyOutbound {
     }
 }
 
+/// Trojan outbound. TCP over TLS with SHA-224 password authentication; UDP is
+/// not supported by this protocol in M1 and is reported as unsupported.
+pub struct TrojanOutbound {
+    id: OutboundId,
+    config: proxy::NativeProxyConfig,
+    password: zeroize::Zeroizing<String>,
+    timeout: Duration,
+}
+
+impl TrojanOutbound {
+    pub fn new(
+        id: OutboundId,
+        config: proxy::NativeProxyConfig,
+        password: impl Into<String>,
+        timeout: Duration,
+    ) -> Result<Self, MeshError> {
+        let password = zeroize::Zeroizing::new(password.into());
+        if password.is_empty() || password.len() > 1024 {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "Trojan password must be 1..=1024 bytes",
+            ));
+        }
+        Ok(Self {
+            id,
+            config,
+            password,
+            timeout,
+        })
+    }
+}
+
+#[async_trait]
+impl InboundOutbound for TrojanOutbound {
+    fn outbound_id(&self) -> &OutboundId {
+        &self.id
+    }
+
+    async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
+        proxy::connect_tunnel_with_credentials(
+            &self.config,
+            None,
+            Some(&self.password),
+            target,
+            self.timeout,
+        )
+        .await
+    }
+
+    fn udp_supported(&self) -> bool {
+        false
+    }
+}
+
+/// Hostname resolution contract used by the policy engine and direct egress.
+/// The network service injects a DNS runtime that implements split DNS,
+/// cache and DoH/DoT; the default implementation uses the OS resolver.
+#[async_trait]
+pub trait HostResolver: Send + Sync {
+    async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError>;
+}
+
+pub struct SystemHostResolver;
+
+#[async_trait]
+impl HostResolver for SystemHostResolver {
+    async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError> {
+        let addresses = tokio::time::timeout(
+            DEFAULT_HANDSHAKE_TIMEOUT,
+            tokio::net::lookup_host((host, 0u16)),
+        )
+        .await
+        .map_err(|_| {
+            MeshError::with_context(
+                ErrorCode::PlatformTimeout,
+                format!("resolving {host} timed out"),
+            )
+        })?
+        .map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::DnsResolutionFailed,
+                format!("resolving {host} failed: {error}"),
+            )
+        })?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for address in addresses {
+            if seen.insert(address.ip()) {
+                out.push(address.ip());
+            }
+        }
+        if out.is_empty() {
+            return Err(MeshError::with_context(
+                ErrorCode::DnsResolutionFailed,
+                format!("{host} did not resolve to any address"),
+            ));
+        }
+        Ok(out)
+    }
+}
+
 /// Direct egress. It exists for explicit Direct policy and tests; an inbound
 /// server using it must have been selected by policy, never as a fallback.
 pub struct DirectOutbound {
     id: OutboundId,
+    resolver: Option<Arc<dyn HostResolver>>,
 }
 
 impl DirectOutbound {
     pub fn new(id: OutboundId) -> Self {
-        Self { id }
+        Self { id, resolver: None }
+    }
+
+    pub fn with_resolver(id: OutboundId, resolver: Arc<dyn HostResolver>) -> Self {
+        Self {
+            id,
+            resolver: Some(resolver),
+        }
     }
 }
 
@@ -349,24 +458,37 @@ impl InboundOutbound for DirectOutbound {
     }
 
     async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
-        let addresses: Vec<SocketAddr> = tokio::time::timeout(
-            DEFAULT_HANDSHAKE_TIMEOUT,
-            tokio::net::lookup_host((target.host.as_str(), target.port)),
-        )
-        .await
-        .map_err(|_| {
-            MeshError::with_context(
-                ErrorCode::PlatformTimeout,
-                format!("resolving {} timed out", target.authority()),
+        let addresses: Vec<SocketAddr> = if let Some(resolver) = &self.resolver {
+            let ips = resolver.resolve(&target.host).await?;
+            if ips.is_empty() {
+                return Err(MeshError::with_context(
+                    ErrorCode::DnsResolutionFailed,
+                    format!("{} did not resolve to any address", target.authority()),
+                ));
+            }
+            ips.into_iter()
+                .map(|ip| SocketAddr::new(ip, target.port))
+                .collect()
+        } else {
+            tokio::time::timeout(
+                DEFAULT_HANDSHAKE_TIMEOUT,
+                tokio::net::lookup_host((target.host.as_str(), target.port)),
             )
-        })?
-        .map_err(|error| {
-            MeshError::with_context(
-                ErrorCode::DnsResolutionFailed,
-                format!("resolving {} failed: {error}", target.authority()),
-            )
-        })?
-        .collect();
+            .await
+            .map_err(|_| {
+                MeshError::with_context(
+                    ErrorCode::PlatformTimeout,
+                    format!("resolving {} timed out", target.authority()),
+                )
+            })?
+            .map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::DnsResolutionFailed,
+                    format!("resolving {} failed: {error}", target.authority()),
+                )
+            })?
+            .collect()
+        };
         if addresses.is_empty() {
             return Err(MeshError::with_context(
                 ErrorCode::DnsResolutionFailed,
@@ -517,6 +639,100 @@ impl OutboundUdp for proxy::Socks5UdpClient {
     }
 }
 
+/// Token-bucket traffic shaper shared by every connection of one ingress.
+/// Limits are in bytes per second; `None` disables that direction.
+pub struct RateController {
+    upload_bps: Option<u64>,
+    download_bps: Option<u64>,
+    upload: StdMutex<Bucket>,
+    download: StdMutex<Bucket>,
+}
+
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new() -> Self {
+        Self {
+            // Small initial burst so a single chunk can pass immediately; the
+            // sustained rate is still enforced by the refill.
+            tokens: 16.0 * 1024.0,
+            last: Instant::now(),
+        }
+    }
+
+    fn capacity(bps: f64) -> f64 {
+        bps.max(128.0 * 1024.0)
+    }
+
+    fn refill(&mut self, bps: f64) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        let capacity = Self::capacity(bps);
+        self.tokens = (self.tokens + elapsed * bps).min(capacity);
+    }
+}
+
+impl RateController {
+    pub fn new(upload_bps: Option<u64>, download_bps: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            upload_bps: upload_bps.filter(|value| *value > 0),
+            download_bps: download_bps.filter(|value| *value > 0),
+            upload: StdMutex::new(Bucket::new()),
+            download: StdMutex::new(Bucket::new()),
+        })
+    }
+
+    pub fn limits(&self) -> (Option<u64>, Option<u64>) {
+        (self.upload_bps, self.download_bps)
+    }
+
+    /// Wait until `bytes` may be sent in the requested direction.
+    pub async fn acquire(&self, upload: bool, bytes: usize) {
+        let bps = if upload {
+            self.upload_bps
+        } else {
+            self.download_bps
+        };
+        let Some(bps) = bps else {
+            return;
+        };
+        if bytes == 0 {
+            return;
+        }
+        let bps = bps as f64;
+        let mut remaining = bytes as u64;
+        let bucket = if upload { &self.upload } else { &self.download };
+        while remaining > 0 {
+            let chunk = remaining.min(64 * 1024) as f64;
+            loop {
+                let wait = {
+                    let mut guard = bucket
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.refill(bps);
+                    let capacity = Bucket::capacity(bps);
+                    if guard.tokens >= chunk.min(capacity) {
+                        guard.tokens -= chunk.min(capacity);
+                        None
+                    } else {
+                        let deficit = chunk.min(capacity) - guard.tokens;
+                        Some(Duration::from_secs_f64((deficit / bps).min(0.05)))
+                    }
+                };
+                match wait {
+                    None => break,
+                    Some(delay) => tokio::time::sleep(delay).await,
+                }
+            }
+            remaining -= chunk as u64;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundLimits {
     pub max_connections: usize,
@@ -585,6 +801,8 @@ pub struct InboundServer {
     counters: Arc<InboundCounters>,
     tracker: Arc<ConnectionTracker>,
     https_debug: Option<Arc<crate::https_intercept::HttpsDebugRuntime>>,
+    ingress: IngressTag,
+    rate: Option<Arc<RateController>>,
 }
 
 impl InboundServer {
@@ -621,6 +839,29 @@ impl InboundServer {
         tracker: Arc<ConnectionTracker>,
         https_debug: Option<Arc<crate::https_intercept::HttpsDebugRuntime>>,
     ) -> Result<Self, MeshError> {
+        Self::bind_routed_with_ingress(
+            bind,
+            router,
+            limits,
+            tracker,
+            https_debug,
+            IngressTag::mixed(),
+            None,
+        )
+        .await
+    }
+
+    /// Bind an ingress with an explicit connection tag and shared traffic
+    /// shaper. Application-scoped listeners use this entry point.
+    pub async fn bind_routed_with_ingress(
+        bind: SocketAddr,
+        router: Arc<RouterSlot>,
+        limits: InboundLimits,
+        tracker: Arc<ConnectionTracker>,
+        https_debug: Option<Arc<crate::https_intercept::HttpsDebugRuntime>>,
+        ingress: IngressTag,
+        rate: Option<Arc<RateController>>,
+    ) -> Result<Self, MeshError> {
         if !bind.ip().is_loopback() {
             return Err(MeshError::with_context(
                 ErrorCode::PermissionDenied,
@@ -646,6 +887,8 @@ impl InboundServer {
             counters: Arc::new(InboundCounters::default()),
             tracker,
             https_debug,
+            ingress,
+            rate,
         })
     }
 
@@ -695,6 +938,8 @@ impl InboundServer {
                 handshake_timeout: self.limits.handshake_timeout,
                 udp_idle: self.limits.udp_idle,
                 https_debug: self.https_debug.clone(),
+                ingress: self.ingress.clone(),
+                rate: self.rate.clone(),
             };
             let counters = self.counters.clone();
             let connection_cancel = cancel.clone();
@@ -725,6 +970,8 @@ struct IngressContext {
     handshake_timeout: Duration,
     udp_idle: Duration,
     https_debug: Option<Arc<crate::https_intercept::HttpsDebugRuntime>>,
+    ingress: IngressTag,
+    rate: Option<Arc<RateController>>,
 }
 
 async fn handle_connection(
@@ -739,6 +986,8 @@ async fn handle_connection(
         handshake_timeout,
         udp_idle,
         https_debug,
+        ingress,
+        rate,
     } = context;
     let mut first = [0u8; 1];
     if stream.peek(&mut first).await.map_err(|error| {
@@ -762,6 +1011,8 @@ async fn handle_connection(
             counters,
             handshake_timeout,
             udp_idle,
+            ingress,
+            rate,
         )
         .await
     } else {
@@ -773,6 +1024,8 @@ async fn handle_connection(
             tracker,
             handshake_timeout,
             https_debug,
+            ingress,
+            rate,
         )
         .await
     }
@@ -857,6 +1110,7 @@ fn record_route_failure(
     handle.finish_failed(status, route_failure_record(failure));
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_http(
     mut client: TcpStream,
     source: SocketAddr,
@@ -864,6 +1118,8 @@ async fn handle_http(
     tracker: Arc<ConnectionTracker>,
     handshake_timeout: Duration,
     https_debug: Option<Arc<crate::https_intercept::HttpsDebugRuntime>>,
+    ingress: IngressTag,
+    rate: Option<Arc<RateController>>,
 ) -> Result<(), MeshError> {
     let headers = tokio::time::timeout(handshake_timeout, read_http_headers(&mut client))
         .await
@@ -897,11 +1153,14 @@ async fn handle_http(
             Ok(target) => target,
             Err(_) => return write_http_error(&mut client, 400, "Bad CONNECT target").await,
         };
-        let handle = tracker.begin(ConnectionMeta {
-            protocol: ConnectionProtocol::HttpConnect,
-            target: target.clone(),
-            source,
-        });
+        let handle = tracker.begin_with_ingress(
+            ConnectionMeta {
+                protocol: ConnectionProtocol::HttpConnect,
+                target: target.clone(),
+                source,
+            },
+            ingress.clone(),
+        );
         let _guard = ConnectionGuard::new(handle.clone());
         let decision = match route_with_cancel(&router, &target, &handle).await {
             None => {
@@ -1002,7 +1261,7 @@ async fn handle_http(
                     format!("writing CONNECT response failed: {error}"),
                 )
             })?;
-        let outcome = relay_counted(&mut client, &mut upstream, &handle).await;
+        let outcome = relay_counted(&mut client, &mut upstream, &handle, rate.as_deref()).await;
         finish_relay(&handle, outcome);
         return Ok(());
     }
@@ -1019,11 +1278,14 @@ async fn handle_http(
         Ok(target) => target,
         Err(_) => return write_http_error(&mut client, 400, "Bad target host").await,
     };
-    let handle = tracker.begin(ConnectionMeta {
-        protocol: ConnectionProtocol::Http,
-        target: target.clone(),
-        source,
-    });
+    let handle = tracker.begin_with_ingress(
+        ConnectionMeta {
+            protocol: ConnectionProtocol::Http,
+            target: target.clone(),
+            source,
+        },
+        ingress.clone(),
+    );
     let _guard = ConnectionGuard::new(handle.clone());
     let decision = match route_with_cancel(&router, &target, &handle).await {
         None => {
@@ -1095,6 +1357,9 @@ async fn handle_http(
         forward.push_str("\r\n");
     }
     forward.push_str("\r\n");
+    if let Some(rate) = rate.as_deref() {
+        rate.acquire(true, forward.len()).await;
+    }
     upstream
         .write_all(forward.as_bytes())
         .await
@@ -1106,7 +1371,7 @@ async fn handle_http(
         })?;
     handle.add_upload(forward.len() as u64);
     handle.mark_active();
-    let outcome = relay_counted(&mut client, &mut upstream, &handle).await;
+    let outcome = relay_counted(&mut client, &mut upstream, &handle, rate.as_deref()).await;
     finish_relay(&handle, outcome);
     Ok(())
 }
@@ -1138,6 +1403,7 @@ async fn relay_counted(
     client: &mut TcpStream,
     upstream: &mut ProxyStream,
     handle: &ConnectionHandle,
+    rate: Option<&RateController>,
 ) -> Result<(), MeshError> {
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream);
@@ -1157,6 +1423,9 @@ async fn relay_counted(
                     client_eof = true;
                     let _ = upstream_write.shutdown().await;
                 } else {
+                    if let Some(rate) = rate {
+                        rate.acquire(true, read).await;
+                    }
                     upstream_write.write_all(&client_buffer[..read]).await.map_err(|error| {
                         MeshError::with_context(ErrorCode::PlatformIo, format!("writing to the upstream failed: {error}"))
                     })?;
@@ -1171,6 +1440,9 @@ async fn relay_counted(
                     upstream_eof = true;
                     let _ = client_write.shutdown().await;
                 } else {
+                    if let Some(rate) = rate {
+                        rate.acquire(false, read).await;
+                    }
                     client_write.write_all(&upstream_buffer[..read]).await.map_err(|error| {
                         MeshError::with_context(ErrorCode::PlatformIo, format!("writing to the client failed: {error}"))
                     })?;
@@ -1275,6 +1547,7 @@ fn authority_with_default(authority: &str, default_port: u16) -> Option<(String,
     (!authority.is_empty()).then(|| (authority.to_owned(), default_port))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_socks5(
     mut client: TcpStream,
     source: SocketAddr,
@@ -1283,6 +1556,8 @@ async fn handle_socks5(
     counters: Arc<InboundCounters>,
     handshake_timeout: Duration,
     udp_idle: Duration,
+    ingress: IngressTag,
+    rate: Option<Arc<RateController>>,
 ) -> Result<(), MeshError> {
     let (command, address) = tokio::time::timeout(handshake_timeout, async {
         let mut greeting = [0u8; 2];
@@ -1349,11 +1624,14 @@ async fn handle_socks5(
                     return Ok(());
                 }
             };
-            let handle = tracker.begin(ConnectionMeta {
-                protocol: ConnectionProtocol::Socks5,
-                target: target.clone(),
-                source,
-            });
+            let handle = tracker.begin_with_ingress(
+                ConnectionMeta {
+                    protocol: ConnectionProtocol::Socks5,
+                    target: target.clone(),
+                    source,
+                },
+                ingress.clone(),
+            );
             let _guard = ConnectionGuard::new(handle.clone());
             let decision = match route_with_cancel(&router, &target, &handle).await {
                 None => {
@@ -1402,7 +1680,7 @@ async fn handle_socks5(
                         format!("writing SOCKS5 success failed: {error}"),
                     )
                 })?;
-            let outcome = relay_counted(&mut client, &mut upstream, &handle).await;
+            let outcome = relay_counted(&mut client, &mut upstream, &handle, rate.as_deref()).await;
             finish_relay(&handle, outcome);
             Ok(())
         }
@@ -1456,6 +1734,8 @@ async fn handle_socks5(
                     handshake_timeout,
                     idle: udp_idle,
                     counters,
+                    ingress: ingress.clone(),
+                    rate: rate.clone(),
                 },
             )
             .await;
@@ -1608,11 +1888,14 @@ struct UdpAssociationContext {
     handshake_timeout: Duration,
     idle: Duration,
     counters: Arc<InboundCounters>,
+    ingress: IngressTag,
+    rate: Option<Arc<RateController>>,
 }
 
 struct UdpReceiverContext {
     outbound_id: String,
     relay: Arc<UdpSocket>,
+    rate: Option<Arc<RateController>>,
     flows: Arc<StdMutex<BTreeMap<String, UdpFlow>>>,
     locked: Arc<StdMutex<Option<SocketAddr>>>,
     cancel: CancellationToken,
@@ -1632,6 +1915,8 @@ async fn run_udp_association(
         handshake_timeout,
         idle,
         counters,
+        ingress,
+        rate,
     } = context;
     let cancel = CancellationToken::new();
     let relay = Arc::new(relay);
@@ -1733,6 +2018,9 @@ async fn run_udp_association(
             let Some(transport) = transports.get(&outbound_id).cloned() else {
                 continue;
             };
+            if let Some(rate) = rate.as_deref() {
+                rate.acquire(true, payload.len()).await;
+            }
             match send_udp_datagram(&transport, &target, payload).await {
                 Ok(written) => {
                     handle.add_upload(written as u64);
@@ -1761,11 +2049,14 @@ async fn run_udp_association(
 
         // A new UDP target is a new connection record. It gets its own rule,
         // outbound and byte counters, matching the connections page model.
-        let handle = tracker.begin(ConnectionMeta {
-            protocol: ConnectionProtocol::Socks5Udp,
-            target: target.clone(),
-            source: client_source,
-        });
+        let handle = tracker.begin_with_ingress(
+            ConnectionMeta {
+                protocol: ConnectionProtocol::Socks5Udp,
+                target: target.clone(),
+                source: client_source,
+            },
+            ingress.clone(),
+        );
         let decision = tokio::select! {
             _ = cancel.cancelled() => {
                 handle.finish_closed(Some("UDP 关联已结束".to_owned()));
@@ -1844,6 +2135,7 @@ async fn run_udp_association(
                         UdpReceiverContext {
                             outbound_id: decision.outbound.id.clone(),
                             relay: relay.clone(),
+                            rate: rate.clone(),
                             flows: flows.clone(),
                             locked: locked.clone(),
                             cancel: cancel.clone(),
@@ -1966,6 +2258,7 @@ fn spawn_udp_receiver(
     let UdpReceiverContext {
         outbound_id,
         relay,
+        rate,
         flows,
         locked,
         cancel,
@@ -2005,6 +2298,9 @@ fn spawn_udp_receiver(
                 counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
+            if let Some(rate) = rate.as_deref() {
+                rate.acquire(false, datagram.len()).await;
+            }
             match relay.send_to(&datagram, client).await {
                 Ok(_) => {
                     counters.udp_datagrams.fetch_add(1, Ordering::Relaxed);
@@ -2527,6 +2823,7 @@ mod tests {
                 port: 9,
             },
             secret_reference: None,
+            server_name: None,
         };
         let outbound = Arc::new(
             NativeProxyOutbound::new(
@@ -3007,6 +3304,7 @@ mod tests {
             protocol: proxy::ProxyProtocol::HttpConnect,
             endpoint: crate::proxy::parse_proxy_endpoint(proxy_address),
             secret_reference: None,
+            server_name: None,
         };
         let outbound = Arc::new(
             NativeProxyOutbound::new(

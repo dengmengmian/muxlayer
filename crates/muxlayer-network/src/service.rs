@@ -1,0 +1,3488 @@
+//! Network Center service: the single coordinator between the native profile
+//! store, the gateway runtime, the system proxy transaction, the DNS runtime,
+//! subscriptions and system observation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use meshvia_desktop::{
+    ModuleEntryView, ModulePreviewView, ModuleScriptPreviewView, ModuleSetView,
+    ModuleUnsupportedView, SystemProxyManager, SystemProxyRestoreOutcome, SystemProxyStatus,
+};
+use meshvia_gateway::connections::{ConnectionSnapshot, ConnectionStatus};
+use meshvia_gateway::https_debug::{DebugCa, HttpRequestView, HttpsDebugSettings, HttpsDebugView};
+use meshvia_gateway::inbound::HostResolver;
+use meshvia_gateway::proxy::ProxyTarget;
+use meshvia_gateway::runtime::{
+    AppIngressRuntimeView, GatewayConfig, GatewayOptions, GatewayProbe, GatewayRuntime,
+    GatewayState, GatewayStatus, SecretResolver,
+};
+use meshvia_gateway::sgmodule::{
+    capabilities as module_capabilities, parse_module, preview as module_preview, InstalledModule,
+    ModuleRegistry,
+};
+use meshvia_gateway::snapshot::ProxyEndpoint;
+use meshvia_types::{ErrorCode, MeshError};
+use serde::Serialize;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+use crate::ai::{self, AiHooks};
+use crate::clash::{import_clash_yaml, ImportOptions, ImportedBundle, PendingSecret};
+use crate::compile::compile_profile;
+use crate::config::{
+    AppPolicyMode, ConfigIssue, DnsConfig, ImportReport, NativeConfig, Profile, ProxyGroup,
+    ProxyNode, ProxyProtocol, QuotaPeriod, SubscriptionUsage, Target,
+};
+use crate::dns::{DnsLookupResult, DnsRuntime};
+use crate::error::{NetworkError, NetworkResult};
+use crate::observer::{
+    DnsHint, ObservationCoverage, ObservationSnapshot, ProcessTrafficDelta, SystemObserver,
+};
+use crate::processes::{
+    list_processes, terminate_process, ProcessInventory, TerminateRequest, TerminateResult,
+};
+use crate::secret::{open_default_secret_store, SecretStore};
+use crate::store::{export_config, import_config, NetworkConfigStore};
+use crate::subscription::{
+    fetch_subscription, plan_subscription_update, validate_subscription_url,
+    SubscriptionPreviewSummary, SubscriptionUpdatePlan,
+};
+use crate::util::{
+    generate_id, node_secret_reference, now_ms, secret_fingerprint, subscription_secret_reference,
+};
+
+const OBSERVER_INTERVAL: Duration = Duration::from_secs(2);
+const PROBE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const QUOTA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const CA_SECRET_REFERENCE: &str = "https_debug/ca";
+const MAX_PENDING: usize = 8;
+
+/// Environment variable / Keychain reference bridge for the gateway. The
+/// native configuration stores plain "user:pass" or password secrets; the
+/// gateway expects its JSON credential envelope for HTTP/SOCKS pairs.
+struct GatewaySecretResolver {
+    store: Arc<dyn SecretStore>,
+    formats: StdMutex<BTreeMap<String, SecretFormat>>,
+}
+
+#[derive(Clone, Copy)]
+enum SecretFormat {
+    ProxyCredentials,
+    Plain,
+}
+
+impl GatewaySecretResolver {
+    fn new(store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            store,
+            formats: StdMutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn set_formats_for_profile(&self, profile: &Profile) {
+        let mut formats = self
+            .formats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        formats.clear();
+        for node in &profile.nodes {
+            if let Some(reference) = &node.secret_ref {
+                let format = match node.protocol {
+                    ProxyProtocol::HttpConnect
+                    | ProxyProtocol::HttpsProxy
+                    | ProxyProtocol::Socks5 => SecretFormat::ProxyCredentials,
+                    ProxyProtocol::Shadowsocks | ProxyProtocol::Trojan => SecretFormat::Plain,
+                };
+                formats.insert(reference.clone(), format);
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl SecretResolver for GatewaySecretResolver {
+    async fn resolve(&self, reference: &str) -> Result<Zeroizing<String>, MeshError> {
+        let reference = reference.to_owned();
+        let lookup_reference = reference.clone();
+        let store = self.store.clone();
+        let plain = tokio::task::spawn_blocking(move || store.get(&reference))
+            .await
+            .map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::SecretStoreFailed,
+                    format!("secret lookup task failed: {error}"),
+                )
+            })?
+            .map_err(|error| {
+                MeshError::with_context(ErrorCode::SecretStoreFailed, error.message.clone())
+            })?;
+        let format = self.lookup_format_for_reference(&lookup_reference);
+        match format {
+            Some(SecretFormat::ProxyCredentials) => {
+                let (username, password) = plain.split_once(':').unwrap_or((plain.as_str(), ""));
+                if username.is_empty() {
+                    return Err(MeshError::with_context(
+                        ErrorCode::InvalidConfiguration,
+                        "proxy credentials need a username",
+                    ));
+                }
+                let secret = meshvia_gateway::proxy::ProxyCredentials::new(username, password)
+                    .map_err(|error| {
+                        MeshError::with_context(
+                            ErrorCode::InvalidConfiguration,
+                            error
+                                .context
+                                .unwrap_or_else(|| "invalid proxy credentials".to_owned()),
+                        )
+                    })?;
+                Ok(secret.to_secret())
+            }
+            Some(SecretFormat::Plain) | None => Ok(Zeroizing::new(plain)),
+        }
+    }
+}
+
+impl GatewaySecretResolver {
+    fn lookup_format_for_reference(&self, reference: &str) -> Option<SecretFormat> {
+        self.formats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(reference)
+            .copied()
+    }
+}
+
+/// DNS runtime adapter for the gateway's CIDR matching and direct egress.
+struct DnsHostResolver {
+    dns: Arc<DnsRuntime>,
+}
+
+#[async_trait]
+impl HostResolver for DnsHostResolver {
+    async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError> {
+        self.dns.resolve(host).await.map_err(|error| {
+            let code = match error.code.as_str() {
+                "dns_timeout" => ErrorCode::PlatformTimeout,
+                _ => ErrorCode::DnsResolutionFailed,
+            };
+            MeshError::with_context(code, error.message)
+        })
+    }
+}
+
+fn mesh_error_text(error: &MeshError) -> String {
+    error
+        .context
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("{:?}", error.code))
+}
+
+fn issues_to_error(issues: Vec<ConfigIssue>) -> NetworkError {
+    let detail = issues
+        .iter()
+        .map(|issue| format!("{}: {}", issue.field, issue.message))
+        .collect::<Vec<_>>()
+        .join("；");
+    NetworkError::with_detail(
+        "network_config_invalid",
+        format!(
+            "网络配置校验失败：{}",
+            issues
+                .first()
+                .map(|issue| issue.message.clone())
+                .unwrap_or_else(|| "存在阻断问题".to_owned())
+        ),
+        detail,
+    )
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceShutdownReport {
+    pub proxy: SystemProxyRestoreOutcome,
+    pub gateway_stopped: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectOutcome {
+    pub status: GatewayStatus,
+    pub system_proxy: SystemProxyStatus,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkOverview {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub revision: u64,
+    pub mode: String,
+    pub default_target_label: String,
+    pub gateway: GatewayStatus,
+    pub connections: meshvia_gateway::connections::ConnectionStats,
+    pub system_proxy: SystemProxyStatus,
+    pub app_ingress_count: usize,
+    pub app_ingress_active: u64,
+    pub observed_connections: usize,
+    pub observed_processes: usize,
+    pub upload_bytes_per_sec: u64,
+    pub download_bytes_per_sec: u64,
+    pub blocking_issues: Vec<ConfigIssue>,
+    pub warning_count: usize,
+    pub probe_target: String,
+    pub dns_cache_entries: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProxyNodeView {
+    pub id: String,
+    pub label: String,
+    pub protocol: ProxyProtocol,
+    pub host: String,
+    pub port: u16,
+    pub method: Option<String>,
+    pub tls_sni: Option<String>,
+    pub enabled: bool,
+    pub favorite: bool,
+    pub tags: Vec<String>,
+    pub subscription_id: Option<String>,
+    pub source: String,
+    pub has_secret: bool,
+    pub gateway_id: Option<String>,
+    pub probe: Option<GatewayProbe>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubscriptionView {
+    pub id: String,
+    pub name: String,
+    pub source_label: String,
+    pub auto_refresh: bool,
+    pub refresh_interval_hours: u32,
+    pub updated_at_ms: u64,
+    pub last_error: Option<String>,
+    pub usage: Option<SubscriptionUsage>,
+    pub node_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProxyCenterView {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub revision: u64,
+    pub mode: String,
+    pub default_target: Target,
+    pub default_target_label: String,
+    pub nodes: Vec<ProxyNodeView>,
+    pub groups: Vec<ProxyGroup>,
+    pub subscriptions: Vec<SubscriptionView>,
+    pub app_ingresses: Vec<AppIngressRuntimeView>,
+    pub gateway: GatewayStatus,
+    pub system_proxy: SystemProxyStatus,
+    pub probe_target: String,
+    pub probe_interval_seconds: u32,
+    pub import_issues: Vec<ConfigIssue>,
+    pub blocking_issues: Vec<ConfigIssue>,
+    pub last_probe_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PolicyQuotaView {
+    pub quota_bytes: Option<u64>,
+    pub period: Option<QuotaPeriod>,
+    pub used_bytes: u64,
+    pub period_start_ms: u64,
+    pub exceeded: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppPolicyView {
+    pub id: String,
+    pub identity_key: String,
+    pub label: String,
+    pub mode: AppPolicyMode,
+    pub target_label: Option<String>,
+    pub enabled: bool,
+    pub status: String,
+    pub listen: Option<String>,
+    pub accepted: u64,
+    pub active_connections: u64,
+    pub upload_limit_kbps: Option<u32>,
+    pub download_limit_kbps: Option<u32>,
+    pub max_connections: Option<u32>,
+    pub quota: PolicyQuotaView,
+    pub launch_env: Option<String>,
+    pub rules: Vec<crate::config::Rule>,
+    pub route_after_rules_label: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ObservedAppSummary {
+    pub app_key: String,
+    pub label: String,
+    pub active_connections: usize,
+    pub connections: usize,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub pids: Vec<u32>,
+    pub controllable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppsView {
+    pub profile_id: String,
+    pub policies: Vec<AppPolicyView>,
+    pub observed_apps: Vec<ObservedAppSummary>,
+    pub coverage: ObservationCoverage,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UnifiedConnectionsView {
+    pub gateway: ConnectionSnapshot,
+    pub system: ObservationSnapshot,
+    pub sampled_at_ms: u64,
+    pub limitations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessPageView {
+    pub inventory: ProcessInventory,
+    pub traffic: Vec<ProcessTrafficDelta>,
+    pub connection_counts: BTreeMap<u32, usize>,
+    pub app_keys: BTreeMap<u32, String>,
+    pub sampled_at_ms: u64,
+    pub limitations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportPreviewView {
+    pub preview_id: Option<String>,
+    pub can_confirm: bool,
+    pub secret_count: usize,
+    pub profile: Profile,
+    pub report: ImportReport,
+    pub blocking_issues: Vec<ConfigIssue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubscriptionPlanView {
+    pub plan_id: String,
+    pub can_confirm: bool,
+    pub summary: SubscriptionPreviewSummary,
+    pub blocking_issues: Vec<ConfigIssue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportView {
+    pub json: String,
+    pub secret_note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DnsStateView {
+    pub config: DnsConfig,
+    pub cache_entries: usize,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub queries: u64,
+}
+
+struct ObserverState {
+    observer: SystemObserver,
+    latest: ObservationSnapshot,
+    last_sampled_ms: u64,
+}
+
+struct PendingImport {
+    bundle: ImportedBundle,
+    created_at_ms: u64,
+}
+
+struct PendingSubscription {
+    plan: SubscriptionUpdatePlan,
+    url_ref: String,
+    raw_url: String,
+    created_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct QuotaRuntimeState {
+    quota: u64,
+    period: QuotaPeriod,
+    period_start_ms: u64,
+    used_bytes: u64,
+    seen: BTreeMap<u64, u64>,
+    blocked: bool,
+}
+
+struct BackgroundState {
+    cancel: CancellationToken,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Debug, Clone)]
+struct AiPendingRequest {
+    request_id: String,
+    client: String,
+    route: String,
+    provider_id: Option<String>,
+    provider_name: Option<String>,
+    provider_hosts: Vec<String>,
+    started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiConnectionLink {
+    pub connection_id: u64,
+    pub target_host: String,
+    pub target_port: u16,
+    pub outbound_id: Option<String>,
+    pub outbound_label: Option<String>,
+    pub outbound_kind: Option<String>,
+    pub rule_id: Option<String>,
+    pub rule_label: Option<String>,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub status: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiCorrelation {
+    pub request_id: String,
+    pub client: String,
+    pub route: String,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub provider_hosts: Vec<String>,
+    pub started_at_ms: u64,
+    pub ended_at_ms: u64,
+    pub connections: Vec<AiConnectionLink>,
+    pub gateway_controlled: bool,
+    pub local_bypass: bool,
+    pub evidence: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiInFlightView {
+    pub request_id: String,
+    pub client: String,
+    pub route: String,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub provider_hosts: Vec<String>,
+    pub started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiCorrelationView {
+    pub enabled: bool,
+    pub ai_ingress_active: bool,
+    pub shim_url: Option<String>,
+    pub in_flight: Vec<AiInFlightView>,
+    pub correlations: Vec<AiCorrelation>,
+    pub limitations: Vec<String>,
+}
+
+pub struct NetworkService {
+    state_dir: PathBuf,
+    store: NetworkConfigStore,
+    secrets: Arc<dyn SecretStore>,
+    resolver: Arc<GatewaySecretResolver>,
+    runtime: Arc<GatewayRuntime>,
+    system_proxy: Arc<SystemProxyManager>,
+    dns: Arc<DnsRuntime>,
+    observer: StdMutex<ObserverState>,
+    op: AsyncMutex<()>,
+    probe_lock: AsyncMutex<()>,
+    pending_imports: StdMutex<BTreeMap<String, PendingImport>>,
+    pending_subscriptions: StdMutex<BTreeMap<String, PendingSubscription>>,
+    last_probes: StdMutex<BTreeMap<String, GatewayProbe>>,
+    last_probe_at_ms: StdMutex<Option<u64>>,
+    quota_meta: StdMutex<BTreeMap<String, (u64, QuotaPeriod)>>,
+    quota_state: StdMutex<BTreeMap<String, QuotaRuntimeState>>,
+    background: StdMutex<Option<BackgroundState>>,
+    shutdown_report: StdMutex<Option<ServiceShutdownReport>>,
+    startup_warnings: StdMutex<Vec<String>>,
+    ai_shim_listener: StdMutex<Option<std::net::TcpListener>>,
+    ai_shim_addr: StdMutex<Option<std::net::SocketAddr>>,
+    ai_pending: StdMutex<BTreeMap<String, AiPendingRequest>>,
+    ai_correlations: StdMutex<std::collections::VecDeque<AiCorrelation>>,
+}
+
+impl NetworkService {
+    /// Open the production service using the default secret store and the
+    /// real macOS system proxy manager.
+    pub fn open(state_dir: impl Into<PathBuf>) -> NetworkResult<Arc<Self>> {
+        let state_dir = state_dir.into();
+        let secrets = open_default_secret_store(&state_dir)?;
+        let system_proxy = SystemProxyManager::new(&state_dir);
+        Self::open_with(state_dir, secrets, system_proxy)
+    }
+
+    /// Open with injected dependencies (used by tests and platform ports).
+    pub fn open_with(
+        state_dir: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        system_proxy: Arc<SystemProxyManager>,
+    ) -> NetworkResult<Arc<Self>> {
+        let state_dir = state_dir.into();
+        std::fs::create_dir_all(&state_dir)?;
+        let store = NetworkConfigStore::open(&state_dir)?;
+        // Load once to report corrupt files at startup instead of later.
+        let config = store.load()?;
+        let dns_config = config
+            .active()
+            .map(|profile| profile.dns.clone())
+            .unwrap_or_default();
+        let dns = DnsRuntime::new(dns_config);
+        let resolver = Arc::new(GatewaySecretResolver::new(secrets.clone()));
+        let runtime = GatewayRuntime::new(
+            resolver.clone(),
+            GatewayOptions {
+                probe_timeout: Duration::from_secs(5),
+                ..GatewayOptions::default()
+            },
+        );
+        runtime.set_host_resolver(Arc::new(DnsHostResolver { dns: dns.clone() }));
+        let observer = SystemObserver::new();
+        let initial_snapshot = ObservationSnapshot {
+            connections: Vec::new(),
+            traffic: Vec::new(),
+            coverage: ObservationCoverage {
+                source: "pending".to_owned(),
+                process_count: 0,
+                connection_count: 0,
+                active_processes_with_traffic: 0,
+                limitations: vec!["尚未采样系统观测".to_owned()],
+            },
+            sampled_at_ms: 0,
+        };
+        // Recover a system proxy journal left by a previous abnormal exit.
+        system_proxy.recover();
+        let recovery_note = false;
+        let ai_shim_listener =
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .ok()
+                .and_then(|listener| {
+                    listener.set_nonblocking(true).ok()?;
+                    Some(listener)
+                });
+        let ai_shim_addr = ai_shim_listener
+            .as_ref()
+            .and_then(|listener| listener.local_addr().ok());
+        let service = Arc::new(Self {
+            state_dir,
+            store,
+            secrets,
+            resolver,
+            runtime,
+            system_proxy,
+            dns,
+            observer: StdMutex::new(ObserverState {
+                observer,
+                latest: initial_snapshot,
+                last_sampled_ms: 0,
+            }),
+            op: AsyncMutex::new(()),
+            probe_lock: AsyncMutex::new(()),
+            pending_imports: StdMutex::new(BTreeMap::new()),
+            pending_subscriptions: StdMutex::new(BTreeMap::new()),
+            last_probes: StdMutex::new(BTreeMap::new()),
+            last_probe_at_ms: StdMutex::new(None),
+            quota_meta: StdMutex::new(BTreeMap::new()),
+            quota_state: StdMutex::new(BTreeMap::new()),
+            background: StdMutex::new(None),
+            shutdown_report: StdMutex::new(None),
+            startup_warnings: StdMutex::new(Vec::new()),
+            ai_shim_listener: StdMutex::new(ai_shim_listener),
+            ai_shim_addr: StdMutex::new(ai_shim_addr),
+            ai_pending: StdMutex::new(BTreeMap::new()),
+            ai_correlations: StdMutex::new(std::collections::VecDeque::new()),
+        });
+        {
+            let hooks: Arc<dyn AiHooks> = service.clone();
+            ai::install_hooks(Arc::downgrade(&hooks));
+        }
+        if let Some(addr) = ai_shim_addr {
+            ai::set_proxy_shim_url(Some(format!("http://{addr}")));
+        }
+        if recovery_note {
+            service
+                .startup_warnings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("系统代理恢复流程异常，已保留恢复记录".to_owned());
+        }
+        // Restore a persisted debugging CA from the secret store (never from
+        // the profile JSON).
+        let ca_secret = {
+            let secrets = service.secrets.clone();
+            secrets.get(CA_SECRET_REFERENCE).ok()
+        };
+        if let Some(secret) = ca_secret {
+            let parsed: Option<(String, String)> =
+                serde_json::from_str::<serde_json::Value>(&secret)
+                    .ok()
+                    .and_then(|value| {
+                        Some((
+                            value.get("cert_pem")?.as_str()?.to_owned(),
+                            value.get("key_pem")?.as_str()?.to_owned(),
+                        ))
+                    });
+            match parsed {
+                Some((cert_pem, key_pem)) => match DebugCa::load(&cert_pem, &key_pem) {
+                    Ok(ca) => service.runtime.https_debug().install_ca(Arc::new(ca)),
+                    Err(_) => service
+                        .startup_warnings
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push("调试 CA 凭据无法加载，已忽略（未信任任何 CA）".to_owned()),
+                },
+                None => service
+                    .startup_warnings
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push("调试 CA 凭据损坏，已忽略".to_owned()),
+            }
+        }
+        // Apply persisted MITM settings (disabled by default) to the runtime.
+        if let Some(profile) = config.active() {
+            let _ = service.sync_https_debug(profile);
+            service.sync_quota_meta(profile);
+        }
+        service.restore_modules_sync();
+        let _ = &service.state_dir;
+        Ok(service)
+    }
+
+    pub fn startup_warnings(&self) -> Vec<String> {
+        self.startup_warnings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn runtime(&self) -> Arc<GatewayRuntime> {
+        self.runtime.clone()
+    }
+
+    pub fn dns(&self) -> Arc<DnsRuntime> {
+        self.dns.clone()
+    }
+
+    // ── background loops ─────────────────────────────────────────
+
+    pub async fn start_background(self: &Arc<Self>) {
+        {
+            let mut background = self
+                .background
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if background.is_some() {
+                return;
+            }
+            let cancel = CancellationToken::new();
+            let mut tasks = Vec::new();
+
+            // Local AI upstream shim: forwards to the dedicated AI ingress
+            // when AI network routing is active, otherwise directly (loopback
+            // only; local providers still bypass the proxy via NO_PROXY).
+            if let Some(listener) = self
+                .ai_shim_listener
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+            {
+                match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => {
+                        let weak: Weak<Self> = Arc::downgrade(self);
+                        let token = cancel.clone();
+                        tasks.push(tokio::spawn(async move {
+                            run_ai_shim(listener, weak, token).await;
+                        }));
+                    }
+                    Err(error) => {
+                        self.startup_warnings
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(format!("AI 上游转发通道初始化失败：{error}"));
+                    }
+                }
+            }
+
+            // System observation runs independently of proxy state.
+            {
+                let weak: Weak<Self> = Arc::downgrade(self);
+                let token = cancel.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(OBSERVER_INTERVAL);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = interval.tick() => {}
+                        }
+                        let Some(service) = weak.upgrade() else { break };
+                        let _ = tokio::task::spawn_blocking(move || {
+                            service.sample_observation_blocking()
+                        })
+                        .await;
+                    }
+                }));
+            }
+            // Periodic outbound health probing while the gateway runs.
+            {
+                let weak: Weak<Self> = Arc::downgrade(self);
+                let token = cancel.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(PROBE_CHECK_INTERVAL);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = interval.tick() => {}
+                        }
+                        let Some(service) = weak.upgrade() else { break };
+                        if service.runtime.status().await.state != GatewayState::Running {
+                            continue;
+                        }
+                        let Ok(config) = service.store.load() else {
+                            continue;
+                        };
+                        let Some(profile) = config.active() else {
+                            continue;
+                        };
+                        let interval_seconds = service.effective_probe_interval(profile);
+                        let due = service
+                            .last_probe_at_ms
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .map(|at| {
+                                now_ms().saturating_sub(at) >= u64::from(interval_seconds) * 1000
+                            })
+                            .unwrap_or(true);
+                        if due {
+                            let _ = service.probe_all_internal(profile).await;
+                        }
+                    }
+                }));
+            }
+            // Traffic quota enforcement.
+            {
+                let weak: Weak<Self> = Arc::downgrade(self);
+                let token = cancel.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(QUOTA_CHECK_INTERVAL);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = interval.tick() => {}
+                        }
+                        let Some(service) = weak.upgrade() else { break };
+                        if service.runtime.status().await.state == GatewayState::Running {
+                            let _ = service.enforce_quotas().await;
+                        }
+                    }
+                }));
+            }
+            // Subscription auto refresh.
+            {
+                let weak: Weak<Self> = Arc::downgrade(self);
+                let token = cancel.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_secs(60));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = interval.tick() => {}
+                        }
+                        let Some(service) = weak.upgrade() else { break };
+                        service.auto_refresh_subscriptions().await;
+                    }
+                }));
+            }
+            *background = Some(BackgroundState { cancel, tasks });
+        }
+    }
+
+    pub fn stop_background(&self) {
+        let background = self
+            .background
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(state) = background {
+            state.cancel.cancel();
+            for task in state.tasks {
+                task.abort();
+            }
+        }
+    }
+
+    async fn shutdown_cleanup_inner(&self) -> ServiceShutdownReport {
+        if let Some(report) = self
+            .shutdown_report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return report;
+        }
+        self.stop_background();
+        ai::set_proxy_shim_url(None);
+        let manager = self.system_proxy.clone();
+        let proxy = match tokio::time::timeout(
+            Duration::from_secs(6),
+            tokio::task::spawn_blocking(move || manager.shutdown()),
+        )
+        .await
+        {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => SystemProxyRestoreOutcome {
+                attempted: true,
+                restored: false,
+                pending_restore: true,
+                detail: format!("恢复系统代理任务失败：{error}"),
+                error: Some(MeshError::with_context(
+                    ErrorCode::SystemProxyRestoreFailed,
+                    format!("recovery task failed: {error}"),
+                )),
+            },
+            Err(_) => SystemProxyRestoreOutcome {
+                attempted: true,
+                restored: false,
+                pending_restore: true,
+                detail: "恢复系统代理超时；已保留恢复记录".to_owned(),
+                error: None,
+            },
+        };
+        let gateway_stopped = matches!(
+            tokio::time::timeout(Duration::from_secs(6), self.runtime.stop()).await,
+            Ok(Ok(_))
+        );
+        let report = ServiceShutdownReport {
+            proxy,
+            gateway_stopped,
+            detail: if gateway_stopped {
+                "网络服务已停止".to_owned()
+            } else {
+                "本地监听未能在超时时间内停止".to_owned()
+            },
+        };
+        *self
+            .shutdown_report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report.clone());
+        report
+    }
+
+    pub async fn shutdown_cleanup(&self) -> ServiceShutdownReport {
+        let _op = self.op.lock().await;
+        self.shutdown_cleanup_inner().await
+    }
+
+    /// Blocking shutdown for the synchronous Tauri `RunEvent::Exit` callback.
+    pub fn shutdown_cleanup_blocking(self: &Arc<Self>) -> ServiceShutdownReport {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        match runtime {
+            Ok(runtime) => runtime.block_on(async {
+                let _op = self.op.lock().await;
+                self.shutdown_cleanup_inner().await
+            }),
+            Err(error) => ServiceShutdownReport {
+                proxy: SystemProxyRestoreOutcome {
+                    attempted: false,
+                    restored: false,
+                    pending_restore: true,
+                    detail: format!("无法启动退出清理运行时：{error}"),
+                    error: None,
+                },
+                gateway_stopped: false,
+                detail: "退出清理未能执行".to_owned(),
+            },
+        }
+    }
+
+    // ── config helpers ──────────────────────────────────────────
+
+    fn current_target(&self, status: &GatewayStatus) -> Option<ProxyEndpoint> {
+        status.listen.map(|listen| ProxyEndpoint {
+            host: listen.ip().to_string(),
+            port: listen.port(),
+        })
+    }
+
+    fn sync_https_debug(&self, profile: &Profile) -> NetworkResult<()> {
+        let excluded: BTreeSet<&str> = profile
+            .capture
+            .excluded_hosts
+            .iter()
+            .map(|host| host.trim())
+            .collect();
+        // Excluded hosts never make it into the authorised list.
+        let authorized_hosts: Vec<String> = profile
+            .capture
+            .authorized_hosts
+            .iter()
+            .map(|host| host.trim().to_owned())
+            .filter(|host| !excluded.contains(host.as_str()))
+            .collect();
+        let settings = HttpsDebugSettings {
+            enabled: profile.capture.mitm_enabled && !authorized_hosts.is_empty(),
+            authorized_hosts,
+            max_body_bytes: profile.capture.max_body_bytes as usize,
+        };
+        self.runtime
+            .https_debug()
+            .set_settings(settings)
+            .map_err(NetworkError::from)
+    }
+
+    fn sync_quota_meta(&self, profile: &Profile) {
+        let mut meta = self
+            .quota_meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        meta.clear();
+        let mut state = self
+            .quota_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for policy in profile.app_policies.iter().filter(|policy| policy.enabled) {
+            if let Some(quota) = policy.quota_bytes {
+                let period = policy.quota_period.unwrap_or(QuotaPeriod::Daily);
+                meta.insert(policy.id.clone(), (quota, period));
+                let needs_reset = state
+                    .get(&policy.id)
+                    .map(|entry| entry.quota != quota || entry.period != period)
+                    .unwrap_or(true);
+                if needs_reset {
+                    state.insert(
+                        policy.id.clone(),
+                        QuotaRuntimeState {
+                            quota,
+                            period,
+                            period_start_ms: now_ms(),
+                            used_bytes: 0,
+                            seen: BTreeMap::new(),
+                            blocked: false,
+                        },
+                    );
+                }
+            } else {
+                state.remove(&policy.id);
+            }
+        }
+        state.retain(|id, _| meta.contains_key(id));
+    }
+
+    fn apply_quota_overrides(&self, gateway_config: &mut GatewayConfig) {
+        let blocked: BTreeSet<String> = self
+            .quota_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(_, entry)| entry.blocked)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if blocked.is_empty() {
+            return;
+        }
+        for ingress in gateway_config.app_ingresses.iter_mut() {
+            if blocked.contains(&ingress.id) {
+                ingress.policy = meshvia_gateway::runtime::AppIngressPolicy::Reject;
+            }
+        }
+    }
+
+    fn prepare_profile_for_save(profile: &Profile, old: Option<&Profile>) -> Profile {
+        let now = now_ms();
+        let mut next = profile.clone();
+        match old {
+            Some(old) => {
+                next.created_at_ms = old.created_at_ms;
+                next.updated_at_ms = now;
+                next.revision = old.revision.saturating_add(1);
+            }
+            None => {
+                if next.created_at_ms == 0 {
+                    next.created_at_ms = now;
+                }
+                next.updated_at_ms = now;
+                if next.revision == 0 {
+                    next.revision = 1;
+                }
+            }
+        }
+        next
+    }
+
+    async fn apply_profile_to_runtime(
+        &self,
+        profile: &Profile,
+        enable: bool,
+    ) -> NetworkResult<GatewayStatus> {
+        self.resolver.set_formats_for_profile(profile);
+        self.dns.update_config(profile.dns.clone());
+        self.sync_https_debug(profile)?;
+        self.sync_quota_meta(profile);
+        if !enable {
+            return self.runtime.stop().await.map_err(NetworkError::from);
+        }
+        let compiled = compile_profile(profile).map_err(issues_to_error)?;
+        let mut gateway_config = compiled.config;
+        gateway_config.enabled = true;
+        self.apply_quota_overrides(&mut gateway_config);
+        self.runtime
+            .apply(gateway_config)
+            .await
+            .map_err(NetworkError::from)
+    }
+
+    async fn rollback_runtime_to(&self, profile: &Profile) {
+        self.resolver.set_formats_for_profile(profile);
+        self.dns.update_config(profile.dns.clone());
+        let _ = self.sync_https_debug(profile);
+        if let Ok(compiled) = compile_profile(profile) {
+            let mut config = compiled.config;
+            config.enabled = true;
+            let _ = self.runtime.apply(config).await;
+        }
+    }
+
+    async fn delete_secrets(&self, references: &[String]) {
+        for reference in references {
+            let secrets = self.secrets.clone();
+            let reference = reference.clone();
+            let _ = tokio::task::spawn_blocking(move || secrets.delete(&reference)).await;
+        }
+    }
+
+    async fn write_pending_secrets(&self, pending: &[PendingSecret]) -> NetworkResult<()> {
+        for secret in pending {
+            let store = self.secrets.clone();
+            let reference = secret.reference.clone();
+            let value = secret.value.clone();
+            let result = tokio::task::spawn_blocking(move || store.set(&reference, &value)).await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return Err(error),
+                Err(error) => {
+                    return Err(NetworkError::with_detail(
+                        "secret_store_failed",
+                        "写入凭据任务失败",
+                        error.to_string(),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit a candidate NativeConfig transactionally: apply it to the
+    /// running runtime first when connected, persist it, and roll back the
+    /// runtime on either failure. Returns the persisted configuration.
+    async fn commit_candidate(
+        &self,
+        candidate: NativeConfig,
+        old_active: Option<&Profile>,
+        removed_secret_refs: &[String],
+    ) -> NetworkResult<NativeConfig> {
+        let blocking: Vec<ConfigIssue> = candidate
+            .validate()
+            .into_iter()
+            .filter(ConfigIssue::is_blocking)
+            .collect();
+        if !blocking.is_empty() {
+            return Err(issues_to_error(blocking));
+        }
+        let new_active = candidate
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let was_running = self.runtime.status().await.state == GatewayState::Running;
+        if was_running {
+            let compiled = match compile_profile(&new_active) {
+                Ok(compiled) => compiled,
+                Err(issues) => return Err(issues_to_error(issues)),
+            };
+            self.resolver.set_formats_for_profile(&new_active);
+            self.dns.update_config(new_active.dns.clone());
+            self.sync_https_debug(&new_active)?;
+            self.sync_quota_meta(&new_active);
+            let mut gateway_config = compiled.config;
+            gateway_config.enabled = true;
+            self.apply_quota_overrides(&mut gateway_config);
+            if let Err(error) = self.runtime.apply(gateway_config).await {
+                if let Some(old) = old_active {
+                    self.rollback_runtime_to(old).await;
+                }
+                return Err(error.into());
+            }
+        } else {
+            self.resolver.set_formats_for_profile(&new_active);
+            self.dns.update_config(new_active.dns.clone());
+            self.sync_https_debug(&new_active)?;
+            self.sync_quota_meta(&new_active);
+        }
+        match self.store.save(&candidate) {
+            Ok(saved) => {
+                if !removed_secret_refs.is_empty() {
+                    self.delete_secrets(removed_secret_refs).await;
+                }
+                Ok(saved)
+            }
+            Err(error) => {
+                if was_running {
+                    if let Some(old) = old_active {
+                        self.rollback_runtime_to(old).await;
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Replace or add one profile in the loaded configuration. Returns the
+    /// candidate config plus removed secret references for cleanup.
+    fn build_candidate_with_profile(
+        &self,
+        incoming: Profile,
+    ) -> NetworkResult<(NativeConfig, Option<Profile>, Vec<String>)> {
+        let mut config = self.store.load()?;
+        let old_profile = config.profile(&incoming.id).cloned();
+        let prepared = Self::prepare_profile_for_save(&incoming, old_profile.as_ref());
+        let blocking: Vec<ConfigIssue> = prepared
+            .validate()
+            .into_iter()
+            .filter(ConfigIssue::is_blocking)
+            .collect();
+        if !blocking.is_empty() {
+            return Err(issues_to_error(blocking));
+        }
+        let old_secret_refs: BTreeSet<String> = old_profile
+            .as_ref()
+            .map(|profile| {
+                profile
+                    .nodes
+                    .iter()
+                    .filter_map(|node| node.secret_ref.clone())
+                    .chain(profile.subscriptions.iter().map(|sub| sub.url_ref.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let new_secret_refs: BTreeSet<String> = prepared
+            .nodes
+            .iter()
+            .filter_map(|node| node.secret_ref.clone())
+            .chain(prepared.subscriptions.iter().map(|sub| sub.url_ref.clone()))
+            .collect();
+        let removed: Vec<String> = old_secret_refs
+            .difference(&new_secret_refs)
+            .cloned()
+            .collect();
+        if let Some(slot) = config.profile_mut(&prepared.id) {
+            *slot = prepared;
+        } else {
+            config.profiles.push(prepared);
+        }
+        Ok((config, old_profile, removed))
+    }
+
+    // ── profile & node APIs ─────────────────────────────────────
+
+    pub fn get_config(&self) -> NetworkResult<NativeConfig> {
+        self.store.load()
+    }
+
+    pub fn get_active_profile(&self) -> NetworkResult<Profile> {
+        let config = self.store.load()?;
+        config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))
+    }
+
+    pub async fn save_profile(&self, incoming: Profile) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let (candidate, old_profile, removed) = self.build_candidate_with_profile(incoming)?;
+        self.commit_candidate(candidate, old_profile.as_ref(), &removed)
+            .await
+    }
+
+    pub async fn upsert_node(
+        &self,
+        mut node: ProxyNode,
+        secret: Option<String>,
+    ) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let config = self.store.load()?;
+        let active = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let now = now_ms();
+        let is_new = node.id.trim().is_empty()
+            || !active.nodes.iter().any(|existing| existing.id == node.id);
+        if is_new {
+            if active.nodes.len() >= crate::config::MAX_NODES {
+                return Err(NetworkError::invalid("节点数量超过上限"));
+            }
+            node.id = generate_id("node");
+            node.created_at_ms = now;
+            if node.source.trim().is_empty() {
+                node.source = "manual".to_owned();
+            }
+        } else {
+            node.created_at_ms = active
+                .node(&node.id)
+                .map(|existing| existing.created_at_ms)
+                .unwrap_or(now);
+        }
+        node.updated_at_ms = now;
+        node.label = node.label.trim().to_owned();
+        node.host = node.host.trim().to_owned();
+        if let Some(sni) = &node.tls_sni {
+            node.tls_sni = Some(sni.trim().to_owned()).filter(|value| !value.is_empty());
+        }
+        node.validate_basics().map_err(NetworkError::invalid)?;
+        // Duplicate endpoint check against other nodes.
+        for existing in active
+            .nodes
+            .iter()
+            .filter(|existing| existing.id != node.id)
+        {
+            if existing.protocol == node.protocol
+                && existing.host.eq_ignore_ascii_case(&node.host)
+                && existing.port == node.port
+            {
+                return Err(NetworkError::new(
+                    "node_duplicate",
+                    format!(
+                        "已存在相同协议与端点的节点：{}（{}:{}）",
+                        existing.label, existing.host, existing.port
+                    ),
+                ));
+            }
+        }
+        let mut pending_secret: Option<(String, String)> = None;
+        if let Some(secret_value) = secret {
+            if node.protocol.requires_secret() && secret_value.is_empty() {
+                return Err(NetworkError::new("secret_empty", "节点凭据不能为空"));
+            }
+            if node.protocol.requires_secret() {
+                let reference = node
+                    .secret_ref
+                    .clone()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| node_secret_reference(&node.id));
+                node.secret_ref = Some(reference.clone());
+                node.credential_fingerprint =
+                    Some(secret_fingerprint(node.protocol.as_str(), &secret_value));
+                pending_secret = Some((reference, secret_value));
+            } else if !secret_value.is_empty() {
+                let reference = node
+                    .secret_ref
+                    .clone()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| node_secret_reference(&node.id));
+                node.secret_ref = Some(reference.clone());
+                node.credential_fingerprint =
+                    Some(secret_fingerprint(node.protocol.as_str(), &secret_value));
+                pending_secret = Some((reference, secret_value));
+            }
+        }
+        if node.protocol.requires_secret() && node.secret_ref.as_deref().unwrap_or("").is_empty() {
+            // Existing node keeps its reference; a new node needs a secret.
+            if is_new {
+                return Err(NetworkError::new(
+                    "node_secret_missing",
+                    "新节点需要提供凭据",
+                ));
+            }
+        }
+        let mut profile = active;
+        if let Some(existing) = profile.node_mut(&node.id) {
+            *existing = node;
+        } else {
+            if node.secret_ref.is_none() && !node.protocol.requires_secret() {
+                node.secret_ref = None;
+            }
+            profile.nodes.push(node);
+        }
+        if let Some((reference, value)) = &pending_secret {
+            let store = self.secrets.clone();
+            let reference = reference.clone();
+            let value = value.clone();
+            tokio::task::spawn_blocking(move || store.set(&reference, &value))
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "secret_store_failed",
+                        "写入凭据任务失败",
+                        error.to_string(),
+                    )
+                })??;
+        }
+        let (candidate, old_profile, removed) = self.build_candidate_with_profile(profile)?;
+        self.commit_candidate(candidate, old_profile.as_ref(), &removed)
+            .await
+    }
+
+    pub async fn create_profile(&self, name: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            return Err(NetworkError::invalid("配置名称需为 1..=64 个字符"));
+        }
+        let mut config = self.store.load()?;
+        if config.profiles.len() >= 64 {
+            return Err(NetworkError::invalid("配置数量超过上限"));
+        }
+        let now = now_ms();
+        let profile = Profile {
+            id: generate_id("profile"),
+            name: trimmed.to_owned(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            ..Profile::default()
+        };
+        let id = profile.id.clone();
+        config.profiles.push(profile);
+        config.active_profile = Some(id);
+        let old_active = self.store.load()?.active().cloned();
+        self.commit_candidate(config, old_active.as_ref(), &[])
+            .await
+    }
+
+    pub async fn delete_profile(&self, id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let config = self.store.load()?;
+        if config.profiles.len() <= 1 {
+            return Err(NetworkError::new("last_profile", "至少保留一份网络配置"));
+        }
+        let Some(target) = config.profile(id) else {
+            return Err(NetworkError::new("profile_not_found", "网络配置不存在"));
+        };
+        let was_active = config.active_profile.as_deref() == Some(id);
+        let old_active = config.active().cloned();
+        if was_active && self.runtime.status().await.state == GatewayState::Running {
+            return Err(NetworkError::new(
+                "profile_active_connected",
+                "请先断开当前连接，再删除正在使用的配置",
+            ));
+        }
+        let removed_refs: Vec<String> = target
+            .nodes
+            .iter()
+            .filter_map(|node| node.secret_ref.clone())
+            .chain(target.subscriptions.iter().map(|sub| sub.url_ref.clone()))
+            .collect();
+        let mut candidate = config.clone();
+        candidate.profiles.retain(|profile| profile.id != id);
+        if was_active {
+            candidate.active_profile = candidate.profiles.first().map(|profile| profile.id.clone());
+        }
+        self.commit_candidate(candidate, old_active.as_ref(), &removed_refs)
+            .await
+    }
+
+    pub async fn set_active_profile(&self, id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let mut config = self.store.load()?;
+        if config.profile(id).is_none() {
+            return Err(NetworkError::new("profile_not_found", "网络配置不存在"));
+        }
+        let old_active = config.active().cloned();
+        config.active_profile = Some(id.to_owned());
+        self.commit_candidate(config, old_active.as_ref(), &[])
+            .await
+    }
+
+    pub async fn import_native_config(&self, json: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let imported = import_config(json)?;
+        let merged = self.store.load()?;
+        let old_active = merged.active().cloned();
+        let mut candidate = merged;
+        for profile in imported.profiles {
+            let old = candidate.profile(&profile.id).cloned();
+            let prepared = Self::prepare_profile_for_save(&profile, old.as_ref());
+            if let Some(slot) = candidate.profile_mut(&prepared.id) {
+                *slot = prepared;
+            } else {
+                candidate.profiles.push(prepared);
+            }
+        }
+        if let Some(active) = imported.active_profile {
+            if candidate.profile(&active).is_some() {
+                candidate.active_profile = Some(active);
+            }
+        }
+        self.commit_candidate(candidate, old_active.as_ref(), &[])
+            .await
+    }
+
+    pub fn export_native_config(&self) -> NetworkResult<ExportView> {
+        let config = self.store.load()?;
+        Ok(ExportView {
+            json: export_config(&config)?,
+            secret_note: "导出的配置只包含凭据引用，不包含节点密码、订阅 URL 或调试 CA 私钥"
+                .to_owned(),
+        })
+    }
+
+    // ── Clash import ────────────────────────────────────────────
+
+    pub fn import_clash_preview(
+        &self,
+        yaml: &str,
+        name: Option<String>,
+        profile_id: Option<String>,
+    ) -> NetworkResult<ImportPreviewView> {
+        let existing = match &profile_id {
+            Some(id) => self.store.load()?.profile(id).cloned(),
+            None => None,
+        };
+        let options = ImportOptions {
+            profile_id: existing.as_ref().map(|profile| profile.id.clone()),
+            profile_name: name
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|profile| profile.name.clone())
+                        .unwrap_or_else(|| "导入配置".to_owned())
+                }),
+            existing_nodes: existing
+                .as_ref()
+                .map(|p| p.nodes.clone())
+                .unwrap_or_default(),
+            subscription_id: None,
+        };
+        let bundle = import_clash_yaml(yaml, &options)?;
+        let blocking: Vec<ConfigIssue> = bundle
+            .report
+            .issues
+            .iter()
+            .filter(|issue| issue.is_blocking())
+            .cloned()
+            .collect();
+        // Also catch duplicate endpoints with an existing profile that is
+        // being replaced? Replace semantics removes old nodes, fine.
+        let can_confirm = blocking.is_empty();
+        let secret_count = bundle.pending_secrets.len();
+        let mut preview_profile = bundle.profile.clone();
+        preview_profile.import_issues = bundle.report.issues.clone();
+        let report = bundle.report.clone();
+        let preview_id = if can_confirm {
+            let id = generate_id("import");
+            let mut pending = self
+                .pending_imports
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pending.len() >= MAX_PENDING {
+                if let Some(oldest) = pending
+                    .iter()
+                    .min_by_key(|(_, item)| item.created_at_ms)
+                    .map(|(key, _)| key.clone())
+                {
+                    pending.remove(&oldest);
+                }
+            }
+            pending.insert(
+                id.clone(),
+                PendingImport {
+                    bundle,
+                    created_at_ms: now_ms(),
+                },
+            );
+            Some(id)
+        } else {
+            None
+        };
+        Ok(ImportPreviewView {
+            preview_id,
+            can_confirm,
+            secret_count,
+            profile: preview_profile,
+            report,
+            blocking_issues: blocking,
+        })
+    }
+
+    pub async fn import_clash_confirm(&self, preview_id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let pending = {
+            let mut guard = self
+                .pending_imports
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(preview_id)
+        }
+        .ok_or_else(|| NetworkError::new("import_preview_missing", "导入预览不存在或已过期"))?;
+        let bundle = pending.bundle;
+        self.write_pending_secrets(&bundle.pending_secrets).await?;
+        let mut config = self.store.load()?;
+        let old_active = config.active().cloned();
+        let incoming = bundle.profile;
+        let old_same = config.profile(&incoming.id).cloned();
+        let prepared = Self::prepare_profile_for_save(&incoming, old_same.as_ref());
+        if let Some(slot) = config.profile_mut(&prepared.id) {
+            *slot = prepared;
+        } else {
+            config.profiles.push(prepared);
+        }
+        config.active_profile = Some(incoming.id.clone());
+        match self
+            .commit_candidate(config, old_active.as_ref(), &[])
+            .await
+        {
+            Ok(saved) => Ok(saved),
+            Err(error) => {
+                // Remove staged secrets we just wrote for the failed import.
+                let refs: Vec<String> = bundle
+                    .pending_secrets
+                    .iter()
+                    .map(|secret| secret.reference.clone())
+                    .collect();
+                self.delete_secrets(&refs).await;
+                Err(error)
+            }
+        }
+    }
+
+    // ── subscriptions ───────────────────────────────────────────
+
+    pub async fn subscription_preview_new(
+        &self,
+        url: &str,
+        name: Option<String>,
+    ) -> NetworkResult<SubscriptionPlanView> {
+        self.subscription_preview_inner(None, url, name).await
+    }
+
+    pub async fn subscription_preview_refresh(
+        &self,
+        subscription_id: &str,
+    ) -> NetworkResult<SubscriptionPlanView> {
+        let config = self.store.load()?;
+        let profile = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let subscription = profile
+            .subscription(subscription_id)
+            .cloned()
+            .ok_or_else(|| NetworkError::new("subscription_not_found", "订阅不存在"))?;
+        let store = self.secrets.clone();
+        let reference = subscription.url_ref.clone();
+        let raw_url = tokio::task::spawn_blocking(move || store.get(&reference))
+            .await
+            .map_err(|error| {
+                NetworkError::with_detail(
+                    "secret_store_failed",
+                    "读取订阅凭据任务失败",
+                    error.to_string(),
+                )
+            })??;
+        self.subscription_preview_inner(
+            Some(subscription_id),
+            &raw_url,
+            Some(subscription.name.clone()),
+        )
+        .await
+    }
+
+    async fn subscription_preview_inner(
+        &self,
+        existing_id: Option<&str>,
+        url: &str,
+        name: Option<String>,
+    ) -> NetworkResult<SubscriptionPlanView> {
+        let trimmed_url = url.trim();
+        let source_label = validate_subscription_url(trimmed_url)?;
+        let fetched = fetch_subscription(trimmed_url).await?;
+        let config = self.store.load()?;
+        let profile = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let existing = existing_id.and_then(|id| profile.subscription(id).cloned());
+        let display_name = name
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| existing.as_ref().map(|sub| sub.name.clone()))
+            .unwrap_or_else(|| "订阅".to_owned());
+        let url_ref = existing
+            .as_ref()
+            .map(|sub| sub.url_ref.clone())
+            .unwrap_or_else(|| subscription_secret_reference(&generate_id("sub")));
+        // For a new subscription the plan picks its own subscription id; the
+        // URL reference is derived from that id at confirm time.
+        let plan = plan_subscription_update(
+            &profile,
+            existing_id,
+            &display_name,
+            &url_ref,
+            &source_label,
+            &fetched.payload,
+            fetched.usage.clone(),
+        )?;
+        let blocking_issues = plan.blocking_issues.clone();
+        let can_confirm = !plan.summary.blocking && blocking_issues.is_empty();
+        let plan_id = generate_id("subplan");
+        let subscription_id = plan.summary.subscription_id.clone().unwrap_or_default();
+        let url_ref = if existing_id.is_none() {
+            subscription_secret_reference(&subscription_id)
+        } else {
+            url_ref
+        };
+        let summary = plan.summary.clone();
+        if can_confirm {
+            let pending = PendingSubscription {
+                plan,
+                url_ref,
+                raw_url: trimmed_url.to_owned(),
+                created_at_ms: now_ms(),
+            };
+            let mut pending_map = self
+                .pending_subscriptions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pending_map.len() >= MAX_PENDING {
+                if let Some(oldest) = pending_map
+                    .iter()
+                    .min_by_key(|(_, item)| item.created_at_ms)
+                    .map(|(key, _)| key.clone())
+                {
+                    pending_map.remove(&oldest);
+                }
+            }
+            pending_map.insert(plan_id.clone(), pending);
+        }
+        Ok(SubscriptionPlanView {
+            plan_id,
+            can_confirm,
+            summary,
+            blocking_issues,
+        })
+    }
+
+    pub async fn subscription_confirm(&self, plan_id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let pending = {
+            let mut guard = self
+                .pending_subscriptions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(plan_id)
+        }
+        .ok_or_else(|| NetworkError::new("subscription_plan_missing", "订阅预览不存在或已过期"))?;
+        if pending.plan.summary.blocking {
+            return Err(issues_to_error(pending.plan.blocking_issues));
+        }
+        // New subscription URL reference must be stable (based on chosen id).
+        let mut plan = pending.plan;
+        let subscription_id = plan
+            .summary
+            .subscription_id
+            .clone()
+            .ok_or_else(|| NetworkError::new("subscription_plan_invalid", "订阅计划缺少 id"))?;
+        let url_ref = pending.url_ref.clone();
+        if let Some(sub) = plan
+            .profile
+            .subscriptions
+            .iter_mut()
+            .find(|sub| sub.id == subscription_id)
+        {
+            sub.url_ref = url_ref.clone();
+        }
+        self.write_pending_secrets(&plan.pending_secrets).await?;
+        {
+            let store = self.secrets.clone();
+            let reference = url_ref.clone();
+            let value = pending.raw_url.clone();
+            tokio::task::spawn_blocking(move || store.set(&reference, &value))
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "secret_store_failed",
+                        "写入订阅凭据任务失败",
+                        error.to_string(),
+                    )
+                })??;
+        }
+        let mut config = self.store.load()?;
+        let old_active = config.active().cloned();
+        let candidate_profile = plan.profile.clone();
+        if let Some(slot) = config.profile_mut(&candidate_profile.id) {
+            *slot = candidate_profile;
+        } else {
+            return Err(NetworkError::new("profile_not_found", "网络配置不存在"));
+        }
+        match self
+            .commit_candidate(config, old_active.as_ref(), &plan.removed_secret_refs)
+            .await
+        {
+            Ok(saved) => Ok(saved),
+            Err(error) => {
+                let refs: Vec<String> = plan
+                    .pending_secrets
+                    .iter()
+                    .map(|secret| secret.reference.clone())
+                    .collect();
+                self.delete_secrets(&refs).await;
+                self.delete_secrets(&[url_ref]).await;
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn delete_subscription(&self, subscription_id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        let config = self.store.load()?;
+        let active = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let Some(subscription) = active.subscription(subscription_id).cloned() else {
+            return Err(NetworkError::new("subscription_not_found", "订阅不存在"));
+        };
+        let node_ids: BTreeSet<String> = active
+            .nodes
+            .iter()
+            .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
+            .map(|node| node.id.clone())
+            .collect();
+        let mut issues = Vec::new();
+        for group in &active.groups {
+            for member in &group.members {
+                let id = member.strip_prefix("node:").unwrap_or(member);
+                if node_ids.contains(id) {
+                    issues.push(ConfigIssue::blocking(
+                        "subscription_nodes_referenced",
+                        format!("groups[{}]", group.name),
+                        format!("策略组 {} 引用了订阅节点，请先调整", group.name),
+                    ));
+                }
+            }
+        }
+        for rule in &active.rules {
+            if let Target::Outbound { id } = &rule.target {
+                if node_ids.contains(id) {
+                    issues.push(ConfigIssue::blocking(
+                        "subscription_nodes_referenced",
+                        format!("rules[{}]", rule.id),
+                        format!("规则 {} 引用了订阅节点，请先调整", rule.label()),
+                    ));
+                }
+            }
+        }
+        for policy in &active.app_policies {
+            let mut refs = Vec::new();
+            if let Some(target) = &policy.target {
+                refs.push(target);
+            }
+            if let Some(target) = &policy.route_after_rules {
+                refs.push(target);
+            }
+            for rule in &policy.rules {
+                refs.push(&rule.target);
+            }
+            for target in refs {
+                if let Target::Outbound { id } = target {
+                    if node_ids.contains(id) {
+                        issues.push(ConfigIssue::blocking(
+                            "subscription_nodes_referenced",
+                            format!("app_policies[{}]", policy.label),
+                            format!("应用 {} 固定引用了订阅节点，请先调整", policy.label),
+                        ));
+                    }
+                }
+            }
+        }
+        if !issues.is_empty() {
+            return Err(issues_to_error(issues));
+        }
+        let mut profile = active;
+        profile
+            .subscriptions
+            .retain(|sub| sub.id != subscription_id);
+        let mut removed_refs = vec![subscription.url_ref.clone()];
+        for node in profile
+            .nodes
+            .iter()
+            .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
+        {
+            if let Some(reference) = node.secret_ref.clone() {
+                removed_refs.push(reference);
+            }
+        }
+        profile
+            .nodes
+            .retain(|node| node.subscription_id.as_deref() != Some(subscription_id));
+        // If a group lost all members, record a clear validation failure.
+        let (candidate, old_profile, mut removed) = self.build_candidate_with_profile(profile)?;
+        removed.extend(removed_refs);
+        self.commit_candidate(candidate, old_profile.as_ref(), &removed)
+            .await
+    }
+
+    async fn auto_refresh_subscriptions(&self) {
+        let Ok(config) = self.store.load() else {
+            return;
+        };
+        let Some(profile) = config.active().cloned() else {
+            return;
+        };
+        let now = now_ms();
+        for subscription in profile.subscriptions.clone() {
+            if !subscription.auto_refresh {
+                continue;
+            }
+            let interval_ms = u64::from(subscription.refresh_interval_hours.max(1)) * 3_600_000;
+            if now.saturating_sub(subscription.updated_at_ms) < interval_ms {
+                continue;
+            }
+            match self.subscription_preview_refresh(&subscription.id).await {
+                Ok(preview) => {
+                    if preview.can_confirm {
+                        if let Err(error) = self.subscription_confirm(&preview.plan_id).await {
+                            self.record_subscription_error(&subscription.id, &error.message)
+                                .await;
+                        }
+                    } else {
+                        let message = if preview.blocking_issues.is_empty() {
+                            "订阅更新需要用户确认".to_owned()
+                        } else {
+                            preview
+                                .blocking_issues
+                                .first()
+                                .map(|issue| issue.message.clone())
+                                .unwrap_or_else(|| "订阅更新被拒绝".to_owned())
+                        };
+                        self.record_subscription_error(&subscription.id, &message)
+                            .await;
+                    }
+                }
+                Err(error) => {
+                    self.record_subscription_error(&subscription.id, &error.message)
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn record_subscription_error(&self, subscription_id: &str, message: &str) {
+        let Ok(config) = self.store.load() else {
+            return;
+        };
+        let mut profile = match config.active().cloned() {
+            Some(profile) => profile,
+            None => return,
+        };
+        if let Some(sub) = profile
+            .subscriptions
+            .iter_mut()
+            .find(|sub| sub.id == subscription_id)
+        {
+            sub.last_error = Some(message.to_owned());
+        } else {
+            return;
+        }
+        // Persist the error note without re-applying the runtime (nodes and
+        // routing are unchanged).
+        let mut candidate = config;
+        if let Some(slot) = candidate.profile_mut(&profile.id) {
+            *slot = profile;
+        }
+        let _ = self.store.save(&candidate);
+    }
+
+    // ── connect / disconnect / system proxy ────────────────────
+
+    pub async fn set_connected(
+        &self,
+        enabled: bool,
+        force_proxy: bool,
+    ) -> NetworkResult<ConnectOutcome> {
+        let _op = self.op.lock().await;
+        let mut warnings = Vec::new();
+        if enabled {
+            let config = self.store.load()?;
+            let profile = config
+                .active()
+                .cloned()
+                .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+            let status = self.apply_profile_to_runtime(&profile, true).await?;
+            if let Some(target) = self.current_target(&status) {
+                if profile.inbound.system_proxy {
+                    let manager = self.system_proxy.clone();
+                    let target_for_task = target.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        manager.enable(&target_for_task, force_proxy)
+                    })
+                    .await
+                    .map_err(|error| {
+                        NetworkError::with_detail(
+                            "system_proxy_failed",
+                            "系统代理任务失败",
+                            error.to_string(),
+                        )
+                    })?;
+                    if let Err(error) = outcome {
+                        warnings.push(format!(
+                            "本地代理已启动，但系统代理未接管：{}",
+                            mesh_error_text(&error)
+                        ));
+                    }
+                }
+            }
+            let system_proxy = self.system_proxy_status_async(&status).await?;
+            Ok(ConnectOutcome {
+                status,
+                system_proxy,
+                warnings,
+            })
+        } else {
+            // Restore the system proxy before the listener disappears.
+            let status = self.runtime.status().await;
+            let proxy_status = self.system_proxy_status_async(&status).await?;
+            if proxy_status.owned {
+                let manager = self.system_proxy.clone();
+                match tokio::task::spawn_blocking(move || manager.disable(false)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => warnings.push(format!(
+                        "系统代理未能正常恢复：{}（已保留恢复记录）",
+                        mesh_error_text(&error)
+                    )),
+                    Err(error) => warnings.push(format!("系统代理恢复任务失败：{error}")),
+                }
+            }
+            let status = self.runtime.stop().await.map_err(NetworkError::from)?;
+            let system_proxy = self.system_proxy_status_async(&status).await?;
+            Ok(ConnectOutcome {
+                status,
+                system_proxy,
+                warnings,
+            })
+        }
+    }
+
+    async fn system_proxy_status_async(
+        &self,
+        status: &GatewayStatus,
+    ) -> NetworkResult<SystemProxyStatus> {
+        let manager = self.system_proxy.clone();
+        let target = self.current_target(status);
+        tokio::task::spawn_blocking(move || Ok::<_, NetworkError>(manager.status(target)))
+            .await
+            .map_err(|error| {
+                NetworkError::with_detail(
+                    "system_proxy_failed",
+                    "读取系统代理任务失败",
+                    error.to_string(),
+                )
+            })?
+    }
+
+    pub async fn system_proxy_status(&self) -> NetworkResult<SystemProxyStatus> {
+        let status = self.runtime.status().await;
+        self.system_proxy_status_async(&status).await
+    }
+
+    pub async fn set_system_proxy(
+        &self,
+        enabled: bool,
+        force: bool,
+    ) -> NetworkResult<SystemProxyStatus> {
+        let _op = self.op.lock().await;
+        let status = self.runtime.status().await;
+        if enabled {
+            let Some(target) = self.current_target(&status) else {
+                return Err(NetworkError::new(
+                    "gateway_not_running",
+                    "请先启动本地代理，再接管系统代理",
+                ));
+            };
+            let manager = self.system_proxy.clone();
+            let target_task = target.clone();
+            let result = tokio::task::spawn_blocking(move || manager.enable(&target_task, force))
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "system_proxy_failed",
+                        "系统代理任务失败",
+                        error.to_string(),
+                    )
+                })?;
+            result.map_err(NetworkError::from)?;
+        } else {
+            let manager = self.system_proxy.clone();
+            let result = tokio::task::spawn_blocking(move || manager.disable(force))
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "system_proxy_failed",
+                        "系统代理任务失败",
+                        error.to_string(),
+                    )
+                })?;
+            result.map_err(NetworkError::from)?;
+        }
+        // Persist the user's intent on the active profile without re-applying
+        // the runtime (the takeover itself is already in effect).
+        if let Ok(mut config) = self.store.load() {
+            if let Some(active_id) = config.active_profile.clone() {
+                if let Some(profile) = config.profile_mut(&active_id) {
+                    profile.inbound.system_proxy = enabled;
+                    let _ = self.store.save(&config);
+                }
+            }
+        }
+        let status = self.runtime.status().await;
+        self.system_proxy_status_async(&status).await
+    }
+
+    // ── probes ──────────────────────────────────────────────────
+
+    fn effective_probe_interval(&self, profile: &Profile) -> u32 {
+        let mut interval = profile.runtime.probe_interval_seconds.max(5);
+        for group in profile.groups.iter().filter(|group| group.enabled) {
+            interval = interval.min(group.interval_seconds.max(5));
+        }
+        interval
+    }
+
+    pub async fn probe_node(&self, node_id: &str) -> NetworkResult<GatewayProbe> {
+        let profile = self.get_active_profile()?;
+        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+        let gateway_id = compiled
+            .node_outbound_ids
+            .get(node_id)
+            .cloned()
+            .ok_or_else(|| NetworkError::new("node_not_found", "节点不存在"))?;
+        let target = compiled.probe_target.clone().unwrap_or_else(|| {
+            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
+        });
+        let probe = self
+            .runtime
+            .probe_outbound(&compiled.config, Some(&gateway_id), &target)
+            .await
+            .map_err(NetworkError::from)?;
+        self.last_probes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(node_id.to_owned(), probe.clone());
+        Ok(probe)
+    }
+
+    pub async fn probe_all(&self) -> NetworkResult<Vec<(String, GatewayProbe)>> {
+        let profile = self.get_active_profile()?;
+        let results = self.probe_all_internal(&profile).await;
+        Ok(results)
+    }
+
+    async fn probe_all_internal(&self, profile: &Profile) -> Vec<(String, GatewayProbe)> {
+        let _probe_guard = self.probe_lock.lock().await;
+        let Ok(compiled) = compile_profile(profile) else {
+            return Vec::new();
+        };
+        let target = compiled.probe_target.clone().unwrap_or_else(|| {
+            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
+        });
+        let mut results = Vec::new();
+        for node in profile.nodes.iter().filter(|node| node.enabled) {
+            let Some(gateway_id) = compiled.node_outbound_ids.get(&node.id) else {
+                continue;
+            };
+            if let Ok(probe) = self
+                .runtime
+                .probe_outbound(&compiled.config, Some(gateway_id), &target)
+                .await
+            {
+                self.last_probes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(node.id.clone(), probe.clone());
+                results.push((node.id.clone(), probe));
+            }
+        }
+        *self
+            .last_probe_at_ms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now_ms());
+        results
+    }
+
+    // ── quotas ──────────────────────────────────────────────────
+
+    pub async fn enforce_quotas(&self) -> NetworkResult<()> {
+        if self.runtime.status().await.state != GatewayState::Running {
+            return Ok(());
+        }
+        let snapshot = self.runtime.connections();
+        let now = now_ms();
+        let meta = self
+            .quota_meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if meta.is_empty() {
+            return Ok(());
+        }
+        let mut newly_blocked: Vec<String> = Vec::new();
+        let mut any_unblocked = false;
+        {
+            let mut state = self
+                .quota_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (policy_id, (quota, period)) in &meta {
+                let entry = state
+                    .entry(policy_id.clone())
+                    .or_insert_with(|| QuotaRuntimeState {
+                        quota: *quota,
+                        period: *period,
+                        period_start_ms: now,
+                        used_bytes: 0,
+                        seen: BTreeMap::new(),
+                        blocked: false,
+                    });
+                if entry.quota != *quota || entry.period != *period {
+                    entry.quota = *quota;
+                    entry.period = *period;
+                    entry.period_start_ms = now;
+                    entry.used_bytes = 0;
+                    entry.seen.clear();
+                    if entry.blocked {
+                        entry.blocked = false;
+                        any_unblocked = true;
+                    }
+                }
+                if now.saturating_sub(entry.period_start_ms)
+                    >= period.seconds().saturating_mul(1000)
+                {
+                    entry.period_start_ms = now;
+                    entry.used_bytes = 0;
+                    entry.seen.clear();
+                    if entry.blocked {
+                        entry.blocked = false;
+                        any_unblocked = true;
+                    }
+                }
+                let mut delta = 0u64;
+                let mut active_ids = BTreeSet::new();
+                for conn in snapshot
+                    .connections
+                    .iter()
+                    .filter(|conn| conn.app_policy_id.as_deref() == Some(policy_id.as_str()))
+                {
+                    active_ids.insert(conn.id);
+                    let total = conn.upload_bytes.saturating_add(conn.download_bytes);
+                    let previous = entry.seen.get(&conn.id).copied().unwrap_or(0);
+                    if total > previous {
+                        delta = delta.saturating_add(total - previous);
+                        entry.seen.insert(conn.id, total);
+                    }
+                }
+                entry.seen.retain(|id, _| active_ids.contains(id));
+                entry.used_bytes = entry.used_bytes.saturating_add(delta);
+                if entry.used_bytes >= entry.quota && !entry.blocked {
+                    entry.blocked = true;
+                    newly_blocked.push(policy_id.clone());
+                }
+            }
+        }
+        if newly_blocked.is_empty() && !any_unblocked {
+            return Ok(());
+        }
+        // Disconnect active connections of newly blocked policies.
+        for policy_id in &newly_blocked {
+            for conn in snapshot
+                .connections
+                .iter()
+                .filter(|conn| conn.app_policy_id.as_deref() == Some(policy_id.as_str()))
+                .filter(|conn| conn.status == ConnectionStatus::Active)
+            {
+                self.runtime.disconnect_connection(conn.id);
+            }
+        }
+        // Re-apply the compiled active profile with quota overrides.
+        let profile = self.get_active_profile()?;
+        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+        let mut gateway_config = compiled.config;
+        gateway_config.enabled = true;
+        self.apply_quota_overrides(&mut gateway_config);
+        let _ = self.runtime.apply(gateway_config).await;
+        Ok(())
+    }
+
+    pub async fn reset_policy_quota(&self, policy_id: &str) -> NetworkResult<NativeConfig> {
+        let _op = self.op.lock().await;
+        {
+            let mut state = self
+                .quota_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = state.get_mut(policy_id) {
+                entry.used_bytes = 0;
+                entry.seen.clear();
+                entry.period_start_ms = now_ms();
+                entry.blocked = false;
+            }
+        }
+        let profile = self.get_active_profile()?;
+        if self.runtime.status().await.state == GatewayState::Running {
+            let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+            let mut gateway_config = compiled.config;
+            gateway_config.enabled = true;
+            self.apply_quota_overrides(&mut gateway_config);
+            self.runtime
+                .apply(gateway_config)
+                .await
+                .map_err(NetworkError::from)?;
+        }
+        self.store.load()
+    }
+
+    // ── views ───────────────────────────────────────────────────
+
+    async fn build_proxy_view(&self) -> NetworkResult<ProxyCenterView> {
+        let config = self.store.load()?;
+        let profile = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        let status = self.runtime.status().await;
+        let system_proxy = self.system_proxy_status_async(&status).await?;
+        let compiled = compile_profile(&profile).ok();
+        let probes = self
+            .last_probes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let nodes: Vec<ProxyNodeView> = profile
+            .nodes
+            .iter()
+            .map(|node| ProxyNodeView {
+                id: node.id.clone(),
+                label: node.label.clone(),
+                protocol: node.protocol,
+                host: node.host.clone(),
+                port: node.port,
+                method: node.method.clone(),
+                tls_sni: node.tls_sni.clone(),
+                enabled: node.enabled,
+                favorite: node.favorite,
+                tags: node.tags.clone(),
+                subscription_id: node.subscription_id.clone(),
+                source: node.source.clone(),
+                has_secret: node.secret_ref.is_some(),
+                gateway_id: compiled
+                    .as_ref()
+                    .and_then(|item| item.node_outbound_ids.get(&node.id).cloned()),
+                probe: probes.get(&node.id).cloned(),
+            })
+            .collect();
+        let subscriptions = profile
+            .subscriptions
+            .iter()
+            .map(|sub| SubscriptionView {
+                id: sub.id.clone(),
+                name: sub.name.clone(),
+                source_label: sub.source_label.clone(),
+                auto_refresh: sub.auto_refresh,
+                refresh_interval_hours: sub.refresh_interval_hours,
+                updated_at_ms: sub.updated_at_ms,
+                last_error: sub.last_error.clone(),
+                usage: sub.usage.clone(),
+                node_count: profile
+                    .nodes
+                    .iter()
+                    .filter(|node| node.subscription_id.as_deref() == Some(sub.id.as_str()))
+                    .count(),
+            })
+            .collect();
+        let blocking_issues = profile.blocking_issues();
+        Ok(ProxyCenterView {
+            profile_id: profile.id.clone(),
+            profile_name: profile.name.clone(),
+            revision: profile.revision,
+            mode: profile.runtime.mode.as_str().to_owned(),
+            default_target: profile.runtime.default_target.clone(),
+            default_target_label: profile.runtime.default_target.label(&profile),
+            nodes,
+            groups: profile.groups.clone(),
+            subscriptions,
+            app_ingresses: self.runtime.app_ingress_status(),
+            gateway: status,
+            system_proxy,
+            probe_target: profile.runtime.probe_target.clone(),
+            probe_interval_seconds: profile.runtime.probe_interval_seconds,
+            import_issues: profile.import_issues.clone(),
+            blocking_issues,
+            last_probe_at_ms: *self
+                .last_probe_at_ms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        })
+    }
+
+    pub async fn proxy_center(&self) -> NetworkResult<ProxyCenterView> {
+        self.build_proxy_view().await
+    }
+
+    pub async fn overview(&self) -> NetworkResult<NetworkOverview> {
+        let view = self.build_proxy_view().await?;
+        let profile = self.get_active_profile()?;
+        let connections = self.runtime.connections();
+        let (latest, upload_rate, download_rate) = {
+            let observer = self
+                .observer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let upload: u64 = observer
+                .latest
+                .traffic
+                .iter()
+                .map(|item| item.upload_bytes_per_sec)
+                .sum();
+            let download: u64 = observer
+                .latest
+                .traffic
+                .iter()
+                .map(|item| item.download_bytes_per_sec)
+                .sum();
+            (observer.latest.clone(), upload, download)
+        };
+        let gateway_stats = connections.stats.clone();
+        Ok(NetworkOverview {
+            profile_id: profile.id.clone(),
+            profile_name: profile.name.clone(),
+            revision: profile.revision,
+            mode: profile.runtime.mode.as_str().to_owned(),
+            default_target_label: profile.runtime.default_target.label(&profile),
+            gateway: view.gateway,
+            connections: gateway_stats,
+            system_proxy: view.system_proxy,
+            app_ingress_count: view.app_ingresses.len(),
+            app_ingress_active: view.app_ingresses.iter().map(|item| item.active).sum(),
+            observed_connections: latest.coverage.connection_count,
+            observed_processes: latest.coverage.process_count,
+            upload_bytes_per_sec: upload_rate,
+            download_bytes_per_sec: download_rate,
+            blocking_issues: view.blocking_issues.clone(),
+            warning_count: profile
+                .import_issues
+                .iter()
+                .filter(|issue| !issue.is_blocking())
+                .count(),
+            probe_target: view.probe_target.clone(),
+            dns_cache_entries: self.dns.cache_len(),
+        })
+    }
+
+    pub async fn apps_view(&self) -> NetworkResult<AppsView> {
+        let profile = self.get_active_profile()?;
+        let runtime_status = self.runtime.status().await;
+        let ingresses = self.runtime.app_ingress_status();
+        let ingress_by_id: BTreeMap<String, AppIngressRuntimeView> = ingresses
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+        let quota = self
+            .quota_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let gateway_connections = self.runtime.connections();
+        let mut policies = Vec::new();
+        for policy in &profile.app_policies {
+            let runtime = ingress_by_id.get(&policy.id);
+            let active_connections = runtime.map(|item| item.active).unwrap_or(0);
+            let accepted = runtime.map(|item| item.accepted).unwrap_or(0);
+            let status = if !policy.enabled {
+                "disabled".to_owned()
+            } else if runtime_status.state != GatewayState::Running {
+                "configured".to_owned()
+            } else if runtime.is_none() {
+                "unavailable".to_owned()
+            } else if quota.get(&policy.id).is_some_and(|entry| entry.blocked) {
+                "quota_exceeded".to_owned()
+            } else if active_connections > 0 {
+                "active".to_owned()
+            } else {
+                "configured".to_owned()
+            };
+            let listen = runtime
+                .and_then(|item| item.listen)
+                .map(|addr| addr.to_string());
+            let launch_env = runtime.and_then(|item| item.listen).map(|addr| {
+                crate::apps::proxy_environment_text(&addr.ip().to_string(), addr.port(), &[])
+            });
+            let quota_entry = quota.get(&policy.id);
+            let quota_view = PolicyQuotaView {
+                quota_bytes: policy.quota_bytes,
+                period: policy.quota_period,
+                used_bytes: quota_entry.map(|entry| entry.used_bytes).unwrap_or(0),
+                period_start_ms: quota_entry.map(|entry| entry.period_start_ms).unwrap_or(0),
+                exceeded: quota_entry.map(|entry| entry.blocked).unwrap_or(false),
+            };
+            policies.push(AppPolicyView {
+                id: policy.id.clone(),
+                identity_key: policy.identity_key.clone(),
+                label: policy.label.clone(),
+                mode: policy.mode,
+                target_label: policy.target.as_ref().map(|target| target.label(&profile)),
+                enabled: policy.enabled,
+                status,
+                listen,
+                accepted,
+                active_connections,
+                upload_limit_kbps: policy.upload_limit_kbps,
+                download_limit_kbps: policy.download_limit_kbps,
+                max_connections: policy.max_connections,
+                quota: quota_view,
+                launch_env,
+                rules: policy.rules.clone(),
+                route_after_rules_label: policy
+                    .route_after_rules
+                    .as_ref()
+                    .map(|target| target.label(&profile)),
+                created_at_ms: policy.created_at_ms,
+                updated_at_ms: policy.updated_at_ms,
+            });
+        }
+        // Observed applications derived from the latest system snapshot.
+        let (latest, coverage) = {
+            let observer = self
+                .observer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (observer.latest.clone(), observer.latest.coverage.clone())
+        };
+        let mut observed: BTreeMap<String, ObservedAppSummary> = BTreeMap::new();
+        for connection in &latest.connections {
+            let key = connection
+                .app_key
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned());
+            let label = connection
+                .app_label
+                .clone()
+                .or_else(|| connection.process_name.clone())
+                .unwrap_or_else(|| "未知应用".to_owned());
+            let entry = observed
+                .entry(key.clone())
+                .or_insert_with(|| ObservedAppSummary {
+                    app_key: key.clone(),
+                    label: label.clone(),
+                    active_connections: 0,
+                    connections: 0,
+                    upload_bytes: 0,
+                    download_bytes: 0,
+                    pids: Vec::new(),
+                    controllable: false,
+                });
+            entry.connections += 1;
+            if connection.state != "LISTEN" && connection.remote_addr != "*" {
+                entry.active_connections += 1;
+            }
+            entry.upload_bytes = entry.upload_bytes.saturating_add(connection.upload_bytes);
+            entry.download_bytes = entry
+                .download_bytes
+                .saturating_add(connection.download_bytes);
+            if let Some(pid) = connection.pid {
+                if !entry.pids.contains(&pid) {
+                    entry.pids.push(pid);
+                }
+            }
+        }
+        // Apps with an explicit policy are controllable through their ingress.
+        for summary in observed.values_mut() {
+            summary.controllable = profile
+                .app_policies
+                .iter()
+                .any(|policy| policy.enabled && policy.identity_key == summary.app_key);
+        }
+        // Gateway-controlled connections mark their policy as controllable.
+        for conn in &gateway_connections.connections {
+            if let Some(policy_id) = conn.app_policy_id.as_deref() {
+                if let Some(policy) = profile.app_policies.iter().find(|p| p.id == policy_id) {
+                    let entry = observed
+                        .entry(policy.identity_key.clone())
+                        .or_insert_with(|| ObservedAppSummary {
+                            app_key: policy.identity_key.clone(),
+                            label: policy.label.clone(),
+                            active_connections: 0,
+                            connections: 0,
+                            upload_bytes: 0,
+                            download_bytes: 0,
+                            pids: Vec::new(),
+                            controllable: true,
+                        });
+                    entry.controllable = true;
+                }
+            }
+        }
+        let mut observed_apps: Vec<ObservedAppSummary> = observed.into_values().collect();
+        observed_apps.sort_by(|left, right| {
+            (right.upload_bytes + right.download_bytes)
+                .cmp(&(left.upload_bytes + left.download_bytes))
+        });
+        Ok(AppsView {
+            profile_id: profile.id.clone(),
+            policies,
+            observed_apps,
+            coverage,
+        })
+    }
+
+    // ── observation & processes ────────────────────────────────
+
+    /// Blocking sample (runs netstat/nettop/ps). Call from a blocking thread.
+    pub fn sample_observation_blocking(&self) -> ObservationSnapshot {
+        let hints_map = self.dns.cache_hints();
+        let hints: BTreeMap<IpAddr, DnsHint> = hints_map
+            .into_iter()
+            .map(|(ip, domain)| (ip, DnsHint { domain }))
+            .collect();
+        let mut observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = observer.observer.sample(&hints);
+        observer.latest = snapshot.clone();
+        observer.last_sampled_ms = snapshot.sampled_at_ms;
+        snapshot
+    }
+
+    pub async fn observe_now(self: &Arc<Self>) -> ObservationSnapshot {
+        let service = self.clone_for_blocking();
+        tokio::task::spawn_blocking(move || service.sample_observation_blocking())
+            .await
+            .unwrap_or_else(|_| self.cached_observation())
+    }
+
+    fn cached_observation(&self) -> ObservationSnapshot {
+        self.observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .latest
+            .clone()
+    }
+
+    fn clone_for_blocking(self: &Arc<Self>) -> Arc<Self> {
+        self.clone()
+    }
+
+    pub fn system_observation(&self) -> ObservationSnapshot {
+        self.cached_observation()
+    }
+
+    pub async fn connections_view(self: &Arc<Self>) -> UnifiedConnectionsView {
+        // Refresh the system snapshot if it is older than the observer period
+        // so users do not have to wait for the background loop.
+        let stale = {
+            let observer = self
+                .observer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            observer.last_sampled_ms == 0
+                || now_ms().saturating_sub(observer.last_sampled_ms) > 2_500
+        };
+        let system = if stale {
+            let service = self.clone_for_blocking();
+            match tokio::task::spawn_blocking(move || service.sample_observation_blocking()).await {
+                Ok(snapshot) => snapshot,
+                Err(_) => self.cached_observation(),
+            }
+        } else {
+            self.cached_observation()
+        };
+        let gateway = self.runtime.connections();
+        let mut limitations = system.coverage.limitations.clone();
+        limitations.extend(gateway.limitations.clone());
+        limitations.push("代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举，可能存在同一连接的两条视图，不会被合并为同一事实".to_owned());
+        UnifiedConnectionsView {
+            gateway,
+            system,
+            sampled_at_ms: now_ms(),
+            limitations,
+        }
+    }
+
+    /// 断开指定网关连接。返回是否真的取消了仍在进行的连接；
+    /// 系统观测连接不可通过网关断开，也不存在虚构的控制入口。
+    pub fn disconnect_connection(&self, id: u64) -> bool {
+        self.runtime.disconnect_connection(id)
+    }
+
+    pub fn processes_view(&self) -> ProcessPageView {
+        let inventory = match list_processes() {
+            Ok(inventory) => inventory,
+            Err(error) => ProcessInventory {
+                processes: Vec::new(),
+                total: 0,
+                sampled_at_ms: now_ms(),
+                self_uid: 0,
+                limitations: vec![format!("进程清单不可用：{error}")],
+            },
+        };
+        let (latest, last_sampled) = {
+            let observer = self
+                .observer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (observer.latest.clone(), observer.last_sampled_ms)
+        };
+        let mut connection_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut app_keys: BTreeMap<u32, String> = BTreeMap::new();
+        for connection in &latest.connections {
+            if connection.state == "LISTEN" || connection.remote_addr == "*" {
+                continue;
+            }
+            if let Some(pid) = connection.pid {
+                *connection_counts.entry(pid).or_insert(0) += 1;
+                if let Some(key) = &connection.app_key {
+                    app_keys.entry(pid).or_insert_with(|| key.clone());
+                }
+            }
+        }
+        let mut limitations = inventory.limitations.clone();
+        limitations.extend(latest.coverage.limitations.clone());
+        ProcessPageView {
+            inventory,
+            traffic: latest.traffic,
+            connection_counts,
+            app_keys,
+            sampled_at_ms: last_sampled.max(latest.sampled_at_ms),
+            limitations,
+        }
+    }
+
+    pub async fn terminate_process(
+        &self,
+        request: TerminateRequest,
+    ) -> NetworkResult<TerminateResult> {
+        tokio::task::spawn_blocking(move || terminate_process(&request))
+            .await
+            .map_err(|error| {
+                NetworkError::with_detail(
+                    "process_terminate_failed",
+                    "进程操作任务失败",
+                    error.to_string(),
+                )
+            })?
+            .map_err(|message| NetworkError::new("process_terminate_failed", message))
+    }
+
+    // ── DNS ─────────────────────────────────────────────────────
+
+    pub async fn dns_lookup(&self, host: &str) -> NetworkResult<DnsLookupResult> {
+        self.dns.lookup(host).await
+    }
+
+    pub fn dns_state(&self) -> DnsStateView {
+        DnsStateView {
+            config: self.dns.config(),
+            cache_entries: self.dns.cache_len(),
+            cache_hits: self.dns.stats.cache_hits.load(Ordering::Relaxed),
+            cache_misses: self.dns.stats.cache_misses.load(Ordering::Relaxed),
+            queries: self.dns.stats.queries.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn clear_dns_cache(&self) {
+        self.dns.clear_cache();
+    }
+
+    // ── HTTPS debug / MITM ─────────────────────────────────────
+
+    pub fn https_debug_view(&self) -> HttpsDebugView {
+        self.runtime.https_debug().view()
+    }
+
+    pub async fn generate_https_debug_ca(&self) -> NetworkResult<HttpsDebugView> {
+        let _op = self.op.lock().await;
+        let ca = Arc::new(DebugCa::generate().map_err(NetworkError::from)?);
+        let payload = serde_json::json!({
+            "cert_pem": ca.cert_pem(),
+            "key_pem": ca.key_pem().as_str(),
+        })
+        .to_string();
+        let store = self.secrets.clone();
+        tokio::task::spawn_blocking(move || store.set(CA_SECRET_REFERENCE, &payload))
+            .await
+            .map_err(|error| {
+                NetworkError::with_detail(
+                    "secret_store_failed",
+                    "保存调试 CA 失败",
+                    error.to_string(),
+                )
+            })??;
+        self.runtime.https_debug().install_ca(ca);
+        Ok(self.runtime.https_debug().view())
+    }
+
+    pub async fn remove_https_debug_ca(&self) -> NetworkResult<HttpsDebugView> {
+        let _op = self.op.lock().await;
+        self.runtime.https_debug().remove_ca();
+        let store = self.secrets.clone();
+        tokio::task::spawn_blocking(move || store.delete(CA_SECRET_REFERENCE))
+            .await
+            .map_err(|error| {
+                NetworkError::with_detail(
+                    "secret_store_failed",
+                    "删除调试 CA 失败",
+                    error.to_string(),
+                )
+            })??;
+        Ok(self.runtime.https_debug().view())
+    }
+
+    pub fn https_debug_requests(&self) -> Vec<HttpRequestView> {
+        self.runtime.https_debug().requests()
+    }
+
+    pub fn clear_https_debug_capture(&self) -> usize {
+        let runtime = self.runtime.https_debug();
+        let before = runtime.capture().count();
+        runtime.clear_capture();
+        before
+    }
+
+    // ── Surge modules (transactional registry) ─────────────────
+
+    fn modules_path(&self) -> PathBuf {
+        self.state_dir.join("modules.json")
+    }
+
+    fn persist_modules(&self, registry: &ModuleRegistry) -> NetworkResult<()> {
+        let payload = serde_json::json!({
+            "version": 1,
+            "modules": registry.installed(),
+        });
+        let bytes = serde_json::to_vec_pretty(&payload).map_err(|error| {
+            NetworkError::with_detail(
+                "module_serialize_failed",
+                "序列化模块注册表失败",
+                error.to_string(),
+            )
+        })?;
+        let path = self.modules_path();
+        let temp = path.with_extension("json.tmp");
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&temp)
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "module_persist_failed",
+                        "写入模块注册表失败",
+                        error.to_string(),
+                    )
+                })?;
+            file.write_all(&bytes).map_err(|error| {
+                NetworkError::with_detail(
+                    "module_persist_failed",
+                    "写入模块注册表失败",
+                    error.to_string(),
+                )
+            })?;
+            file.sync_all().map_err(|error| {
+                NetworkError::with_detail(
+                    "module_persist_failed",
+                    "同步模块注册表失败",
+                    error.to_string(),
+                )
+            })?;
+        }
+        std::fs::rename(&temp, &path).map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            NetworkError::with_detail(
+                "module_persist_failed",
+                "保存模块注册表失败",
+                error.to_string(),
+            )
+        })?;
+        Ok(())
+    }
+
+    fn restore_modules_sync(&self) {
+        let path = self.modules_path();
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let modules: Vec<InstalledModule> =
+            match serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|value| value.get("modules").cloned())
+                .and_then(|value| serde_json::from_value(value).ok())
+            {
+                Some(modules) => modules,
+                None => {
+                    self.startup_warnings
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push("模块注册表损坏，已忽略（未启用任何模块）".to_owned());
+                    return;
+                }
+            };
+        let mut registry = ModuleRegistry::default();
+        for module in modules {
+            registry.upsert(module);
+        }
+        // A module that can no longer activate must not be enabled silently;
+        // disable it and recompute the rest.
+        if registry.recompute().is_err() {
+            let mut fixed = ModuleRegistry::default();
+            for mut module in registry.installed().to_vec() {
+                module.enabled = false;
+                module.error = Some("启动恢复时模块无法启用，已停用".to_owned());
+                fixed.upsert(module);
+            }
+            let _ = fixed.recompute();
+            let _ = self.runtime.https_debug().replace_modules(fixed.clone());
+            let _ = self.persist_modules(&fixed);
+            self.startup_warnings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("部分模块启动恢复失败，已停用并保留错误信息".to_owned());
+            return;
+        }
+        let _ = self.runtime.https_debug().replace_modules(registry);
+    }
+
+    pub fn module_view(&self) -> ModuleSetView {
+        let registry = self.runtime.https_debug().modules();
+        let installed = registry.installed();
+        let active_ids: BTreeSet<&str> = registry
+            .active()
+            .iter()
+            .map(|module| module.id.as_str())
+            .collect();
+        ModuleSetView {
+            modules: installed
+                .iter()
+                .map(|module| {
+                    let caps = module_capabilities(&module.manifest);
+                    ModuleEntryView {
+                        id: module.id.clone(),
+                        name: module.name.clone(),
+                        enabled: module.enabled,
+                        active: active_ids.contains(module.id.as_str()),
+                        hosts: module.manifest.mitm_hosts.clone(),
+                        rules: module.manifest.rules.len(),
+                        scripts: module.manifest.scripts.len(),
+                        unsupported: module.manifest.unsupported.len(),
+                        external_resources: module.manifest.external_resources.clone(),
+                        effective: caps.effective,
+                        preview_only: caps.preview_only,
+                        rule_status: caps.rule_status,
+                        header_status: caps.header_status,
+                        error: module.error.clone(),
+                    }
+                })
+                .collect(),
+            active: active_ids.len(),
+        }
+    }
+
+    pub fn preview_module(&self, text: &str) -> NetworkResult<ModulePreviewView> {
+        let manifest = parse_module(text).map_err(NetworkError::from)?;
+        let authorized = self.runtime.https_debug().settings().authorized_hosts;
+        let preview = module_preview(&manifest, &authorized);
+        Ok(ModulePreviewView {
+            name: preview.manifest.name.clone(),
+            description: preview.manifest.description.clone(),
+            rule_lines: preview.rule_lines.clone(),
+            requested_hosts: preview.requested_hosts.clone(),
+            unauthorized_hosts: preview.unauthorized_hosts.clone(),
+            script_previews: preview
+                .script_previews
+                .iter()
+                .map(|script| ModuleScriptPreviewView {
+                    name: script.name.clone(),
+                    stage: script.stage.clone(),
+                    supported: script.supported,
+                    notes: script.notes.clone(),
+                })
+                .collect(),
+            external_resources: preview.manifest.external_resources.clone(),
+            unsupported: manifest
+                .unsupported
+                .iter()
+                .map(|line| ModuleUnsupportedView {
+                    line: line.line,
+                    text: line.text.clone(),
+                    reason: line.reason.clone(),
+                })
+                .collect(),
+            effective: preview.effective.clone(),
+            preview_only: preview.preview_only.clone(),
+            rule_status: preview.rule_status.clone(),
+            header_status: preview.header_status.clone(),
+            can_enable: preview.can_enable,
+            blockers: preview.blockers.clone(),
+            warnings: preview.warnings.clone(),
+        })
+    }
+
+    pub async fn import_module(&self, text: &str) -> NetworkResult<ModuleSetView> {
+        let _op = self.op.lock().await;
+        let manifest = parse_module(text).map_err(NetworkError::from)?;
+        let id = format!("m-{}", manifest.name);
+        let module = InstalledModule {
+            id: id.clone(),
+            name: manifest.name.clone(),
+            enabled: false,
+            manifest,
+            approved_external: Vec::new(),
+            imported_at_ms: now_ms(),
+            error: None,
+        };
+        let previous = self.runtime.https_debug().modules();
+        let mut registry = previous.clone();
+        registry.upsert(module);
+        self.runtime
+            .https_debug()
+            .replace_modules(registry.clone())
+            .map_err(NetworkError::from)?;
+        if let Err(error) = self.persist_modules(&registry) {
+            let _ = self.runtime.https_debug().replace_modules(previous);
+            return Err(error);
+        }
+        Ok(self.module_view())
+    }
+
+    pub async fn set_module_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> NetworkResult<ModuleSetView> {
+        let _op = self.op.lock().await;
+        let previous = self.runtime.https_debug().modules();
+        let Some(module) = previous
+            .installed()
+            .iter()
+            .find(|module| module.id == id)
+            .cloned()
+        else {
+            return Err(NetworkError::new("module_not_found", "模块不存在"));
+        };
+        let mut updated = module;
+        updated.enabled = enabled;
+        let mut registry = previous.clone();
+        registry.upsert(updated);
+        // Activation is atomic: a failed recompute leaves the old set active.
+        self.runtime
+            .https_debug()
+            .replace_modules(registry.clone())
+            .map_err(NetworkError::from)?;
+        // Persistence failure rolls back the runtime registry too, so the
+        // active behaviour and the persisted state cannot diverge.
+        if let Err(error) = self.persist_modules(&registry) {
+            let _ = self.runtime.https_debug().replace_modules(previous);
+            return Err(error);
+        }
+        Ok(self.module_view())
+    }
+
+    pub async fn remove_module(&self, id: &str) -> NetworkResult<ModuleSetView> {
+        let _op = self.op.lock().await;
+        let previous = self.runtime.https_debug().modules();
+        let mut registry = previous.clone();
+        if !registry.remove(id) {
+            return Err(NetworkError::new("module_not_found", "模块不存在"));
+        }
+        self.runtime
+            .https_debug()
+            .replace_modules(registry.clone())
+            .map_err(NetworkError::from)?;
+        if let Err(error) = self.persist_modules(&registry) {
+            let _ = self.runtime.https_debug().replace_modules(previous);
+            return Err(error);
+        }
+        Ok(self.module_view())
+    }
+
+    // ── AI upstream correlation ────────────────────────────────
+
+    fn ai_ingress_listen(&self) -> Option<std::net::SocketAddr> {
+        self.runtime
+            .app_ingress_status()
+            .into_iter()
+            .find(|item| item.id == "ai_gateway")
+            .and_then(|item| item.listen)
+    }
+
+    pub fn ai_shim_url(&self) -> Option<String> {
+        self.ai_shim_addr
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map(|addr| format!("http://{addr}"))
+    }
+
+    pub fn ai_correlation_view(&self) -> NetworkResult<AiCorrelationView> {
+        let profile = self.get_active_profile().ok();
+        let enabled = profile
+            .as_ref()
+            .map(|profile| profile.ai_routing.enabled)
+            .unwrap_or(false);
+        let snapshot = self.runtime.connections();
+        let live: BTreeMap<u64, &meshvia_gateway::connections::ConnectionView> = snapshot
+            .connections
+            .iter()
+            .map(|connection| (connection.id, connection))
+            .collect();
+        let correlations: Vec<AiCorrelation> = self
+            .ai_correlations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .rev()
+            .map(|correlation| {
+                let mut refreshed = correlation.clone();
+                for link in refreshed.connections.iter_mut() {
+                    if let Some(connection) = live.get(&link.connection_id) {
+                        *link = link_from_connection(connection);
+                    }
+                }
+                refreshed
+            })
+            .collect();
+        let in_flight: Vec<AiInFlightView> = self
+            .ai_pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .map(|pending| AiInFlightView {
+                request_id: pending.request_id.clone(),
+                client: pending.client.clone(),
+                route: pending.route.clone(),
+                provider_id: pending.provider_id.clone(),
+                provider_name: pending.provider_name.clone(),
+                provider_hosts: pending.provider_hosts.clone(),
+                started_at_ms: pending.started_at_ms,
+            })
+            .collect();
+        Ok(AiCorrelationView {
+            enabled,
+            ai_ingress_active: self.ai_ingress_listen().is_some(),
+            shim_url: self.ai_shim_url(),
+            in_flight,
+            correlations,
+            limitations: vec![
+                "AI 请求与网络连接的关联依据专用 AI 入口连接记录、目标主机与时间窗口；一个 AI 请求可对应多个连接（重试/多连接），一个连接也可承载多个请求（连接池复用）"
+                    .to_owned(),
+                "M1 按供应商上游域名与全局分流规则选择 AI 出口；Agent 级独立出口在后续阶段提供".to_owned(),
+                "Provider API Key 仅用于上游认证，不进入网络中心日志或连接记录".to_owned(),
+                "本地/回环 Provider 走本机网络，不经代理也不参与 MITM".to_owned(),
+            ],
+        })
+    }
+
+    // ── misc helpers ───────────────────────────────────────────
+
+    pub fn app_launch_env(&self, policy_id: &str) -> NetworkResult<String> {
+        let status = self
+            .runtime
+            .app_ingress_status()
+            .into_iter()
+            .find(|item| item.id == policy_id)
+            .ok_or_else(|| NetworkError::new("app_ingress_not_running", "应用代理入口尚未运行"))?;
+        let listen = status.listen.ok_or_else(|| {
+            NetworkError::new("app_ingress_not_running", "应用代理入口没有监听地址")
+        })?;
+        Ok(crate::apps::proxy_environment_text(
+            &listen.ip().to_string(),
+            listen.port(),
+            &[],
+        ))
+    }
+}
+
+impl AiHooks for NetworkService {
+    fn ai_started(&self, request_id: &str, client: &str, route: &str) {
+        let pending = AiPendingRequest {
+            request_id: request_id.to_owned(),
+            client: client.to_owned(),
+            route: route.to_owned(),
+            provider_id: None,
+            provider_name: None,
+            provider_hosts: Vec::new(),
+            started_at_ms: now_ms(),
+        };
+        let mut map = self
+            .ai_pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.len() > 512 {
+            map.clear();
+        }
+        map.insert(request_id.to_owned(), pending);
+    }
+
+    fn ai_selection(
+        &self,
+        request_id: &str,
+        provider_id: &str,
+        provider_name: &str,
+        provider_hosts: &[String],
+    ) {
+        let mut map = self
+            .ai_pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pending) = map.get_mut(request_id) {
+            pending.provider_id = Some(provider_id.to_owned());
+            pending.provider_name = Some(provider_name.to_owned());
+            if !provider_hosts.is_empty() {
+                pending.provider_hosts = provider_hosts.to_vec();
+            }
+        }
+    }
+
+    fn ai_finished(&self, request_id: &str) {
+        let pending = self
+            .ai_pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(request_id);
+        let Some(pending) = pending else {
+            return;
+        };
+        let ended_at_ms = now_ms();
+        let profile = self.get_active_profile().ok();
+        let ai_enabled = profile
+            .as_ref()
+            .map(|profile| profile.ai_routing.enabled)
+            .unwrap_or(false);
+        // Candidate upstream hosts: from the provider URLs reported by Model
+        // Gateway plus the configured provider->host AI route.
+        let mut hosts: Vec<String> = pending
+            .provider_hosts
+            .iter()
+            .map(|host| normalize_ai_host(host))
+            .filter(|host| !host.is_empty())
+            .collect();
+        if let Some(profile) = &profile {
+            if let Some(provider_id) = &pending.provider_id {
+                for route in &profile.ai_routing.providers {
+                    if &route.provider_id == provider_id {
+                        let host = normalize_ai_host(&route.host);
+                        if !host.is_empty() {
+                            hosts.push(host);
+                        }
+                    }
+                }
+            }
+        }
+        hosts.sort();
+        hosts.dedup();
+        let local_bypass = hosts.iter().any(|host| {
+            host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".local")
+        });
+        let mut links: Vec<AiConnectionLink> = Vec::new();
+        if !local_bypass && ai_enabled {
+            let snapshot = self.runtime.connections();
+            for connection in &snapshot.connections {
+                if connection.app_policy_id.as_deref() != Some("ai_gateway") {
+                    continue;
+                }
+                if !hosts.is_empty()
+                    && !hosts.iter().any(|host| {
+                        connection.target_host.eq_ignore_ascii_case(host)
+                            || connection
+                                .target_host
+                                .to_ascii_lowercase()
+                                .ends_with(&format!(".{host}"))
+                    })
+                {
+                    continue;
+                }
+                let connection_start = connection.started_at_ms;
+                let connection_end = connection.ended_at_ms.unwrap_or(ended_at_ms);
+                if connection_start > ended_at_ms.saturating_add(500)
+                    || connection_end.saturating_add(500) < pending.started_at_ms
+                {
+                    continue;
+                }
+                links.push(link_from_connection(connection));
+            }
+        }
+        let gateway_controlled = !links.is_empty();
+        let (evidence, note) = if local_bypass {
+            (
+                "本地/回环上游：Model Gateway 直连本机服务，不经代理".to_owned(),
+                "本地模型保持本机网络".to_owned(),
+            )
+        } else if !ai_enabled {
+            (
+                "AI 网络路由未启用：Model Gateway 使用系统网络路径（连接可能由系统观测独立看到）"
+                    .to_owned(),
+                "如需固定出口或按供应商分流，请启用 AI 网络路由".to_owned(),
+            )
+        } else if gateway_controlled {
+            (
+                "专用 AI 入口连接记录（目标主机 + 时间窗口匹配）".to_owned(),
+                if hosts.is_empty() {
+                    "未识别供应商域名：按 AI 入口与时间窗口关联".to_owned()
+                } else {
+                    "出口与规则来自实际承接该连接的网关记录".to_owned()
+                },
+            )
+        } else {
+            (
+                "未找到匹配的 AI 入口连接（可能为直连、请求未发出或超出关联窗口）".to_owned(),
+                "未经过网关接管的请求不虚构命中规则或实际出口".to_owned(),
+            )
+        };
+        let correlation = AiCorrelation {
+            request_id: pending.request_id.clone(),
+            client: pending.client.clone(),
+            route: pending.route.clone(),
+            provider_id: pending.provider_id.clone(),
+            provider_name: pending.provider_name.clone(),
+            provider_hosts: hosts,
+            started_at_ms: pending.started_at_ms,
+            ended_at_ms,
+            connections: links,
+            gateway_controlled,
+            local_bypass,
+            evidence,
+            note,
+        };
+        let mut store = self
+            .ai_correlations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        store.push_back(correlation);
+        while store.len() > 256 {
+            store.pop_front();
+        }
+    }
+}
+
+fn normalize_ai_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let host = if let Some(rest) = trimmed.split_once("://") {
+        rest.1.split(['/', '?', '#']).next().unwrap_or(rest.1)
+    } else {
+        trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed)
+    };
+    let host = host
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(host)
+        .trim_matches(|c| c == '[' || c == ']');
+    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn link_from_connection(
+    connection: &meshvia_gateway::connections::ConnectionView,
+) -> AiConnectionLink {
+    AiConnectionLink {
+        connection_id: connection.id,
+        target_host: connection.target_host.clone(),
+        target_port: connection.target_port,
+        outbound_id: connection.outbound_id.clone(),
+        outbound_label: connection.outbound_label.clone(),
+        outbound_kind: connection.outbound_kind.clone(),
+        rule_id: connection.rule_id.clone(),
+        rule_label: connection.rule_label.clone(),
+        upload_bytes: connection.upload_bytes,
+        download_bytes: connection.download_bytes,
+        status: connection.status.as_str().to_owned(),
+        active: matches!(
+            connection.status,
+            ConnectionStatus::Connecting | ConnectionStatus::Active
+        ),
+    }
+}
+
+async fn run_ai_shim(
+    listener: tokio::net::TcpListener,
+    weak: Weak<NetworkService>,
+    cancel: CancellationToken,
+) {
+    loop {
+        let accepted = tokio::select! {
+            _ = cancel.cancelled() => break,
+            accepted = listener.accept() => accepted,
+        };
+        let Ok((stream, _)) = accepted else {
+            break;
+        };
+        let weak = weak.clone();
+        tokio::spawn(async move {
+            handle_ai_shim_connection(stream, weak).await;
+        });
+    }
+}
+
+async fn handle_ai_shim_connection(mut client: tokio::net::TcpStream, weak: Weak<NetworkService>) {
+    use tokio::io::AsyncReadExt as _;
+    use tokio::io::AsyncWriteExt as _;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 64 * 1024 {
+        match client.read_exact(&mut byte).await {
+            Ok(_) => head.push(byte[0]),
+            Err(_) => return,
+        }
+    }
+    if !head.ends_with(b"\r\n\r\n") {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        return;
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let first_line = text.lines().next().unwrap_or("").to_owned();
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("HTTP/1.1");
+    let ai_listen = weak
+        .upgrade()
+        .and_then(|service| service.ai_ingress_listen());
+    if method.eq_ignore_ascii_case("CONNECT") {
+        if let Some(ai_listen) = ai_listen {
+            // Fail closed: the dedicated AI ingress is expected but could not
+            // be reached; never silently fall back to direct egress.
+            let Ok(mut upstream) = tokio::net::TcpStream::connect(ai_listen).await else {
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                return;
+            };
+            if upstream.write_all(&head).await.is_err() {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            return;
+        }
+        let Some((host, port)) = split_shim_authority(target) else {
+            let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+            return;
+        };
+        match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+            Ok(mut upstream) => {
+                if client
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+            Err(_) => {
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        }
+        return;
+    }
+    // Absolute-form HTTP proxy request.
+    if let Some(ai_listen) = ai_listen {
+        let Ok(mut upstream) = tokio::net::TcpStream::connect(ai_listen).await else {
+            let _ = client
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            return;
+        };
+        if upstream.write_all(&head).await.is_err() {
+            return;
+        }
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        return;
+    }
+    let Some((host, port, path)) = parse_shim_absolute(target) else {
+        let _ = client
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        return;
+    };
+    match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+        Ok(mut upstream) => {
+            let rest = text
+                .split_once("\r\n")
+                .map(|(_, rest)| rest)
+                .unwrap_or("\r\n");
+            let rewritten = format!("{method} {path} {version}\r\n{rest}");
+            if upstream.write_all(rewritten.as_bytes()).await.is_err() {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        }
+        Err(_) => {
+            let _ = client
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    }
+}
+
+fn split_shim_authority(value: &str) -> Option<(String, u16)> {
+    if let Some(rest) = value.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = tail.strip_prefix(':')?.parse::<u16>().ok()?;
+        return (port != 0).then(|| (host.to_owned(), port));
+    }
+    let (host, port) = value.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    (!host.is_empty() && port != 0).then(|| (host.to_owned(), port))
+}
+
+fn parse_shim_absolute(value: &str) -> Option<(String, u16, String)> {
+    let (scheme, rest) = value.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match split_shim_authority(authority) {
+        Some(pair) => pair,
+        None => (authority.to_owned(), default_port),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, path.to_owned()))
+}

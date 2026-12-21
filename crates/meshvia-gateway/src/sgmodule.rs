@@ -420,6 +420,9 @@ fn parse_script(
         || location.starts_with("var ")
         || location.starts_with("let ")
         || location.starts_with("const ")
+        || location.starts_with("if ")
+        || location.starts_with("if(")
+        || location.starts_with("try")
         || location.starts_with("(function")
         || location.starts_with("(function()")
         || location.starts_with("$done");

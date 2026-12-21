@@ -1,0 +1,412 @@
+import { useState } from "react";
+import {
+  Button,
+  Field,
+  LoadFailed,
+  Loading,
+  Notice,
+  Switch,
+  Tag,
+} from "@/components/ui";
+import { networkApi } from "@/lib/networkApi";
+import { useI18n } from "@/lib/i18n";
+import type {
+  DnsConfig,
+  DnsLookupResult,
+  DnsServer,
+  Profile,
+} from "@/types/network";
+import { Empty, newId, Panel, useResource, useSubmit } from "./shared";
+
+const loadDns = () =>
+  Promise.all([networkApi.dnsState(), networkApi.getActiveProfile()]).then(
+    ([state, profile]) => ({ state, profile })
+  );
+
+const PROTOCOLS: DnsServer["protocol"][] = ["udp", "tcp", "dot", "doh"];
+
+export function Dns() {
+  const { t } = useI18n();
+  const res = useResource(loadDns, 3000);
+  const submit = useSubmit();
+  const [draft, setDraft] = useState<DnsConfig | null>(null);
+  const [host, setHost] = useState("");
+  const [lookup, setLookup] = useState<DnsLookupResult | null>(null);
+
+  if (res.loading && !res.data) return <Loading />;
+  if (!res.data)
+    return (
+      <LoadFailed
+        title={t("net.load_failed")}
+        message={res.error ?? ""}
+        busy={res.busy}
+        onRetry={() => void res.refresh()}
+      />
+    );
+  const { state, profile } = res.data;
+  const config = draft ?? state.config;
+
+  const update = (patch: Partial<DnsConfig>) =>
+    setDraft({ ...config, ...patch });
+  const updateServer = (index: number, patch: Partial<DnsServer>) =>
+    update({
+      servers: config.servers.map((server, i) =>
+        i === index ? { ...server, ...patch } : server
+      ),
+    });
+  const updateSplit = (
+    index: number,
+    patch: { suffix?: string; server_id?: string }
+  ) =>
+    update({
+      split: config.split.map((rule, i) =>
+        i === index ? { ...rule, ...patch } : rule
+      ),
+    });
+
+  const save = async () => {
+    const next: Profile = { ...profile, dns: config };
+    const ok = await submit.run(
+      () => networkApi.saveProfile(next),
+      t("net.save")
+    );
+    if (ok) {
+      setDraft(null);
+      void res.refreshSilent();
+    }
+  };
+
+  const runLookup = async () => {
+    if (!host.trim()) return;
+    try {
+      setLookup(await networkApi.dnsLookup(host.trim()));
+      void res.refreshSilent();
+    } catch (reason) {
+      void submit.run(() => Promise.reject(reason));
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {res.error && <Notice tone="warn">{res.error}</Notice>}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
+        <Panel
+          title={t("net.dns.title")}
+          hint={t("net.dns.cache_stats", {
+            hits: state.cache_hits,
+            misses: state.cache_misses,
+            entries: state.cache_entries,
+          })}
+          actions={
+            <Button
+              kind="ghost"
+              busy={submit.busy}
+              onClick={() =>
+                void submit
+                  .run(
+                    () => networkApi.clearDnsCache(),
+                    t("net.dns.clear_cache")
+                  )
+                  .then(() => res.refreshSilent())
+              }
+            >
+              {t("net.dns.clear_cache")}
+            </Button>
+          }
+        >
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary">
+            <span>{state.queries} queries</span>
+            <span>fake-ip: M1 不支持</span>
+            <span>outbound DNS: 不支持</span>
+          </div>
+        </Panel>
+        <Panel title={t("net.dns.lookup")}>
+          <div className="flex items-center gap-2">
+            <input
+              aria-label={t("net.dns.host")}
+              className="form-input h-8 py-1"
+              placeholder="example.com"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void runLookup();
+              }}
+            />
+            <Button
+              busy={submit.busy}
+              disabled={!host.trim()}
+              onClick={() => void runLookup()}
+            >
+              {t("net.dns.lookup")}
+            </Button>
+          </div>
+          {lookup && (
+            <div className="flex flex-col gap-1 rounded-lg bg-card-secondary p-2 text-[13px]">
+              <div className="flex items-center gap-2">
+                <Tag tone={lookup.addresses.length > 0 ? "live" : "bad"}>
+                  {lookup.addresses.length > 0
+                    ? t("net.proxy.available")
+                    : t("net.proxy.unavailable")}
+                </Tag>
+                <span className="font-mono text-xs">
+                  {lookup.source}
+                  {lookup.cached ? " · cached" : ""} · {lookup.duration_ms} ms
+                </span>
+              </div>
+              <div className="font-mono text-xs [overflow-wrap:anywhere]">
+                {lookup.addresses.length > 0
+                  ? lookup.addresses.join(", ")
+                  : "—"}
+              </div>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <Panel
+        title={t("net.dns.title")}
+        hint={t("net.dns.outbound_unsupported")}
+        actions={
+          <>
+            {draft && (
+              <Button kind="ghost" onClick={() => setDraft(null)}>
+                {t("net.cancel")}
+              </Button>
+            )}
+            <Button
+              kind={draft ? "primary" : "default"}
+              busy={submit.busy}
+              disabled={!draft}
+              onClick={() => void save()}
+            >
+              {t("net.save")}
+            </Button>
+          </>
+        }
+      >
+        <Field label={t("net.dns.route")}>
+          {({ id }) => (
+            <select
+              id={id}
+              className="form-input"
+              value={config.default_route.kind}
+              onChange={(e) =>
+                update({
+                  default_route:
+                    e.target.value === "direct"
+                      ? { kind: "direct" }
+                      : { kind: "system" },
+                })
+              }
+            >
+              <option value="system">{t("net.dns.route_system")}</option>
+              <option value="direct">{t("net.dns.route_direct")}</option>
+            </select>
+          )}
+        </Field>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          <label className="flex items-center gap-2">
+            <Switch
+              label={t("net.dns.cache")}
+              checked={config.cache}
+              onChange={(checked) => update({ cache: checked })}
+            />
+            {t("net.dns.cache")}
+          </label>
+          <label className="flex items-center gap-2">
+            <Switch
+              label={t("net.dns.ipv4")}
+              checked={config.ipv4}
+              onChange={(checked) => update({ ipv4: checked })}
+            />
+            {t("net.dns.ipv4")}
+          </label>
+          <label className="flex items-center gap-2">
+            <Switch
+              label={t("net.dns.ipv6")}
+              checked={config.ipv6}
+              onChange={(checked) => update({ ipv6: checked })}
+            />
+            {t("net.dns.ipv6")}
+          </label>
+        </div>
+        <Field label={t("net.dns.ttl")}>
+          {({ id }) => (
+            <input
+              id={id}
+              className="form-input w-[120px]"
+              inputMode="numeric"
+              value={String(config.cache_ttl_seconds)}
+              onChange={(e) =>
+                update({ cache_ttl_seconds: Number(e.target.value) || 0 })
+              }
+            />
+          )}
+        </Field>
+        <Field label={t("net.dns.leak")}>
+          {({ id }) => (
+            <select
+              id={id}
+              className="form-input"
+              value={config.leak_policy}
+              onChange={(e) =>
+                update({
+                  leak_policy: e.target.value as DnsConfig["leak_policy"],
+                })
+              }
+            >
+              <option value="fail_closed">
+                {t("net.dns.leak_fail_closed")}
+              </option>
+              <option value="allow_local_fallback">
+                {t("net.dns.leak_fallback")}
+              </option>
+            </select>
+          )}
+        </Field>
+
+        <div className="flex flex-col gap-2 border-t border-border pt-3">
+          <div className="flex items-center gap-2">
+            <h3 className="flex-1 text-sm font-semibold">
+              {t("net.dns.servers")}
+            </h3>
+            <Button
+              onClick={() =>
+                update({
+                  servers: [
+                    ...config.servers,
+                    {
+                      id: newId("dns"),
+                      name: "",
+                      protocol: "udp",
+                      address: "",
+                      via: null,
+                    },
+                  ],
+                })
+              }
+            >
+              {t("net.dns.add_server")}
+            </Button>
+          </div>
+          {config.servers.length === 0 ? (
+            <Empty>{t("net.empty")}</Empty>
+          ) : (
+            config.servers.map((server, index) => (
+              <div
+                key={server.id}
+                className="grid grid-cols-[minmax(90px,130px)_90px_minmax(160px,1fr)_auto] items-center gap-2"
+              >
+                <input
+                  aria-label={t("net.proxy.node_label")}
+                  className="form-input h-8 py-1"
+                  value={server.name}
+                  onChange={(e) =>
+                    updateServer(index, { name: e.target.value })
+                  }
+                />
+                <select
+                  aria-label={t("net.proxy.protocol")}
+                  className="form-input h-8 py-1"
+                  value={server.protocol}
+                  onChange={(e) =>
+                    updateServer(index, {
+                      protocol: e.target.value as DnsServer["protocol"],
+                    })
+                  }
+                >
+                  {PROTOCOLS.map((protocol) => (
+                    <option key={protocol} value={protocol}>
+                      {protocol.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label={t("net.proxy.endpoint")}
+                  className="form-input h-8 py-1 font-mono text-xs"
+                  placeholder={
+                    server.protocol === "doh" ? "https://..." : "1.1.1.1:53"
+                  }
+                  value={server.address}
+                  onChange={(e) =>
+                    updateServer(index, { address: e.target.value })
+                  }
+                />
+                <Button
+                  kind="ghost"
+                  onClick={() =>
+                    update({
+                      servers: config.servers.filter((_, i) => i !== index),
+                    })
+                  }
+                >
+                  {t("net.delete")}
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2 border-t border-border pt-3">
+          <div className="flex items-center gap-2">
+            <h3 className="flex-1 text-sm font-semibold">
+              {t("net.dns.split")}
+            </h3>
+            <Button
+              disabled={config.servers.length === 0}
+              onClick={() =>
+                update({
+                  split: [
+                    ...config.split,
+                    { suffix: "", server_id: config.servers[0]?.id ?? "" },
+                  ],
+                })
+              }
+            >
+              {t("net.dns.add_split")}
+            </Button>
+          </div>
+          <p className="text-xs text-text-secondary">
+            {t("net.dns.split_hint")}
+          </p>
+          {config.split.map((rule, index) => (
+            <div
+              key={index}
+              className="grid grid-cols-[minmax(140px,1fr)_minmax(120px,180px)_auto] items-center gap-2"
+            >
+              <input
+                aria-label={t("net.connections.domain")}
+                className="form-input h-8 py-1 font-mono text-xs"
+                placeholder="corp.example"
+                value={rule.suffix}
+                onChange={(e) => updateSplit(index, { suffix: e.target.value })}
+              />
+              <select
+                aria-label={t("net.dns.servers")}
+                className="form-input h-8 py-1"
+                value={rule.server_id}
+                onChange={(e) =>
+                  updateSplit(index, { server_id: e.target.value })
+                }
+              >
+                {config.servers.map((server) => (
+                  <option key={server.id} value={server.id}>
+                    {server.name || server.address || server.id}
+                  </option>
+                ))}
+              </select>
+              <Button
+                kind="ghost"
+                onClick={() =>
+                  update({ split: config.split.filter((_, i) => i !== index) })
+                }
+              >
+                {t("net.delete")}
+              </Button>
+            </div>
+          ))}
+        </div>
+      </Panel>
+    </div>
+  );
+}

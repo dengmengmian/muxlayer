@@ -7,9 +7,9 @@
 //! routes, changes DNS or the system proxy, and it never falls back to Direct
 //! after a selected outbound fails verification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -21,17 +21,19 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::connections::{ConnectionTracker, OutboundRef, RuleRef};
+use crate::connections::{ConnectionTracker, IngressTag, OutboundRef, RuleRef};
 use crate::inbound::{
-    DirectOutbound, InboundCounters, InboundLimits, InboundOutbound, InboundServer, InboundStatus,
-    IngressRouter, NativeProxyOutbound, RouteDecision, RouteFailure, RouteFailureKind, RouterSlot,
+    DirectOutbound, HostResolver, InboundCounters, InboundLimits, InboundOutbound, InboundServer,
+    InboundStatus, IngressRouter, NativeProxyOutbound, RateController, RouteDecision, RouteFailure,
+    RouteFailureKind, RouterSlot, SystemHostResolver, TrojanOutbound,
 };
 use crate::outbound::{
     OutboundAuthorization, OutboundCapabilities, OutboundHealth, OutboundId, OutboundKind,
     OutboundLifecycle, OutboundRegistration, OutboundRegistry, OutboundState, ProviderId,
 };
 use crate::policy::{
-    CompiledOutbound, CompiledPolicy, CompiledTarget, GatewayMode, GatewayRuleConfig,
+    validate_target_with_groups, CompiledOutbound, CompiledPolicy, CompiledTarget,
+    GatewayGroupConfig, GatewayGroupKind, GatewayMode, GatewayRuleConfig, GatewayRuleSetConfig,
     PolicyDecision, RuleTarget, DEFAULT_RULE_ID,
 };
 use crate::process_lookup::default_process_lookup;
@@ -55,30 +57,40 @@ pub trait SecretResolver: Send + Sync {
 #[serde(rename_all = "snake_case")]
 pub enum GatewayOutboundKind {
     HttpConnect,
+    HttpsProxy,
     Socks5,
     Shadowsocks,
+    Trojan,
 }
 
 impl GatewayOutboundKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HttpConnect => "http_connect",
+            Self::HttpsProxy => "https_proxy",
             Self::Socks5 => "socks5",
             Self::Shadowsocks => "shadowsocks",
+            Self::Trojan => "trojan",
         }
+    }
+
+    pub const fn uses_tls(self) -> bool {
+        matches!(self, Self::HttpsProxy | Self::Trojan)
     }
 
     fn outbound_kind(self) -> OutboundKind {
         match self {
             Self::HttpConnect => OutboundKind::HttpProxy,
+            Self::HttpsProxy => OutboundKind::HttpsProxy,
             Self::Socks5 => OutboundKind::Socks5Proxy,
             Self::Shadowsocks => OutboundKind::Shadowsocks,
+            Self::Trojan => OutboundKind::Trojan,
         }
     }
 
     fn provider_id(self) -> &'static str {
         match self {
-            Self::HttpConnect | Self::Socks5 => "native",
+            Self::HttpConnect | Self::HttpsProxy | Self::Socks5 | Self::Trojan => "native",
             Self::Shadowsocks => "outline",
         }
     }
@@ -96,12 +108,34 @@ impl GatewayOutboundKind {
                 subnet_forwarding: false,
                 remote_sharing: false,
             },
+            Self::HttpsProxy => OutboundCapabilities {
+                tcp: true,
+                // HTTP CONNECT has no UDP association.
+                udp: false,
+                ipv4: true,
+                ipv6: true,
+                dns: true,
+                full_tunnel: false,
+                subnet_forwarding: false,
+                remote_sharing: false,
+            },
             Self::Socks5 => OutboundCapabilities {
                 tcp: true,
                 // The native SOCKS5 client implements UDP ASSOCIATE. The
                 // protocol capability is declared here; the data plane is
                 // proven separately by the ingress tests.
                 udp: true,
+                ipv4: true,
+                ipv6: true,
+                dns: true,
+                full_tunnel: false,
+                subnet_forwarding: false,
+                remote_sharing: false,
+            },
+            Self::Trojan => OutboundCapabilities {
+                tcp: true,
+                // Trojan UDP framing is not implemented in M1.
+                udp: false,
                 ipv4: true,
                 ipv6: true,
                 dns: true,
@@ -140,6 +174,9 @@ pub struct GatewayOutboundConfig {
     pub method: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_reference: Option<String>,
+    /// Optional TLS SNI override for HTTPS proxy / Trojan nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +206,12 @@ impl GatewayOutboundConfig {
             GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5 => {
                 format!("{}:{}", self.kind.as_str(), self.endpoint.label())
             }
+            GatewayOutboundKind::HttpsProxy | GatewayOutboundKind::Trojan => format!(
+                "{}:{}:{}",
+                self.kind.as_str(),
+                self.endpoint.label(),
+                self.server_name.as_deref().unwrap_or("")
+            ),
             GatewayOutboundKind::Shadowsocks => {
                 let method = self.method.as_deref().ok_or_else(|| {
                     MeshError::with_context(
@@ -206,6 +249,61 @@ impl GatewayOutboundConfig {
     }
 }
 
+/// Policy applied by a dedicated application-scoped ingress listener.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AppIngressPolicy {
+    /// Inherit the global policy (smart routing: rule / global / direct mode).
+    Inherit,
+    /// Always connect directly.
+    Direct,
+    /// Reject every connection from this application.
+    Reject,
+    /// Fixed exit: a node or a policy group.
+    Target { target: RuleTarget },
+    /// Application-specific rules evaluated first; unmatched connections use
+    /// `fallback` when present, otherwise the global policy.
+    Custom {
+        #[serde(default)]
+        rules: Vec<GatewayRuleConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<RuleTarget>,
+    },
+}
+
+/// A dedicated loopback ingress bound to one application policy. The stable
+/// `id` is the native application policy id; `app_key` is the stable identity
+/// key (`bundle:...`, `path:...`, `name:...`, `launch:...`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayAppIngressConfig {
+    pub id: String,
+    pub app_key: String,
+    pub label: String,
+    #[serde(default)]
+    pub listen_port: u16,
+    pub policy: AppIngressPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_limit_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_limit_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppIngressRuntimeView {
+    pub id: String,
+    pub app_key: String,
+    pub label: String,
+    pub listen: Option<SocketAddr>,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub active: u64,
+    pub max_connections: usize,
+    pub upload_limit_bps: Option<u64>,
+    pub download_limit_bps: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct GatewayConfig {
     #[serde(default)]
@@ -231,6 +329,12 @@ pub struct GatewayConfig {
     pub outbounds: Vec<GatewayOutboundConfig>,
     #[serde(default)]
     pub subscriptions: Vec<GatewaySubscriptionConfig>,
+    #[serde(default)]
+    pub rule_sets: Vec<GatewayRuleSetConfig>,
+    #[serde(default)]
+    pub groups: Vec<GatewayGroupConfig>,
+    #[serde(default)]
+    pub app_ingresses: Vec<GatewayAppIngressConfig>,
 }
 
 impl GatewayConfig {
@@ -300,6 +404,34 @@ impl GatewayConfig {
                         ErrorCode::InvalidConfiguration,
                         "a Shadowsocks outbound needs a method and a secret reference",
                     ));
+                }
+            }
+            if outbound.kind == GatewayOutboundKind::Trojan
+                && outbound
+                    .secret_reference
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "a Trojan outbound needs a password secret reference",
+                ));
+            }
+            if outbound.kind.uses_tls() {
+                if let Some(server_name) = &outbound.server_name {
+                    if server_name.trim().is_empty()
+                        || server_name.len() > 253
+                        || server_name
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control())
+                        || server_name.contains('/')
+                    {
+                        return Err(MeshError::with_context(
+                            ErrorCode::InvalidConfiguration,
+                            "TLS server name is invalid",
+                        ));
+                    }
                 }
             }
         }
@@ -389,13 +521,124 @@ impl GatewayConfig {
         // Compiling here catches duplicate rule ids, invalid values, missing
         // node references and the default rule target before anything is
         // persisted or applied.
-        CompiledPolicy::compile(
+        CompiledPolicy::compile_with_extensions(
             self.mode,
             &self.rules,
             &self.default_target,
             self.default_outbound.as_deref(),
             &compiled_outbounds,
+            &self.rule_sets,
+            &self.groups,
         )?;
+        if self.app_ingresses.len() > 64 {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "最多只能配置 64 个应用入口",
+            ));
+        }
+        let group_ids: BTreeSet<String> =
+            self.groups.iter().map(|group| group.id.clone()).collect();
+        let mut ingress_ids = BTreeSet::new();
+        let mut ingress_ports = BTreeSet::new();
+        for ingress in &self.app_ingresses {
+            if !valid_ingress_id(&ingress.id) {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用入口 id 格式无效",
+                ));
+            }
+            if !ingress_ids.insert(ingress.id.clone()) {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用入口 id 重复",
+                ));
+            }
+            if ingress.app_key.trim().is_empty()
+                || ingress.app_key.len() > 256
+                || ingress.app_key.chars().any(char::is_control)
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用身份键无效",
+                ));
+            }
+            if ingress.label.trim().is_empty()
+                || ingress.label.chars().count() > 64
+                || ingress.label.chars().any(char::is_control)
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用入口名称需为 1..=64 个字符",
+                ));
+            }
+            if ingress.listen_port != 0 && !ingress_ports.insert(ingress.listen_port) {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    format!("应用入口端口 {} 重复", ingress.listen_port),
+                ));
+            }
+            if ingress.listen_port != 0 && ingress.listen_port == self.listen_port {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    format!("应用入口端口 {} 与主入口端口冲突", ingress.listen_port),
+                ));
+            }
+            if ingress
+                .upload_limit_bps
+                .is_some_and(|value| value == 0 || value > 10_000_000_000)
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用上传限速无效",
+                ));
+            }
+            if ingress
+                .download_limit_bps
+                .is_some_and(|value| value == 0 || value > 10_000_000_000)
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用下载限速无效",
+                ));
+            }
+            if ingress
+                .max_connections
+                .is_some_and(|value| value == 0 || value > 1024)
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用并发连接上限需为 1..=1024",
+                ));
+            }
+            match &ingress.policy {
+                AppIngressPolicy::Inherit | AppIngressPolicy::Direct | AppIngressPolicy::Reject => {
+                }
+                AppIngressPolicy::Target { target } => {
+                    validate_target_with_groups(target, &ids, &group_ids)?;
+                }
+                AppIngressPolicy::Custom { rules, fallback } => {
+                    if rules.is_empty() && fallback.is_none() {
+                        return Err(MeshError::with_context(
+                            ErrorCode::InvalidConfiguration,
+                            "自定义应用策略至少需要一条规则或回退出口",
+                        ));
+                    }
+                    if let Some(target) = fallback {
+                        validate_target_with_groups(target, &ids, &group_ids)?;
+                    }
+                    let default_target = fallback.clone().unwrap_or(RuleTarget::Direct);
+                    CompiledPolicy::compile_with_extensions(
+                        GatewayMode::Rule,
+                        rules,
+                        &default_target,
+                        None,
+                        &compiled_outbounds,
+                        &self.rule_sets,
+                        &self.groups,
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -499,13 +742,46 @@ pub struct GatewayView {
     pub rules: Vec<GatewayRuleView>,
     pub default_rule: GatewayDefaultRuleView,
     pub subscriptions: Vec<GatewaySubscriptionView>,
+    pub app_ingresses: Vec<AppIngressRuntimeView>,
 }
+
+#[derive(Debug, Default)]
+struct GroupRuntimeState {
+    sticky: BTreeMap<String, StickySelection>,
+    round_robin: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone)]
+struct StickySelection {
+    member: String,
+    since: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedExit {
+    Direct,
+    Reject,
+    Outbound(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MemberHealth {
+    known: bool,
+    available: bool,
+    latency_ms: Option<u64>,
+}
+
+const MAX_GROUP_DEPTH: usize = 8;
 
 struct GatewayRouting {
     policy: CompiledPolicy,
     outbounds: BTreeMap<String, Arc<dyn InboundOutbound>>,
+    compiled_outbounds: BTreeMap<String, CompiledOutbound>,
     direct: Arc<dyn InboundOutbound>,
     dns_timeout: Duration,
+    registry: Arc<StdMutex<OutboundRegistry>>,
+    group_state: Arc<StdMutex<GroupRuntimeState>>,
+    resolver: Arc<dyn HostResolver>,
 }
 
 impl GatewayRouting {
@@ -516,59 +792,327 @@ impl GatewayRouting {
         if target.is_reject() {
             return false;
         }
+        if let Some(group_id) = target.group_id.as_deref() {
+            return self.group_udp_capable(group_id, &mut BTreeSet::new());
+        }
         target
             .outbound_id
             .as_ref()
             .and_then(|id| self.outbounds.get(id))
             .is_some_and(|outbound| outbound.udp_supported())
     }
-}
 
-#[async_trait]
-impl IngressRouter for GatewayRouting {
-    async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
-        let mut resolved: Vec<IpAddr> = Vec::new();
-        let mut attempts = 0;
-        let decision = loop {
-            attempts += 1;
-            match self.policy.decide(target, &resolved) {
-                PolicyDecision::Matched {
-                    rule_id,
-                    rule_label,
-                    target,
-                    resolved_ips,
-                } => {
-                    break (rule_id, rule_label, target, resolved_ips);
-                }
-                PolicyDecision::NeedDns => {
-                    if attempts > 1 {
-                        return Err(RouteFailure {
-                            kind: RouteFailureKind::DnsFailure,
-                            rule: None,
-                            outbound: None,
-                            error: MeshError::with_context(
-                                ErrorCode::DnsResolutionFailed,
-                                "CIDR rule matching still requires DNS after resolution",
-                            ),
-                        });
+    fn group_udp_capable(&self, group_id: &str, visiting: &mut BTreeSet<String>) -> bool {
+        if !visiting.insert(group_id.to_owned()) {
+            return false;
+        }
+        let Some(group) = self.policy.groups.get(group_id) else {
+            return false;
+        };
+        let result = group.members.iter().any(|member| {
+            if member == "direct" {
+                return true;
+            }
+            if member == "reject" {
+                return false;
+            }
+            if let Some(outbound) = self.outbounds.get(member) {
+                return outbound.udp_supported();
+            }
+            if self.policy.groups.contains_key(member) {
+                return self.group_udp_capable(member, visiting);
+            }
+            false
+        });
+        visiting.remove(group_id);
+        result
+    }
+
+    fn member_health(&self, outbound_id: &str) -> MemberHealth {
+        let Ok(id) = OutboundId::parse(outbound_id) else {
+            return MemberHealth {
+                known: false,
+                available: false,
+                latency_ms: None,
+            };
+        };
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(outbound) = registry.get(&id) else {
+            return MemberHealth {
+                known: false,
+                available: false,
+                latency_ms: None,
+            };
+        };
+        let state = outbound.state(now_ms());
+        let latency_ms = outbound
+            .health
+            .as_ref()
+            .and_then(|health| health.latency_ms);
+        match state {
+            OutboundState::Available | OutboundState::Degraded => MemberHealth {
+                known: true,
+                available: true,
+                latency_ms,
+            },
+            OutboundState::Unavailable | OutboundState::Unsupported => MemberHealth {
+                known: true,
+                available: false,
+                latency_ms,
+            },
+            _ => MemberHealth {
+                known: false,
+                available: true,
+                latency_ms,
+            },
+        }
+    }
+
+    /// Flatten a member (which may be a nested group) into concrete exits in
+    /// declaration order for latency/fallback/balance strategies.
+    fn flatten_member(&self, member: &str, out: &mut Vec<ResolvedExit>, depth: usize) {
+        if depth > MAX_GROUP_DEPTH {
+            return;
+        }
+        match member {
+            "direct" => out.push(ResolvedExit::Direct),
+            "reject" => out.push(ResolvedExit::Reject),
+            other => {
+                if let Some(group) = self.policy.groups.get(other) {
+                    for nested in &group.members {
+                        self.flatten_member(nested, out, depth + 1);
                     }
-                    resolved =
-                        resolve_host(&target.host, self.dns_timeout)
-                            .await
-                            .map_err(|error| RouteFailure {
-                                kind: RouteFailureKind::DnsFailure,
-                                rule: None,
-                                outbound: None,
-                                error,
-                            })?;
+                } else if self.compiled_outbounds.contains_key(other) {
+                    out.push(ResolvedExit::Outbound(other.to_owned()));
                 }
             }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn resolve_group(
+        &self,
+        rule: &RuleRef,
+        group_id: &str,
+        depth: usize,
+    ) -> Result<ResolvedExit, RouteFailure> {
+        if depth > MAX_GROUP_DEPTH {
+            return Err(self.group_failure(rule, group_id, "策略组嵌套层级超过上限"));
+        }
+        let Some(group) = self.policy.groups.get(group_id) else {
+            return Err(self.group_failure(rule, group_id, "策略组不存在"));
         };
-        let (rule_id, rule_label, target, resolved_ips) = decision;
-        let rule = RuleRef {
-            id: rule_id,
-            label: rule_label,
-        };
+        match group.kind {
+            GatewayGroupKind::Select => {
+                let member = group
+                    .selected
+                    .clone()
+                    .or_else(|| group.members.first().cloned())
+                    .ok_or_else(|| self.group_failure(rule, group_id, "策略组没有成员"))?;
+                self.resolve_member(rule, &member, depth + 1)
+            }
+            GatewayGroupKind::Fallback => {
+                for member in &group.members {
+                    if member == "reject" {
+                        continue;
+                    }
+                    match self.resolve_member(rule, member, depth + 1) {
+                        Ok(member_exit) => {
+                            match &member_exit {
+                                ResolvedExit::Outbound(id) => {
+                                    let health = self.member_health(id);
+                                    if health.known && !health.available {
+                                        continue;
+                                    }
+                                }
+                                ResolvedExit::Direct => {}
+                                ResolvedExit::Reject => continue,
+                            }
+                            return Ok(member_exit);
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                Err(self.group_failure(rule, group_id, "故障转移策略组没有可用成员"))
+            }
+            GatewayGroupKind::UrlTest => {
+                let mut leaves = Vec::new();
+                for member in &group.members {
+                    self.flatten_member(member, &mut leaves, depth + 1);
+                }
+                let mut best: Option<(ResolvedExit, u64)> = None;
+                let mut first_usable: Option<ResolvedExit> = None;
+                for exit in &leaves {
+                    match exit {
+                        ResolvedExit::Reject => continue,
+                        ResolvedExit::Direct => {
+                            if first_usable.is_none() {
+                                first_usable = Some(ResolvedExit::Direct);
+                            }
+                            continue;
+                        }
+                        ResolvedExit::Outbound(id) => {
+                            let health = self.member_health(id);
+                            if health.known && !health.available {
+                                continue;
+                            }
+                            if first_usable.is_none() {
+                                first_usable = Some(ResolvedExit::Outbound(id.clone()));
+                            }
+                            if let Some(latency) = health.latency_ms {
+                                let better = best
+                                    .as_ref()
+                                    .map(|(_, best_latency)| latency < *best_latency)
+                                    .unwrap_or(true);
+                                if better {
+                                    best = Some((ResolvedExit::Outbound(id.clone()), latency));
+                                }
+                            }
+                        }
+                    }
+                }
+                let Some((candidate_exit, candidate_latency)) =
+                    best.or_else(|| first_usable.map(|exit| (exit, u64::MAX)))
+                else {
+                    return Err(self.group_failure(rule, group_id, "延迟优选策略组没有可用成员"));
+                };
+                let candidate_id = match &candidate_exit {
+                    ResolvedExit::Direct => "direct".to_owned(),
+                    ResolvedExit::Outbound(id) => id.clone(),
+                    ResolvedExit::Reject => "reject".to_owned(),
+                };
+                let mut state = self
+                    .group_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(sticky) = state.sticky.get(group_id).cloned() {
+                    let sticky_usable = match self.resolve_member(rule, &sticky.member, depth + 1) {
+                        Ok(exit) => match &exit {
+                            ResolvedExit::Reject => false,
+                            ResolvedExit::Direct => true,
+                            ResolvedExit::Outbound(id) => {
+                                let health = self.member_health(id);
+                                !health.known || health.available
+                            }
+                        },
+                        Err(_) => false,
+                    };
+                    let sticky_latency = match &sticky.member {
+                        member if self.compiled_outbounds.contains_key(member) => {
+                            self.member_health(member).latency_ms.unwrap_or(u64::MAX)
+                        }
+                        _ => u64::MAX,
+                    };
+                    let cooling = sticky.since.elapsed()
+                        < Duration::from_secs(u64::from(group.cooldown_seconds));
+                    let better_enough = candidate_latency != u64::MAX
+                        && sticky_latency != u64::MAX
+                        && candidate_latency.saturating_add(u64::from(group.tolerance_ms))
+                            < sticky_latency;
+                    if sticky_usable && (cooling || !better_enough) {
+                        if let Ok(exit) = self.resolve_member(rule, &sticky.member, depth + 1) {
+                            return Ok(exit);
+                        }
+                    }
+                }
+                let member_for_sticky = group
+                    .members
+                    .iter()
+                    .find(|member| {
+                        let mut leaves = Vec::new();
+                        self.flatten_member(member, &mut leaves, depth + 1);
+                        leaves.iter().any(|leaf| match (leaf, &candidate_exit) {
+                            (ResolvedExit::Direct, ResolvedExit::Direct) => true,
+                            (ResolvedExit::Outbound(a), ResolvedExit::Outbound(b)) => a == b,
+                            _ => false,
+                        })
+                    })
+                    .cloned()
+                    .unwrap_or(candidate_id);
+                state.sticky.insert(
+                    group_id.to_owned(),
+                    StickySelection {
+                        member: member_for_sticky,
+                        since: Instant::now(),
+                    },
+                );
+                Ok(candidate_exit)
+            }
+            GatewayGroupKind::LoadBalance => {
+                let mut leaves = Vec::new();
+                for member in &group.members {
+                    self.flatten_member(member, &mut leaves, depth + 1);
+                }
+                let usable: Vec<ResolvedExit> = leaves
+                    .into_iter()
+                    .filter(|exit| match exit {
+                        ResolvedExit::Reject => false,
+                        ResolvedExit::Direct => true,
+                        ResolvedExit::Outbound(id) => {
+                            let health = self.member_health(id);
+                            !health.known || health.available
+                        }
+                    })
+                    .collect();
+                if usable.is_empty() {
+                    return Err(self.group_failure(rule, group_id, "负载均衡策略组没有可用成员"));
+                }
+                let mut state = self
+                    .group_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let counter = state.round_robin.entry(group_id.to_owned()).or_insert(0);
+                let index = *counter % usable.len();
+                *counter = counter.wrapping_add(1);
+                Ok(usable[index].clone())
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn resolve_member(
+        &self,
+        rule: &RuleRef,
+        member: &str,
+        depth: usize,
+    ) -> Result<ResolvedExit, RouteFailure> {
+        match member {
+            "direct" => Ok(ResolvedExit::Direct),
+            "reject" => Ok(ResolvedExit::Reject),
+            other => {
+                if self.policy.groups.contains_key(other) {
+                    self.resolve_group(rule, other, depth)
+                } else if self.compiled_outbounds.contains_key(other) {
+                    Ok(ResolvedExit::Outbound(other.to_owned()))
+                } else {
+                    Err(self.group_failure(rule, other, "策略组成员不存在"))
+                }
+            }
+        }
+    }
+
+    fn group_failure(&self, rule: &RuleRef, label: &str, message: &str) -> RouteFailure {
+        RouteFailure {
+            kind: RouteFailureKind::OutboundUnavailable,
+            rule: Some(rule.clone()),
+            outbound: None,
+            error: MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!("{message}（{label}）"),
+            ),
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn route_to_target(
+        &self,
+        rule: RuleRef,
+        target: &CompiledTarget,
+        resolved_ips: Vec<IpAddr>,
+    ) -> Result<RouteDecision, RouteFailure> {
         if target.is_reject() {
             return Err(RouteFailure {
                 kind: RouteFailureKind::RuleRejected,
@@ -589,7 +1133,58 @@ impl IngressRouter for GatewayRouting {
                 resolved_ips,
             });
         }
-        let Some(id) = target.outbound_id.as_deref() else {
+        let resolved_target = if let Some(group_id) = target.group_id.as_deref() {
+            match self.resolve_group(&rule, group_id, 0)? {
+                ResolvedExit::Direct => CompiledTarget::direct(),
+                ResolvedExit::Reject => {
+                    return Err(RouteFailure {
+                        kind: RouteFailureKind::RuleRejected,
+                        rule: Some(rule),
+                        outbound: None,
+                        error: MeshError::with_context(
+                            ErrorCode::PermissionDenied,
+                            "策略组选择了 REJECT，连接被拒绝",
+                        ),
+                    });
+                }
+                ResolvedExit::Outbound(id) => {
+                    let compiled =
+                        self.compiled_outbounds
+                            .get(&id)
+                            .ok_or_else(|| RouteFailure {
+                                kind: RouteFailureKind::OutboundUnavailable,
+                                rule: Some(rule.clone()),
+                                outbound: None,
+                                error: MeshError::with_context(
+                                    ErrorCode::InvalidConfiguration,
+                                    "策略组选中的节点当前不可用",
+                                ),
+                            })?;
+                    CompiledTarget {
+                        outbound_id: Some(compiled.id.clone()),
+                        group_id: None,
+                        label: compiled.label.clone(),
+                        kind: compiled.kind.clone(),
+                        enabled: compiled.enabled,
+                    }
+                }
+            }
+        } else {
+            target.clone()
+        };
+        if resolved_target.is_direct() {
+            return Ok(RouteDecision {
+                rule,
+                outbound: OutboundRef {
+                    id: "direct".to_owned(),
+                    label: "DIRECT".to_owned(),
+                    kind: "direct".to_owned(),
+                },
+                connector: self.direct.clone(),
+                resolved_ips,
+            });
+        }
+        let Some(id) = resolved_target.outbound_id.as_deref() else {
             return Err(RouteFailure {
                 kind: RouteFailureKind::OutboundUnavailable,
                 rule: Some(rule),
@@ -602,17 +1197,17 @@ impl IngressRouter for GatewayRouting {
         };
         let outbound = OutboundRef {
             id: id.to_owned(),
-            label: target.label.clone(),
-            kind: target.kind.clone(),
+            label: resolved_target.label.clone(),
+            kind: resolved_target.kind.clone(),
         };
-        if !target.enabled {
+        if !resolved_target.enabled {
             return Err(RouteFailure {
                 kind: RouteFailureKind::OutboundUnavailable,
                 rule: Some(rule),
                 outbound: Some(outbound),
                 error: MeshError::with_context(
                     ErrorCode::InvalidConfiguration,
-                    format!("节点 {} 已在代理页禁用", target.label),
+                    format!("节点 {} 已在代理页禁用", resolved_target.label),
                 ),
             });
         }
@@ -623,7 +1218,7 @@ impl IngressRouter for GatewayRouting {
                 outbound: Some(outbound),
                 error: MeshError::with_context(
                     ErrorCode::InvalidConfiguration,
-                    format!("节点 {} 当前不可用", target.label),
+                    format!("节点 {} 当前不可用", resolved_target.label),
                 ),
             });
         };
@@ -633,6 +1228,75 @@ impl IngressRouter for GatewayRouting {
             connector,
             resolved_ips,
         })
+    }
+
+    async fn route_with_policy(
+        &self,
+        policy: &CompiledPolicy,
+        target: &ProxyTarget,
+    ) -> Result<(String, String, CompiledTarget, Vec<IpAddr>), RouteFailure> {
+        let mut resolved: Vec<IpAddr> = Vec::new();
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match policy.decide(target, &resolved) {
+                PolicyDecision::Matched {
+                    rule_id,
+                    rule_label,
+                    target,
+                    resolved_ips,
+                } => {
+                    return Ok((rule_id, rule_label, target, resolved_ips));
+                }
+                PolicyDecision::NeedDns => {
+                    if attempts > 1 {
+                        return Err(RouteFailure {
+                            kind: RouteFailureKind::DnsFailure,
+                            rule: None,
+                            outbound: None,
+                            error: MeshError::with_context(
+                                ErrorCode::DnsResolutionFailed,
+                                "CIDR rule matching still requires DNS after resolution",
+                            ),
+                        });
+                    }
+                    resolved =
+                        tokio::time::timeout(self.dns_timeout, self.resolver.resolve(&target.host))
+                            .await
+                            .map_err(|_| RouteFailure {
+                                kind: RouteFailureKind::DnsFailure,
+                                rule: None,
+                                outbound: None,
+                                error: MeshError::with_context(
+                                    ErrorCode::DnsResolutionFailed,
+                                    format!(
+                                        "resolving {} for CIDR matching timed out",
+                                        target.host
+                                    ),
+                                ),
+                            })?
+                            .map_err(|error| RouteFailure {
+                                kind: RouteFailureKind::DnsFailure,
+                                rule: None,
+                                outbound: None,
+                                error,
+                            })?;
+                }
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl IngressRouter for GatewayRouting {
+    async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
+        let (rule_id, rule_label, target, resolved_ips) =
+            self.route_with_policy(&self.policy, target).await?;
+        let rule = RuleRef {
+            id: rule_id,
+            label: rule_label,
+        };
+        self.route_to_target(rule, &target, resolved_ips)
     }
 
     fn udp_capable(&self) -> bool {
@@ -650,35 +1314,223 @@ impl IngressRouter for GatewayRouting {
     }
 }
 
-async fn resolve_host(host: &str, timeout: Duration) -> Result<Vec<IpAddr>, MeshError> {
-    let addresses = tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0u16)))
-        .await
-        .map_err(|_| {
-            MeshError::with_context(
-                ErrorCode::PlatformTimeout,
-                format!("resolving {host} for CIDR matching timed out"),
-            )
-        })?
-        .map_err(|error| {
-            MeshError::with_context(
-                ErrorCode::DnsResolutionFailed,
-                format!("resolving {host} for CIDR matching failed: {error}"),
-            )
-        })?;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = Vec::new();
-    for address in addresses {
-        if seen.insert(address.ip()) {
-            result.push(address.ip());
+#[allow(clippy::large_enum_variant)]
+enum AppRoutingPolicy {
+    Inherit,
+    Fixed(CompiledTarget),
+    Custom {
+        policy: CompiledPolicy,
+        has_fallback: bool,
+    },
+}
+
+struct AppGatewayRouting {
+    ingress_id: String,
+    label: String,
+    base: Arc<GatewayRouting>,
+    policy: AppRoutingPolicy,
+}
+
+struct BuiltAppIngress {
+    config: GatewayAppIngressConfig,
+    router: Arc<AppGatewayRouting>,
+    restart_key: String,
+}
+
+fn extra_restart_key(config: &GatewayAppIngressConfig) -> String {
+    format!(
+        "{}|{}|{:?}|{:?}|{:?}",
+        config.id,
+        config.listen_port,
+        config.upload_limit_bps,
+        config.download_limit_bps,
+        config.max_connections
+    )
+}
+
+fn compile_fixed_target(
+    base: &GatewayRouting,
+    target: &RuleTarget,
+) -> Result<CompiledTarget, MeshError> {
+    match target {
+        RuleTarget::Direct => Ok(CompiledTarget::direct()),
+        RuleTarget::Reject => Ok(CompiledTarget::reject()),
+        RuleTarget::DefaultExit => Ok(base.policy.global.clone()),
+        RuleTarget::Outbound { id } => {
+            let compiled = base.compiled_outbounds.get(id).ok_or_else(|| {
+                MeshError::with_context(ErrorCode::InvalidConfiguration, "应用策略引用的节点不存在")
+            })?;
+            Ok(CompiledTarget {
+                outbound_id: Some(compiled.id.clone()),
+                group_id: None,
+                label: compiled.label.clone(),
+                kind: compiled.kind.clone(),
+                enabled: compiled.enabled,
+            })
+        }
+        RuleTarget::Group { id } => {
+            let group = base.policy.groups.get(id).ok_or_else(|| {
+                MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "应用策略引用的策略组不存在",
+                )
+            })?;
+            Ok(CompiledTarget {
+                outbound_id: None,
+                group_id: Some(group.id.clone()),
+                label: group.name.clone(),
+                kind: "group".to_owned(),
+                enabled: true,
+            })
         }
     }
-    if result.is_empty() {
-        return Err(MeshError::with_context(
-            ErrorCode::DnsResolutionFailed,
-            format!("{host} did not resolve to any address"),
-        ));
+}
+
+fn compile_custom_policy(
+    base: &GatewayRouting,
+    rules: &[GatewayRuleConfig],
+    fallback: Option<&RuleTarget>,
+    rule_sets: &[GatewayRuleSetConfig],
+    groups: &[GatewayGroupConfig],
+) -> Result<CompiledPolicy, MeshError> {
+    let outbounds: Vec<CompiledOutbound> = base.compiled_outbounds.values().cloned().collect();
+    let default_target = fallback.cloned().unwrap_or(RuleTarget::Direct);
+    CompiledPolicy::compile_with_extensions(
+        GatewayMode::Rule,
+        rules,
+        &default_target,
+        None,
+        &outbounds,
+        rule_sets,
+        groups,
+    )
+}
+
+impl AppGatewayRouting {
+    fn build(
+        config: &GatewayAppIngressConfig,
+        base: Arc<GatewayRouting>,
+        rule_sets: &[GatewayRuleSetConfig],
+        groups: &[GatewayGroupConfig],
+    ) -> Result<Arc<Self>, MeshError> {
+        let policy = match &config.policy {
+            AppIngressPolicy::Inherit => AppRoutingPolicy::Inherit,
+            AppIngressPolicy::Direct => AppRoutingPolicy::Fixed(CompiledTarget::direct()),
+            AppIngressPolicy::Reject => AppRoutingPolicy::Fixed(CompiledTarget::reject()),
+            AppIngressPolicy::Target { target } => {
+                AppRoutingPolicy::Fixed(compile_fixed_target(&base, target)?)
+            }
+            AppIngressPolicy::Custom { rules, fallback } => {
+                let compiled =
+                    compile_custom_policy(&base, rules, fallback.as_ref(), rule_sets, groups)?;
+                AppRoutingPolicy::Custom {
+                    policy: compiled,
+                    has_fallback: fallback.is_some(),
+                }
+            }
+        };
+        Ok(Arc::new(Self {
+            ingress_id: config.id.clone(),
+            label: config.label.clone(),
+            base,
+            policy,
+        }))
     }
-    Ok(result)
+
+    fn policy_rule(rule_id: String, label: String) -> RuleRef {
+        RuleRef { id: rule_id, label }
+    }
+}
+
+#[async_trait]
+impl IngressRouter for AppGatewayRouting {
+    async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
+        match &self.policy {
+            AppRoutingPolicy::Inherit => self.base.route(target).await,
+            AppRoutingPolicy::Fixed(fixed) => {
+                let rule = Self::policy_rule(
+                    format!("app:{}:policy", self.ingress_id),
+                    format!("应用 {} → {}", self.label, fixed.label),
+                );
+                self.base.route_to_target(rule, fixed, Vec::new())
+            }
+            AppRoutingPolicy::Custom {
+                policy,
+                has_fallback,
+            } => {
+                let (rule_id, rule_label, compiled_target, resolved_ips) =
+                    self.base.route_with_policy(policy, target).await?;
+                if rule_id == DEFAULT_RULE_ID && !*has_fallback {
+                    return self.base.route(target).await;
+                }
+                let rule = if rule_id == DEFAULT_RULE_ID {
+                    Self::policy_rule(
+                        format!("app:{}:fallback", self.ingress_id),
+                        format!("应用 {} · 回退策略", self.label),
+                    )
+                } else {
+                    Self::policy_rule(rule_id, format!("{} · {}", self.label, rule_label))
+                };
+                self.base
+                    .route_to_target(rule, &compiled_target, resolved_ips)
+            }
+        }
+    }
+
+    fn udp_capable(&self) -> bool {
+        match &self.policy {
+            AppRoutingPolicy::Inherit => self.base.udp_capable(),
+            AppRoutingPolicy::Fixed(fixed) => self.base.target_udp(fixed),
+            AppRoutingPolicy::Custom {
+                policy,
+                has_fallback,
+            } => {
+                if *has_fallback && self.base.target_udp(&policy.default.target) {
+                    return true;
+                }
+                if policy
+                    .rules
+                    .iter()
+                    .any(|rule| self.base.target_udp(&rule.target))
+                {
+                    return true;
+                }
+                if !*has_fallback {
+                    return self.base.udp_capable();
+                }
+                false
+            }
+        }
+    }
+}
+
+fn build_app_ingresses(
+    config: &GatewayConfig,
+    routing: &Arc<GatewayRouting>,
+) -> Result<Vec<BuiltAppIngress>, MeshError> {
+    let mut built = Vec::with_capacity(config.app_ingresses.len());
+    for ingress in &config.app_ingresses {
+        let router =
+            AppGatewayRouting::build(ingress, routing.clone(), &config.rule_sets, &config.groups)?;
+        built.push(BuiltAppIngress {
+            config: ingress.clone(),
+            router,
+            restart_key: extra_restart_key(ingress),
+        });
+    }
+    Ok(built)
+}
+
+struct ActiveExtra {
+    id: String,
+    request: GatewayAppIngressConfig,
+    restart_key: String,
+    listen: SocketAddr,
+    router: Arc<RouterSlot>,
+    counters: Arc<InboundCounters>,
+    cancel: CancellationToken,
+    cancel_requested: Arc<AtomicBool>,
+    task: JoinHandle<()>,
 }
 
 /// A UI-facing probe result. `udp: None` means the UDP data plane was not
@@ -730,10 +1582,12 @@ struct Inner {
     /// synchronous lets Drop cancel a listener that would otherwise outlive
     /// the desktop service in tests or on shutdown.
     active: StdMutex<Option<ActiveGateway>>,
-    registry: StdMutex<OutboundRegistry>,
+    registry: Arc<StdMutex<OutboundRegistry>>,
     status: StdMutex<GatewayStatus>,
     next_generation: AtomicU64,
     tracker: Arc<ConnectionTracker>,
+    group_state: Arc<StdMutex<GroupRuntimeState>>,
+    resolver: StdMutex<Arc<dyn HostResolver>>,
 }
 
 struct ActiveGateway {
@@ -745,6 +1599,8 @@ struct ActiveGateway {
     listen: SocketAddr,
     counters: Arc<InboundCounters>,
     router: Arc<RouterSlot>,
+    extras: Vec<ActiveExtra>,
+    extra_failure_tx: watch::Sender<Option<MeshError>>,
 }
 
 struct ServerExit {
@@ -782,16 +1638,29 @@ impl GatewayRuntime {
             inner: Arc::new(Inner {
                 op: Mutex::new(()),
                 active: StdMutex::new(None),
-                registry: StdMutex::new(OutboundRegistry::new()),
+                registry: Arc::new(StdMutex::new(OutboundRegistry::new())),
                 status: StdMutex::new(GatewayStatus::initial()),
                 next_generation: AtomicU64::new(0),
                 tracker: ConnectionTracker::new(default_process_lookup()),
+                group_state: Arc::new(StdMutex::new(GroupRuntimeState::default())),
+                resolver: StdMutex::new(Arc::new(SystemHostResolver)),
             }),
         })
     }
 
     pub fn https_debug(&self) -> Arc<crate::https_intercept::HttpsDebugRuntime> {
         self.https_debug.clone()
+    }
+
+    /// Install the host resolver used for CIDR rule matching and direct
+    /// egress (the network service injects its DNS runtime here). Applies to
+    /// the next `apply`; existing routes keep their resolved addresses.
+    pub fn set_host_resolver(&self, resolver: Arc<dyn HostResolver>) {
+        *self
+            .inner
+            .resolver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = resolver;
     }
 
     pub fn connections(&self) -> crate::connections::ConnectionSnapshot {
@@ -883,26 +1752,127 @@ impl GatewayRuntime {
         }
 
         let routing = routing.expect("enabled gateways have a routing table");
+        let built_apps = match build_app_ingresses(&config, &routing) {
+            Ok(built) => built,
+            Err(error) => {
+                if active_info.is_none() {
+                    self.set_failed(&error);
+                }
+                return Err(error);
+            }
+        };
         let can_reuse = active_info.as_ref().is_some_and(|(listen, _)| {
             config.listen_port == 0 || config.listen_port == listen.port()
         });
         if can_reuse {
-            let reused = {
+            enum ReuseOutcome {
+                Reused(Option<(Vec<ActiveExtra>, watch::Sender<Option<MeshError>>)>),
+                Stop,
+            }
+            let outcome = {
+                let mut active = self
+                    .inner
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match active.as_mut() {
+                    None => ReuseOutcome::Stop,
+                    Some(active) => {
+                        let mut current_keys: Vec<String> = active
+                            .extras
+                            .iter()
+                            .map(|extra| extra.restart_key.clone())
+                            .collect();
+                        current_keys.sort();
+                        let mut desired_keys: Vec<String> = built_apps
+                            .iter()
+                            .map(|item| item.restart_key.clone())
+                            .collect();
+                        desired_keys.sort();
+                        // Hot update: existing tunnels keep the Arc they already
+                        // routed to; only new connections read the new table.
+                        active.router.replace(routing.clone());
+                        if current_keys == desired_keys {
+                            for extra in active.extras.iter_mut() {
+                                if let Some(built) =
+                                    built_apps.iter().find(|item| item.config.id == extra.id)
+                                {
+                                    extra.router.replace(built.router.clone());
+                                    extra.request = built.config.clone();
+                                    extra.restart_key = built.restart_key.clone();
+                                }
+                            }
+                            ReuseOutcome::Reused(None)
+                        } else {
+                            let old = std::mem::take(&mut active.extras);
+                            ReuseOutcome::Reused(Some((old, active.extra_failure_tx.clone())))
+                        }
+                    }
+                }
+            };
+            let reused_listen = {
                 let active = self
                     .inner
                     .active
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                active.as_ref().map(|active| {
-                    // Hot update: existing tunnels keep the Arc they already
-                    // routed to; only new connections read the new table.
-                    active.router.replace(routing.clone());
-                    active.listen
-                })
+                active.as_ref().map(|active| active.listen)
             };
-            if let Some(listen) = reused {
-                self.set_status(running_status(&config, listen, generation));
-                return Ok(self.status().await);
+            match (outcome, reused_listen) {
+                (ReuseOutcome::Reused(None), Some(listen)) => {
+                    self.set_status(running_status(&config, listen, generation));
+                    return Ok(self.status().await);
+                }
+                (ReuseOutcome::Reused(Some((old, tx))), Some(listen)) => {
+                    if let Err(error) = self.stop_extras(old).await {
+                        self.set_failed(&error);
+                        return Err(error);
+                    }
+                    let mut new_extras = Vec::new();
+                    let mut start_error = None;
+                    for built in &built_apps {
+                        match self.spawn_extra(built, tx.clone()).await {
+                            Ok(extra) => new_extras.push(extra),
+                            Err(error) => {
+                                start_error = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    if start_error.is_none() {
+                        for extra in &new_extras {
+                            if let Err(error) = ensure_no_self_loop(&config, extra.listen) {
+                                start_error = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(error) = start_error {
+                        let _ = self.stop_extras(new_extras).await;
+                        self.set_failed(&error);
+                        return Err(error);
+                    }
+                    let leftover = {
+                        let mut active = self
+                            .inner
+                            .active
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        match active.as_mut() {
+                            Some(current) => {
+                                current.extras = new_extras;
+                                None
+                            }
+                            None => Some(new_extras),
+                        }
+                    };
+                    if let Some(leftover) = leftover {
+                        let _ = self.stop_extras(leftover).await;
+                    }
+                    self.set_status(running_status(&config, listen, generation));
+                    return Ok(self.status().await);
+                }
+                _ => {}
             }
         }
 
@@ -962,10 +1932,55 @@ impl GatewayRuntime {
         let (tx, _) = watch::channel::<Option<Result<(), MeshError>>>(None);
         let exit = Arc::new(ServerExit { tx });
         let sender = exit.tx.clone();
-        let task = tokio::spawn(async move {
+        let mut task = tokio::spawn(async move {
             let result = server.run(server_cancel).await;
             let _ = sender.send(Some(result));
         });
+        let (extra_failure_tx, _) = watch::channel::<Option<MeshError>>(None);
+        let mut extras = Vec::new();
+        let mut start_error = None;
+        for built in &built_apps {
+            match self.spawn_extra(built, extra_failure_tx.clone()).await {
+                Ok(extra) => extras.push(extra),
+                Err(error) => {
+                    start_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if start_error.is_none() {
+            for extra in &extras {
+                if let Err(error) = ensure_no_self_loop(&config, extra.listen) {
+                    start_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = start_error {
+            let _ = self.stop_extras(extras).await;
+            cancel.cancel();
+            let _ = tokio::time::timeout(self.options.stop_timeout, &mut task).await;
+            self.set_failed(&error);
+            return Err(error);
+        }
+        {
+            let weak = Arc::downgrade(self);
+            let mut rx = extra_failure_tx.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                    let error = rx.borrow_and_update().clone();
+                    if let Some(error) = error {
+                        if let Some(runtime) = weak.upgrade() {
+                            runtime.on_extra_failure(generation, &error).await;
+                        }
+                        return;
+                    }
+                }
+            });
+        }
         self.spawn_monitor(generation, exit.tx.subscribe());
         *self
             .inner
@@ -980,6 +1995,8 @@ impl GatewayRuntime {
             listen,
             counters,
             router: slot,
+            extras,
+            extra_failure_tx,
         });
         self.set_status(running_status(&config, listen, generation));
         Ok(self.status().await)
@@ -1143,6 +2160,7 @@ impl GatewayRuntime {
             rules,
             default_rule,
             subscriptions,
+            app_ingresses: self.app_ingress_status(),
         }
     }
 
@@ -1188,13 +2206,43 @@ impl GatewayRuntime {
                 let protocol = match outbound.kind {
                     GatewayOutboundKind::HttpConnect => ProxyProtocol::HttpConnect,
                     GatewayOutboundKind::Socks5 => ProxyProtocol::Socks5,
-                    GatewayOutboundKind::Shadowsocks => unreachable!(),
+                    _ => unreachable!(),
                 };
                 let credentials = self.resolve_credentials(outbound).await?;
                 let probe = proxy::probe_with_credentials(
                     protocol,
                     &outbound.endpoint,
                     credentials.as_ref(),
+                    target,
+                    self.options.probe_timeout,
+                )
+                .await;
+                Ok(proxy_probe_to_gateway(Some(&outbound.id), &probe))
+            }
+            GatewayOutboundKind::HttpsProxy => {
+                let credentials = self.resolve_credentials(outbound).await?;
+                let probe = proxy::probe_https_proxy(
+                    &outbound.endpoint,
+                    outbound.server_name.as_deref(),
+                    credentials.as_ref(),
+                    target,
+                    self.options.probe_timeout,
+                )
+                .await;
+                Ok(proxy_probe_to_gateway(Some(&outbound.id), &probe))
+            }
+            GatewayOutboundKind::Trojan => {
+                let reference = outbound.secret_reference.as_deref().ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidConfiguration,
+                        "a Trojan outbound needs a password secret reference",
+                    )
+                })?;
+                let secret = self.secrets.resolve(reference).await?;
+                let probe = proxy::probe_trojan(
+                    &outbound.endpoint,
+                    outbound.server_name.as_deref(),
+                    &secret,
                     target,
                     self.options.probe_timeout,
                 )
@@ -1233,7 +2281,9 @@ impl GatewayRuntime {
     ) -> Result<Option<ProxyCredentials>, MeshError> {
         if !matches!(
             outbound.kind,
-            GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5
+            GatewayOutboundKind::HttpConnect
+                | GatewayOutboundKind::HttpsProxy
+                | GatewayOutboundKind::Socks5
         ) {
             return Ok(None);
         }
@@ -1248,8 +2298,16 @@ impl GatewayRuntime {
         &self,
         config: &GatewayConfig,
     ) -> Result<Arc<GatewayRouting>, MeshError> {
-        let direct: Arc<dyn InboundOutbound> =
-            Arc::new(DirectOutbound::new(OutboundId::parse("ob_direct")?));
+        let resolver = self
+            .inner
+            .resolver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let direct: Arc<dyn InboundOutbound> = Arc::new(DirectOutbound::with_resolver(
+            OutboundId::parse("ob_direct")?,
+            resolver.clone(),
+        ));
         let mut outbounds: BTreeMap<String, Arc<dyn InboundOutbound>> = BTreeMap::new();
         for outbound in config.outbounds.iter().filter(|outbound| outbound.enabled) {
             outbounds.insert(outbound.id.clone(), self.build_outbound(outbound).await?);
@@ -1264,18 +2322,28 @@ impl GatewayRuntime {
                 enabled: outbound.enabled,
             })
             .collect();
-        let policy = CompiledPolicy::compile(
+        let policy = CompiledPolicy::compile_with_extensions(
             config.mode,
             &config.rules,
             &config.default_target,
             config.default_outbound.as_deref(),
             &compiled_outbounds,
+            &config.rule_sets,
+            &config.groups,
         )?;
+        let compiled_outbounds = compiled_outbounds
+            .into_iter()
+            .map(|outbound| (outbound.id.clone(), outbound))
+            .collect();
         Ok(Arc::new(GatewayRouting {
             policy,
             outbounds,
+            compiled_outbounds,
             direct,
             dns_timeout: Duration::from_secs(5),
+            registry: self.inner.registry.clone(),
+            group_state: self.inner.group_state.clone(),
+            resolver,
         }))
     }
 
@@ -1285,22 +2353,47 @@ impl GatewayRuntime {
     ) -> Result<Arc<dyn InboundOutbound>, MeshError> {
         let id = OutboundId::parse(&outbound.id)?;
         match outbound.kind {
-            GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5 => {
+            GatewayOutboundKind::HttpConnect
+            | GatewayOutboundKind::HttpsProxy
+            | GatewayOutboundKind::Socks5 => {
                 let protocol = match outbound.kind {
                     GatewayOutboundKind::HttpConnect => ProxyProtocol::HttpConnect,
+                    GatewayOutboundKind::HttpsProxy => ProxyProtocol::HttpsProxy,
                     GatewayOutboundKind::Socks5 => ProxyProtocol::Socks5,
-                    GatewayOutboundKind::Shadowsocks => unreachable!(),
+                    _ => unreachable!(),
                 };
                 let config = NativeProxyConfig {
                     protocol,
                     endpoint: outbound.endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
+                    server_name: outbound.server_name.clone(),
                 };
                 let credentials = self.resolve_credentials(outbound).await?;
                 Ok(Arc::new(NativeProxyOutbound::new_with_credentials(
                     id,
                     config,
                     credentials,
+                    self.options.probe_timeout,
+                )?))
+            }
+            GatewayOutboundKind::Trojan => {
+                let reference = outbound.secret_reference.as_deref().ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidConfiguration,
+                        "a Trojan outbound needs a password secret reference",
+                    )
+                })?;
+                let secret = self.secrets.resolve(reference).await?;
+                let config = NativeProxyConfig {
+                    protocol: ProxyProtocol::Trojan,
+                    endpoint: outbound.endpoint.clone(),
+                    secret_reference: outbound.secret_reference.clone(),
+                    server_name: outbound.server_name.clone(),
+                };
+                Ok(Arc::new(TrojanOutbound::new(
+                    id,
+                    config,
+                    secret.as_str(),
                     self.options.probe_timeout,
                 )?))
             }
@@ -1404,6 +2497,141 @@ impl GatewayRuntime {
         self.set_failed(&error);
     }
 
+    async fn spawn_extra(
+        &self,
+        built: &BuiltAppIngress,
+        failure_tx: watch::Sender<Option<MeshError>>,
+    ) -> Result<ActiveExtra, MeshError> {
+        let config = &built.config;
+        let max_connections = config.max_connections.unwrap_or(64).clamp(1, 1024) as usize;
+        let limits = InboundLimits {
+            max_connections,
+            ..InboundLimits::default()
+        };
+        let rate = if config.upload_limit_bps.is_some() || config.download_limit_bps.is_some() {
+            Some(RateController::new(
+                config.upload_limit_bps,
+                config.download_limit_bps,
+            ))
+        } else {
+            None
+        };
+        let tag = IngressTag::app(&config.id, &config.app_key, &config.label);
+        let router: Arc<dyn IngressRouter> = built.router.clone();
+        let slot = RouterSlot::new(router);
+        let bind = SocketAddr::from(([127, 0, 0, 1], config.listen_port));
+        let server = InboundServer::bind_routed_with_ingress(
+            bind,
+            slot.clone(),
+            limits,
+            self.inner.tracker.clone(),
+            Some(self.https_debug.clone()),
+            tag,
+            rate,
+        )
+        .await?;
+        let listen = server.local_addr()?;
+        let counters = server.counters();
+        let cancel = CancellationToken::new();
+        let cancel_requested = Arc::new(AtomicBool::new(false));
+        let server_cancel = cancel.clone();
+        let flag = cancel_requested.clone();
+        let tx = failure_tx;
+        let task = tokio::spawn(async move {
+            let result = server.run(server_cancel).await;
+            if !flag.load(Ordering::SeqCst) {
+                let error = match result {
+                    Err(error) => error,
+                    Ok(()) => MeshError::with_context(
+                        ErrorCode::InternalError,
+                        "an application ingress stopped unexpectedly",
+                    ),
+                };
+                let _ = tx.send(Some(error));
+            }
+        });
+        Ok(ActiveExtra {
+            id: config.id.clone(),
+            request: config.clone(),
+            restart_key: built.restart_key.clone(),
+            listen,
+            router: slot,
+            counters,
+            cancel,
+            cancel_requested,
+            task,
+        })
+    }
+
+    async fn stop_extras(&self, mut extras: Vec<ActiveExtra>) -> Result<(), MeshError> {
+        for extra in &extras {
+            extra.cancel_requested.store(true, Ordering::SeqCst);
+            extra.cancel.cancel();
+        }
+        for extra in &mut extras {
+            let finished = tokio::time::timeout(self.options.stop_timeout, &mut extra.task)
+                .await
+                .is_ok();
+            if !finished {
+                extra.task.abort();
+                return Err(MeshError::with_context(
+                    ErrorCode::StopTimeout,
+                    "an application ingress did not stop within the shutdown bound",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_extra_failure(self: &Arc<Self>, generation: u64, error: &MeshError) {
+        let _operation = self.inner.op.lock().await;
+        let active = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(current) = active.as_ref() else {
+            return;
+        };
+        if current.generation != generation || current.cancel_requested {
+            return;
+        }
+        drop(active);
+        self.set_failed(error);
+    }
+
+    /// Snapshot of application-scoped ingress listeners bound by the current
+    /// running generation.
+    pub fn app_ingress_status(&self) -> Vec<AppIngressRuntimeView> {
+        let active = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = active.as_ref() else {
+            return Vec::new();
+        };
+        active
+            .extras
+            .iter()
+            .map(|extra| {
+                let snapshot = extra.counters.snapshot(extra.listen);
+                AppIngressRuntimeView {
+                    id: extra.id.clone(),
+                    app_key: extra.request.app_key.clone(),
+                    label: extra.request.label.clone(),
+                    listen: Some(extra.listen),
+                    accepted: snapshot.accepted,
+                    rejected: snapshot.rejected,
+                    active: snapshot.active,
+                    max_connections: extra.request.max_connections.unwrap_or(64) as usize,
+                    upload_limit_bps: extra.request.upload_limit_bps,
+                    download_limit_bps: extra.request.download_limit_bps,
+                }
+            })
+            .collect()
+    }
+
     async fn stop_active(&self) -> Result<(), MeshError> {
         if self
             .inner
@@ -1441,15 +2669,24 @@ impl GatewayRuntime {
         };
         active.cancel_requested = true;
         active.cancel.cancel();
-        if !active.exit.wait(self.options.stop_timeout).await {
+        for extra in &active.extras {
+            extra.cancel_requested.store(true, Ordering::SeqCst);
+            extra.cancel.cancel();
+        }
+        let main_stopped = active.exit.wait(self.options.stop_timeout).await;
+        if main_stopped {
+            let _ = tokio::time::timeout(self.options.stop_timeout, &mut active.task).await;
+        } else {
             active.task.abort();
+        }
+        let extras_stopped = self.stop_extras(active.extras).await;
+        if !main_stopped {
             return Err(MeshError::with_context(
                 ErrorCode::StopTimeout,
                 "the loopback ingress did not stop within the shutdown bound",
             ));
         }
-        let _ = tokio::time::timeout(self.options.stop_timeout, &mut active.task).await;
-        Ok(())
+        extras_stopped
     }
 
     fn current_state(&self) -> GatewayState {
@@ -1504,6 +2741,12 @@ fn selected_for(config: &GatewayConfig) -> Option<GatewaySelection> {
 
 fn target_label(config: &GatewayConfig, target: &RuleTarget) -> String {
     match target {
+        RuleTarget::Group { id } => config
+            .groups
+            .iter()
+            .find(|item| item.id == *id)
+            .map(|item| item.name.clone())
+            .unwrap_or_else(|| "策略组已移除".to_owned()),
         RuleTarget::Direct => "直连".to_owned(),
         RuleTarget::Reject => "拒绝".to_owned(),
         RuleTarget::DefaultExit => match config.default_outbound.as_deref() {
@@ -1563,6 +2806,14 @@ fn disabled_status(generation: u64, detail: impl Into<String>) -> GatewayStatus 
         error: None,
         updated_at_ms: now_ms(),
     }
+}
+
+fn valid_ingress_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn ensure_no_self_loop(config: &GatewayConfig, listen: SocketAddr) -> Result<(), MeshError> {
@@ -1866,6 +3117,7 @@ mod tests {
             secret_reference: Some("test/shadowsocks".to_owned()),
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id().unwrap().to_string();
         let outbound = GatewayOutboundConfig {
@@ -1894,6 +3146,7 @@ mod tests {
             secret_reference: Some("test/shadowsocks".to_owned()),
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id().unwrap().to_string();
         config.outbounds.push(GatewayOutboundConfig {
@@ -2262,6 +3515,7 @@ mod tests {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id().unwrap().to_string();
         let error = runtime
@@ -2319,6 +3573,7 @@ mod tests {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id().unwrap().to_string();
         runtime
@@ -2495,6 +3750,7 @@ mod tests {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id().unwrap().to_string();
         let config = GatewayConfig {

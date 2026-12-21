@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::proxy::ProxyTarget;
@@ -161,6 +161,45 @@ pub struct OutboundRef {
     pub kind: String,
 }
 
+/// Which ingress carried a connection and, for application-scoped listeners,
+/// which application policy owns it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IngressTag {
+    pub ingress: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_policy_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_label: Option<String>,
+}
+
+impl Default for IngressTag {
+    fn default() -> Self {
+        Self::mixed()
+    }
+}
+
+impl IngressTag {
+    pub fn mixed() -> Self {
+        Self {
+            ingress: "mixed".to_owned(),
+            app_policy_id: None,
+            app_key: None,
+            app_label: None,
+        }
+    }
+
+    pub fn app(policy_id: &str, app_key: &str, label: &str) -> Self {
+        Self {
+            ingress: "app".to_owned(),
+            app_policy_id: Some(policy_id.to_owned()),
+            app_key: Some(app_key.to_owned()),
+            app_label: Some(label.to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectionMeta {
     pub protocol: ConnectionProtocol,
@@ -180,6 +219,10 @@ pub struct ConnectionView {
     pub source_ip: String,
     pub source_port: u16,
     pub app_name: Option<String>,
+    pub ingress: String,
+    pub app_policy_id: Option<String>,
+    pub app_policy_label: Option<String>,
+    pub app_key: Option<String>,
     pub rule_id: Option<String>,
     pub rule_label: Option<String>,
     pub outbound_id: Option<String>,
@@ -272,6 +315,7 @@ struct Entry {
 
 struct EntryState {
     status: ConnectionStatus,
+    ingress: IngressTag,
     rule: Option<RuleRef>,
     outbound: Option<OutboundRef>,
     resolved_ips: Vec<String>,
@@ -329,6 +373,14 @@ impl ConnectionTracker {
     }
 
     pub fn begin(self: &Arc<Self>, meta: ConnectionMeta) -> ConnectionHandle {
+        self.begin_with_ingress(meta, IngressTag::mixed())
+    }
+
+    pub fn begin_with_ingress(
+        self: &Arc<Self>,
+        meta: ConnectionMeta,
+        ingress: IngressTag,
+    ) -> ConnectionHandle {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let now = now_ms();
         let entry = Arc::new(Entry {
@@ -342,6 +394,7 @@ impl ConnectionTracker {
             download: AtomicU64::new(0),
             state: StdMutex::new(EntryState {
                 status: ConnectionStatus::Connecting,
+                ingress,
                 rule: None,
                 outbound: None,
                 resolved_ips: Vec::new(),
@@ -743,6 +796,10 @@ fn connection_view(entry: &Entry, now: u64) -> ConnectionView {
         source_ip: entry.source.ip().to_string(),
         source_port: entry.source.port(),
         app_name: state.app_name.clone(),
+        ingress: state.ingress.ingress.clone(),
+        app_policy_id: state.ingress.app_policy_id.clone(),
+        app_policy_label: state.ingress.app_label.clone(),
+        app_key: state.ingress.app_key.clone(),
         rule_id: state.rule.as_ref().map(|rule| rule.id.clone()),
         rule_label: state.rule.as_ref().map(|rule| rule.label.clone()),
         outbound_id: state.outbound.as_ref().map(|outbound| outbound.id.clone()),

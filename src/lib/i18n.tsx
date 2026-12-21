@@ -22,6 +22,7 @@ import { settings } from "./i18n/messages/settings";
 import { settingsData } from "./i18n/messages/settings-data";
 import { settingsPet } from "./i18n/messages/settings-pet";
 import { shell } from "./i18n/messages/shell";
+import { network } from "./i18n/messages/network";
 import { skills } from "./i18n/messages/skills";
 
 export type Locale = "en" | "zh";
@@ -29,6 +30,7 @@ export type Locale = "en" | "zh";
 const tables = [
   common,
   shell,
+  network,
   lines,
   setup,
   providers,

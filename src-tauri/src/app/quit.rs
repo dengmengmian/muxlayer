@@ -60,6 +60,13 @@ pub fn request(app: &AppHandle) {
 pub fn quit_now(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 先恢复网络中心接管的系统代理并停止本地监听,再退出。失败不阻塞退出,
+        // 恢复 journal 保留给下次启动恢复。
+        if let Some(network) = app.try_state::<crate::app::network::NetworkManager>() {
+            if let Ok(service) = network.service() {
+                let _ = service.shutdown_cleanup().await;
+            }
+        }
         let state: tauri::State<'_, AppState> = app.state();
         state.wake.shutdown();
         // 网关没在运行时会返回错误,不影响退出。

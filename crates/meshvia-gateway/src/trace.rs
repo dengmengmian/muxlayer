@@ -378,6 +378,7 @@ pub async fn trace(
                 protocol: ProxyProtocol::HttpConnect,
                 endpoint: endpoint.clone(),
                 secret_reference: None,
+                server_name: None,
             };
             let result = proxy::connect(&config, &target, timeout)
                 .await
@@ -394,6 +395,7 @@ pub async fn trace(
                 protocol: ProxyProtocol::Socks5,
                 endpoint: endpoint.clone(),
                 secret_reference: None,
+                server_name: None,
             };
             let result = proxy::connect(&config, &target, timeout)
                 .await

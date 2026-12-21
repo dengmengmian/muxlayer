@@ -141,14 +141,48 @@ pub fn set_raw_request(request_id: &str, raw: &str) {
 }
 
 /// 记下实际选中的线路方案(兜底到别的协议方案时,以真正使用的为准)。
+fn provider_hosts(provider: &crate::models::provider::Provider) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for raw in [
+        Some(provider.base_url.as_str()),
+        provider.anthropic_base_url.as_deref(),
+        provider.responses_base_url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(url) = reqwest::Url::parse(raw.trim()) {
+            if let Some(host) = url.host_str() {
+                let host = host.to_ascii_lowercase();
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+        }
+    }
+    hosts
+}
+
 pub fn set_selection(request_id: &str, selection: &ProviderSelection) {
     update(request_id, |e| {
         e.request.route_profile_id =
             Some(selection.route_profile_id.clone()).filter(|id| !id.is_empty());
     });
+    muxlayer_network::ai::request_selection(
+        request_id,
+        &selection.provider.id,
+        &selection.provider.name,
+        &provider_hosts(&selection.provider),
+    );
 }
 
 pub fn attempt_started(request_id: &str, index: i64, candidate: &ProviderCandidate) {
+    muxlayer_network::ai::request_selection(
+        request_id,
+        &candidate.provider_id,
+        &candidate.provider_name,
+        &[],
+    );
     update(request_id, |e| {
         e.attempt_started = Instant::now();
         e.request.phase = if e.request.abandoned.is_empty() {
@@ -207,6 +241,7 @@ pub fn attempt_meta(request_id: &str) -> AttemptMeta {
 }
 
 fn finish(request_id: &str) {
+    muxlayer_network::ai::request_finished(request_id);
     with_registry(|r| {
         if let Some(mut entry) = r.active.remove(request_id) {
             entry.raw_request = String::new();
@@ -252,6 +287,7 @@ pub fn begin(db: &DbPool, request_id: &str, client: &str, route: &'static str) -
         )
     });
     notify_changed();
+    muxlayer_network::ai::request_started(request_id, client, route);
     RequestGuard {
         request_id: request_id.to_string(),
         client: client.to_string(),

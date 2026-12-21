@@ -446,6 +446,7 @@ pub struct HttpRequestView {
 #[derive(Debug, Clone)]
 struct Exchange {
     id: u64,
+    capture_epoch: u64,
     connection_id: u64,
     method: String,
     url: String,
@@ -501,6 +502,7 @@ impl Exchange {
 #[derive(Default)]
 pub struct CaptureStore {
     next_id: AtomicU64,
+    epoch: AtomicU64,
     entries: Mutex<VecDeque<Exchange>>,
     dropped: AtomicU64,
 }
@@ -520,6 +522,7 @@ impl CaptureStore {
             store: self,
             exchange: Exchange {
                 id,
+                capture_epoch: self.epoch.load(Ordering::SeqCst),
                 connection_id,
                 method: method.to_owned(),
                 url: url.to_owned(),
@@ -559,6 +562,9 @@ impl CaptureStore {
     }
 
     pub fn clear(&self) {
+        // Advancing the epoch makes in-flight exchanges started before this
+        // clear finish without refilling the cleared capture.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -573,6 +579,11 @@ impl CaptureStore {
     }
 
     fn push(&self, exchange: Exchange) {
+        if exchange.capture_epoch != self.epoch.load(Ordering::SeqCst) {
+            // The capture was cleared while this request was in flight.
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let mut entries = self
             .entries
             .lock()

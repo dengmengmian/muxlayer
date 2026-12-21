@@ -65,3 +65,19 @@ AI 请求 ID、连接 ID、进程身份、规则 ID、出口 ID 需有明确关�
 - 高级能力（MITM、JS、Surge、TUN、旁路网关）安全与正确性未达标前不得因源码迁入而自动启用。
 - 默认关闭 MITM；授权域名精确匹配、不可由模块自行扩大；上游 TLS 验证不可关闭；出口失败不静默直连。
 - 未完成验收的能力不得在 UI 宣称可用。
+## 9. M1 实现状态（2026-12-21）
+
+本节记录契约落地后的实际边界；详细台账、证据与未完成项见本地 `docs/dev/network-center-m1/`（`report.md`、`acceptance-matrix.json`）。
+
+| 领域 | 权威实现 | M1 状态 |
+|---|---|---|
+| 原生配置/导入/订阅/编译 | `crates/muxlayer-network`（MIT） | 已实现：版本化配置、事务保存/回滚/备份、Keychain 凭据分离、Clash/URI 兼容性分类、订阅 diff/稳定 ID、原生导入导出 |
+| 规则引擎/策略组/出站/连接追踪 | `crates/meshvia-gateway`（UNLICENSED，唯一转发引擎） | 已实现规则种类/规则集/四类策略组/应用入口/限速/新协议 HTTPS Proxy/Trojan；MATCH/规则优先级按契约；PROCESS-NAME 规则由应用 identity 替代 |
+| 应用级无 TUN 控制 | 每策略专用 loopback HTTP/SOCKS 入口 + 启动环境变量 | 已实现并真实验收；NETransparentProxyProvider 因缺少 macOS Network Extension profile 为 BLOCKED，不做透明劫持 |
+| DNS | `muxlayer-network::dns` 并注入网关解析 | UDP/TCP/DoT/DoH、缓存、最长后缀分流、IPv4/6、fail-closed；outbound/via 与 fake-ip 明确不支持 |
+| 系统代理 | `meshvia-desktop::SystemProxyManager` 事务 | 实现并用 FakeSetup 验证接管/恢复/崩溃恢复；未修改用户当前被占用的真实系统代理 |
+| 系统观测/进程管理 | `observer.rs`/`processes.rs`（无 root） | netstat+lsof 回退+nettop；只读观测与身份校验进程管理；连接级字节在 lsof 回退时不可用并明示 |
+| 流量调控 | `inbound.rs` RateController、连接/配额 | 阻断、断开、上下行限速、并发、配额、固定出口已实现；优先级调度与临时放行计时未实现 |
+| AI 请求关联 | AiHooks + 本地回环 shim + AI 入口 | Provider 主机规则与多对多连接关联已实现；Agent 级路由仅存校验不生效；不使用真实外部 Provider 凭据验收 |
+| HTTP/MITM/JS/模块 | `meshvia-gateway` | HTTP/1.1 加固与撤销终止会话已实现；JS 沙箱支持受限请求/响应改写与 Mock，`$httpClient`/`$persistentStore` 未实现；模块事务启停/持久化/恢复已实现，Surge 全量与外部脚本审批未实现 |
+| TUN / LAN / MeshVia 数据迁移 / 真实业务全链路 / 1h+8h 长稳 | — | 未实现或未执行，状态 FAIL / NOT RUN；因此 M1 整体 NOT CLOSED，不得宣称完整日常替代全部既有代理产品 |

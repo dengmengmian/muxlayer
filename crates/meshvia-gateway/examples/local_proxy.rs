@@ -72,6 +72,7 @@ async fn main() {
                     port: port.parse().expect("--proxy port"),
                 },
                 secret_reference: None,
+                server_name: None,
             };
             Arc::new(
                 NativeProxyOutbound::new(id, config, Duration::from_secs(10))

@@ -53,6 +53,9 @@ const AgentGateway = lazy(() =>
 const Extensions = lazy(() =>
   import("@/pages/Extensions").then((m) => ({ default: m.Extensions }))
 );
+const NetworkCenter = lazy(() =>
+  import("@/pages/network").then((m) => ({ default: m.NetworkCenter }))
+);
 const SettingsHome = lazy(() =>
   import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
 );
@@ -123,6 +126,11 @@ export const appRoutes: RouteObject[] = [
             element: <Navigate replace to="/extensions/mcp" />,
           },
           { path: "/extensions/:section", element: <Extensions /> },
+          {
+            path: "/network",
+            element: <Navigate replace to="/network/overview" />,
+          },
+          { path: "/network/:section", element: <NetworkCenter /> },
           { path: "/settings", element: <SettingsIndex /> },
           {
             path: "/settings/gateway",

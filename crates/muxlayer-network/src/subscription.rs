@@ -1,0 +1,794 @@
+//! Subscription management: transactional preview/apply, node diffing and
+//! user-bound-preserving updates.
+//!
+//! A refresh is planned first. The plan only replaces the subscription's own
+//! nodes; user rules, groups, favourites and application policies are kept.
+//! If the new node set would break an existing reference (for example an app
+//! pinned to a removed node), the update is refused and the previous valid
+//! configuration stays untouched.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::clash::{import_subscription_payload, ImportOptions, ImportedBundle, PendingSecret};
+use crate::config::{
+    ConfigIssue, IssueSeverity, Profile, ProxyNode, Subscription, SubscriptionUsage, Target,
+    MAX_SUBSCRIPTIONS,
+};
+use crate::error::{NetworkError, NetworkResult};
+use crate::util::{generate_id, now_ms, subscription_secret_reference};
+
+pub const MAX_SUBSCRIPTION_URL: usize = 2048;
+pub const MAX_SUBSCRIPTION_BYTES: usize = 3 * 1024 * 1024;
+pub const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Parse `Subscription-Userinfo: upload=1; download=2; total=3; expire=4`.
+pub fn parse_userinfo(value: &str) -> Option<SubscriptionUsage> {
+    let mut upload = None;
+    let mut download = None;
+    let mut total = None;
+    let mut expire = None;
+    for pair in value.split(';') {
+        let Some((key, raw)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let raw = raw.trim();
+        match key.as_str() {
+            "upload" => upload = raw.parse::<u64>().ok(),
+            "download" => download = raw.parse::<u64>().ok(),
+            "total" => total = raw.parse::<u64>().ok(),
+            "expire" => expire = raw.parse::<i64>().ok(),
+            _ => {}
+        }
+    }
+    if upload.is_none() && download.is_none() && total.is_none() && expire.is_none() {
+        return None;
+    }
+    Some(SubscriptionUsage {
+        upload_bytes: upload.unwrap_or(0),
+        download_bytes: download.unwrap_or(0),
+        total_bytes: total.unwrap_or(0),
+        expire_at: expire,
+    })
+}
+
+/// Validate a subscription URL and return a sanitized display label (no
+/// userinfo, no query string, no token).
+pub fn validate_subscription_url(url: &str) -> NetworkResult<String> {
+    if url.is_empty() || url.len() > MAX_SUBSCRIPTION_URL {
+        return Err(NetworkError::invalid("订阅 URL 长度无效"));
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(NetworkError::invalid("订阅 URL 包含非法字符"));
+    }
+    let parsed = url::Url::parse(url).map_err(|_| NetworkError::invalid("订阅 URL 格式无效"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(NetworkError::invalid("订阅 URL 仅支持 http/https"));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| NetworkError::invalid("订阅 URL 缺少主机名"))?;
+    let mut label = format!("{}://{}", parsed.scheme(), host);
+    if let Some(port) = parsed.port() {
+        label.push_str(&format!(":{port}"));
+    }
+    // Never include path tokens or query parameters in the display label.
+    Ok(label)
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchedSubscription {
+    pub payload: String,
+    pub usage: Option<SubscriptionUsage>,
+}
+
+/// Fetch a subscription over HTTP(S) with bounded size and time. Error text
+/// never includes the URL (it may contain a token).
+pub async fn fetch_subscription(url: &str) -> NetworkResult<FetchedSubscription> {
+    let trimmed_url = url.trim();
+    let _ = validate_subscription_url(trimmed_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(SUBSCRIPTION_TIMEOUT)
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent("MuxLayer-Network/2.0")
+        .build()
+        .map_err(|error| {
+            NetworkError::with_detail(
+                "subscription_client_failed",
+                "无法初始化订阅请求",
+                error.to_string(),
+            )
+        })?;
+    let response = client.get(trimmed_url).send().await.map_err(|error| {
+        NetworkError::with_detail(
+            "subscription_fetch_failed",
+            "订阅请求失败",
+            error.to_string(),
+        )
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(NetworkError::with_detail(
+            "subscription_http_error",
+            format!("订阅服务器返回 HTTP {status}"),
+            "未更新本地节点，保留上一份有效配置",
+        ));
+    }
+    let usage = response
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_userinfo);
+    let mut response = response;
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        NetworkError::with_detail(
+            "subscription_fetch_failed",
+            "读取订阅内容失败",
+            error.to_string(),
+        )
+    })? {
+        if bytes.len() + chunk.len() > MAX_SUBSCRIPTION_BYTES {
+            return Err(NetworkError::invalid("订阅内容超过 3MiB 上限，已拒绝"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let payload = String::from_utf8(bytes)
+        .map_err(|_| NetworkError::invalid("订阅内容不是有效的 UTF-8 文本"))?;
+    Ok(FetchedSubscription { payload, usage })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubscriptionNodeSummary {
+    pub id: String,
+    pub label: String,
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubscriptionPreviewSummary {
+    pub subscription_id: Option<String>,
+    pub name: String,
+    pub source_label: String,
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub unchanged: usize,
+    pub added_nodes: Vec<SubscriptionNodeSummary>,
+    pub updated_nodes: Vec<SubscriptionNodeSummary>,
+    pub removed_nodes: Vec<SubscriptionNodeSummary>,
+    pub issues: Vec<ConfigIssue>,
+    pub blocking: bool,
+    pub usage: Option<SubscriptionUsage>,
+}
+
+pub struct SubscriptionUpdatePlan {
+    pub summary: SubscriptionPreviewSummary,
+    /// The profile to save when `summary.blocking` is false. When blocking,
+    /// this is the unchanged previous profile.
+    pub profile: Profile,
+    pub pending_secrets: Vec<PendingSecret>,
+    /// Secret references of removed nodes that can be deleted after apply.
+    pub removed_secret_refs: Vec<String>,
+    pub blocking_issues: Vec<ConfigIssue>,
+}
+
+fn summarize(node: &ProxyNode) -> SubscriptionNodeSummary {
+    SubscriptionNodeSummary {
+        id: node.id.clone(),
+        label: node.label.clone(),
+        protocol: node.protocol.as_str().to_owned(),
+        host: node.host.clone(),
+        port: node.port,
+    }
+}
+
+fn find_referenced_nodes(profile: &Profile, removed: &BTreeSet<String>) -> Vec<ConfigIssue> {
+    let mut issues = Vec::new();
+    if let Target::Outbound { id } = &profile.runtime.default_target {
+        if removed.contains(id) {
+            issues.push(
+                ConfigIssue::blocking(
+                    "removed_node_referenced",
+                    "runtime.default_target",
+                    format!("默认出口引用的节点已被订阅移除：{id}，未更新订阅"),
+                )
+                .with_id(id.clone()),
+            );
+        }
+    }
+    for group in &profile.groups {
+        for member in &group.members {
+            let node_id = member.strip_prefix("node:").unwrap_or(member);
+            if removed.contains(node_id) {
+                issues.push(
+                    ConfigIssue::blocking(
+                        "removed_node_referenced",
+                        format!("groups[{}]", group.name),
+                        format!("策略组 {} 引用的节点已被订阅移除：{node_id}", group.name),
+                    )
+                    .with_id(node_id),
+                );
+            }
+        }
+    }
+    for rule in &profile.rules {
+        if let Target::Outbound { id } = &rule.target {
+            if removed.contains(id) {
+                issues.push(
+                    ConfigIssue::blocking(
+                        "removed_node_referenced",
+                        format!("rules[{}]", rule.id),
+                        format!("规则 {} 引用的节点已被订阅移除，未更新订阅", rule.label()),
+                    )
+                    .with_id(id.clone()),
+                );
+            }
+        }
+    }
+    for policy in &profile.app_policies {
+        let mut targets: Vec<&Target> = Vec::new();
+        if let Some(target) = &policy.target {
+            targets.push(target);
+        }
+        if let Some(target) = &policy.route_after_rules {
+            targets.push(target);
+        }
+        for rule in &policy.rules {
+            targets.push(&rule.target);
+        }
+        for target in targets {
+            if let Target::Outbound { id } = target {
+                if removed.contains(id) {
+                    issues.push(
+                        ConfigIssue::blocking(
+                            "removed_node_referenced",
+                            format!("app_policies[{}]", policy.label),
+                            format!(
+                                "应用 {} 固定绑定的出口已被订阅移除：{id}；不会自动切换到其他节点，未更新订阅",
+                                policy.label
+                            ),
+                        )
+                        .with_id(id.clone()),
+                    );
+                }
+            }
+        }
+    }
+    issues
+}
+
+/// Plan a subscription update against the current profile. The returned plan
+/// never mutates the input profile.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_subscription_update(
+    profile: &Profile,
+    subscription_id: Option<&str>,
+    name: &str,
+    url_ref: &str,
+    source_label: &str,
+    payload: &str,
+    usage: Option<SubscriptionUsage>,
+) -> NetworkResult<SubscriptionUpdatePlan> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
+        return Err(NetworkError::invalid("订阅名称需为 1..=64 个字符"));
+    }
+    let existing_subscription = subscription_id
+        .and_then(|id| profile.subscription(id))
+        .cloned();
+    let id = match existing_subscription.as_ref() {
+        Some(existing) => existing.id.clone(),
+        None => {
+            if profile.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+                return Err(NetworkError::invalid("订阅数量超过上限"));
+            }
+            generate_id("sub")
+        }
+    };
+    let existing_nodes: Vec<ProxyNode> = profile
+        .nodes
+        .iter()
+        .filter(|node| node.subscription_id.as_deref() == Some(id.as_str()))
+        .cloned()
+        .collect();
+    let old_by_id: BTreeMap<String, ProxyNode> = existing_nodes
+        .iter()
+        .map(|node| (node.id.clone(), node.clone()))
+        .collect();
+    let old_by_natural: BTreeMap<String, ProxyNode> = existing_nodes
+        .iter()
+        .map(|node| (node.natural_key(), node.clone()))
+        .collect();
+
+    let options = ImportOptions {
+        profile_id: Some(profile.id.clone()),
+        profile_name: profile.name.clone(),
+        existing_nodes: existing_nodes.clone(),
+        subscription_id: Some(id.clone()),
+    };
+    let bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
+
+    // Diff against the previous node set.
+    let new_ids: BTreeSet<String> = bundle.profile.nodes.iter().map(|n| n.id.clone()).collect();
+    let old_ids: BTreeSet<String> = old_by_id.keys().cloned().collect();
+    let removed_ids: BTreeSet<String> = old_ids.difference(&new_ids).cloned().collect();
+    let added_nodes: Vec<SubscriptionNodeSummary> = bundle
+        .profile
+        .nodes
+        .iter()
+        .filter(|node| !old_by_id.contains_key(&node.id))
+        .map(summarize)
+        .collect();
+    let mut updated_nodes = Vec::new();
+    for node in &bundle.profile.nodes {
+        if let Some(old) = old_by_id.get(&node.id) {
+            if old.label != node.label
+                || old.host != node.host
+                || old.port != node.port
+                || old.method != node.method
+                || old.protocol != node.protocol
+                || old.tls_sni != node.tls_sni
+                || old.credential_fingerprint != node.credential_fingerprint
+            {
+                updated_nodes.push(summarize(node));
+            }
+        }
+    }
+    let unchanged = bundle
+        .profile
+        .nodes
+        .iter()
+        .filter(|node| {
+            old_by_id.get(&node.id).is_some_and(|old| {
+                old.label == node.label
+                    && old.host == node.host
+                    && old.port == node.port
+                    && old.method == node.method
+                    && old.protocol == node.protocol
+                    && old.tls_sni == node.tls_sni
+                    && old.credential_fingerprint == node.credential_fingerprint
+            })
+        })
+        .count();
+    let removed_nodes: Vec<SubscriptionNodeSummary> = old_by_id
+        .values()
+        .filter(|node| removed_ids.contains(&node.id))
+        .map(summarize)
+        .collect();
+
+    let mut issues = bundle.report.issues.clone();
+    let mut blocking_issues: Vec<ConfigIssue> = issues
+        .iter()
+        .filter(|issue| issue.is_blocking())
+        .cloned()
+        .collect();
+    // Duplicate natural keys with nodes outside this subscription.
+    let manual_keys: BTreeSet<String> = profile
+        .nodes
+        .iter()
+        .filter(|node| node.subscription_id.as_deref() != Some(id.as_str()))
+        .map(ProxyNode::natural_key)
+        .collect();
+    for node in &bundle.profile.nodes {
+        if manual_keys.contains(&node.natural_key()) {
+            blocking_issues.push(ConfigIssue::blocking(
+                "duplicate_node_endpoint",
+                "nodes",
+                format!(
+                    "订阅节点 {} 与现有节点（相同协议与端点）重复，未更新订阅",
+                    node.label
+                ),
+            ));
+        }
+    }
+    // References to removed nodes from user-owned objects are blocking.
+    if !removed_ids.is_empty() {
+        blocking_issues.extend(find_referenced_nodes(profile, &removed_ids));
+    }
+    // Additional message for removed nodes (even unreferenced) kept visible.
+    if !removed_nodes.is_empty() {
+        issues.push(ConfigIssue::warning(
+            "subscription_nodes_removed",
+            "nodes",
+            format!("订阅更新移除了 {} 个节点", removed_nodes.len()),
+        ));
+    }
+    // Preserve natural-key match info for nodes that changed label only.
+    for node in &bundle.profile.nodes {
+        if old_by_natural.contains_key(&node.natural_key()) && !old_by_id.contains_key(&node.id) {
+            // Should not happen because ids are reused; report defensively.
+            blocking_issues.push(ConfigIssue::blocking(
+                "node_identity_drift",
+                "nodes",
+                format!("订阅节点 {} 未能保持稳定身份，未更新订阅", node.label),
+            ));
+        }
+    }
+
+    let preview = SubscriptionPreviewSummary {
+        subscription_id: Some(id.clone()),
+        name: trimmed_name.to_owned(),
+        source_label: source_label.to_owned(),
+        added: added_nodes.len(),
+        updated: updated_nodes.len(),
+        removed: removed_nodes.len(),
+        unchanged,
+        added_nodes,
+        updated_nodes,
+        removed_nodes,
+        issues: issues.clone(),
+        blocking: !blocking_issues.is_empty(),
+        usage: usage.clone(),
+    };
+
+    if !blocking_issues.is_empty() {
+        return Ok(SubscriptionUpdatePlan {
+            summary: preview,
+            profile: profile.clone(),
+            pending_secrets: Vec::new(),
+            removed_secret_refs: Vec::new(),
+            blocking_issues,
+        });
+    }
+
+    // Build the candidate profile.
+    let mut candidate = profile.clone();
+    candidate
+        .nodes
+        .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
+    candidate.nodes.extend(bundle.profile.nodes.iter().cloned());
+    let removed_secret_refs: Vec<String> = old_by_id
+        .values()
+        .filter(|node| removed_ids.contains(&node.id))
+        .filter_map(|node| node.secret_ref.clone())
+        .collect();
+    let now = now_ms();
+    let new_subscription = Subscription {
+        id: id.clone(),
+        name: trimmed_name.to_owned(),
+        url_ref: url_ref.to_owned(),
+        source_label: source_label.to_owned(),
+        auto_refresh: existing_subscription
+            .as_ref()
+            .map(|sub| sub.auto_refresh)
+            .unwrap_or(false),
+        refresh_interval_hours: existing_subscription
+            .as_ref()
+            .map(|sub| sub.refresh_interval_hours)
+            .unwrap_or(24),
+        updated_at_ms: now,
+        last_error: None,
+        usage,
+    };
+    if let Some(slot) = candidate.subscriptions.iter_mut().find(|sub| sub.id == id) {
+        *slot = new_subscription;
+    } else {
+        candidate.subscriptions.push(new_subscription);
+    }
+    // Clear old subscription importer issues and attach the fresh warnings.
+    candidate.import_issues.retain(|issue| {
+        !(issue.field.starts_with("subscriptions") || issue.field.starts_with("uri"))
+    });
+    for issue in bundle.profile.import_issues.iter() {
+        if issue.severity != IssueSeverity::Blocking {
+            candidate.import_issues.push(issue.clone());
+        }
+    }
+    candidate.updated_at_ms = now;
+    let validation = candidate.blocking_issues();
+    if !validation.is_empty() {
+        let mut all = blocking_issues;
+        all.extend(validation);
+        return Ok(SubscriptionUpdatePlan {
+            summary: SubscriptionPreviewSummary {
+                blocking: true,
+                ..preview
+            },
+            profile: profile.clone(),
+            pending_secrets: Vec::new(),
+            removed_secret_refs: Vec::new(),
+            blocking_issues: all,
+        });
+    }
+    Ok(SubscriptionUpdatePlan {
+        summary: preview,
+        profile: candidate,
+        pending_secrets: bundle.pending_secrets,
+        removed_secret_refs,
+        blocking_issues: Vec::new(),
+    })
+}
+
+/// Keep subscription usage metadata in an existing subscription without
+/// touching nodes (for fetch-only metadata refresh).
+pub fn update_subscription_usage(
+    profile: &mut Profile,
+    subscription_id: &str,
+    usage: Option<SubscriptionUsage>,
+    error: Option<String>,
+) {
+    if let Some(subscription) = profile
+        .subscriptions
+        .iter_mut()
+        .find(|sub| sub.id == subscription_id)
+    {
+        subscription.usage = usage;
+        subscription.last_error = error;
+    }
+}
+
+pub fn subscription_url_ref(subscription_id: &str) -> String {
+    subscription_secret_reference(subscription_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clash::import_clash_yaml;
+    use crate::config::{
+        AppPolicy, AppPolicyMode, GroupType, ProxyGroup, Rule, RuleKind, Subscription,
+    };
+
+    fn base_profile() -> Profile {
+        Profile::default()
+    }
+
+    fn payload(nodes: &[(&str, u16)]) -> String {
+        let mut yaml = String::from("proxies:\n");
+        for (name, port) in nodes {
+            yaml.push_str(&format!(
+                "  - name: \"{name}\"\n    type: socks5\n    server: 127.0.0.1\n    port: {port}\n"
+            ));
+        }
+        yaml.push_str("rules:\n  - MATCH,DIRECT\n");
+        yaml
+    }
+
+    fn add_existing_subscription(profile: &mut Profile, id: &str) -> Vec<ProxyNode> {
+        let yaml = payload(&[("旧节点 A", 1081), ("旧节点 B", 1082)]);
+        let options = ImportOptions {
+            subscription_id: Some(id.to_owned()),
+            ..ImportOptions::default()
+        };
+        let bundle = import_clash_yaml(&yaml, &options).unwrap();
+        profile.nodes.extend(bundle.profile.nodes.clone());
+        profile.subscriptions.push(Subscription {
+            id: id.to_owned(),
+            name: "旧订阅".to_owned(),
+            url_ref: subscription_url_ref(id),
+            source_label: "https://example.com".to_owned(),
+            auto_refresh: true,
+            refresh_interval_hours: 6,
+            updated_at_ms: 1,
+            last_error: None,
+            usage: None,
+        });
+        bundle.profile.nodes
+    }
+
+    #[test]
+    fn userinfo_parser_extracts_quota_and_expiry() {
+        let usage =
+            parse_userinfo("upload=100; download=200; total=1000; expire=1900000000").unwrap();
+        assert_eq!(usage.upload_bytes, 100);
+        assert_eq!(usage.download_bytes, 200);
+        assert_eq!(usage.total_bytes, 1000);
+        assert_eq!(usage.expire_at, Some(1_900_000_000));
+        assert!(parse_userinfo("").is_none());
+        assert!(parse_userinfo("unknown=1").is_none());
+        let partial = parse_userinfo("total=42").unwrap();
+        assert_eq!(partial.total_bytes, 42);
+    }
+
+    #[test]
+    fn url_validation_sanitizes_token_and_requires_http() {
+        let label =
+            validate_subscription_url("https://user:pass@sub.example.com:8443/api/v1?token=secret")
+                .unwrap();
+        assert_eq!(label, "https://sub.example.com:8443");
+        assert!(!label.contains("secret"));
+        assert!(validate_subscription_url("file:///etc/passwd").is_err());
+        assert!(validate_subscription_url("https://example.com/\n").is_err());
+        assert!(validate_subscription_url("").is_err());
+    }
+
+    #[test]
+    fn plan_adds_subscription_and_keeps_user_objects() {
+        let mut profile = base_profile();
+        profile.rules.push(Rule {
+            id: "r1".to_owned(),
+            kind: RuleKind::DomainSuffix,
+            value: "example.com".to_owned(),
+            target: Target::Direct,
+            enabled: true,
+        });
+        let yaml = payload(&[("节点 1", 1080), ("节点 2", 1081)]);
+        let plan = plan_subscription_update(
+            &profile,
+            None,
+            "我的订阅",
+            &subscription_url_ref("sub_x"),
+            "https://example.com",
+            &yaml,
+            Some(SubscriptionUsage {
+                total_bytes: 100,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(!plan.summary.blocking, "{:?}", plan.blocking_issues);
+        assert_eq!(plan.summary.added, 2);
+        assert_eq!(plan.profile.nodes.len(), 2);
+        assert_eq!(plan.profile.rules.len(), 1);
+        assert_eq!(plan.profile.subscriptions.len(), 1);
+        assert_eq!(
+            plan.profile.subscriptions[0]
+                .usage
+                .as_ref()
+                .unwrap()
+                .total_bytes,
+            100
+        );
+        assert_eq!(plan.pending_secrets.len(), 0);
+    }
+
+    #[test]
+    fn refresh_preserves_node_ids_and_favorites_and_removes_unused_nodes() {
+        let mut profile = base_profile();
+        let old_nodes = add_existing_subscription(&mut profile, "sub_a");
+        profile.node_mut(&old_nodes[0].id).unwrap().favorite = true;
+        // Update: node A renamed (same natural key), node B removed, node C added.
+        let yaml = "proxies:\n  - name: \"旧节点 A 改名\"\n    type: socks5\n    server: 127.0.0.1\n    port: 1081\n  - name: \"新节点 C\"\n    type: socks5\n    server: 127.0.0.1\n    port: 1083\nrules:\n  - MATCH,DIRECT\n";
+        let plan = plan_subscription_update(
+            &profile,
+            Some("sub_a"),
+            "新名字",
+            &subscription_url_ref("sub_a"),
+            "https://example.com",
+            yaml,
+            None,
+        )
+        .unwrap();
+        assert!(!plan.summary.blocking, "{:?}", plan.blocking_issues);
+        assert_eq!(plan.summary.added, 1);
+        assert_eq!(plan.summary.removed, 1);
+        assert_eq!(plan.summary.updated, 1);
+        assert_eq!(plan.profile.nodes.len(), 2);
+        let kept = plan
+            .profile
+            .nodes
+            .iter()
+            .find(|node| node.label == "旧节点 A 改名")
+            .unwrap();
+        assert_eq!(kept.id, old_nodes[0].id);
+        assert!(kept.favorite, "favourite must be preserved");
+        // Subscription settings preserved across rename.
+        let sub = plan.profile.subscription("sub_a").unwrap();
+        assert_eq!(sub.name, "新名字");
+        assert!(sub.auto_refresh);
+        assert_eq!(sub.refresh_interval_hours, 6);
+        assert_eq!(
+            plan.removed_secret_refs.len(),
+            0,
+            "socks5 without credentials has no secret"
+        );
+    }
+
+    #[test]
+    fn refresh_refuses_to_orphan_pinned_app_policy_or_default_exit() {
+        let mut profile = base_profile();
+        let old_nodes = add_existing_subscription(&mut profile, "sub_b");
+        let pinned_id = old_nodes[1].id.clone();
+        profile.app_policies.push(AppPolicy {
+            id: "app_1".to_owned(),
+            identity_key: "bundle:com.example.app".to_owned(),
+            label: "示例应用".to_owned(),
+            mode: AppPolicyMode::Fixed,
+            target: Some(Target::Outbound {
+                id: pinned_id.clone(),
+            }),
+            rules: Vec::new(),
+            route_after_rules: None,
+            upload_limit_kbps: None,
+            download_limit_kbps: None,
+            max_connections: None,
+            quota_bytes: None,
+            quota_period: None,
+            enabled: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        });
+        // Node B (port 1082) disappears.
+        let yaml = payload(&[("旧节点 A", 1081)]);
+        let plan = plan_subscription_update(
+            &profile,
+            Some("sub_b"),
+            "旧订阅",
+            &subscription_url_ref("sub_b"),
+            "https://example.com",
+            &yaml,
+            None,
+        )
+        .unwrap();
+        assert!(plan.summary.blocking);
+        assert!(plan
+            .blocking_issues
+            .iter()
+            .any(|issue| issue.code == "removed_node_referenced"));
+        assert_eq!(
+            plan.profile.nodes.len(),
+            2,
+            "previous valid profile must stay untouched"
+        );
+        assert_eq!(
+            plan.profile.app_policies[0].target,
+            Some(Target::Outbound { id: pinned_id })
+        );
+        assert!(plan.pending_secrets.is_empty());
+    }
+
+    #[test]
+    fn blocking_parse_issue_refuses_update_and_preserves_previous_nodes() {
+        let mut profile = base_profile();
+        add_existing_subscription(&mut profile, "sub_c");
+        let bad_yaml = "proxies:\n  - name: bad\n    type: vmess\n    server: a.example.com\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\nrules:\n  - DOMAIN,a.example.com,bad\n  - MATCH,DIRECT\n";
+        let plan = plan_subscription_update(
+            &profile,
+            Some("sub_c"),
+            "旧订阅",
+            &subscription_url_ref("sub_c"),
+            "https://example.com",
+            bad_yaml,
+            None,
+        )
+        .unwrap();
+        assert!(plan.summary.blocking);
+        assert_eq!(plan.profile.nodes.len(), 2);
+        assert!(plan
+            .blocking_issues
+            .iter()
+            .any(|issue| issue.code == "unsupported_protocol_reference"));
+    }
+
+    #[test]
+    fn group_and_rule_references_to_removed_node_are_blocking() {
+        let mut profile = base_profile();
+        let old_nodes = add_existing_subscription(&mut profile, "sub_d");
+        profile.groups.push(ProxyGroup {
+            id: "grp".to_owned(),
+            name: "组".to_owned(),
+            group_type: GroupType::Select,
+            members: vec![old_nodes[1].id.clone()],
+            selected: Some(old_nodes[1].id.clone()),
+            interval_seconds: 300,
+            timeout_ms: 4000,
+            tolerance_ms: 50,
+            cooldown_seconds: 60,
+            enabled: true,
+        });
+        let yaml = payload(&[("旧节点 A", 1081)]);
+        let plan = plan_subscription_update(
+            &profile,
+            Some("sub_d"),
+            "旧订阅",
+            &subscription_url_ref("sub_d"),
+            "https://example.com",
+            &yaml,
+            None,
+        )
+        .unwrap();
+        assert!(plan.summary.blocking);
+        assert!(plan
+            .summary
+            .removed_nodes
+            .iter()
+            .any(|node| node.id == old_nodes[1].id));
+    }
+}

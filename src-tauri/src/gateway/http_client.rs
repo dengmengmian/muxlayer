@@ -140,8 +140,21 @@ pub fn build_upstream_client(proxy: Option<Proxy>) -> Result<Client, AppError> {
         .map_err(|e| AppError::internal(format!("Failed to create HTTP client: {e}")))
 }
 
+/// Loopback shim published by the Network Center. When the legacy outbound
+/// proxy is off, Model Gateway upstream traffic enters the shim so Network
+/// Center can route it through the dedicated AI ingress (per-provider host
+/// rules + global smart routing) or forward directly when AI routing is off.
+fn ai_shim_proxy() -> Option<Proxy> {
+    let url = muxlayer_network::ai::proxy_shim_url()?;
+    Proxy::all(&url)
+        .ok()
+        .map(|proxy| proxy.no_proxy(reqwest::NoProxy::from_string(NO_PROXY_HOSTS)))
+}
+
 pub fn build_upstream_client_from_settings(settings: &GatewaySettings) -> Result<Client, AppError> {
-    build_upstream_client(proxy_from_settings(settings)?)
+    let legacy = proxy_from_settings(settings)?;
+    let proxy = legacy.or_else(ai_shim_proxy);
+    build_upstream_client(proxy)
 }
 
 pub fn apply_optional_proxy(
@@ -167,7 +180,7 @@ pub fn build_upstream_client_from_db(db: &crate::storage::db::DbPool) -> Result<
         .and_then(|conn| crate::storage::gateway_settings::get(&conn).ok());
     match settings {
         Some(s) => build_upstream_client_from_settings(&s),
-        None => build_upstream_client(None),
+        None => build_upstream_client(ai_shim_proxy()),
     }
 }
 

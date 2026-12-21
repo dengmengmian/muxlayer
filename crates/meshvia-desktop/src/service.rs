@@ -588,6 +588,7 @@ fn prepare_parsed_node(
         secret_reference: None,
         enabled,
         subscription_id,
+        server_name: None,
     };
     let id = base.derived_id()?.to_string();
     let secret = match kind {
@@ -609,7 +610,9 @@ fn prepare_parsed_node(
             })?;
             Some((format!("gateway/{id}"), Zeroizing::new(password.to_owned())))
         }
-        GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5 => {
+        GatewayOutboundKind::HttpsProxy
+        | GatewayOutboundKind::HttpConnect
+        | GatewayOutboundKind::Socks5 => {
             if let Some(username) = node.username.as_deref() {
                 let credentials = ProxyCredentials::new(
                     username.to_owned(),
@@ -625,6 +628,12 @@ fn prepare_parsed_node(
                 }
                 None
             }
+        }
+        GatewayOutboundKind::Trojan => {
+            let password = node.password().ok_or_else(|| {
+                MeshError::with_context(ErrorCode::InvalidConfiguration, "Trojan 节点缺少密码")
+            })?;
+            Some((format!("gateway/{id}"), Zeroizing::new(password.to_owned())))
         }
     };
     Ok(PreparedGatewayNode {
@@ -3029,6 +3038,7 @@ impl DesktopService {
     ) -> Result<Option<OutboundConflict>, MeshError> {
         let kind = match protocol.as_str() {
             "http_connect" | "http" => GatewayOutboundKind::HttpConnect,
+            "https_proxy" | "https" => GatewayOutboundKind::HttpsProxy,
             "socks5" | "socks" => GatewayOutboundKind::Socks5,
             "shadowsocks" | "ss" => GatewayOutboundKind::Shadowsocks,
             other => {
@@ -3048,6 +3058,7 @@ impl DesktopService {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id()?.to_string();
         let gateway = self.config.lock().await.gateway.clone();
@@ -3090,6 +3101,7 @@ impl DesktopService {
     ) -> Result<GatewayView, MeshError> {
         let kind = match protocol.as_str() {
             "http_connect" | "http" => GatewayOutboundKind::HttpConnect,
+            "https_proxy" | "https" => GatewayOutboundKind::HttpsProxy,
             "socks5" | "socks" => GatewayOutboundKind::Socks5,
             other => {
                 return Err(MeshError::with_context(
@@ -3109,6 +3121,7 @@ impl DesktopService {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id()?.to_string();
         let label = if base.label.is_empty() {
@@ -3189,6 +3202,7 @@ impl DesktopService {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id()?.to_string();
         let reference = format!("gateway/{id}");
@@ -3868,6 +3882,7 @@ impl DesktopService {
     ) -> Result<GatewayView, MeshError> {
         let kind = match protocol {
             "http_connect" | "http" => GatewayOutboundKind::HttpConnect,
+            "https_proxy" | "https" => GatewayOutboundKind::HttpsProxy,
             "socks5" | "socks" => GatewayOutboundKind::Socks5,
             other => {
                 return Err(MeshError::with_context(
@@ -3910,6 +3925,7 @@ impl DesktopService {
             secret_reference: None,
             enabled: true,
             subscription_id: None,
+            server_name: None,
         };
         let id = base.derived_id()?.to_string();
         let mut gateway = self.config.lock().await.gateway.clone();

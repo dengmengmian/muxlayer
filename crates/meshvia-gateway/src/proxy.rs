@@ -9,12 +9,14 @@
 //! reported as an available proxy.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use meshvia_types::{ErrorCode, MeshError};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use sha2::{Digest, Sha224};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use zeroize::Zeroizing;
@@ -31,8 +33,12 @@ const PROXY_SECRET_VERSION: u32 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum ProxyProtocol {
     HttpConnect,
+    /// HTTP CONNECT delivered over a TLS connection to the proxy endpoint.
+    HttpsProxy,
     Socks5,
     Shadowsocks,
+    /// Trojan over TLS (TCP only; UDP is not supported in M1).
+    Trojan,
 }
 
 /// Upstream proxy credentials. They are only built from the platform secure
@@ -153,8 +159,10 @@ impl ProxyProtocol {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HttpConnect => "http_connect",
+            Self::HttpsProxy => "https_proxy",
             Self::Socks5 => "socks5",
             Self::Shadowsocks => "shadowsocks",
+            Self::Trojan => "trojan",
         }
     }
 }
@@ -232,6 +240,9 @@ pub struct NativeProxyConfig {
     /// Reference into the platform secure store. The secret itself is never
     /// carried in this struct or written to logs.
     pub secret_reference: Option<String>,
+    /// Optional TLS SNI override for TLS-based proxy protocols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
 }
 
 impl NativeProxyConfig {
@@ -260,6 +271,9 @@ pub async fn probe_with_credentials(
     let mut probe = match protocol {
         ProxyProtocol::HttpConnect => probe_http(endpoint, credentials, target, timeout).await,
         ProxyProtocol::Socks5 => probe_socks5(endpoint, credentials, target, timeout).await,
+        ProxyProtocol::HttpsProxy => {
+            probe_https_proxy(endpoint, None, credentials, target, timeout).await
+        }
         ProxyProtocol::Shadowsocks => ProxyProbe {
             protocol,
             endpoint: endpoint.clone(),
@@ -270,6 +284,18 @@ pub async fn probe_with_credentials(
             udp_supported: None,
             latency_ms: None,
             detail: "native Shadowsocks adapter is awaiting the core-selection ADR".to_owned(),
+            observed_at_ms: now_ms(),
+        },
+        ProxyProtocol::Trojan => ProxyProbe {
+            protocol,
+            endpoint: endpoint.clone(),
+            target: target.clone(),
+            handshake: ProxyHandshake::Unsupported,
+            tcp_reachable: false,
+            tcp_connect_supported: false,
+            udp_supported: None,
+            latency_ms: None,
+            detail: "Trojan probe requires a stored password; use probe_trojan".to_owned(),
             observed_at_ms: now_ms(),
         },
     };
@@ -563,7 +589,10 @@ async fn probe_socks5_udp(
     }
 }
 
-async fn read_http_headers(stream: &mut TcpStream, timeout: Duration) -> Result<String, MeshError> {
+async fn read_http_headers<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    timeout: Duration,
+) -> Result<String, MeshError> {
     let mut buffer = Vec::new();
     let mut byte = [0u8; 1];
     tokio::time::timeout(timeout, async {
@@ -844,47 +873,8 @@ pub async fn connect_with_credentials(
     match config.protocol {
         ProxyProtocol::HttpConnect => {
             let mut stream = connect_proxy(&config.endpoint, timeout).await?;
-            let authorization = credentials
-                .map(ProxyCredentials::http_authorization)
-                .unwrap_or_default();
-            let request = format!(
-                "CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: keep-alive\r\n{authorization}\r\n",
-                target.authority(),
-                target.authority()
-            );
-            stream
-                .write_all(request.as_bytes())
-                .await
-                .map_err(|error| {
-                    MeshError::with_context(
-                        ErrorCode::PlatformIo,
-                        format!("writing CONNECT failed: {error}"),
-                    )
-                })?;
-            let response = read_http_headers(&mut stream, timeout).await?;
-            match parse_status_code(&response) {
-                Some(200..=299) => Ok(stream),
-                Some(407) if credentials.is_some() => Err(MeshError::with_context(
-                    ErrorCode::PermissionDenied,
-                    "HTTP proxy rejected the supplied credentials",
-                )),
-                Some(407) => Err(MeshError::with_context(
-                    ErrorCode::PermissionDenied,
-                    "HTTP proxy requires authentication",
-                )),
-                Some(403) => Err(MeshError::with_context(
-                    ErrorCode::PermissionDenied,
-                    "HTTP proxy refused CONNECT with status 403",
-                )),
-                Some(status) => Err(MeshError::with_context(
-                    ErrorCode::PlatformIo,
-                    format!("HTTP proxy rejected CONNECT with status {status}"),
-                )),
-                None => Err(MeshError::with_context(
-                    ErrorCode::ProtocolVersionMismatch,
-                    "HTTP proxy did not return a valid status line",
-                )),
-            }
+            http_connect_over(&mut stream, credentials, target, timeout).await?;
+            Ok(stream)
         }
         ProxyProtocol::Socks5 => {
             let mut stream = connect_proxy(&config.endpoint, timeout).await?;
@@ -892,11 +882,441 @@ pub async fn connect_with_credentials(
             socks5_connect(&mut stream, target).await?;
             Ok(stream)
         }
+        ProxyProtocol::HttpsProxy | ProxyProtocol::Trojan => Err(MeshError::with_context(
+            ErrorCode::PlatformUnsupported,
+            "TLS proxy protocols need connect_tunnel_with_credentials",
+        )),
         ProxyProtocol::Shadowsocks => Err(MeshError::with_context(
             ErrorCode::PlatformUnsupported,
             "native Shadowsocks is not implemented; select an evaluated core before enabling it",
         )),
     }
+}
+
+/// Byte stream returned by a proxy tunnel (plain TCP or TLS).
+pub type ProxyTunnelStream = crate::inbound::ProxyStream;
+
+fn http_connect_request(target: &ProxyTarget, credentials: Option<&ProxyCredentials>) -> String {
+    let authorization = credentials
+        .map(ProxyCredentials::http_authorization)
+        .unwrap_or_default();
+    format!(
+        "CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: keep-alive\r\n{authorization}\r\n",
+        target.authority(),
+        target.authority()
+    )
+}
+
+async fn http_connect_over<S>(
+    stream: &mut S,
+    credentials: Option<&ProxyCredentials>,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let request = http_connect_request(target, credentials);
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("writing CONNECT failed: {error}"),
+            )
+        })?;
+    let response = read_http_headers(stream, timeout).await?;
+    match parse_status_code(&response) {
+        Some(200..=299) => Ok(()),
+        Some(407) if credentials.is_some() => Err(MeshError::with_context(
+            ErrorCode::PermissionDenied,
+            "HTTP proxy rejected the supplied credentials",
+        )),
+        Some(407) => Err(MeshError::with_context(
+            ErrorCode::PermissionDenied,
+            "HTTP proxy requires authentication",
+        )),
+        Some(403) => Err(MeshError::with_context(
+            ErrorCode::PermissionDenied,
+            "HTTP proxy refused CONNECT with status 403",
+        )),
+        Some(status) => Err(MeshError::with_context(
+            ErrorCode::PlatformIo,
+            format!("HTTP proxy rejected CONNECT with status {status}"),
+        )),
+        None => Err(MeshError::with_context(
+            ErrorCode::ProtocolVersionMismatch,
+            "HTTP proxy did not return a valid status line",
+        )),
+    }
+}
+
+/// TLS client configuration for proxy protocols. Uses the system trust store
+/// (honouring `SSL_CERT_FILE` on Unix); certificate verification is never
+/// disabled.
+fn proxy_tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            let native = rustls_native_certs::load_native_certs();
+            for certificate in native.certs {
+                let _ = roots.add(certificate);
+            }
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("tls protocol versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Arc::new(config)
+        })
+        .clone()
+}
+
+fn tls_server_name(config: &NativeProxyConfig) -> String {
+    config
+        .server_name
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| config.endpoint.host.clone())
+}
+
+async fn tls_connect(
+    stream: TcpStream,
+    server_name: &str,
+    timeout: Duration,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MeshError> {
+    let name = rustls::pki_types::ServerName::try_from(server_name.to_owned()).map_err(|_| {
+        MeshError::with_context(
+            ErrorCode::InvalidConfiguration,
+            "TLS server name is invalid",
+        )
+    })?;
+    let connector = tokio_rustls::TlsConnector::from(proxy_tls_config());
+    match tokio::time::timeout(timeout, connector.connect(name, stream)).await {
+        Ok(Ok(tls)) => Ok(tls),
+        Ok(Err(error)) => Err(MeshError::with_context(
+            ErrorCode::HandshakeFailed,
+            format!("TLS handshake with the proxy failed: {error}"),
+        )),
+        Err(_) => Err(MeshError::with_context(
+            ErrorCode::PlatformTimeout,
+            "TLS handshake with the proxy timed out",
+        )),
+    }
+}
+
+/// SHA-224 hex digest of the Trojan password (56 lowercase hex characters).
+pub fn trojan_password_hex(password: &str) -> String {
+    hex::encode(Sha224::digest(password.as_bytes()))
+}
+
+/// Trojan request header: `hex(sha224(password))\r\n` + SOCKS5-style target
+/// address + `\r\n`. The server does not reply to the header separately.
+pub fn trojan_request_header(password: &str, target: &ProxyTarget) -> Result<Vec<u8>, MeshError> {
+    if password.is_empty() || password.len() > MAX_PROXY_PASSWORD {
+        return Err(MeshError::with_context(
+            ErrorCode::InvalidConfiguration,
+            "Trojan password must be 1..=1024 bytes",
+        ));
+    }
+    let mut header = trojan_password_hex(password).into_bytes();
+    header.extend_from_slice(b"\r\n");
+    if let Ok(address) = target.host.parse::<std::net::Ipv4Addr>() {
+        header.push(0x01);
+        header.extend_from_slice(&address.octets());
+    } else if let Ok(address) = target.host.parse::<std::net::Ipv6Addr>() {
+        header.push(0x04);
+        header.extend_from_slice(&address.octets());
+    } else {
+        if target.host.len() > 255 {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "Trojan target hostname is too long",
+            ));
+        }
+        header.push(0x03);
+        header.push(target.host.len() as u8);
+        header.extend_from_slice(target.host.as_bytes());
+    }
+    header.extend_from_slice(&target.port.to_be_bytes());
+    header.extend_from_slice(b"\r\n");
+    Ok(header)
+}
+
+async fn connect_trojan_inner(
+    config: &NativeProxyConfig,
+    password: &str,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MeshError> {
+    let header = trojan_request_header(password, target)?;
+    let stream = connect_proxy(&config.endpoint, timeout).await?;
+    let mut tls = tls_connect(stream, &tls_server_name(config), timeout).await?;
+    tls.write_all(&header).await.map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::PlatformIo,
+            format!("writing the Trojan request failed: {error}"),
+        )
+    })?;
+    Ok(tls)
+}
+
+/// Connect a tunnel through any supported proxy protocol. Trojan needs its
+/// plaintext password from the secret store; HTTP/SOCKS credentials are the
+/// usual stored pair.
+pub async fn connect_tunnel_with_credentials(
+    config: &NativeProxyConfig,
+    credentials: Option<&ProxyCredentials>,
+    trojan_password: Option<&str>,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> Result<ProxyTunnelStream, MeshError> {
+    match config.protocol {
+        ProxyProtocol::HttpConnect => {
+            let mut stream = connect_proxy(&config.endpoint, timeout).await?;
+            http_connect_over(&mut stream, credentials, target, timeout).await?;
+            Ok(Box::pin(stream))
+        }
+        ProxyProtocol::HttpsProxy => {
+            let stream = connect_proxy(&config.endpoint, timeout).await?;
+            let mut tls = tls_connect(stream, &tls_server_name(config), timeout).await?;
+            http_connect_over(&mut tls, credentials, target, timeout).await?;
+            Ok(Box::pin(tls))
+        }
+        ProxyProtocol::Socks5 => {
+            let mut stream = connect_proxy(&config.endpoint, timeout).await?;
+            socks5_greet(&mut stream, credentials).await?;
+            socks5_connect(&mut stream, target).await?;
+            Ok(Box::pin(stream))
+        }
+        ProxyProtocol::Trojan => {
+            let password = trojan_password.ok_or_else(|| {
+                MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "a Trojan outbound needs a password",
+                )
+            })?;
+            let tls = connect_trojan_inner(config, password, target, timeout).await?;
+            Ok(Box::pin(tls))
+        }
+        ProxyProtocol::Shadowsocks => Err(MeshError::with_context(
+            ErrorCode::PlatformUnsupported,
+            "native Shadowsocks is not implemented; select an evaluated core before enabling it",
+        )),
+    }
+}
+
+/// Connect a Trojan tunnel and return the concrete TLS stream.
+pub async fn connect_trojan(
+    config: &NativeProxyConfig,
+    password: &str,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MeshError> {
+    connect_trojan_inner(config, password, target, timeout).await
+}
+
+fn classify_http_connect_failure(
+    error: &MeshError,
+    credentials: Option<&ProxyCredentials>,
+) -> ProxyHandshake {
+    match error.code {
+        ErrorCode::PermissionDenied => {
+            let context = error.context.as_deref().unwrap_or("");
+            if context.contains("requires authentication") {
+                ProxyHandshake::AuthenticationRequired
+            } else if credentials.is_some() {
+                ProxyHandshake::AuthenticationFailed
+            } else {
+                ProxyHandshake::Rejected
+            }
+        }
+        ErrorCode::PlatformTimeout => ProxyHandshake::Timeout,
+        ErrorCode::ProtocolVersionMismatch => ProxyHandshake::Rejected,
+        ErrorCode::PlatformIo
+            if error
+                .context
+                .as_deref()
+                .unwrap_or("")
+                .contains("rejected CONNECT") =>
+        {
+            ProxyHandshake::Rejected
+        }
+        _ => ProxyHandshake::Rejected,
+    }
+}
+
+pub async fn probe_https_proxy(
+    endpoint: &ProxyEndpoint,
+    server_name: Option<&str>,
+    credentials: Option<&ProxyCredentials>,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> ProxyProbe {
+    let mut probe = ProxyProbe {
+        protocol: ProxyProtocol::HttpsProxy,
+        endpoint: endpoint.clone(),
+        target: target.clone(),
+        handshake: ProxyHandshake::Unreachable,
+        tcp_reachable: false,
+        tcp_connect_supported: false,
+        udp_supported: Some(false),
+        latency_ms: None,
+        detail: String::new(),
+        observed_at_ms: now_ms(),
+    };
+    let started = Instant::now();
+    let stream = match connect_proxy(endpoint, timeout).await {
+        Ok(stream) => {
+            probe.tcp_reachable = true;
+            stream
+        }
+        Err(error) => {
+            probe.detail = error
+                .context
+                .unwrap_or_else(|| error.code.name().to_owned());
+            return probe;
+        }
+    };
+    let name = server_name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(endpoint.host.as_str());
+    let mut tls = match tls_connect(stream, name, timeout).await {
+        Ok(tls) => tls,
+        Err(error) => {
+            probe.handshake = if error.code == ErrorCode::PlatformTimeout {
+                ProxyHandshake::Timeout
+            } else {
+                ProxyHandshake::Rejected
+            };
+            probe.detail = error
+                .context
+                .unwrap_or_else(|| error.code.name().to_owned());
+            probe.latency_ms = Some(started.elapsed().as_millis() as u64);
+            return probe;
+        }
+    };
+    match http_connect_over(&mut tls, credentials, target, timeout).await {
+        Ok(()) => {
+            probe.handshake = ProxyHandshake::Available;
+            probe.tcp_connect_supported = true;
+            probe.detail = "HTTPS proxy CONNECT accepted".to_owned();
+        }
+        Err(error) => {
+            probe.handshake = classify_http_connect_failure(&error, credentials);
+            probe.detail = error
+                .context
+                .unwrap_or_else(|| error.code.name().to_owned());
+        }
+    }
+    probe.latency_ms = Some(started.elapsed().as_millis() as u64);
+    probe
+}
+
+/// Probe Trojan by performing a real TLS handshake, sending a request header
+/// and a minimal HTTP request, and waiting for any byte from the target. A
+/// silently closed connection is reported as authentication failure/rejection.
+pub async fn probe_trojan(
+    endpoint: &ProxyEndpoint,
+    server_name: Option<&str>,
+    password: &str,
+    target: &ProxyTarget,
+    timeout: Duration,
+) -> ProxyProbe {
+    let mut probe = ProxyProbe {
+        protocol: ProxyProtocol::Trojan,
+        endpoint: endpoint.clone(),
+        target: target.clone(),
+        handshake: ProxyHandshake::Unreachable,
+        tcp_reachable: false,
+        tcp_connect_supported: false,
+        udp_supported: Some(false),
+        latency_ms: None,
+        detail: String::new(),
+        observed_at_ms: now_ms(),
+    };
+    let started = Instant::now();
+    let config = NativeProxyConfig {
+        protocol: ProxyProtocol::Trojan,
+        endpoint: endpoint.clone(),
+        secret_reference: None,
+        server_name: server_name.map(str::to_owned),
+    };
+    let mut tls = match connect_trojan_inner(&config, password, target, timeout).await {
+        Ok(tls) => {
+            probe.tcp_reachable = true;
+            tls
+        }
+        Err(error) => {
+            probe.handshake = if error.code == ErrorCode::PlatformTimeout {
+                ProxyHandshake::Timeout
+            } else if error.code == ErrorCode::InvalidConfiguration {
+                ProxyHandshake::Unsupported
+            } else if probe.tcp_reachable {
+                ProxyHandshake::Rejected
+            } else {
+                ProxyHandshake::Unreachable
+            };
+            if matches!(
+                error.code,
+                ErrorCode::HandshakeFailed | ErrorCode::PlatformTimeout
+            ) {
+                probe.tcp_reachable = true;
+            }
+            probe.detail = error
+                .context
+                .unwrap_or_else(|| error.code.name().to_owned());
+            probe.latency_ms = Some(started.elapsed().as_millis() as u64);
+            return probe;
+        }
+    };
+    let request = format!(
+        "HEAD / HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        target.host
+    );
+    if let Err(error) = tls.write_all(request.as_bytes()).await {
+        probe.handshake = ProxyHandshake::Rejected;
+        probe.detail = format!("writing through Trojan failed: {error}");
+        probe.latency_ms = Some(started.elapsed().as_millis() as u64);
+        return probe;
+    }
+    let mut first = [0u8; 1];
+    match tokio::time::timeout(timeout, tls.read(&mut first)).await {
+        Ok(Ok(0)) => {
+            probe.handshake = ProxyHandshake::AuthenticationFailed;
+            probe.detail =
+                "Trojan server closed the connection (wrong password or target unreachable)"
+                    .to_owned();
+        }
+        Ok(Ok(_)) => {
+            probe.handshake = ProxyHandshake::Available;
+            probe.tcp_connect_supported = true;
+            probe.detail = "Trojan tunnel accepted and target responded".to_owned();
+        }
+        Ok(Err(error))
+            if error.kind() == std::io::ErrorKind::UnexpectedEof
+                || error.kind() == std::io::ErrorKind::ConnectionReset =>
+        {
+            probe.handshake = ProxyHandshake::AuthenticationFailed;
+            probe.detail =
+                "Trojan server closed the connection (wrong password or target unreachable)"
+                    .to_owned();
+        }
+        Ok(Err(error)) => {
+            probe.handshake = ProxyHandshake::Rejected;
+            probe.detail = format!("reading through Trojan failed: {error}");
+        }
+        Err(_) => {
+            probe.handshake = ProxyHandshake::Timeout;
+            probe.detail = "Trojan probe timed out waiting for the target".to_owned();
+        }
+    }
+    probe.latency_ms = Some(started.elapsed().as_millis() as u64);
+    probe
 }
 
 /// A SOCKS5 UDP ASSOCIATE transport. The TCP control connection is kept open
@@ -1584,6 +2004,7 @@ mod tests {
             protocol,
             endpoint: parse_proxy_endpoint(address),
             secret_reference: None,
+            server_name: None,
         }
     }
 
@@ -1785,6 +2206,7 @@ mod tests {
                     port: 9,
                 },
                 secret_reference: Some("secret://test".to_owned()),
+                server_name: None,
             },
             &target,
             Duration::from_secs(1),

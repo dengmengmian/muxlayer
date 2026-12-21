@@ -13,21 +13,23 @@
 //! - a frame we cannot restructure (chunked, oversized) is relayed verbatim and
 //!   reported, not silently rewritten.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use meshvia_types::{ErrorCode, MeshError};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::sync::CancellationToken;
 
 use crate::connections::{
     ConnectionFailure, ConnectionHandle, ConnectionStatus, FailureCategory, OutboundRef, RuleRef,
 };
 use crate::https_debug::{
     body_preview, build_request_head, build_response_head, content_length, is_chunked, limitations,
-    parse_request_head, parse_response_head, read_head, redact_headers, set_header, wants_close,
+    parse_request_head, parse_response_head, read_head, remove_header, set_header, wants_close,
     CaptureStore, DebugCa, HeaderPair, HttpRequestView, HttpsDebugSettings, HttpsDebugView,
     LeafCache, RequestHead, ScriptRunView, MAX_HTTP_HEAD,
 };
@@ -46,6 +48,8 @@ pub struct HttpsDebugRuntime {
     capture: Arc<CaptureStore>,
     scripts: Arc<ScriptEngine>,
     modules: RwLock<ModuleRegistry>,
+    sessions: StdMutex<BTreeMap<u64, (String, CancellationToken)>>,
+    next_session: AtomicU64,
 }
 
 impl Default for HttpsDebugRuntime {
@@ -63,7 +67,50 @@ impl HttpsDebugRuntime {
             capture: Arc::new(CaptureStore::default()),
             scripts: Arc::new(ScriptEngine::new()),
             modules: RwLock::new(ModuleRegistry::default()),
+            sessions: StdMutex::new(BTreeMap::new()),
+            next_session: AtomicU64::new(0),
         }
+    }
+
+    /// Register an active intercepted session. Used to stop live decryption
+    /// sessions when authorization is revoked or the CA is removed.
+    pub fn register_session(&self, host: &str) -> (u64, CancellationToken) {
+        let id = self.next_session.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = CancellationToken::new();
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id, (host.to_owned(), token.clone()));
+        (id, token)
+    }
+
+    pub fn unregister_session(&self, id: u64) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    fn cancel_sessions(&self, revoked: impl Fn(&str) -> bool) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sessions.retain(|_, (host, token)| {
+            if revoked(host) {
+                token.cancel();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub fn settings(&self) -> HttpsDebugSettings {
@@ -76,14 +123,24 @@ impl HttpsDebugRuntime {
     pub fn set_settings(&self, settings: HttpsDebugSettings) -> Result<(), MeshError> {
         settings.validate()?;
         let disabling = !settings.enabled;
+        let authorized = settings.authorized_hosts.clone();
         *self
             .settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
         if disabling {
             // Disabling drops captured bodies immediately, which is what
-            // "默认不落盘" plus an explicit off switch must mean.
+            // "默认不落盘" plus an explicit off switch must mean, and stops
+            // every live decrypted session.
+            self.cancel_sessions(|_| true);
             self.capture.clear();
+        } else {
+            // Revoked or removed hosts stop decrypting immediately; other
+            // authorized hosts keep their sessions.
+            let ca_present = self.ca().is_some();
+            self.cancel_sessions(|host| {
+                !ca_present || !authorized.iter().any(|entry| entry == host)
+            });
         }
         Ok(())
     }
@@ -97,6 +154,7 @@ impl HttpsDebugRuntime {
     }
 
     pub fn remove_ca(&self) {
+        self.cancel_sessions(|_| true);
         self.leaves.clear();
         self.capture.clear();
         *self
@@ -272,6 +330,17 @@ pub struct InterceptRoute {
     pub outbound: OutboundRef,
 }
 
+struct SessionGuard {
+    debug: Arc<HttpsDebugRuntime>,
+    id: u64,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.debug.unregister_session(self.id);
+    }
+}
+
 /// Terminate TLS for one authorized CONNECT tunnel and proxy HTTP/1.1 inside it.
 pub async fn intercept_tunnel(
     client: TcpStream,
@@ -286,6 +355,14 @@ pub async fn intercept_tunnel(
             ErrorCode::InvalidStateTransition,
             "HTTPS 调试未安装 CA",
         ));
+    };
+    if !debug.should_intercept(&target.host) {
+        return Ok(());
+    }
+    let (session_id, session_cancel) = debug.register_session(&target.host);
+    let _session = SessionGuard {
+        debug: debug.clone(),
+        id: session_id,
     };
     let server_config = match debug.leaves.get(&ca, &target.host) {
         Ok(config) => config,
@@ -309,7 +386,14 @@ pub async fn intercept_tunnel(
         }
     };
     let acceptor = TlsAcceptor::from(server_config);
-    let client_tls = match acceptor.accept(client).await {
+    let accepted = tokio::select! {
+        _ = session_cancel.cancelled() => {
+            handle.finish_closed(Some("HTTPS 调试授权已撤销".to_owned()));
+            return Ok(());
+        }
+        result = acceptor.accept(client) => result,
+    };
+    let client_tls = match accepted {
         Ok(stream) => stream,
         Err(error) => {
             // Three different things can go wrong at this point and the UI must
@@ -360,12 +444,23 @@ pub async fn intercept_tunnel(
     let mut reader = BufReader::new(client_read);
 
     loop {
-        let head = match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            read_head(&mut reader, MAX_HTTP_HEAD),
-        )
-        .await
-        {
+        if session_cancel.is_cancelled() || !debug.should_intercept(&target.host) {
+            let _ = client_write.shutdown().await;
+            handle.finish_closed(Some("HTTPS 调试授权已撤销".to_owned()));
+            return Ok(());
+        }
+        let head_result = tokio::select! {
+            _ = session_cancel.cancelled() => {
+                let _ = client_write.shutdown().await;
+                handle.finish_closed(Some("HTTPS 调试授权已撤销".to_owned()));
+                return Ok(());
+            }
+            result = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                read_head(&mut reader, MAX_HTTP_HEAD),
+            ) => result,
+        };
+        let head = match head_result {
             Ok(Ok(head)) => head,
             Ok(Err(_)) => break,
             Err(_) => break,
@@ -444,6 +539,7 @@ pub async fn intercept_tunnel(
             &handle,
             request,
             keep_alive,
+            &session_cancel,
         )
         .await
         {
@@ -546,20 +642,24 @@ async fn handle_one<W>(
     handle: &ConnectionHandle,
     request: RequestHead,
     keep_alive: bool,
+    session_cancel: &CancellationToken,
 ) -> Result<bool, InterceptStop>
 where
     W: AsyncWrite + Unpin,
 {
+    if session_cancel.is_cancelled() || !debug.should_intercept(&target.host) {
+        return Ok(false);
+    }
     let url = format!("https://{}{}", target.host, request.uri);
+    let request_was_chunked = is_chunked(&request.headers);
     let requested_len = content_length(&request.headers);
-    let overflow = requested_len.is_some_and(|length| length > SCRIPT_MAX_BODY);
     let mut body = Vec::new();
-    if let Some(length) = requested_len {
-        // Even an oversized body is drained so the connection stays in sync;
-        // it simply does not reach a script.
+    if request_was_chunked {
+        body = read_chunked_body(reader, MAX_DRAIN).await?;
+    } else if let Some(length) = requested_len {
         body = read_body(reader, length).await?;
     }
-    handle.add_upload(body.len() as u64);
+    let overflow = body.len() > SCRIPT_MAX_BODY;
 
     let mut capture = debug.capture.begin(
         handle.id(),
@@ -576,8 +676,8 @@ where
             "请求正文超过 {SCRIPT_MAX_BODY} 字节脚本上限，按原样转发且不参与改写。"
         ));
     }
-    if is_chunked(&request.headers) {
-        notes.push("请求使用 chunked 编码，首版不解析该正文。".to_owned());
+    if request_was_chunked {
+        notes.push("请求使用 chunked 编码，已按块解码为定长正文转发。".to_owned());
     }
 
     // ---- request scripts ------------------------------------------------
@@ -587,7 +687,8 @@ where
     let mut mock: Option<MockResponse> = None;
     if !overflow {
         for job in module_jobs(debug, &target.host, ScriptStage::Request) {
-            let message = http_message(&request.method, &url, None, &headers, &outgoing_body);
+            let script_input = headers_to_map(&headers);
+            let message = http_message(&request.method, &url, None, &script_input, &outgoing_body);
             let outcome = debug.scripts.run(job, message).await;
             if outcome.failed() {
                 notes.push(format!(
@@ -598,7 +699,7 @@ where
             scripts.push(script_view(&outcome));
             if let Some(output) = &outcome.output {
                 if let Some(new_headers) = &output.headers {
-                    headers = pairs(new_headers);
+                    headers = merge_script_headers(&headers, &script_input, new_headers);
                 }
                 if let Some(new_body) = &output.body {
                     outgoing_body = new_body.as_bytes().to_vec();
@@ -610,6 +711,19 @@ where
         }
     }
 
+    // Framing is rebuilt from the actual outgoing body. This fixes the
+    // Content-Length of rewritten requests and removes chunked framing after
+    // decoding, and it always recomputes the length after a body rewrite.
+    if request_was_chunked || requested_len.is_some() || !outgoing_body.is_empty() {
+        remove_header(&mut headers, "Transfer-Encoding");
+        remove_header(&mut headers, "Content-Length");
+        set_header(
+            &mut headers,
+            "Content-Length",
+            &outgoing_body.len().to_string(),
+        );
+    }
+
     // ---- local mock -----------------------------------------------------
     if let Some(mock) = mock {
         let status = mock.status.unwrap_or(200);
@@ -618,12 +732,16 @@ where
                 vec![("Content-Type".to_owned(), "application/json".to_owned())]
             });
         let body_bytes = mock.body.unwrap_or_default().into_bytes();
+        remove_header(&mut response_headers, "Transfer-Encoding");
+        remove_header(&mut response_headers, "Content-Length");
         set_header(
             &mut response_headers,
             "Content-Length",
             &body_bytes.len().to_string(),
         );
         set_header(&mut response_headers, "Connection", "close");
+        let request_head = build_request_head(&request.method, &request.uri, "HTTP/1.1", &headers);
+        handle.add_upload((request_head.len() + body.len()) as u64);
         client_write
             .write_all(&build_response_head(
                 status,
@@ -661,10 +779,8 @@ where
     }
 
     // ---- upstream -------------------------------------------------------
-    // One upstream connection per request with `Connection: close` keeps the
-    // framing unambiguous. This is a deliberate first-version simplification
-    // and is reported in the capture notes rather than hidden.
     set_header(&mut headers, "Connection", "close");
+    remove_header(&mut headers, "Transfer-Encoding");
     let upstream = connector.connect(target).await.map_err(|error| {
         InterceptStop::upstream_connect(format!(
             "出口「{}」连接上游失败：{}",
@@ -704,6 +820,7 @@ where
                 .with_request(&request.method, &url)
         })?;
     }
+    // Upload bytes are counted exactly once for this exchange.
     handle.add_upload((forward.len() + outgoing_body.len()) as u64);
 
     let mut up_reader = BufReader::new(&mut up_read);
@@ -728,111 +845,88 @@ where
         .with_request(&request.method, &url)
     })?;
 
-    let chunked = is_chunked(&response.headers);
+    let response_was_chunked = is_chunked(&response.headers);
+    let bodyless = request.method.eq_ignore_ascii_case("HEAD")
+        || response.status == 204
+        || response.status == 304
+        || (100..200).contains(&response.status);
     let mut response_body = Vec::new();
-    if !chunked {
-        match content_length(&response.headers) {
-            Some(length) => {
-                response_body = read_body(&mut up_reader, length).await?;
-            }
-            None => {
-                // No framing header: the body runs to EOF because we sent
-                // `Connection: close`.
-                up_reader
-                    .read_to_end(&mut response_body)
-                    .await
-                    .map_err(|error| {
-                        InterceptStop::upstream_io(format!("读取上游正文失败：{error}"))
-                            .with_request(&request.method, &url)
-                    })?;
+    if !bodyless {
+        if response_was_chunked {
+            response_body = read_chunked_body(&mut up_reader, MAX_DRAIN)
+                .await
+                .map_err(|stop| stop.with_request(&request.method, &url))?;
+        } else {
+            match content_length(&response.headers) {
+                Some(length) => {
+                    response_body = read_body(&mut up_reader, length).await?;
+                }
+                None => {
+                    // No framing header: the body runs to EOF because we sent
+                    // `Connection: close`. Bounded so a hostile response cannot
+                    // allocate without limit.
+                    response_body = read_to_end_bounded(&mut up_reader, MAX_DRAIN)
+                        .await
+                        .map_err(|stop| stop.with_request(&request.method, &url))?;
+                }
             }
         }
     }
 
-    if chunked {
-        // Rewriting chunked framing correctly needs a full chunk parser.
-        // Relaying it unchanged and saying so beats emitting broken framing.
-        notes.push("上游使用 chunked 编码，正文按原样透传，未参与改写。".to_owned());
+    let mut response_headers = response.headers.clone();
+    if response_was_chunked {
+        remove_header(&mut response_headers, "Transfer-Encoding");
+        notes.push(
+            "上游使用 chunked 编码，已按块解码为定长正文；正文在脚本上限内可参与改写。".to_owned(),
+        );
     }
 
     // ---- response scripts ----------------------------------------------
-    let mut response_headers = response.headers.clone();
     let mut status = response.status;
-    let mut body_changed = false;
-    if !chunked && response_body.len() <= SCRIPT_MAX_BODY {
-        for job in module_jobs(debug, &target.host, ScriptStage::Response) {
-            let message = http_message(
-                &request.method,
-                &url,
-                Some(status),
-                &response_headers,
-                &response_body,
-            );
-            let outcome = debug.scripts.run(job, message).await;
-            if outcome.failed() {
-                notes.push(format!(
-                    "脚本「{} / {}」({}) 结果：{}，响应按原样返回。",
-                    outcome.module, outcome.script, outcome.stage, outcome.outcome
-                ));
-            }
-            scripts.push(script_view(&outcome));
-            if let Some(output) = &outcome.output {
-                if let Some(new_headers) = &output.headers {
-                    response_headers = pairs(new_headers);
+    let response_overflow = response_body.len() > SCRIPT_MAX_BODY;
+    if !bodyless {
+        if response_overflow {
+            notes.push(format!(
+                "上游正文超过 {SCRIPT_MAX_BODY} 字节脚本上限，未参与响应改写。"
+            ));
+        } else {
+            for job in module_jobs(debug, &target.host, ScriptStage::Response) {
+                let script_input = headers_to_map(&response_headers);
+                let message = http_message(
+                    &request.method,
+                    &url,
+                    Some(status),
+                    &script_input,
+                    &response_body,
+                );
+                let outcome = debug.scripts.run(job, message).await;
+                if outcome.failed() {
+                    notes.push(format!(
+                        "脚本「{} / {}」({}) 结果：{}，响应按原样返回。",
+                        outcome.module, outcome.script, outcome.stage, outcome.outcome
+                    ));
                 }
-                if let Some(new_body) = &output.body {
-                    response_body = new_body.as_bytes().to_vec();
-                    body_changed = true;
-                }
-                if let Some(new_status) = output.status {
-                    status = new_status;
+                scripts.push(script_view(&outcome));
+                if let Some(output) = &outcome.output {
+                    if let Some(new_headers) = &output.headers {
+                        response_headers =
+                            merge_script_headers(&response_headers, &script_input, new_headers);
+                    }
+                    if let Some(new_body) = &output.body {
+                        response_body = new_body.as_bytes().to_vec();
+                    }
+                    if let Some(new_status) = output.status {
+                        status = new_status;
+                    }
                 }
             }
         }
-    } else if !chunked {
-        notes.push(format!(
-            "上游正文超过 {SCRIPT_MAX_BODY} 字节脚本上限，未参与响应改写。"
-        ));
     }
 
     // ---- write back -----------------------------------------------------
-    if chunked {
-        client_write
-            .write_all(&build_response_head(
-                status,
-                reason_phrase(status),
-                &response_headers,
-            ))
-            .await
-            .map_err(|error| {
-                InterceptStop::upstream_io(format!("写回响应头失败：{error}"))
-                    .with_request(&request.method, &url)
-            })?;
-        let copied = tokio::io::copy(&mut up_reader, client_write)
-            .await
-            .map_err(|error| {
-                InterceptStop::upstream_io(format!("透传 chunked 正文失败：{error}"))
-                    .with_request(&request.method, &url)
-                    .after_response()
-            })?;
-        handle.add_download(copied);
-        let (request_preview, truncated) = body_preview(&body, SCRIPT_MAX_BODY);
-        let mut builder = capture
-            .status(status)
-            .request_headers(&headers)
-            .response_headers(&response_headers)
-            .request_body(request_preview, truncated, false);
-        for script in scripts {
-            builder = builder.script(script);
-        }
-        for note in notes {
-            builder = builder.note(note);
-        }
-        builder.finish();
-        return Ok(false);
-    }
-
-    if body_changed {
+    if !bodyless {
+        remove_header(&mut response_headers, "Transfer-Encoding");
+        remove_header(&mut response_headers, "Content-Length");
         set_header(
             &mut response_headers,
             "Content-Length",
@@ -855,44 +949,50 @@ where
             InterceptStop::upstream_io(format!("写回响应头失败：{error}"))
                 .with_request(&request.method, &url)
         })?;
-    client_write
-        .write_all(&response_body)
-        .await
-        .map_err(|error| {
-            InterceptStop::upstream_io(format!("写回响应正文失败：{error}"))
-                .with_request(&request.method, &url)
-                .after_response()
-        })?;
-    handle.add_download(response_body.len() as u64);
+    if !bodyless {
+        client_write
+            .write_all(&response_body)
+            .await
+            .map_err(|error| {
+                InterceptStop::upstream_io(format!("写回响应正文失败：{error}"))
+                    .with_request(&request.method, &url)
+                    .after_response()
+            })?;
+        handle.add_download(response_body.len() as u64);
+    }
 
-    let (request_preview, truncated) = body_preview(&body, SCRIPT_MAX_BODY);
-    let response_preview = body_preview(&response_body, SCRIPT_MAX_BODY).0;
-    let mut builder = capture
-        .status(status)
-        .request_headers(&headers)
-        .response_headers(&response_headers)
-        .request_body(request_preview, truncated, false)
-        .response_body(response_preview);
-    for script in scripts {
-        builder = builder.script(script);
+    // A revoked authorization must not write a new capture record.
+    if !session_cancel.is_cancelled() && debug.should_intercept(&target.host) {
+        let (request_preview, truncated) = body_preview(&body, SCRIPT_MAX_BODY);
+        let response_preview = body_preview(&response_body, SCRIPT_MAX_BODY).0;
+        let mut builder = capture
+            .status(status)
+            .request_headers(&request.headers)
+            .response_headers(&response_headers)
+            .request_body(request_preview, truncated, false)
+            .response_body(response_preview);
+        for script in scripts {
+            builder = builder.script(script);
+        }
+        for note in notes {
+            builder = builder.note(note);
+        }
+        builder.finish();
     }
-    for note in notes {
-        builder = builder.note(note);
-    }
-    builder.finish();
     Ok(keep_alive)
 }
 
-/// Read exactly `length` bytes, refusing a length the first version cannot
-/// handle rather than allocating an attacker-chosen buffer.
+const MAX_DRAIN: usize = 8 * 1024 * 1024;
+
+/// Read exactly `length` bytes, bounded so a hostile length cannot allocate
+/// without limit.
 async fn read_body(
     reader: &mut BufReader<impl AsyncRead + Unpin>,
     length: usize,
 ) -> Result<Vec<u8>, InterceptStop> {
-    const MAX_DRAIN: usize = 8 * 1024 * 1024;
     if length > MAX_DRAIN {
         return Err(InterceptStop::protocol_unsupported(format!(
-            "正文长度 {length} 字节超过首版上限 {MAX_DRAIN} 字节"
+            "正文长度 {length} 字节超过上限 {MAX_DRAIN} 字节"
         )));
     }
     let mut buffer = vec![0u8; length];
@@ -903,6 +1003,107 @@ async fn read_body(
             .map_err(|error| InterceptStop::upstream_io(format!("读取正文失败：{error}")))?;
     }
     Ok(buffer)
+}
+
+/// Read to EOF with a hard memory bound.
+async fn read_to_end_bounded(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    max: usize,
+) -> Result<Vec<u8>, InterceptStop> {
+    let mut out = Vec::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .await
+            .map_err(|error| InterceptStop::upstream_io(format!("读取正文失败：{error}")))?;
+        if read == 0 {
+            break;
+        }
+        if out.len() + read > max {
+            return Err(InterceptStop::protocol_unsupported(format!(
+                "无长度正文超过 {max} 字节上限"
+            )));
+        }
+        out.extend_from_slice(&buffer[..read]);
+    }
+    Ok(out)
+}
+
+/// Decode a complete chunked body with a hard memory bound.
+async fn read_chunked_body(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    max: usize,
+) -> Result<Vec<u8>, InterceptStop> {
+    let mut out = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let mut line = Vec::new();
+        loop {
+            reader.read_exact(&mut byte).await.map_err(|error| {
+                InterceptStop::upstream_io(format!("读取 chunk 长度失败：{error}"))
+            })?;
+            line.push(byte[0]);
+            if line.ends_with(b"\r\n") {
+                break;
+            }
+            if line.len() > 64 {
+                return Err(InterceptStop::protocol_unsupported(
+                    "chunked 长度行过长".to_owned(),
+                ));
+            }
+        }
+        let text = String::from_utf8_lossy(&line[..line.len() - 2]);
+        let size_text = text.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| {
+            InterceptStop::protocol_unsupported(format!("chunked 长度无效：{size_text}"))
+        })?;
+        if size == 0 {
+            // Consume optional trailers up to the terminating blank line.
+            loop {
+                let mut trailer = Vec::new();
+                loop {
+                    reader.read_exact(&mut byte).await.map_err(|error| {
+                        InterceptStop::upstream_io(format!("读取 chunk trailer 失败：{error}"))
+                    })?;
+                    trailer.push(byte[0]);
+                    if trailer.ends_with(b"\r\n") {
+                        break;
+                    }
+                    if trailer.len() > MAX_HTTP_HEAD {
+                        return Err(InterceptStop::protocol_unsupported(
+                            "chunked trailer 过长".to_owned(),
+                        ));
+                    }
+                }
+                if trailer.len() == 2 {
+                    break;
+                }
+            }
+            break;
+        }
+        if out.len() + size > max {
+            return Err(InterceptStop::protocol_unsupported(format!(
+                "chunked 正文超过 {max} 字节上限"
+            )));
+        }
+        let mut chunk = vec![0u8; size];
+        reader
+            .read_exact(&mut chunk)
+            .await
+            .map_err(|error| InterceptStop::upstream_io(format!("读取 chunk 正文失败：{error}")))?;
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf).await.map_err(|error| {
+            InterceptStop::upstream_io(format!("读取 chunk 结束符失败：{error}"))
+        })?;
+        if &crlf != b"\r\n" {
+            return Err(InterceptStop::protocol_unsupported(
+                "chunked 分块缺少结束符".to_owned(),
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 fn module_jobs(debug: &HttpsDebugRuntime, host: &str, stage: ScriptStage) -> Vec<ScriptJob> {
@@ -934,22 +1135,95 @@ pub fn module_script_count(scripts: &[ModuleScript]) -> usize {
     scripts.len()
 }
 
+fn headers_to_map(headers: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in headers {
+        let existing_key = map
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(name))
+            .cloned();
+        match existing_key {
+            Some(key) => {
+                if let Some(entry) = map.get_mut(&key) {
+                    entry.push_str(", ");
+                    entry.push_str(value);
+                }
+            }
+            None => {
+                map.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    map
+}
+
+/// Scripts see the real headers (so rewritten Authorization/Cookie values are
+/// real values), while the capture store redacts separately for the UI. When
+/// the script returns a headers map, only headers it actually changed are
+/// replaced; untouched duplicate headers (for example multiple Set-Cookie
+/// lines) keep every original line.
+fn merge_script_headers(
+    original: &[(String, String)],
+    script_input: &BTreeMap<String, String>,
+    output: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut out_map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (name, value) in output {
+        out_map
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| (name.clone(), value.clone()));
+    }
+    let mut original_names: Vec<(String, String)> = Vec::new();
+    for (name, _) in original {
+        let lower = name.to_ascii_lowercase();
+        if !original_names.iter().any(|(seen, _)| seen == &lower) {
+            original_names.push((lower, name.clone()));
+        }
+    }
+    let mut result = Vec::new();
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
+    for (lower, original_name) in &original_names {
+        let Some((_, new_value)) = out_map.get(lower) else {
+            // Header was removed by the script.
+            continue;
+        };
+        let old_display = script_input
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(lower))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        if *new_value == old_display {
+            for (name, value) in original
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(lower))
+            {
+                result.push((name.clone(), value.clone()));
+            }
+        } else {
+            result.push((original_name.clone(), new_value.clone()));
+        }
+        emitted.insert(lower.clone());
+    }
+    for (lower, (name, value)) in out_map {
+        if !emitted.contains(&lower) {
+            result.push((name, value));
+        }
+    }
+    result
+}
+
 fn http_message(
     method: &str,
     url: &str,
     status: Option<u16>,
-    headers: &[(String, String)],
+    headers: &BTreeMap<String, String>,
     body: &[u8],
 ) -> HttpMessage {
-    let map = redact_headers(headers)
-        .into_iter()
-        .map(|pair| (pair.name, pair.value))
-        .collect::<BTreeMap<_, _>>();
     HttpMessage {
         method: Some(method.to_owned()),
         url: Some(url.to_owned()),
         status,
-        headers: map,
+        headers: headers.clone(),
         body: if body.is_empty() {
             None
         } else {
@@ -1079,24 +1353,114 @@ mod tests {
     }
 
     #[test]
-    fn message_redacts_sensitive_headers_before_a_script_sees_them() {
-        let message = http_message(
-            "GET",
-            "https://a/x",
-            None,
-            &[
-                ("Authorization".to_owned(), "Bearer secret".to_owned()),
-                ("Accept".to_owned(), "application/json".to_owned()),
-            ],
-            b"",
-        );
+    fn scripts_see_real_headers_while_capture_redacts_separately() {
+        let headers = vec![
+            ("Authorization".to_owned(), "Bearer secret".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ];
+        let message = http_message("GET", "https://a/x", None, &headers_to_map(&headers), b"");
+        // Script-visible data is the real forwarding data.
         assert_eq!(
             message.headers.get("Authorization").unwrap(),
-            crate::https_debug::redacted_placeholder()
+            "Bearer secret"
         );
-        assert!(!serde_json::to_string(&message)
+        // UI capture redacts on its own layer.
+        let store = crate::https_debug::CaptureStore::default();
+        store
+            .begin(1, "GET", "https://a/x", "a", "规则", "DIRECT")
+            .request_headers(&headers)
+            .finish();
+        let snapshot = store.snapshot();
+        let auth = snapshot[0]
+            .request_headers
+            .iter()
+            .find(|pair| pair.name.eq_ignore_ascii_case("Authorization"))
+            .unwrap();
+        assert_eq!(auth.value, crate::https_debug::redacted_placeholder());
+        assert!(!serde_json::to_string(&snapshot)
             .unwrap()
             .contains("Bearer secret"));
+    }
+
+    #[test]
+    fn merge_keeps_untouched_duplicate_headers_and_rewrites_changed_ones() {
+        let original = vec![
+            ("Set-Cookie".to_owned(), "a=1; Path=/".to_owned()),
+            ("Authorization".to_owned(), "Bearer real".to_owned()),
+            ("Set-Cookie".to_owned(), "b=2; HttpOnly".to_owned()),
+        ];
+        let input = headers_to_map(&original);
+        assert_eq!(
+            input.get("Set-Cookie").unwrap(),
+            "a=1; Path=/, b=2; HttpOnly"
+        );
+        let mut output = input.clone();
+        output.insert("Authorization".to_owned(), "Bearer rewritten".to_owned());
+        output.insert("X-Added".to_owned(), "1".to_owned());
+        let merged = merge_script_headers(&original, &input, &output);
+        let cookies: Vec<&str> = merged
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(cookies, vec!["a=1; Path=/", "b=2; HttpOnly"]);
+        assert_eq!(
+            merged
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+                .unwrap()
+                .1,
+            "Bearer rewritten"
+        );
+        assert!(merged
+            .iter()
+            .any(|(name, value)| name == "X-Added" && value == "1"));
+        // Removing a header drops every duplicate line of that header.
+        let mut removed = input.clone();
+        removed.remove("Set-Cookie");
+        let merged = merge_script_headers(&original, &input, &removed);
+        assert!(!merged
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Set-Cookie")));
+    }
+
+    #[test]
+    fn revoking_hosts_disabling_and_removing_ca_cancel_live_sessions() {
+        let runtime = HttpsDebugRuntime::new(settings(&["app.test.local", "keep.test.local"]));
+        runtime.install_ca(Arc::new(DebugCa::generate().unwrap()));
+        let (_, first) = runtime.register_session("app.test.local");
+        let (_, second) = runtime.register_session("keep.test.local");
+        assert_eq!(runtime.active_session_count(), 2);
+        // Removing one authorized host cancels only its session.
+        runtime
+            .set_settings(settings(&["keep.test.local"]))
+            .unwrap();
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        assert_eq!(runtime.active_session_count(), 1);
+        // Disabling cancels everything.
+        let mut disabled = settings(&["keep.test.local"]);
+        disabled.enabled = false;
+        runtime.set_settings(disabled).unwrap();
+        assert!(second.is_cancelled());
+        assert_eq!(runtime.active_session_count(), 0);
+        // Re-enable, register, then remove CA cancels the live session.
+        runtime
+            .set_settings(settings(&["keep.test.local"]))
+            .unwrap();
+        let (_, third) = runtime.register_session("keep.test.local");
+        runtime.remove_ca();
+        assert!(third.is_cancelled());
+    }
+
+    #[test]
+    fn clearing_capture_discards_in_flight_records() {
+        let store = crate::https_debug::CaptureStore::default();
+        let builder = store.begin(1, "GET", "https://a/x", "a", "规则", "DIRECT");
+        store.clear();
+        builder.finish();
+        assert!(store.snapshot().is_empty());
+        assert_eq!(store.dropped(), 1);
     }
 
     #[test]

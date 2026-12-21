@@ -442,6 +442,53 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::session_leveler_approval,
             commands::session_leveler_clarification,
             commands::session_leveler_add_socket,
+            // Network Center
+            commands::network_overview,
+            commands::network_proxy_center,
+            commands::network_apps_view,
+            commands::network_disconnect_connection,
+            commands::network_connections_view,
+            commands::network_processes_view,
+            commands::network_observe_now,
+            commands::network_system_observation,
+            commands::network_startup_warnings,
+            commands::network_get_config,
+            commands::network_get_active_profile,
+            commands::network_save_profile,
+            commands::network_upsert_node,
+            commands::network_create_profile,
+            commands::network_delete_profile,
+            commands::network_set_active_profile,
+            commands::network_export_config,
+            commands::network_import_config,
+            commands::network_import_clash_preview,
+            commands::network_import_clash_confirm,
+            commands::network_subscription_preview_new,
+            commands::network_subscription_preview_refresh,
+            commands::network_subscription_confirm,
+            commands::network_delete_subscription,
+            commands::network_set_connected,
+            commands::network_system_proxy_status,
+            commands::network_set_system_proxy,
+            commands::network_probe_node,
+            commands::network_probe_all,
+            commands::network_terminate_process,
+            commands::network_dns_lookup,
+            commands::network_dns_state,
+            commands::network_clear_dns_cache,
+            commands::network_app_launch_env,
+            commands::network_reset_policy_quota,
+            commands::network_https_debug_view,
+            commands::network_https_debug_generate_ca,
+            commands::network_https_debug_remove_ca,
+            commands::network_https_debug_requests,
+            commands::network_https_debug_clear_capture,
+            commands::network_module_view,
+            commands::network_module_preview,
+            commands::network_module_import,
+            commands::network_module_set_enabled,
+            commands::network_module_remove,
+            commands::network_ai_view,
         ])
 }
 
@@ -766,6 +813,29 @@ pub fn run() {
             app.manage(state);
             app.manage(app::quit::QuitGuard::default());
 
+            // Network Center service. Opening never starts a listener or
+            // changes the system network; it only recovers a stale system
+            // proxy journal. Background observation/probing starts async.
+            {
+                let network_manager =
+                    app::network::NetworkManager::open(app_data_dir.join("network"));
+                match network_manager.service() {
+                    Ok(service) => {
+                        tauri::async_runtime::spawn(async move {
+                            service.start_background().await;
+                        });
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[network] failed to initialize Network Center: {} {}",
+                            error.message,
+                            error.detail.unwrap_or_default()
+                        );
+                    }
+                }
+                app.manage(network_manager);
+            }
+
             {
                 let wake = wake.clone();
                 tauri::async_runtime::spawn(async move {
@@ -984,6 +1054,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            // Every quit path (menu, Cmd+Q, Dock, AppleScript quit) passes
+            // through these events; restoring the system proxy and stopping
+            // the network listener is idempotent.
+            if matches!(
+                _event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(network) = _app.try_state::<app::network::NetworkManager>() {
+                    if let Ok(service) = network.service() {
+                        let report = service.shutdown_cleanup_blocking();
+                        if report.proxy.attempted && !report.proxy.restored {
+                            eprintln!("[network] exit restore pending: {}", report.detail);
+                        }
+                    }
+                }
+            }
             if let tauri::RunEvent::Exit = _event {
                 // 只关掉本客户端的订阅。不取消用户的 CodeLeveler 任务，也不停 Runtime。
                 let _ = crate::session_host::leveler_shared().shutdown();

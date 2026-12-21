@@ -50,6 +50,7 @@ cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+muxlayer-network = { path = "../crates/muxlayer-network" }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"], optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }

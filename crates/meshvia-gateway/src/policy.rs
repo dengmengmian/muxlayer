@@ -5,7 +5,7 @@
 //! back to another exit. The ingress asks for a decision, resolves a hostname
 //! only when a CIDR rule actually needs it, and then uses the returned target.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,10 @@ use crate::proxy::ProxyTarget;
 
 pub const DEFAULT_RULE_ID: &str = "__default__";
 pub const MODE_RULE_ID: &str = "__mode__";
-pub const MAX_RULES: usize = 256;
+pub const MAX_RULES: usize = 1024;
+pub const MAX_RULE_SETS: usize = 64;
+pub const MAX_RULE_SET_ENTRIES: usize = 50_000;
+pub const MAX_GROUPS: usize = 64;
 pub const MAX_RULE_ID: usize = 64;
 const MAX_DOMAIN: usize = 253;
 const MAX_RULE_VALUE: usize = 256;
@@ -48,7 +51,10 @@ impl GatewayMode {
 pub enum GatewayRuleKind {
     Domain,
     DomainSuffix,
+    DomainKeyword,
     IpCidr,
+    Port,
+    RuleSet,
 }
 
 impl GatewayRuleKind {
@@ -56,7 +62,10 @@ impl GatewayRuleKind {
         match self {
             Self::Domain => "domain",
             Self::DomainSuffix => "domain_suffix",
+            Self::DomainKeyword => "domain_keyword",
             Self::IpCidr => "ip_cidr",
+            Self::Port => "port",
+            Self::RuleSet => "rule_set",
         }
     }
 
@@ -64,7 +73,10 @@ impl GatewayRuleKind {
         match self {
             Self::Domain => "DOMAIN",
             Self::DomainSuffix => "DOMAIN-SUFFIX",
+            Self::DomainKeyword => "DOMAIN-KEYWORD",
             Self::IpCidr => "IP-CIDR",
+            Self::Port => "PORT",
+            Self::RuleSet => "RULE-SET",
         }
     }
 }
@@ -80,6 +92,9 @@ pub enum RuleTarget {
     #[default]
     DefaultExit,
     Outbound {
+        id: String,
+    },
+    Group {
         id: String,
     },
 }
@@ -99,9 +114,23 @@ impl GatewayRuleConfig {
         match self.kind {
             GatewayRuleKind::Domain => normalize_domain(&self.value, false),
             GatewayRuleKind::DomainSuffix => normalize_domain(&self.value, true),
+            GatewayRuleKind::DomainKeyword => normalize_keyword(&self.value),
             GatewayRuleKind::IpCidr => {
                 let cidr = Cidr::parse(&self.value)?;
                 Ok(cidr.to_string())
+            }
+            GatewayRuleKind::Port => {
+                let (start, end) = parse_port_range(&self.value)?;
+                if start == end {
+                    Ok(start.to_string())
+                } else {
+                    Ok(format!("{start}-{end}"))
+                }
+            }
+            GatewayRuleKind::RuleSet => {
+                let id = self.value.trim();
+                valid_rule_id(id).map_err(|_| invalid("规则集 id 无效"))?;
+                Ok(id.to_owned())
             }
         }
     }
@@ -115,7 +144,13 @@ impl GatewayRuleConfig {
         if normalized.chars().count() > MAX_RULE_VALUE {
             return Err(invalid("normalized rule value is too long"));
         }
-        validate_target(&self.target, outbound_ids)
+        match &self.target {
+            // Group membership is validated by CompiledPolicy::compile_with_extensions.
+            RuleTarget::Group { id } => {
+                valid_rule_id(id).map_err(|_| invalid("规则目标策略组 id 无效"))
+            }
+            other => validate_target(other, outbound_ids),
+        }
     }
 
     pub fn label(&self) -> String {
@@ -130,15 +165,108 @@ pub fn validate_target(
     target: &RuleTarget,
     outbound_ids: &BTreeSet<String>,
 ) -> Result<(), MeshError> {
-    if let RuleTarget::Outbound { id } = target {
-        valid_rule_id(id).map_err(|_| invalid("rule target outbound id is invalid"))?;
-        if !outbound_ids.contains(id) {
-            return Err(invalid(
-                "a rule references an outbound that is not configured",
-            ));
+    validate_target_with_groups(target, outbound_ids, &BTreeSet::new())
+}
+
+pub fn validate_target_with_groups(
+    target: &RuleTarget,
+    outbound_ids: &BTreeSet<String>,
+    group_ids: &BTreeSet<String>,
+) -> Result<(), MeshError> {
+    match target {
+        RuleTarget::Outbound { id } => {
+            valid_rule_id(id).map_err(|_| invalid("rule target outbound id is invalid"))?;
+            if !outbound_ids.contains(id) {
+                return Err(invalid(
+                    "a rule references an outbound that is not configured",
+                ));
+            }
         }
+        RuleTarget::Group { id } => {
+            valid_rule_id(id).map_err(|_| invalid("rule target group id is invalid"))?;
+            if !group_ids.contains(id) {
+                return Err(invalid(
+                    "a rule references a policy group that is not configured",
+                ));
+            }
+        }
+        _ => {}
     }
     Ok(())
+}
+
+/// A named local rule set used by `RULE-SET` rules.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayRuleSetKind {
+    Domain,
+    IpCidr,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayRuleSetConfig {
+    pub id: String,
+    pub kind: GatewayRuleSetKind,
+    #[serde(default)]
+    pub entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayGroupKind {
+    Select,
+    UrlTest,
+    Fallback,
+    LoadBalance,
+}
+
+impl GatewayGroupKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Select => "select",
+            Self::UrlTest => "url_test",
+            Self::Fallback => "fallback",
+            Self::LoadBalance => "load_balance",
+        }
+    }
+}
+
+fn default_group_interval() -> u32 {
+    300
+}
+fn default_group_timeout() -> u32 {
+    4_000
+}
+fn default_group_tolerance() -> u32 {
+    50
+}
+fn default_group_cooldown() -> u32 {
+    60
+}
+
+/// A policy group selects one concrete outbound per new connection from its
+/// members according to its strategy and the latest probe health.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GatewayGroupConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_group_kind")]
+    pub kind: GatewayGroupKind,
+    pub members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    #[serde(default = "default_group_interval")]
+    pub interval_seconds: u32,
+    #[serde(default = "default_group_timeout")]
+    pub timeout_ms: u32,
+    #[serde(default = "default_group_tolerance")]
+    pub tolerance_ms: u32,
+    #[serde(default = "default_group_cooldown")]
+    pub cooldown_seconds: u32,
+}
+
+fn default_group_kind() -> GatewayGroupKind {
+    GatewayGroupKind::Select
 }
 
 fn valid_rule_id(id: &str) -> Result<(), MeshError> {
@@ -153,6 +281,44 @@ fn valid_rule_id(id: &str) -> Result<(), MeshError> {
         ));
     }
     Ok(())
+}
+
+fn normalize_keyword(value: &str) -> Result<String, MeshError> {
+    let keyword = value.trim().to_ascii_lowercase();
+    if keyword.is_empty()
+        || keyword.chars().count() > 128
+        || keyword.chars().any(|character| {
+            character.is_whitespace()
+                || character.is_control()
+                || matches!(character, '/' | '\\' | '*' | '?' | '@' | ':' | '[' | ']')
+        })
+    {
+        return Err(invalid("域名关键字无效"));
+    }
+    Ok(keyword)
+}
+
+fn parse_port_range(value: &str) -> Result<(u16, u16), MeshError> {
+    let trimmed = value.trim();
+    let parse = |text: &str| -> Result<u16, MeshError> {
+        let port = text
+            .parse::<u16>()
+            .map_err(|_| invalid("端口规则格式无效"))?;
+        if port == 0 {
+            return Err(invalid("端口需为 1..=65535"));
+        }
+        Ok(port)
+    };
+    if let Some((start, end)) = trimmed.split_once('-') {
+        let start = parse(start)?;
+        let end = parse(end)?;
+        if start > end {
+            return Err(invalid("端口范围起止顺序错误"));
+        }
+        return Ok((start, end));
+    }
+    let port = parse(trimmed)?;
+    Ok((port, port))
 }
 
 fn normalize_domain(value: &str, suffix: bool) -> Result<String, MeshError> {
@@ -191,7 +357,7 @@ fn normalize_domain(value: &str, suffix: bool) -> Result<String, MeshError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Cidr {
+pub struct Cidr {
     network: IpAddr,
     prefix: u8,
 }
@@ -276,6 +442,8 @@ impl std::fmt::Display for Cidr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledTarget {
     pub outbound_id: Option<String>,
+    /// Set when the rule targets a policy group; resolved per connection.
+    pub group_id: Option<String>,
     pub label: String,
     pub kind: String,
     pub enabled: bool,
@@ -285,6 +453,7 @@ impl CompiledTarget {
     pub fn direct() -> Self {
         Self {
             outbound_id: None,
+            group_id: None,
             label: "DIRECT".to_owned(),
             kind: "direct".to_owned(),
             enabled: true,
@@ -294,6 +463,7 @@ impl CompiledTarget {
     pub fn reject() -> Self {
         Self {
             outbound_id: None,
+            group_id: None,
             label: "REJECT".to_owned(),
             kind: "reject".to_owned(),
             enabled: true,
@@ -318,6 +488,48 @@ pub struct CompiledRule {
     pub target: CompiledTarget,
     domain: Option<String>,
     cidr: Option<Cidr>,
+    ports: Option<(u16, u16)>,
+    rule_set: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledRuleSet {
+    pub id: String,
+    pub kind: GatewayRuleSetKind,
+    domains: Vec<String>,
+    cidrs: Vec<Cidr>,
+}
+
+impl CompiledRuleSet {
+    pub fn contains_domain(&self, host: &str) -> bool {
+        self.kind == GatewayRuleSetKind::Domain
+            && self
+                .domains
+                .iter()
+                .any(|suffix| host_matches_suffix(host, suffix))
+    }
+
+    pub fn contains_ip(&self, address: IpAddr) -> bool {
+        self.kind == GatewayRuleSetKind::IpCidr
+            && self.cidrs.iter().any(|cidr| cidr.contains(address))
+    }
+
+    pub fn is_used_for_dns(&self) -> bool {
+        self.kind == GatewayRuleSetKind::IpCidr && !self.cidrs.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledGroup {
+    pub id: String,
+    pub name: String,
+    pub kind: GatewayGroupKind,
+    pub members: Vec<String>,
+    pub selected: Option<String>,
+    pub interval_seconds: u32,
+    pub timeout_ms: u32,
+    pub tolerance_ms: u32,
+    pub cooldown_seconds: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +538,8 @@ pub struct CompiledPolicy {
     pub rules: Vec<CompiledRule>,
     pub default: CompiledRule,
     pub global: CompiledTarget,
+    pub rule_sets: BTreeMap<String, CompiledRuleSet>,
+    pub groups: BTreeMap<String, CompiledGroup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +553,146 @@ pub enum PolicyDecision {
     NeedDns,
 }
 
+fn compile_rule_sets(
+    rule_sets: &[GatewayRuleSetConfig],
+) -> Result<BTreeMap<String, CompiledRuleSet>, MeshError> {
+    if rule_sets.len() > MAX_RULE_SETS {
+        return Err(invalid("最多只能配置 64 个规则集"));
+    }
+    let mut compiled = BTreeMap::new();
+    for set in rule_sets {
+        valid_rule_id(&set.id).map_err(|_| invalid("规则集 id 无效"))?;
+        if compiled.contains_key(&set.id) {
+            return Err(invalid("规则集 id 重复"));
+        }
+        if set.entries.len() > MAX_RULE_SET_ENTRIES {
+            return Err(invalid("规则集条目过多"));
+        }
+        let mut domains = Vec::new();
+        let mut cidrs = Vec::new();
+        for entry in &set.entries {
+            match set.kind {
+                GatewayRuleSetKind::Domain => {
+                    domains.push(normalize_domain(entry, true)?);
+                }
+                GatewayRuleSetKind::IpCidr => {
+                    cidrs.push(Cidr::parse(entry)?);
+                }
+            }
+        }
+        compiled.insert(
+            set.id.clone(),
+            CompiledRuleSet {
+                id: set.id.clone(),
+                kind: set.kind,
+                domains,
+                cidrs,
+            },
+        );
+    }
+    Ok(compiled)
+}
+
+fn compile_groups(
+    groups: &[GatewayGroupConfig],
+    outbounds: &[CompiledOutbound],
+) -> Result<BTreeMap<String, CompiledGroup>, MeshError> {
+    if groups.len() > MAX_GROUPS {
+        return Err(invalid("最多只能配置 64 个策略组"));
+    }
+    let outbound_ids: BTreeSet<String> = outbounds.iter().map(|item| item.id.clone()).collect();
+    let group_ids: BTreeSet<String> = groups.iter().map(|group| group.id.clone()).collect();
+    let mut compiled = BTreeMap::new();
+    for group in groups {
+        valid_rule_id(&group.id).map_err(|_| invalid("策略组 id 无效"))?;
+        if group.name.trim().is_empty()
+            || group.name.chars().count() > 64
+            || group.name.chars().any(char::is_control)
+        {
+            return Err(invalid("策略组名称需为 1..=64 个字符"));
+        }
+        if compiled.contains_key(&group.id) {
+            return Err(invalid("策略组 id 重复"));
+        }
+        if group.members.is_empty() || group.members.len() > 512 {
+            return Err(invalid("策略组至少需要一个成员且不超过 512 个"));
+        }
+        if group.interval_seconds == 0 || group.interval_seconds > 86_400 {
+            return Err(invalid("策略组探测间隔需为 1..=86400 秒"));
+        }
+        if group.timeout_ms < 100 || group.timeout_ms > 60_000 {
+            return Err(invalid("策略组探测超时需为 100..=60000 毫秒"));
+        }
+        let mut seen_members = BTreeSet::new();
+        for member in &group.members {
+            if !seen_members.insert(member.clone()) {
+                return Err(invalid("策略组成员重复"));
+            }
+            let valid = member == "direct"
+                || member == "reject"
+                || outbound_ids.contains(member)
+                || group_ids.contains(member);
+            if !valid {
+                return Err(invalid(format!("策略组成员 {member} 不存在")));
+            }
+        }
+        if let Some(selected) = &group.selected {
+            if !seen_members.contains(selected) {
+                return Err(invalid("策略组当前选择不在成员列表中"));
+            }
+        }
+        compiled.insert(
+            group.id.clone(),
+            CompiledGroup {
+                id: group.id.clone(),
+                name: group.name.clone(),
+                kind: group.kind,
+                members: group.members.clone(),
+                selected: group.selected.clone(),
+                interval_seconds: group.interval_seconds,
+                timeout_ms: group.timeout_ms,
+                tolerance_ms: group.tolerance_ms,
+                cooldown_seconds: group.cooldown_seconds,
+            },
+        );
+    }
+    // Cycle detection over nested groups.
+    for group in groups {
+        let mut visiting = BTreeSet::new();
+        if !group_acyclic(
+            &groups
+                .iter()
+                .map(|g| (g.id.clone(), g.members.clone()))
+                .collect(),
+            &group.id,
+            &mut visiting,
+        ) {
+            return Err(invalid("策略组存在循环引用"));
+        }
+    }
+    Ok(compiled)
+}
+
+fn group_acyclic(
+    members_by_id: &BTreeMap<String, Vec<String>>,
+    group_id: &str,
+    visiting: &mut BTreeSet<String>,
+) -> bool {
+    if !visiting.insert(group_id.to_owned()) {
+        return false;
+    }
+    if let Some(members) = members_by_id.get(group_id) {
+        for member in members {
+            if members_by_id.contains_key(member) && !group_acyclic(members_by_id, member, visiting)
+            {
+                return false;
+            }
+        }
+    }
+    visiting.remove(group_id);
+    true
+}
+
 impl CompiledPolicy {
     pub fn compile(
         mode: GatewayMode,
@@ -347,10 +701,33 @@ impl CompiledPolicy {
         default_outbound: Option<&str>,
         outbounds: &[CompiledOutbound],
     ) -> Result<Self, MeshError> {
+        Self::compile_with_extensions(
+            mode,
+            rules,
+            default_target,
+            default_outbound,
+            outbounds,
+            &[],
+            &[],
+        )
+    }
+
+    pub fn compile_with_extensions(
+        mode: GatewayMode,
+        rules: &[GatewayRuleConfig],
+        default_target: &RuleTarget,
+        default_outbound: Option<&str>,
+        outbounds: &[CompiledOutbound],
+        rule_sets: &[GatewayRuleSetConfig],
+        groups: &[GatewayGroupConfig],
+    ) -> Result<Self, MeshError> {
         let ids: BTreeSet<String> = outbounds.iter().map(|item| item.id.clone()).collect();
         if rules.len() > MAX_RULES {
-            return Err(invalid("最多只能配置 256 条规则"));
+            return Err(invalid("最多只能配置 1024 条规则"));
         }
+        let compiled_sets = compile_rule_sets(rule_sets)?;
+        let compiled_groups = compile_groups(groups, outbounds)?;
+        let group_ids: BTreeSet<String> = compiled_groups.keys().cloned().collect();
         let default_exit = match default_outbound {
             None => CompiledTarget::direct(),
             Some(id) => outbound_target(outbounds, id, true)?,
@@ -360,19 +737,29 @@ impl CompiledPolicy {
         let mut seen = BTreeSet::new();
         for rule in rules {
             rule.validate(&ids)?;
+            validate_target_with_groups(&rule.target, &ids, &group_ids)?;
             if !seen.insert(rule.id.clone()) {
                 return Err(invalid("规则 id 重复"));
             }
             let normalized = rule.normalized_value()?;
-            let target = resolve_target(&rule.target, outbounds, &default_exit)?;
-            let (domain, cidr) = match rule.kind {
-                GatewayRuleKind::Domain | GatewayRuleKind::DomainSuffix => {
-                    (Some(normalized.clone()), None)
-                }
+            let target = resolve_target(&rule.target, outbounds, &default_exit, &compiled_groups)?;
+            let (domain, cidr, ports, rule_set) = match rule.kind {
+                GatewayRuleKind::Domain
+                | GatewayRuleKind::DomainSuffix
+                | GatewayRuleKind::DomainKeyword => (Some(normalized.clone()), None, None, None),
                 GatewayRuleKind::IpCidr => (
                     None,
                     Some(Cidr::parse(&normalized).expect("normalized CIDR parses")),
+                    None,
+                    None,
                 ),
+                GatewayRuleKind::Port => (None, None, Some(parse_port_range(&normalized)?), None),
+                GatewayRuleKind::RuleSet => {
+                    if !compiled_sets.contains_key(&normalized) {
+                        return Err(invalid("规则引用的规则集不存在"));
+                    }
+                    (None, None, None, Some(normalized.clone()))
+                }
             };
             compiled.push(CompiledRule {
                 id: rule.id.clone(),
@@ -382,23 +769,29 @@ impl CompiledPolicy {
                 target,
                 domain,
                 cidr,
+                ports,
+                rule_set,
             });
         }
-        validate_target(default_target, &ids)?;
+        validate_target_with_groups(default_target, &ids, &group_ids)?;
         let default = CompiledRule {
             id: DEFAULT_RULE_ID.to_owned(),
             kind: None,
             value: String::new(),
             label: "默认规则".to_owned(),
-            target: resolve_target(default_target, outbounds, &default_exit)?,
+            target: resolve_target(default_target, outbounds, &default_exit, &compiled_groups)?,
             domain: None,
             cidr: None,
+            ports: None,
+            rule_set: None,
         };
         Ok(Self {
             mode,
             rules: compiled,
             default,
             global,
+            rule_sets: compiled_sets,
+            groups: compiled_groups,
         })
     }
 
@@ -449,6 +842,44 @@ impl CompiledPolicy {
                                 .copied()
                                 .any(|address| cidr.contains(address))
                         }
+                    }
+                }
+                Some(GatewayRuleKind::DomainKeyword) => {
+                    literal.is_none()
+                        && rule
+                            .domain
+                            .as_deref()
+                            .map(|keyword| host.contains(keyword))
+                            .unwrap_or(false)
+                }
+                Some(GatewayRuleKind::Port) => rule
+                    .ports
+                    .map(|(start, end)| target.port >= start && target.port <= end)
+                    .unwrap_or(false),
+                Some(GatewayRuleKind::RuleSet) => {
+                    match rule
+                        .rule_set
+                        .as_deref()
+                        .and_then(|id| self.rule_sets.get(id))
+                    {
+                        Some(set) => match set.kind {
+                            GatewayRuleSetKind::Domain => {
+                                literal.is_none() && set.contains_domain(&host)
+                            }
+                            GatewayRuleSetKind::IpCidr => match literal {
+                                Some(address) => set.contains_ip(address),
+                                None => {
+                                    if resolved.is_empty() {
+                                        return PolicyDecision::NeedDns;
+                                    }
+                                    resolved
+                                        .iter()
+                                        .copied()
+                                        .any(|address| set.contains_ip(address))
+                                }
+                            },
+                        },
+                        None => false,
                     }
                 }
                 None => false,
@@ -512,9 +943,26 @@ fn outbound_target(
     }
     Ok(CompiledTarget {
         outbound_id: Some(outbound.id.clone()),
+        group_id: None,
         label: outbound.label.clone(),
         kind: outbound.kind.clone(),
         enabled: outbound.enabled,
+    })
+}
+
+fn group_target(
+    groups: &BTreeMap<String, CompiledGroup>,
+    id: &str,
+) -> Result<CompiledTarget, MeshError> {
+    let group = groups
+        .get(id)
+        .ok_or_else(|| invalid("规则引用的策略组不存在"))?;
+    Ok(CompiledTarget {
+        outbound_id: None,
+        group_id: Some(group.id.clone()),
+        label: group.name.clone(),
+        kind: "group".to_owned(),
+        enabled: true,
     })
 }
 
@@ -522,12 +970,14 @@ fn resolve_target(
     target: &RuleTarget,
     outbounds: &[CompiledOutbound],
     default_exit: &CompiledTarget,
+    groups: &BTreeMap<String, CompiledGroup>,
 ) -> Result<CompiledTarget, MeshError> {
     match target {
         RuleTarget::Direct => Ok(CompiledTarget::direct()),
         RuleTarget::Reject => Ok(CompiledTarget::reject()),
         RuleTarget::DefaultExit => Ok(default_exit.clone()),
         RuleTarget::Outbound { id } => outbound_target(outbounds, id, false),
+        RuleTarget::Group { id } => group_target(groups, id),
     }
 }
 
@@ -895,5 +1345,163 @@ mod tests {
     fn host_normalization_is_case_and_dot_insensitive() {
         assert_eq!(normalize_host("Example.COM."), "example.com");
         assert_eq!(normalize_host("[2001:DB8::1]"), "2001:db8::1");
+    }
+
+    #[test]
+    fn keyword_port_and_rule_set_rules_decide() {
+        let sets = vec![
+            GatewayRuleSetConfig {
+                id: "ads".to_owned(),
+                kind: GatewayRuleSetKind::Domain,
+                entries: vec!["ad.example".to_owned(), "tracker.test".to_owned()],
+            },
+            GatewayRuleSetConfig {
+                id: "private".to_owned(),
+                kind: GatewayRuleSetKind::IpCidr,
+                entries: vec!["10.0.0.0/8".to_owned()],
+            },
+        ];
+        let policy = CompiledPolicy::compile_with_extensions(
+            GatewayMode::Rule,
+            &[
+                rule(
+                    "kw",
+                    GatewayRuleKind::DomainKeyword,
+                    "ads",
+                    RuleTarget::Reject,
+                ),
+                rule(
+                    "port",
+                    GatewayRuleKind::Port,
+                    "8000-8080",
+                    RuleTarget::Direct,
+                ),
+                rule("rs", GatewayRuleKind::RuleSet, "ads", RuleTarget::Reject),
+                rule(
+                    "ips",
+                    GatewayRuleKind::RuleSet,
+                    "private",
+                    RuleTarget::Reject,
+                ),
+            ],
+            &RuleTarget::Direct,
+            None,
+            &outbounds(),
+            &sets,
+            &[],
+        )
+        .unwrap();
+        // Domain keyword matches a substring of the host.
+        assert!(matches!(
+            policy.decide(&target("cdn.my-ads-host.test"), &[]),
+            PolicyDecision::Matched { ref rule_id, ref target, .. } if rule_id == "kw" && target.is_reject()
+        ));
+        // Port rule matches the target port.
+        let port_target = ProxyTarget::new("example.org", 8080).unwrap();
+        assert!(matches!(
+            policy.decide(&port_target, &[]),
+            PolicyDecision::Matched { ref rule_id, ref target, .. } if rule_id == "port" && target.is_direct()
+        ));
+        // Domain rule set matches suffixes.
+        assert!(matches!(
+            policy.decide(&target("x.tracker.test"), &[]),
+            PolicyDecision::Matched { ref rule_id, ref target, .. } if rule_id == "rs" && target.is_reject()
+        ));
+        // IP rule set needs DNS for hostnames, then matches resolved addresses.
+        let internal = ProxyTarget::new("internal.example", 443).unwrap();
+        assert_eq!(policy.decide(&internal, &[]), PolicyDecision::NeedDns);
+        assert!(matches!(
+            policy.decide(&internal, &["10.1.2.3".parse().unwrap()]),
+            PolicyDecision::Matched { ref rule_id, ref target, .. } if rule_id == "ips" && target.is_reject()
+        ));
+        assert!(matches!(
+            policy.decide(&target("203.0.113.5"), &[]),
+            PolicyDecision::Matched { ref rule_id, .. } if rule_id == DEFAULT_RULE_ID
+        ));
+    }
+
+    #[test]
+    fn rule_set_reference_and_group_cycles_are_rejected() {
+        let missing = CompiledPolicy::compile_with_extensions(
+            GatewayMode::Rule,
+            &[rule(
+                "r",
+                GatewayRuleKind::RuleSet,
+                "nope",
+                RuleTarget::Direct,
+            )],
+            &RuleTarget::Direct,
+            None,
+            &outbounds(),
+            &[],
+            &[],
+        );
+        assert!(missing.is_err());
+
+        let groups = vec![
+            GatewayGroupConfig {
+                id: "g1".to_owned(),
+                name: "A".to_owned(),
+                kind: GatewayGroupKind::Select,
+                members: vec!["g2".to_owned()],
+                selected: None,
+                interval_seconds: 300,
+                timeout_ms: 4000,
+                tolerance_ms: 50,
+                cooldown_seconds: 60,
+            },
+            GatewayGroupConfig {
+                id: "g2".to_owned(),
+                name: "B".to_owned(),
+                kind: GatewayGroupKind::Fallback,
+                members: vec!["ob_a".to_owned(), "g1".to_owned()],
+                selected: None,
+                interval_seconds: 300,
+                timeout_ms: 4000,
+                tolerance_ms: 50,
+                cooldown_seconds: 60,
+            },
+        ];
+        let cycle = CompiledPolicy::compile_with_extensions(
+            GatewayMode::Rule,
+            &[],
+            &RuleTarget::Group {
+                id: "g1".to_owned(),
+            },
+            None,
+            &outbounds(),
+            &[],
+            &groups,
+        );
+        assert!(cycle.is_err());
+
+        let mut fixed = groups;
+        fixed[1].members = vec!["ob_a".to_owned(), "ob_b".to_owned()];
+        let compiled = CompiledPolicy::compile_with_extensions(
+            GatewayMode::Rule,
+            &[rule(
+                "r",
+                GatewayRuleKind::DomainSuffix,
+                "example.com",
+                RuleTarget::Group {
+                    id: "g1".to_owned(),
+                },
+            )],
+            &RuleTarget::Group {
+                id: "g1".to_owned(),
+            },
+            None,
+            &outbounds(),
+            &[],
+            &fixed,
+        )
+        .unwrap();
+        match compiled.decide(&target("www.example.com"), &[]) {
+            PolicyDecision::Matched { target, .. } => {
+                assert_eq!(target.group_id.as_deref(), Some("g1"));
+                assert_eq!(target.label, "A");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

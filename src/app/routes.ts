@@ -10,6 +10,7 @@ import {
   Radio,
   LayoutGrid,
   Activity,
+  Network,
 } from "lucide-react";
 
 export interface NavEntry {
@@ -25,6 +26,7 @@ export const PRIMARY_NAV: readonly NavEntry[] = [
   { to: "/sessions", labelKey: "shell.sessions", icon: MessagesSquare },
   { to: "/agents", labelKey: "shell.agents", icon: Bot },
   { to: "/extensions", labelKey: "shell.extensions", icon: Blocks },
+  { to: "/network/overview", labelKey: "shell.network", icon: Network },
 ];
 
 export const CLIENTS_NAV = {
