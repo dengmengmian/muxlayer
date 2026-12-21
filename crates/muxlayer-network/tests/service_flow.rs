@@ -618,7 +618,7 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
 
     // 1. Validation failure: reference to a missing node is rejected and the
     //    running runtime and saved file are untouched.
-    let mut invalid = profile.clone();
+    let mut invalid = service.get_active_profile().unwrap();
     invalid.rules.push(rule(
         "bad",
         RuleKind::DomainSuffix,
@@ -641,7 +641,7 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
     //    profile so the gateway keeps serving.
     let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let occupied_port = occupied.local_addr().unwrap().port();
-    let mut port_conflict = profile.clone();
+    let mut port_conflict = service.get_active_profile().unwrap();
     port_conflict.inbound.mixed_port = occupied_port;
     port_conflict.name = "冲突配置".to_owned();
     let error = service.save_profile(port_conflict).await.unwrap_err();
@@ -667,7 +667,7 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
 
     // 3. Successful hot update bumps the revision and switches routing.
     let proxy_b = spawn_http_proxy_with_mapping(false).await;
-    let mut updated = profile.clone();
+    let mut updated = service.get_active_profile().unwrap();
     updated
         .nodes
         .push(http_node("node_b", "出口 B", proxy_b.addr));
@@ -756,7 +756,7 @@ rules:
     assert_eq!(reimported.active().unwrap().nodes.len(), 2);
 
     // A blocking import is refused at preview time.
-    let blocked_yaml = "proxies: []\nrules:\n  - GEOIP,CN,DIRECT\n  - MATCH,DIRECT\n";
+    let blocked_yaml = "proxies: []\nrules:\n  - GEOIP,US,DIRECT\n  - MATCH,DIRECT\n";
     let blocked = service
         .import_clash_preview(blocked_yaml, None, None)
         .unwrap();
@@ -1039,6 +1039,69 @@ async fn spawn_dns_server(address: &'static str) -> TestServer {
                         response.extend_from_slice(&v6.octets());
                     }
                 }
+            }
+            let _ = socket.send_to(&response, peer).await;
+        }
+    });
+    TestServer { addr, cancel, task }
+}
+
+/// Local DNS server returning 127.0.0.1 for `*.baidu.com` and a public IP for
+/// everything else, so CN domain vs foreign domain routing can be separated.
+async fn spawn_split_dns_server() -> TestServer {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let task = tokio::spawn(async move {
+        let mut buffer = vec![0u8; 2048];
+        loop {
+            let received = tokio::select! {
+                _ = token.cancelled() => break,
+                result = socket.recv_from(&mut buffer) => result,
+            };
+            let Ok((read, peer)) = received else { break };
+            let query = &buffer[..read];
+            if query.len() < 12 {
+                continue;
+            }
+            let mut pos = 12;
+            let mut labels = Vec::new();
+            while pos < query.len() && query[pos] != 0 {
+                let len = usize::from(query[pos]);
+                if pos + 1 + len > query.len() {
+                    break;
+                }
+                labels.push(String::from_utf8_lossy(&query[pos + 1..pos + 1 + len]).into_owned());
+                pos += 1 + len;
+            }
+            pos += 5;
+            if pos > query.len() {
+                continue;
+            }
+            let qname = labels.join(".").to_ascii_lowercase();
+            let qtype = u16::from_be_bytes([query[pos - 4], query[pos - 3]]);
+            let ip: std::net::Ipv4Addr = if qname.ends_with("baidu.com") {
+                std::net::Ipv4Addr::new(127, 0, 0, 1)
+            } else {
+                std::net::Ipv4Addr::new(93, 184, 216, 34)
+            };
+            let answer_count: u16 = if qtype == 1 { 1 } else { 0 };
+            let mut response = Vec::new();
+            response.extend_from_slice(&query[0..2]);
+            response.extend_from_slice(&0x8180u16.to_be_bytes());
+            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&answer_count.to_be_bytes());
+            response.extend_from_slice(&0u16.to_be_bytes());
+            response.extend_from_slice(&0u16.to_be_bytes());
+            response.extend_from_slice(&query[12..pos]);
+            if answer_count == 1 {
+                response.extend_from_slice(&[0xC0, 0x0C]);
+                response.extend_from_slice(&1u16.to_be_bytes());
+                response.extend_from_slice(&1u16.to_be_bytes());
+                response.extend_from_slice(&60u32.to_be_bytes());
+                response.extend_from_slice(&4u16.to_be_bytes());
+                response.extend_from_slice(&ip.octets());
             }
             let _ = socket.send_to(&response, peer).await;
         }
@@ -1417,7 +1480,7 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
     assert!(link.upload_bytes > 0);
     assert!(link.download_bytes >= "ai-origin-ok".len() as u64);
 
-    let mut disabled = profile.clone();
+    let mut disabled = service.get_active_profile().unwrap();
     disabled.ai_routing.enabled = false;
     service.save_profile(disabled).await.unwrap();
     let client = reqwest::Client::builder()
@@ -1451,4 +1514,435 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
     assert!(!local.gateway_controlled);
     assert!(local.connections.is_empty());
     service.shutdown_cleanup().await;
+}
+
+#[tokio::test]
+async fn stale_profile_save_is_rejected_instead_of_overwriting_newer_fields() {
+    let dir = temp_dir("revision");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let mut profile = Profile::default();
+    profile.nodes.push(http_node(
+        "node_a",
+        "出口 A",
+        "127.0.0.1:1".parse().unwrap(),
+    ));
+    service.save_profile(profile.clone()).await.unwrap();
+    // Another page/operation changes a field and bumps the revision.
+    let mut fresh = service.get_active_profile().unwrap();
+    fresh.name = "新页面保存".to_owned();
+    let saved = service.save_profile(fresh).await.unwrap();
+    let current_revision = saved.active().unwrap().revision;
+    // The first page still holds revision 1.
+    let mut stale_edit = profile;
+    stale_edit.name = "过期页面保存".to_owned();
+    let error = service.save_profile(stale_edit).await.unwrap_err();
+    assert_eq!(error.code, "config_revision_conflict");
+    let current = service.get_active_profile().unwrap();
+    assert_eq!(current.revision, current_revision);
+    assert_eq!(current.name, "新页面保存");
+}
+
+/// Local HTTP proxy that demands Proxy-Authorization for `user:pass` and
+/// forwards CONNECT tunnels to the requested target.
+async fn spawn_auth_proxy(user: &'static str, pass: &'static str) -> CountingProxy {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hosts = Arc::new(Mutex::new(Vec::new()));
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let hits_task = hits.clone();
+    let hosts_task = hosts.clone();
+    let expected = format!("{user}:{pass}");
+    let task = tokio::spawn(async move {
+        let expected = base64_encode(expected.as_bytes());
+        loop {
+            let accepted = tokio::select! {
+                _ = token.cancelled() => break,
+                result = listener.accept() => result,
+            };
+            let Ok((mut stream, _)) = accepted else { break };
+            let hits = hits_task.clone();
+            let hosts = hosts_task.clone();
+            let expected = expected.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head);
+                let has_auth = text.lines().any(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.starts_with("proxy-authorization: basic ")
+                        && line.trim().ends_with(&expected)
+                });
+                if !has_auth {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let first = text.lines().next().unwrap_or("");
+                let Some(authority) = first.split_whitespace().nth(1) else {
+                    return;
+                };
+                hits.fetch_add(1, Ordering::SeqCst);
+                hosts.lock().unwrap().push(authority.to_owned());
+                let Ok(mut upstream) = TcpStream::connect(authority).await else {
+                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    return;
+                };
+                if stream
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+            });
+        }
+    });
+    CountingProxy {
+        addr,
+        hits,
+        hosts,
+        cancel,
+        task,
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[tokio::test]
+async fn subscription_node_connects_in_global_mode_and_probes_after_restart() {
+    let dir = temp_dir("subconnect");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake.clone());
+    let echo = spawn_echo().await;
+    let proxy = spawn_http_proxy_with_mapping(false).await;
+    let payload = format!(
+        "proxies:\n  - name: \"订阅出口\"\n    type: http\n    server: 127.0.0.1\n    port: {}\nproxy-groups:\n  - name: auto\n    type: select\n    proxies:\n      - 订阅出口\nrules:\n  - GEOIP,US,DIRECT\n  - MATCH,auto\n",
+        proxy.addr.port()
+    );
+    let server = spawn_subscription_server(&payload).await;
+    let url = format!("http://{}/sub?token=secret", server.addr);
+    let preview = service
+        .subscription_preview_new(&url, Some("真实订阅".to_owned()))
+        .await
+        .unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    assert_eq!(preview.summary.added, 1);
+    let saved = service
+        .subscription_confirm(&preview.plan_id)
+        .await
+        .unwrap();
+    let active = saved.active().unwrap();
+    let node_id = active.nodes[0].id.clone();
+    let mut profile = active.clone();
+    profile.runtime.mode = muxlayer_network::config::RuntimeMode::Global;
+    profile.runtime.default_target = Target::Outbound {
+        id: node_id.clone(),
+    };
+    profile.runtime.probe_target = format!("127.0.0.1:{}", echo.addr.port());
+    service.save_profile(profile).await.unwrap();
+    let probe = service.probe_node(&node_id).await.unwrap();
+    assert!(probe.available, "{probe:?}");
+    service.set_connected(true, false).await.unwrap();
+    let listen = service.runtime().status().await.listen.unwrap();
+    // Global mode must use the subscription node, not silently go DIRECT.
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"global-ok")
+            .await
+            .unwrap(),
+        b"global-ok"
+    );
+    assert!(proxy.hits.load(Ordering::SeqCst) >= 1);
+    service.set_connected(false, false).await.unwrap();
+    drop(service);
+    // Restart: the subscription registry and probe still work from persisted state.
+    let reopened = open_service(&dir, secrets.clone(), fake);
+    let probe = reopened.probe_node(&node_id).await.unwrap();
+    assert!(probe.available, "{probe:?}");
+}
+
+#[tokio::test]
+async fn smart_app_policy_directs_domestic_and_proxies_foreign() {
+    let dir = temp_dir("smart");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let echo = spawn_echo().await;
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let dns = spawn_split_dns_server().await;
+    let mut profile = Profile {
+        nodes: vec![http_node("node_a", "出口 A", proxy.addr)],
+        app_policies: vec![app_policy(
+            "app_smart",
+            "智能应用",
+            AppPolicyMode::Smart,
+            None,
+        )],
+        ..Profile::default()
+    };
+    profile.runtime.default_target = Target::Outbound {
+        id: "node_a".to_owned(),
+    };
+    profile.dns = DnsConfig {
+        default_route: DnsRoute::Direct,
+        servers: vec![DnsServer {
+            id: "dns_1".to_owned(),
+            name: "本地 DNS".to_owned(),
+            protocol: DnsServerProtocol::Udp,
+            address: dns.addr.to_string(),
+            via: None,
+        }],
+        cache: true,
+        cache_ttl_seconds: 60,
+        ipv4: true,
+        ipv6: false,
+        leak_policy: DnsLeakPolicy::FailClosed,
+        ..DnsConfig::default()
+    };
+    service.save_profile(profile).await.unwrap();
+    service.set_connected(true, false).await.unwrap();
+    let apps = service.apps_view().await.unwrap();
+    let smart = apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_smart")
+        .unwrap();
+    let listen: SocketAddr = smart.listen.clone().unwrap().parse().unwrap();
+    // Domestic domain matches builtin_cn_domains → DIRECT → local DNS 127.0.0.1.
+    assert_eq!(
+        echo_via(listen, "www.baidu.com", echo.addr.port(), b"cn-direct")
+            .await
+            .unwrap(),
+        b"cn-direct"
+    );
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 0);
+    // Private IP also matches builtin_private_cidr → DIRECT.
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"lan-direct")
+            .await
+            .unwrap(),
+        b"lan-direct"
+    );
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 0);
+    // Foreign domain falls through to the global default exit (proxy).
+    assert_eq!(
+        echo_via(listen, "example.org", echo.addr.port(), b"foreign-proxy")
+            .await
+            .unwrap(),
+        b"foreign-proxy"
+    );
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 1);
+    assert!(proxy
+        .hosts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|host| host == &format!("example.org:{}", echo.addr.port())));
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn app_launch_env_keeps_the_same_port_across_reconnects() {
+    let dir = temp_dir("envstable");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let echo = spawn_echo().await;
+    let profile = Profile {
+        app_policies: vec![app_policy(
+            "app_stable",
+            "稳定应用",
+            AppPolicyMode::Direct,
+            None,
+        )],
+        ..Profile::default()
+    };
+    service.save_profile(profile).await.unwrap();
+    // Offline: env can already be copied for the planned stable port.
+    let env_offline = service.app_launch_env("app_stable").unwrap();
+    assert!(env_offline.contains("127.0.0.1:"));
+    let port_of = |env: &str| -> String {
+        let marker = "HTTP_PROXY=http://127.0.0.1:";
+        let rest = env.split(marker).nth(1).unwrap();
+        rest.chars().take_while(|c| c.is_ascii_digit()).collect()
+    };
+    let port_before = port_of(&env_offline);
+    service.set_connected(true, false).await.unwrap();
+    let apps = service.apps_view().await.unwrap();
+    let view = &apps.policies[0];
+    assert_eq!(
+        view.planned_listen.clone().unwrap(),
+        format!("127.0.0.1:{port_before}")
+    );
+    let listen: SocketAddr = view.listen.clone().unwrap().parse().unwrap();
+    assert_eq!(listen.port().to_string(), port_before);
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"stable")
+            .await
+            .unwrap(),
+        b"stable"
+    );
+    service.set_connected(false, false).await.unwrap();
+    assert_eq!(
+        port_of(&service.app_launch_env("app_stable").unwrap()),
+        port_before
+    );
+    service.set_connected(true, false).await.unwrap();
+    assert_eq!(
+        service.apps_view().await.unwrap().policies[0]
+            .listen
+            .clone()
+            .unwrap()
+            .parse::<SocketAddr>()
+            .unwrap()
+            .port()
+            .to_string(),
+        port_before
+    );
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn credentialed_node_probe_survives_restart() {
+    let dir = temp_dir("authrestart");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake.clone());
+    let echo = spawn_echo().await;
+    let proxy = spawn_auth_proxy("alice", "s3cret").await;
+    let node = ProxyNode {
+        id: String::new(),
+        label: "认证出口".to_owned(),
+        protocol: ProxyProtocol::HttpConnect,
+        host: "127.0.0.1".to_owned(),
+        port: proxy.addr.port(),
+        method: None,
+        secret_ref: None,
+        tls_sni: None,
+        credential_fingerprint: None,
+        enabled: true,
+        favorite: false,
+        tags: Vec::new(),
+        subscription_id: None,
+        source: "manual".to_owned(),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+    };
+    service
+        .upsert_node(node, Some("alice:s3cret".to_owned()))
+        .await
+        .unwrap();
+    let mut profile = service.get_active_profile().unwrap();
+    let node_id = profile.nodes[0].id.clone();
+    profile.runtime.probe_target = format!("127.0.0.1:{}", echo.addr.port());
+    service.save_profile(profile).await.unwrap();
+    drop(service);
+    let reopened = open_service(&dir, secrets, fake);
+    let probe = reopened.probe_node(&node_id).await.unwrap();
+    assert!(probe.available, "{probe:?}");
+    assert!(proxy.hits.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn auto_connect_profile_connects_on_start_background() {
+    let dir = temp_dir("autoconnect");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let mut profile = Profile::default();
+    profile.inbound.auto_connect = true;
+    service.save_profile(profile).await.unwrap();
+    service.start_background().await;
+    assert_eq!(
+        service.runtime().status().await.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn system_proxy_follows_listen_port_change_while_owned() {
+    let dir = temp_dir("sysproxy-retarget");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake.clone());
+    let echo = spawn_echo().await;
+    let pick_port = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let port_a = pick_port();
+    let port_b = pick_port();
+    let mut profile = Profile::default();
+    profile.inbound.mixed_port = port_a;
+    profile.inbound.system_proxy = true;
+    service.save_profile(profile).await.unwrap();
+    service.set_connected(true, true).await.unwrap();
+    assert_eq!(fake.snapshot().web.port, port_a);
+    let mut updated = service.get_active_profile().unwrap();
+    updated.inbound.mixed_port = port_b;
+    service.save_profile(updated).await.unwrap();
+    let snapshot = fake.snapshot();
+    assert_eq!(
+        snapshot.web.port, port_b,
+        "system proxy must follow new port"
+    );
+    assert_eq!(snapshot.secure_web.port, port_b);
+    assert_eq!(snapshot.socks.port, port_b);
+    let status = service.system_proxy_status().await.unwrap();
+    assert!(status.owned, "{status:?}");
+    assert_eq!(status.state, SystemProxyState::Active);
+    assert_eq!(
+        status.target.as_ref().map(|target| target.port),
+        Some(port_b)
+    );
+    assert_eq!(
+        echo_via(
+            format!("127.0.0.1:{port_b}").parse().unwrap(),
+            "127.0.0.1",
+            echo.addr.port(),
+            b"new-port"
+        )
+        .await
+        .unwrap(),
+        b"new-port"
+    );
+    service.set_connected(false, false).await.unwrap();
+    assert!(!fake.snapshot().web.enabled);
 }

@@ -508,3 +508,20 @@ pub fn network_ai_view(state: State<'_, NetworkManager>) -> Result<String, AppEr
     let view = service(&state)?.ai_correlation_view().map_err(to_app)?;
     json(&view)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub fn network_installed_apps(state: State<'_, NetworkManager>) -> Result<String, AppError> {
+    let _ = service(&state)?;
+    json(&muxlayer_network::apps::list_installed_apps())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn network_app_icon(
+    identity_key: String,
+    state: State<'_, NetworkManager>,
+) -> Result<Option<String>, AppError> {
+    let _ = service(&state)?;
+    Ok(muxlayer_network::apps::app_icon_data_uri(&identity_key))
+}

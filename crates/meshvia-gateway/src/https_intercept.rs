@@ -60,11 +60,13 @@ impl Default for HttpsDebugRuntime {
 
 impl HttpsDebugRuntime {
     pub fn new(settings: HttpsDebugSettings) -> Self {
+        let capture = Arc::new(CaptureStore::default());
+        capture.set_capacity(settings.max_records);
         Self {
             settings: RwLock::new(settings),
             ca: RwLock::new(None),
             leaves: LeafCache::default(),
-            capture: Arc::new(CaptureStore::default()),
+            capture,
             scripts: Arc::new(ScriptEngine::new()),
             modules: RwLock::new(ModuleRegistry::default()),
             sessions: StdMutex::new(BTreeMap::new()),
@@ -124,6 +126,7 @@ impl HttpsDebugRuntime {
         settings.validate()?;
         let disabling = !settings.enabled;
         let authorized = settings.authorized_hosts.clone();
+        self.capture.set_capacity(settings.max_records);
         *self
             .settings
             .write()
@@ -1294,6 +1297,7 @@ mod tests {
             enabled: true,
             authorized_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
             max_body_bytes: 1024,
+            max_records: 512,
         }
     }
 
@@ -1322,6 +1326,7 @@ mod tests {
                 enabled: false,
                 authorized_hosts: vec!["app.test.local".to_owned()],
                 max_body_bytes: 1024,
+                max_records: 512,
             })
             .unwrap();
         assert!(runtime.requests().is_empty());

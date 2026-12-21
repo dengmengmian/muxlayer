@@ -57,10 +57,17 @@ pub struct HttpsDebugSettings {
     pub authorized_hosts: Vec<String>,
     #[serde(default = "default_max_body")]
     pub max_body_bytes: usize,
+    /// Capture ring capacity configured by the user (1..=4096).
+    #[serde(default = "default_max_records")]
+    pub max_records: usize,
 }
 
 fn default_max_body() -> usize {
     DEFAULT_MAX_BODY
+}
+
+fn default_max_records() -> usize {
+    MAX_CAPTURED_REQUESTS
 }
 
 impl Default for HttpsDebugSettings {
@@ -69,6 +76,7 @@ impl Default for HttpsDebugSettings {
             enabled: false,
             authorized_hosts: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY,
+            max_records: MAX_CAPTURED_REQUESTS,
         }
     }
 }
@@ -88,6 +96,12 @@ impl HttpsDebugSettings {
             return Err(MeshError::with_context(
                 ErrorCode::InvalidConfiguration,
                 "抓包正文上限必须在 1 字节到 4 MiB 之间",
+            ));
+        }
+        if self.max_records == 0 || self.max_records > 4096 {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "抓包记录上限必须在 1 到 4096 之间",
             ));
         }
         Ok(())
@@ -499,15 +513,40 @@ impl Exchange {
 
 /// In-memory capture ring. Nothing here is written to disk, and closing
 /// debugging clears it.
-#[derive(Default)]
 pub struct CaptureStore {
     next_id: AtomicU64,
     epoch: AtomicU64,
     entries: Mutex<VecDeque<Exchange>>,
     dropped: AtomicU64,
+    capacity: AtomicU64,
+}
+
+impl Default for CaptureStore {
+    fn default() -> Self {
+        Self {
+            next_id: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+            entries: Mutex::new(VecDeque::new()),
+            dropped: AtomicU64::new(0),
+            capacity: AtomicU64::new(MAX_CAPTURED_REQUESTS as u64),
+        }
+    }
 }
 
 impl CaptureStore {
+    pub fn set_capacity(&self, capacity: usize) {
+        let capacity = capacity.clamp(1, 4096) as u64;
+        self.capacity.store(capacity, Ordering::SeqCst);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while entries.len() > capacity as usize {
+            entries.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn begin(
         &self,
         connection_id: u64,
@@ -588,7 +627,8 @@ impl CaptureStore {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if entries.len() >= MAX_CAPTURED_REQUESTS {
+        let capacity = self.capacity.load(Ordering::SeqCst).clamp(1, 4096) as usize;
+        if entries.len() >= capacity {
             entries.pop_front();
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -953,6 +993,7 @@ mod tests {
             enabled: false,
             authorized_hosts: vec!["test.local".to_owned()],
             max_body_bytes: 1024,
+            max_records: MAX_CAPTURED_REQUESTS,
         };
         assert!(!settings.authorizes("test.local"));
         settings.enabled = true;

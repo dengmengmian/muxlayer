@@ -46,7 +46,7 @@ export function Sidebar() {
             (to === "/requests" &&
               (pathname === "/usage" || pathname === "/diagnostics")) ||
             (to === "/agents" && pathname === "/service") ||
-            (to === "/network/overview" && pathname.startsWith("/network/"))
+            (to.startsWith("/network/") && pathname.startsWith("/network/"))
         )
       }
     >

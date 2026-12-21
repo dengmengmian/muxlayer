@@ -64,7 +64,7 @@ describe("AppShell", () => {
       screen.getByRole("link", { name: "Model paths" })
     ).toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: /Gateway running/ })
+      await screen.findByRole("button", { name: /Model gateway running/ })
     ).toBeInTheDocument();
   });
 

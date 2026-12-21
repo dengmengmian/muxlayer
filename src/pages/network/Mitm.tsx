@@ -13,7 +13,7 @@ import {
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type { Profile } from "@/types/network";
-import { Panel, useResource, useSubmit } from "./shared";
+import { Panel, useLocalize, useResource, useSubmit } from "./shared";
 
 const loadMitm = () =>
   Promise.all([
@@ -47,6 +47,7 @@ const lines = (text: string) =>
 
 export function Mitm() {
   const { t } = useI18n();
+  const localize = useLocalize();
   const res = useResource(loadMitm, 3000);
   const submit = useSubmit();
   const [draft, setDraft] = useState<CaptureForm | null>(null);
@@ -69,11 +70,11 @@ export function Mitm() {
     setFormError(null);
     const hosts = lines(form.authorized_hosts);
     if (form.mitm_enabled && hosts.length === 0) {
-      setFormError("开启 HTTPS 调试前必须明确授权至少一个域名");
+      setFormError(t("net.validation.mitm_no_hosts"));
       return;
     }
     if (hosts.some((h) => h.includes("*"))) {
-      setFormError("授权域名只支持精确匹配，不支持通配符");
+      setFormError(t("net.validation.mitm_host_exact"));
       return;
     }
     const maxRecords = Number(form.max_records);
@@ -84,7 +85,7 @@ export function Mitm() {
       maxRecords <= 0 ||
       maxBody <= 0
     ) {
-      setFormError("记录数与正文上限需为正整数");
+      setFormError(t("net.validation.mitm_numbers"));
       return;
     }
     const next: Profile = {
@@ -207,7 +208,7 @@ export function Mitm() {
           </div>
           <ul className="flex flex-col gap-1 text-xs text-text-secondary">
             {view.limitations.map((item, index) => (
-              <li key={index}>· {item}</li>
+              <li key={index}>· {localize(item)}</li>
             ))}
           </ul>
           <p className="text-xs text-text-muted">
@@ -283,7 +284,7 @@ export function Mitm() {
               />
             )}
           </Field>
-          <Field label="max_records">
+          <Field label={t("net.mitm.max_records")}>
             {({ id }) => (
               <input
                 id={id}
@@ -298,7 +299,7 @@ export function Mitm() {
           </Field>
         </div>
         {view.settings.enabled !== profile.capture.mitm_enabled && (
-          <Notice tone="warn">运行中的抓包设置与草稿不同，保存后生效</Notice>
+          <Notice tone="warn">{t("net.mitm.draft_mismatch")}</Notice>
         )}
         {formError && <Notice tone="bad">{formError}</Notice>}
       </Panel>

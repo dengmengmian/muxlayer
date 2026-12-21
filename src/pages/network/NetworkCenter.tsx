@@ -3,7 +3,6 @@ import { Button, Dot, Tag } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { NetworkOverview } from "@/types/network";
 import { AiPath } from "./AiPath";
 import { Apps } from "./Apps";
 import { Connections } from "./Connections";
@@ -11,96 +10,17 @@ import { Dns } from "./Dns";
 import { HttpRequests } from "./HttpRequests";
 import { Mitm } from "./Mitm";
 import { Modules } from "./Modules";
-import { Overview } from "./Overview";
 import { Processes } from "./Processes";
 import { Proxy } from "./Proxy";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
-import { useResource, useSubmit } from "./shared";
+import { notifyNetworkChanged, useResource, useSubmit } from "./shared";
 
-const PRIMARY = [
-  "overview",
-  "proxy",
-  "apps",
-  "connections",
-  "processes",
-  "rules",
-] as const;
+const PRIMARY = ["proxy", "apps", "connections", "processes", "rules"] as const;
 const SECONDARY = ["http", "dns", "mitm", "modules", "ai", "settings"] as const;
-const ALL = [...PRIMARY, ...SECONDARY] as const;
-type Section = (typeof ALL)[number];
+const ALL = [...PRIMARY, ...SECONDARY, "overview"] as const;
 
 const loadOverview = () => networkApi.overview();
-
-function sectionContent(section: Section) {
-  switch (section) {
-    case "overview":
-      return <Overview />;
-    case "proxy":
-      return <Proxy />;
-    case "apps":
-      return <Apps />;
-    case "connections":
-      return <Connections />;
-    case "processes":
-      return <Processes />;
-    case "rules":
-      return <Rules />;
-    case "http":
-      return <HttpRequests />;
-    case "dns":
-      return <Dns />;
-    case "mitm":
-      return <Mitm />;
-    case "modules":
-      return <Modules />;
-    case "ai":
-      return <AiPath />;
-    case "settings":
-      return <Settings />;
-  }
-}
-
-function GatewaySummary({ data }: { data: NetworkOverview }) {
-  const { t } = useI18n();
-  const { tone, label } = (() => {
-    switch (data.gateway.state) {
-      case "running":
-        return { tone: "live" as const, label: t("net.state.running") };
-      case "starting":
-      case "recovering":
-      case "stopping":
-        return {
-          tone: "wait" as const,
-          label: t(`net.state.${data.gateway.state}`),
-        };
-      case "failed":
-        return { tone: "bad" as const, label: t("net.state.failed") };
-      default:
-        return { tone: "neutral" as const, label: t("net.state.disabled") };
-    }
-  })();
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex items-center gap-2 text-sm">
-        <Dot tone={tone} />
-        <span className="font-medium">{label}</span>
-        {data.gateway.listen && (
-          <code className="font-mono text-xs text-text-secondary">
-            {data.gateway.listen}
-          </code>
-        )}
-        <Tag>{t("net.overview.revision", { n: data.revision })}</Tag>
-      </div>
-      <span className="truncate text-xs text-text-secondary">
-        {data.profile_name} · {data.default_target_label} ·{" "}
-        {t(
-          `net.mode.${data.mode === "global" ? "global" : data.mode === "direct" ? "direct" : "rule"}`
-        )}
-      </span>
-    </div>
-  );
-}
 
 export function NetworkCenter() {
   const { t } = useI18n();
@@ -108,78 +28,128 @@ export function NetworkCenter() {
   const submit = useSubmit();
   const overview = useResource(loadOverview, 2000);
   const section = ALL.find((key) => key === params.section);
-  if (!section) return <Navigate replace to="/network/overview" />;
+  if (!section || section === "overview") {
+    return <Navigate replace to="/network/proxy" />;
+  }
   const data = overview.data;
   const running = data?.gateway.state === "running";
   const transitioning =
     data?.gateway.state === "starting" ||
     data?.gateway.state === "stopping" ||
     data?.gateway.state === "recovering";
-  const content = sectionContent(section);
-  // 连接页需要整高布局（表格 + 详情栏），其余分区在自身容器内纵向滚动。
-  const fullHeight = section === "connections" || section === "http";
+  const fullHeight =
+    section === "connections" || section === "processes" || section === "http";
+  const secondaryKey = section === "http" ? "http" : section;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-none border-b border-border px-6 pb-3 pt-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-base font-semibold tracking-[-0.02em]">
-              {t("net.title")}
-            </h1>
-            <p className="text-xs text-text-secondary">{t("net.subtitle")}</p>
+      <div className="flex-none border-b border-border px-6 pb-2.5 pt-3">
+        <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+              {data ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+                    <Dot
+                      tone={
+                        running ? "live" : transitioning ? "wait" : "neutral"
+                      }
+                    />
+                    {running
+                      ? t("net.header.connected")
+                      : transitioning
+                        ? t(`net.state.${data.gateway.state}`)
+                        : t("net.header.disconnected")}
+                  </span>
+                  <span className="truncate text-xs text-text-secondary">
+                    {t("net.header.profile")}
+                    <span className="ml-1 text-text-primary">
+                      {data.profile_name}
+                    </span>
+                  </span>
+                  <span className="truncate text-xs text-text-secondary">
+                    {t("net.header.current_exit")}
+                    <span className="ml-1 font-medium text-text-primary">
+                      {data.default_target_label}
+                    </span>
+                  </span>
+                  {data.gateway.listen && (
+                    <code className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
+                      {data.gateway.listen}
+                    </code>
+                  )}
+                  <Tag tone={running ? "live" : "neutral"}>
+                    {t(
+                      `net.mode.${data.mode === "global" ? "global" : data.mode === "direct" ? "direct" : "rule"}`
+                    )}
+                  </Tag>
+                </>
+              ) : (
+                <span className="text-sm text-text-secondary">
+                  {overview.error ? t("net.load_failed") : t("net.title")}
+                </span>
+              )}
+            </div>
+            {data && (
+              <Button
+                kind={running ? "default" : "primary"}
+                busy={submit.busy || transitioning}
+                disabled={overview.loading}
+                onClick={() =>
+                  void submit
+                    .run(
+                      () => networkApi.setConnected(!running, false),
+                      running ? t("net.disconnect") : t("net.connect")
+                    )
+                    .then(() => {
+                      void overview.refreshSilent();
+                      notifyNetworkChanged();
+                    })
+                }
+              >
+                {running ? t("net.disconnect") : t("net.connect")}
+              </Button>
+            )}
           </div>
-          {data && <GatewaySummary data={data} />}
-          {data && (
-            <Button
-              kind={running ? "default" : "primary"}
-              busy={submit.busy || transitioning}
-              disabled={overview.loading}
-              onClick={() =>
-                void submit
-                  .run(
-                    () => networkApi.setConnected(!running, false),
-                    running ? t("net.disconnect") : t("net.connect")
-                  )
-                  .then(() => overview.refreshSilent())
-              }
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <nav
+              aria-label={t("net.title")}
+              className="segments flex-none text-sm"
             >
-              {running ? t("net.disconnect") : t("net.connect")}
-            </Button>
-          )}
+              {PRIMARY.map((key) => (
+                <NavLink
+                  key={key}
+                  to={`/network/${key}`}
+                  className={cn(key === section && "font-medium")}
+                >
+                  {t(`net.tab.${key}`)}
+                </NavLink>
+              ))}
+            </nav>
+            <nav
+              aria-label={t("net.advanced")}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+            >
+              <span className="text-text-muted">{t("net.advanced")}</span>
+              {SECONDARY.map((key) => (
+                <NavLink
+                  key={key}
+                  to={`/network/${key}`}
+                  className={({ isActive }) =>
+                    cn(
+                      "link",
+                      (isActive || key === secondaryKey) && key === secondaryKey
+                        ? "font-semibold text-text-primary no-underline"
+                        : "text-text-secondary no-underline hover:text-text-primary hover:underline"
+                    )
+                  }
+                >
+                  {t(`net.tab.${key}`)}
+                </NavLink>
+              ))}
+            </nav>
+          </div>
         </div>
-        <nav aria-label={t("net.title")} className="segments mt-3">
-          {PRIMARY.map((key) => (
-            <NavLink
-              key={key}
-              to={`/network/${key}`}
-              className={cn("text-sm", key === section && "font-medium")}
-            >
-              {t(`net.tab.${key}`)}
-            </NavLink>
-          ))}
-        </nav>
-        <nav
-          aria-label={t("net.tab.http")}
-          className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]"
-        >
-          {SECONDARY.map((key) => (
-            <NavLink
-              key={key}
-              to={`/network/${key}`}
-              className={({ isActive }) =>
-                cn(
-                  "link",
-                  isActive
-                    ? "font-semibold text-text-primary no-underline"
-                    : "text-text-secondary no-underline hover:underline"
-                )
-              }
-            >
-              {t(`net.tab.${key}`)}
-            </NavLink>
-          ))}
-        </nav>
       </div>
       <div
         className={cn(
@@ -189,13 +159,31 @@ export function NetworkCenter() {
       >
         <div
           className={cn(
-            "mx-auto w-full min-w-0",
+            "min-w-0",
             fullHeight
-              ? "flex min-h-0 flex-1 flex-col max-w-[1120px]"
-              : "max-w-[1120px]"
+              ? "flex min-h-0 flex-1 flex-col"
+              : "mx-auto w-full max-w-[1120px]"
           )}
         >
-          {content}
+          {section === "proxy" && <Proxy />}
+          {section === "apps" && <Apps />}
+          {section === "connections" && <Connections />}
+          {section === "processes" && <Processes />}
+          {section === "rules" && <Rules />}
+          {section === "http" && (
+            <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col">
+              <HttpRequests />
+            </div>
+          )}
+          {section === "dns" && <Dns />}
+          {section === "mitm" && <Mitm />}
+          {section === "modules" && <Modules />}
+          {section === "ai" && <AiPath />}
+          {section === "settings" && (
+            <div className="mx-auto w-full max-w-[1120px]">
+              <Settings />
+            </div>
+          )}
         </div>
       </div>
     </div>

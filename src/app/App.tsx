@@ -128,7 +128,7 @@ export const appRoutes: RouteObject[] = [
           { path: "/extensions/:section", element: <Extensions /> },
           {
             path: "/network",
-            element: <Navigate replace to="/network/overview" />,
+            element: <Navigate replace to="/network/proxy" />,
           },
           { path: "/network/:section", element: <NetworkCenter /> },
           { path: "/settings", element: <SettingsIndex /> },

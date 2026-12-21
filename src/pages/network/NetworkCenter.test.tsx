@@ -68,6 +68,8 @@ vi.mock("@/lib/networkApi", () => ({
     moduleSetEnabled: vi.fn(),
     moduleRemove: vi.fn(),
     aiView: vi.fn(),
+    installedApps: vi.fn(),
+    appIcon: vi.fn(),
   },
   errorText: (error: unknown) =>
     error instanceof Error
@@ -90,9 +92,6 @@ function last<T>(items: T[]): T {
   return items[items.length - 1];
 }
 
-const click = (name: string | RegExp) =>
-  fireEvent.click(screen.getByRole("button", { name }));
-
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -106,6 +105,18 @@ beforeEach(() => {
   api.connectionsView.mockResolvedValue(connectionsView());
   api.disconnectConnection.mockResolvedValue(true);
   api.processesView.mockResolvedValue(processesView());
+  api.observeNow.mockResolvedValue({
+    connections: [],
+    traffic: [],
+    coverage: {
+      source: "netstat",
+      process_count: 0,
+      connection_count: 0,
+      active_processes_with_traffic: 0,
+      limitations: [],
+    },
+    sampled_at_ms: 1,
+  });
   api.startupWarnings.mockResolvedValue([]);
   api.saveProfile.mockResolvedValue(cfg);
   api.upsertNode.mockResolvedValue(cfg);
@@ -244,51 +255,59 @@ beforeEach(() => {
   api.moduleSetEnabled.mockResolvedValue(moduleView({ active: 1 }));
   api.moduleRemove.mockResolvedValue(moduleView({ modules: [] }));
   api.aiView.mockResolvedValue(aiView());
+  api.installedApps.mockResolvedValue([
+    {
+      identity_key: "bundle:com.example.notes",
+      label: "Notes",
+      bundle_id: "com.example.notes",
+      path: "/Applications/Notes.app/Contents/MacOS/Notes",
+      bundle_path: "/Applications/Notes.app",
+    },
+  ]);
+  api.appIcon.mockResolvedValue(null);
 });
 
-describe("NetworkCenter overview and shell", () => {
-  it("renders the real overview and connects or disconnects through the gateway", async () => {
+describe("Network shell", () => {
+  it("shows a five-tab primary navigation with advanced entries and connect control", async () => {
     api.overview.mockResolvedValue(
-      overview({ gateway: gateway({ state: "disabled" }) })
+      overview({ gateway: gateway({ state: "disabled", listen: null }) })
     );
-    const first = await open("overview");
-    expect((await screen.findAllByText("Default")).length).toBeGreaterThan(0);
-    click("连接");
+    await open("overview");
+    expect(await screen.findByText("未连接")).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "网络中心" });
+    for (const label of ["代理", "应用", "连接", "进程", "规则"]) {
+      expect(
+        within(nav).getByRole("link", { name: label })
+      ).toBeInTheDocument();
+    }
+    expect(within(nav).queryByRole("link", { name: "概览" })).toBeNull();
+    const advanced = screen.getByRole("navigation", { name: "高级" });
+    for (const label of ["DNS", "HTTPS 调试", "模块", "AI 链路", "网络设置"]) {
+      expect(
+        within(advanced).getByRole("link", { name: label })
+      ).toBeInTheDocument();
+    }
+    // /network/overview redirects to the proxy workspace.
+    expect(await screen.findByText("当前连接")).toBeInTheDocument();
+    // Clicking Connect calls the real setConnected command.
+    fireEvent.click(screen.getByRole("button", { name: "连接" }));
     await waitFor(() =>
       expect(api.setConnected).toHaveBeenCalledWith(true, false)
     );
-    first.unmount();
+  });
 
-    api.overview.mockResolvedValue(overview());
-    await open("overview");
-    expect(await screen.findByText("512 B/s")).toBeInTheDocument();
-    click("断开");
+  it("disconnects from the header while connected", async () => {
+    await open("proxy");
+    expect(await screen.findByText("已连接")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "断开" }));
     await waitFor(() =>
       expect(api.setConnected).toHaveBeenCalledWith(false, false)
     );
   });
-
-  it("shows blocking issues honestly instead of pretending everything works", async () => {
-    api.overview.mockResolvedValue(
-      overview({
-        blocking_issues: [
-          {
-            severity: "blocking",
-            code: "tun_not_implemented",
-            field: "inbound.tun_enabled",
-            message: "通用 TUN 未实现",
-          },
-        ],
-      })
-    );
-    await open("overview");
-    expect(await screen.findByText("通用 TUN 未实现")).toBeInTheDocument();
-    expect(screen.getByText(/tun_not_implemented/)).toBeInTheDocument();
-  });
 });
 
 describe("Proxy workspace", () => {
-  it("probes nodes, persists favorites, adds nodes through the secret-aware command, and forces system proxy takeover", async () => {
+  it("probes nodes, persists favorites, adds nodes and forces system proxy takeover", async () => {
     const prof = profile();
     api.proxyCenter.mockResolvedValue(
       proxyCenter(prof, {
@@ -311,20 +330,19 @@ describe("Proxy workspace", () => {
       expect(api.probeNode).toHaveBeenCalledWith("node_tokyo")
     );
 
-    const favoriteButtons = screen.getAllByRole("button", { name: "收藏" });
-    fireEvent.click(favoriteButtons[0]);
+    fireEvent.click(within(tokyoRow).getByRole("button", { name: "收藏" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
     expect(saved.nodes.find((n) => n.id === "node_tokyo")?.favorite).toBe(true);
 
-    click("强制接管");
+    fireEvent.click(screen.getByRole("button", { name: "强制接管" }));
     await waitFor(() =>
       expect(api.setSystemProxy).toHaveBeenCalledWith(true, true)
     );
 
-    click("添加节点");
+    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
     const dialog = screen.getByRole("dialog", { name: "添加节点" });
     fireEvent.change(within(dialog).getByLabelText("名称"), {
       target: { value: "New Socks" },
@@ -344,10 +362,54 @@ describe("Proxy workspace", () => {
     expect(secret).toBeNull();
   });
 
+  it("sets the default exit from a node row and enables smart routing preset", async () => {
+    await open("proxy");
+    await screen.findAllByText("Tokyo");
+    const localRow = screen
+      .getAllByText("Local SOCKS")
+      .map((el) => el.closest("tr"))
+      .find((row): row is HTMLTableRowElement => row !== null) as HTMLElement;
+    fireEvent.click(
+      within(localRow).getByRole("button", { name: "设为默认出口" })
+    );
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
+    let saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+      typeof profile
+    >;
+    expect(saved.runtime.default_target).toEqual({
+      kind: "outbound",
+      id: "node_local",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "启用智能分流" }));
+    const dialog = screen.getByRole("dialog", { name: "启用智能分流" });
+    fireEvent.change(within(dialog).getByLabelText("其他流量出口"), {
+      target: { value: "outbound:node_tokyo" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "启用智能分流" })
+    );
+    await waitFor(() => expect(api.saveProfile.mock.calls.length).toBe(2));
+    saved = last(api.saveProfile.mock.calls)[0] as ReturnType<typeof profile>;
+    expect(saved.runtime.mode).toBe("rule");
+    expect(saved.runtime.default_target).toEqual({
+      kind: "outbound",
+      id: "node_tokyo",
+    });
+    expect(saved.rules.map((item) => item.value)).toEqual([
+      "builtin_private_cidr",
+      "builtin_cn_domains",
+      "builtin_cn_cidr",
+    ]);
+    expect(saved.rules.every((item) => item.target.kind === "direct")).toBe(
+      true
+    );
+  });
+
   it("previews Clash import, shows compatibility issues, and asks before confirming", async () => {
     await open("proxy");
     await screen.findAllByText("Tokyo");
-    click("导入配置");
+    fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
     const dialog = screen.getByRole("dialog", { name: "导入 Clash 配置" });
     fireEvent.change(within(dialog).getByLabelText("Clash YAML"), {
       target: { value: "proxies:\n  - name: A\n    type: vmess" },
@@ -373,81 +435,184 @@ describe("Proxy workspace", () => {
 });
 
 describe("Apps workspace", () => {
-  it("shows quotas and launch env, and pins an observed app with a real fixed exit", async () => {
+  it("shows policy status honestly, allows picking an installed app, and saves a policy", async () => {
     await open("apps");
     expect(await screen.findByText("Browser")).toBeInTheDocument();
-    expect(screen.getByText(/已用 10.0 MB \/ 100 MB/)).toBeInTheDocument();
+    expect(screen.getByText("Safari")).toBeInTheDocument();
     expect(
-      screen.getByText(/HTTP_PROXY=http:\/\/127.0.0.1:40001/)
+      screen.getByText(/应用策略通过专用本地代理入口生效/)
     ).toBeInTheDocument();
+    expect(screen.getAllByText(/已接管 · 活跃 1/).length).toBeGreaterThan(0);
 
-    click("为此应用设置策略");
-    const dialog = screen.getByRole("dialog", { name: "应用网络策略" });
+    // Change Safari's policy directly from the row select.
+    const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
+    fireEvent.change(within(safariRow).getByLabelText("网络策略"), {
+      target: { value: "direct" },
+    });
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
+    const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+      typeof profile
+    >;
+    const added = saved.app_policies.find(
+      (p) => p.identity_key === "bundle:com.example.safari"
+    );
+    expect(added?.mode).toBe("direct");
+    expect(added?.label).toBe("Safari");
+  });
+
+  it("shows quota and launch env in the inspector and edits a fixed policy", async () => {
+    await open("apps");
+    fireEvent.click(await screen.findByText("Browser"));
+    const inspector = await screen.findByRole("complementary", {
+      name: "Browser",
+    });
     expect(
-      within(dialog).getByDisplayValue("com.example.safari")
+      within(inspector).getByText(/配额 10\.0 MB \/ 100 MB/)
+    ).toBeInTheDocument();
+    expect(
+      within(inspector).getByText(/HTTP_PROXY=http:\/\/127\.0\.0\.1:40001/)
+    ).toBeInTheDocument();
+    expect(within(inspector).getByText(/让应用使用该入口/)).toBeInTheDocument();
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "编辑" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑" });
+    expect(
+      within(dialog).getByDisplayValue("com.example.browser")
     ).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText("显示名称"), {
       target: { value: "Safari Browser" },
-    });
-    fireEvent.change(within(dialog).getByLabelText("网络策略"), {
-      target: { value: "fixed" },
-    });
-    const targetSelects = within(dialog).getAllByLabelText("出口");
-    fireEvent.change(targetSelects[0], {
-      target: { value: "outbound:node_tokyo" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
-    const pinned = saved.app_policies.find(
-      (p) => p.identity_key === "bundle:com.example.safari"
-    );
+    const pinned = saved.app_policies.find((p) => p.id === "app_1");
     expect(pinned?.label).toBe("Safari Browser");
     expect(pinned?.mode).toBe("fixed");
     expect(pinned?.target).toEqual({ kind: "outbound", id: "node_tokyo" });
   });
+
+  it("creates a policy by picking from installed applications", async () => {
+    await open("apps");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "添加应用策略" })
+    );
+    const dialog = screen.getByRole("dialog", { name: "添加应用策略" });
+    fireEvent.click(within(dialog).getByText("Notes"));
+    expect(
+      within(dialog).getByDisplayValue("com.example.notes")
+    ).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("网络策略"), {
+      target: { value: "block" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
+    const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+      typeof profile
+    >;
+    const policy = saved.app_policies.find(
+      (p) => p.identity_key === "bundle:com.example.notes"
+    );
+    expect(policy?.mode).toBe("block");
+    expect(policy?.label).toBe("Notes");
+  });
 });
 
-describe("Connections and HTTP requests", () => {
-  it("disconnects a controllable gateway connection while marking system-observed ones as unverified", async () => {
+describe("Connections workspace", () => {
+  it("shows a unified default view, disconnects gateway rows, and marks observed rows unverified", async () => {
     await open("connections");
     expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
-    const gatewayPanel = screen.getByRole("region", { name: "网关接管连接" });
-    fireEvent.click(within(gatewayPanel).getByRole("button", { name: "断开" }));
+    expect(screen.getByText("93.184.216.34:443")).toBeInTheDocument();
+    expect(screen.getAllByText("未验证（仅观测）").length).toBeGreaterThan(0);
+
+    const gatewayRow = screen
+      .getByText("api.example.com:443")
+      .closest("tr") as HTMLElement;
+    fireEvent.click(within(gatewayRow).getByRole("button", { name: "断开" }));
     await waitFor(() =>
       expect(api.disconnectConnection).toHaveBeenCalledWith(9)
     );
 
-    click(/系统观测连接/);
-    expect(await screen.findByText("93.184.216.34:443")).toBeInTheDocument();
-    expect(screen.getByText("未验证（仅观测）")).toBeInTheDocument();
     fireEvent.click(screen.getByText("93.184.216.34:443"));
-    expect(await screen.findByText("仅系统观测")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("complementary", { name: "连接详情" })
+    ).toHaveTextContent(/仅观测/);
   });
 
-  it("opens HTTP requests as a separate view and displays redacted captures", async () => {
-    await open("http");
+  it("switches between controlled, observed, history and HTTP tabs", async () => {
+    await open("connections");
+    await screen.findByText("api.example.com:443");
+    fireEvent.click(screen.getByRole("button", { name: /^已接管/ }));
+    expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
+    expect(screen.queryByText("93.184.216.34:443")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^仅观测/ }));
+    expect(await screen.findByText("93.184.216.34:443")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^历史连接/ }));
+    expect(await screen.findByText("还没有历史连接。")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "HTTP 请求" }));
     expect(
       await screen.findByText("https://api.example.com/v1")
     ).toBeInTheDocument();
-    expect(screen.getByText("200")).toBeInTheDocument();
     fireEvent.click(screen.getByText("https://api.example.com/v1"));
     expect(await screen.findByText(/Authorization:/)).toBeInTheDocument();
     expect(screen.getByText("[REDACTED]")).toBeInTheDocument();
-    expect(screen.getByText("敏感值已脱敏")).toBeInTheDocument();
+  });
+
+  it("shows closed gateway connections and failures in history", async () => {
+    const view = connectionsView();
+    view.gateway.connections.push({
+      ...view.gateway.connections[0],
+      id: 12,
+      status: "closed",
+      target_host: "old.example.com",
+      disconnectable: false,
+    });
+    view.gateway.failures.push({
+      id: 13,
+      at_ms: 5,
+      protocol: "https",
+      target_host: "down.example.com",
+      target_port: 443,
+      category: "proxy_unreachable",
+      message: "节点不可达",
+    });
+    api.connectionsView.mockResolvedValue(view);
+    await open("connections");
+    fireEvent.click(await screen.findByRole("button", { name: /^历史连接/ }));
+    expect(await screen.findByText("old.example.com:443")).toBeInTheDocument();
+    expect(screen.getByText("down.example.com:443")).toBeInTheDocument();
   });
 });
 
 describe("Processes workspace", () => {
-  it("filters by network activity, protects system processes, and sends identity-revalidated signals", async () => {
+  it("renders a dense sortable table with network filtering, apps aggregation and process tree", async () => {
     await open("processes");
     expect(await screen.findByText("Safari")).toBeInTheDocument();
+    expect(screen.getByText("launchd")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("仅有网络活动"));
     expect(screen.queryByText("launchd")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "全部进程" }));
-    expect(await screen.findByText("launchd")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "应用聚合" }));
+    expect(await screen.findByText("Safari")).toBeInTheDocument();
+    expect(screen.getByText("bundle:com.example.safari")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Safari"));
+    expect(
+      await screen.findByRole("complementary", { name: "Safari" })
+    ).toHaveTextContent(/bundle:com\.example\.safari/);
+
+    fireEvent.click(screen.getByRole("button", { name: "进程树" }));
+    expect(await screen.findByText("Safari")).toBeInTheDocument();
+    expect(screen.getByText(/按父子关系缩进显示/)).toBeInTheDocument();
+  });
+
+  it("protects critical processes and sends identity-revalidated TERM/KILL signals", async () => {
+    await open("processes");
+    await screen.findByText("launchd");
 
     const launchdRow = screen.getByText("launchd").closest("tr") as HTMLElement;
     fireEvent.click(
@@ -455,11 +620,9 @@ describe("Processes workspace", () => {
     );
     let dialog = screen.getByRole("dialog");
     expect(
-      within(dialog).getByRole("button", { name: "结束进程" })
+      within(dialog).getByRole("button", { name: "确认结束" })
     ).toBeDisabled();
-    expect(within(dialog).getAllByText(/系统关键进程/).length).toBeGreaterThan(
-      0
-    );
+    expect(within(dialog).getAllByText(/受保护/).length).toBeGreaterThan(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
     const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
@@ -467,23 +630,42 @@ describe("Processes workspace", () => {
       within(safariRow).getByRole("button", { name: "结束进程" })
     );
     dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "结束进程" }));
+    fireEvent.click(within(dialog).getByLabelText(/强制结束/));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认结束" }));
     await waitFor(() =>
       expect(api.terminateProcess).toHaveBeenCalledWith({
         pid: 4321,
         expected_started_at: "Mon Dec 21 10:00:00 2026",
         expected_executable: "/Applications/Safari.app/Contents/MacOS/Safari",
-        signal: "term",
+        signal: "kill",
       })
     );
     expect(await screen.findByText(/进程已退出/)).toBeInTheDocument();
   });
+
+  it("shows process detail with policy and connection jumps", async () => {
+    await open("processes");
+    fireEvent.click(await screen.findByText("Safari"));
+    const inspector = await screen.findByRole("complementary", {
+      name: "进程详情",
+    });
+    expect(
+      within(inspector).getByText(/--password \[REDACTED\]/)
+    ).toBeInTheDocument();
+    expect(
+      within(inspector).getByRole("button", { name: "网络策略" })
+    ).toBeInTheDocument();
+    expect(
+      within(inspector).getByRole("button", { name: "查看该进程连接" })
+    ).toBeInTheDocument();
+  });
 });
 
 describe("Rules workspace", () => {
-  it("keeps a draft separate from polling and saves global rules and AI routing", async () => {
+  it("shows rule hits and built-in sets, saves global rules, and keeps AI routing in advanced", async () => {
     await open("rules");
     const rulesPanel = await screen.findByRole("region", { name: "全局规则" });
+    expect(within(rulesPanel).getByText(/命中 1/)).toBeInTheDocument();
     const valueInputs = within(rulesPanel).getAllByLabelText("匹配值");
     fireEvent.change(valueInputs[0], { target: { value: "new.example" } });
     fireEvent.click(within(rulesPanel).getByRole("button", { name: "保存" }));
@@ -493,50 +675,80 @@ describe("Rules workspace", () => {
     >;
     expect(saved.rules[0].value).toBe("new.example");
 
-    const aiPanel = screen.getByRole("region", { name: "AI 网络路由" });
+    expect(screen.getAllByText("内置规则集").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("国内域名").length).toBeGreaterThan(0);
+
+    const aiSwitch = screen.getByRole("switch", {
+      name: "让 Model Gateway 上游请求经网络中心 AI 入口",
+    });
+    const details = aiSwitch.closest("details") as HTMLElement;
     fireEvent.click(
-      within(aiPanel).getByRole("switch", {
+      within(details).getByRole("switch", {
         name: "让 Model Gateway 上游请求经网络中心 AI 入口",
       })
     );
-    fireEvent.click(within(aiPanel).getByRole("button", { name: "保存" }));
+    fireEvent.click(within(details).getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(api.saveProfile.mock.calls.length).toBeGreaterThan(1)
     );
     saved = last(api.saveProfile.mock.calls)[0] as ReturnType<typeof profile>;
     expect(saved.ai_routing.enabled).toBe(false);
   });
+
+  it("applies the smart routing preset with a chosen proxy exit", async () => {
+    await open("rules");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "启用智能分流" })
+    );
+    const dialog = screen.getByRole("dialog", { name: "启用智能分流" });
+    fireEvent.change(within(dialog).getByLabelText("其他流量出口"), {
+      target: { value: "outbound:node_tokyo" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "应用预设" }));
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
+    const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+      typeof profile
+    >;
+    expect(saved.rules.map((item) => item.value)).toContain(
+      "builtin_cn_domains"
+    );
+    expect(saved.rules.every((item) => item.target.kind === "direct")).toBe(
+      true
+    );
+    expect(saved.runtime.default_target).toEqual({
+      kind: "outbound",
+      id: "node_tokyo",
+    });
+  });
 });
 
-describe("DNS workspace", () => {
-  it("resolves through the runtime and saves DNS policy changes", async () => {
+describe("Secondary workspaces", () => {
+  it("resolves DNS through the runtime and saves DNS policy changes", async () => {
     await open("dns");
     const hostInput = await screen.findByLabelText("域名");
     fireEvent.change(hostInput, { target: { value: "example.com" } });
-    click("在线解析测试");
+    fireEvent.click(screen.getByRole("button", { name: "在线解析测试" }));
     await waitFor(() =>
       expect(api.dnsLookup).toHaveBeenCalledWith("example.com")
     );
     expect(await screen.findByText("93.184.216.34")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("switch", { name: "启用 IPv6" }));
-    click("保存");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
     expect(saved.dns.ipv6).toBe(false);
   });
-});
 
-describe("HTTPS debug workspace", () => {
   it("generates a CA and persists exact-host capture policy", async () => {
     api.httpsDebugView.mockResolvedValue(
       httpsDebug({ ca_present: false, ca_fingerprint: null, ca_cert_pem: null })
     );
     await open("mitm");
     expect(await screen.findByText("未生成")).toBeInTheDocument();
-    click("生成调试 CA");
+    fireEvent.click(screen.getByRole("button", { name: "生成调试 CA" }));
     await waitFor(() => expect(api.httpsDebugGenerateCa).toHaveBeenCalled());
 
     const hosts = screen.getByLabelText("授权域名（精确匹配，每行一个）");
@@ -544,7 +756,7 @@ describe("HTTPS debug workspace", () => {
       target: { value: "api.example.com\napi2.example.com" },
     });
     fireEvent.click(screen.getByRole("switch", { name: "启用 HTTPS 调试" }));
-    click("保存抓包设置");
+    fireEvent.click(screen.getByRole("button", { name: "保存抓包设置" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
@@ -555,16 +767,29 @@ describe("HTTPS debug workspace", () => {
       "api2.example.com",
     ]);
   });
-});
 
-describe("Modules workspace", () => {
-  it("previews syntax before import and toggles modules transactionally", async () => {
+  it("previews modules and does not claim an enabled module is effective while proxy/MITM are off", async () => {
+    api.moduleView.mockResolvedValue(
+      moduleView({
+        modules: [
+          {
+            ...moduleView().modules[0],
+            enabled: true,
+            active: true,
+          },
+        ],
+        active: 1,
+      })
+    );
     await open("modules");
     expect(await screen.findByText("Demo")).toBeInTheDocument();
+    expect(
+      screen.getByText(/已启用 · 需连接代理并开启 HTTPS 调试后生效/)
+    ).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: "启用 Demo" });
     fireEvent.click(toggle);
     await waitFor(() =>
-      expect(api.moduleSetEnabled).toHaveBeenCalledWith("m-demo", true)
+      expect(api.moduleSetEnabled).toHaveBeenCalledWith("m-demo", false)
     );
 
     const editor = screen.getByRole("textbox", { name: "导入模块 .sgmodule" });
@@ -573,16 +798,16 @@ describe("Modules workspace", () => {
         value: "#!name=Demo\n[Rule]\nDOMAIN-SUFFIX,example.com,DIRECT",
       },
     });
-    click("预览");
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
     await waitFor(() => expect(api.modulePreview).toHaveBeenCalled());
     expect(await screen.findByText("demo module")).toBeInTheDocument();
-    click("确认导入（默认停用）");
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认导入（默认停用）" })
+    );
     await waitFor(() => expect(api.moduleImport).toHaveBeenCalled());
   });
-});
 
-describe("AI correlation workspace", () => {
-  it("shows correlated gateway-controlled paths with evidence", async () => {
+  it("shows correlated AI paths with evidence", async () => {
     await open("ai");
     expect(await screen.findByText("req_1")).toBeInTheDocument();
     expect(screen.getByText("Example AI")).toBeInTheDocument();
@@ -590,22 +815,26 @@ describe("AI correlation workspace", () => {
     expect(screen.getByText(/#9 api\.example\.com:443/)).toBeInTheDocument();
     expect(screen.getByText(/仅基于目标域名与时间窗关联/)).toBeInTheDocument();
   });
-});
 
-describe("Settings workspace", () => {
-  it("manages profiles, exports without secrets, and saves inbound settings", async () => {
+  it("manages profiles, warns on terminal env while disconnected, and exports without secrets", async () => {
+    api.overview.mockResolvedValue(
+      overview({ gateway: gateway({ state: "disabled", listen: null }) })
+    );
     await open("settings");
     expect((await screen.findAllByText("Default")).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText("需先连接代理，以下终端命令才会生效。")
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("switch", { name: "连接时接管系统代理" }));
-    click("保存基本设置");
+    fireEvent.click(screen.getByRole("button", { name: "保存基本设置" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
     expect(saved.inbound.system_proxy).toBe(true);
 
-    click("导出原生配置");
+    fireEvent.click(screen.getByRole("button", { name: "导出原生配置" }));
     const exportDialog = await screen.findByRole("dialog", {
       name: "导出原生配置",
     });
@@ -615,7 +844,7 @@ describe("Settings workspace", () => {
     });
     fireEvent.click(closeButtons[closeButtons.length - 1]);
 
-    click("新建配置");
+    fireEvent.click(screen.getByRole("button", { name: "新建配置" }));
     const createDialog = screen.getByRole("dialog", { name: "新建配置" });
     fireEvent.change(within(createDialog).getByLabelText("配置名称"), {
       target: { value: "Work" },

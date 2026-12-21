@@ -19,6 +19,8 @@ import {
   IssueList,
   Panel,
   TargetSelect,
+  useLocalize,
+  useNetworkChanged,
   useResource,
   useSubmit,
 } from "./shared";
@@ -60,6 +62,7 @@ function toForm(profile: Profile): SettingsForm {
 
 export function Settings() {
   const { t } = useI18n();
+  const localize = useLocalize();
   const res = useResource(loadSettings, 0);
   const submit = useSubmit();
   const [draft, setDraft] = useState<SettingsForm | null>(null);
@@ -71,6 +74,7 @@ export function Settings() {
     note: string;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
+  useNetworkChanged(() => void res.refreshSilent());
 
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
@@ -93,15 +97,15 @@ export function Settings() {
     const port = Number(form.mixed_port);
     const interval = Number(form.probe_interval);
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      setFormError("端口需为 0..=65535（0 表示自动分配）");
+      setFormError(t("net.validation.port_range"));
       return;
     }
     if (!Number.isInteger(interval) || interval < 5 || interval > 86400) {
-      setFormError("探测间隔需为 5..=86400 秒");
+      setFormError(t("net.validation.probe_interval"));
       return;
     }
     if (!form.probe_target.trim()) {
-      setFormError("探测目标不能为空");
+      setFormError(t("net.validation.probe_target"));
       return;
     }
     const next: Profile = {
@@ -249,8 +253,11 @@ export function Settings() {
                   {item.id}
                 </span>
                 <span className="text-xs text-text-secondary">
-                  {item.nodes.length} nodes · {item.groups.length} groups ·{" "}
-                  {item.rules.length} rules
+                  {t("net.settings.profile_counts", {
+                    nodes: item.nodes.length,
+                    groups: item.groups.length,
+                    rules: item.rules.length,
+                  })}
                 </span>
                 {!active && (
                   <Button
@@ -411,6 +418,9 @@ export function Settings() {
           <CopyAction text={terminalEnv} label={t("net.settings.copy_env")} />
         }
       >
+        {overview.gateway.state !== "running" && (
+          <Notice tone="warn">{t("net.settings.terminal_hint")}</Notice>
+        )}
         <pre className="overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
           {terminalEnv}
         </pre>
@@ -419,8 +429,9 @@ export function Settings() {
       <Panel title={t("net.settings.diagnostics")}>
         <div className="flex flex-col gap-1 text-xs text-text-secondary">
           <span>
-            {t("net.overview.system_proxy")}: {overview.system_proxy.state} ·{" "}
-            {overview.system_proxy.detail}
+            {t("net.overview.system_proxy")}:{" "}
+            {t(`net.sysproxy.state.${overview.system_proxy.state}`)} ·{" "}
+            {localize(overview.system_proxy.detail)}
           </span>
           <span>
             {t("net.overview.dns_cache")}: {overview.dns_cache_entries}

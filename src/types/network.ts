@@ -343,6 +343,7 @@ export interface AppPolicyView {
   enabled: boolean;
   status: string;
   listen?: string | null;
+  planned_listen?: string | null;
   accepted: number;
   active_connections: number;
   upload_limit_kbps?: number | null;
@@ -526,6 +527,7 @@ export interface ProcessPageView {
   traffic: ProcessTrafficDelta[];
   connection_counts: Record<string, number>;
   app_keys: Record<string, string>;
+  app_labels: Record<string, string>;
   sampled_at_ms: number;
   limitations: string[];
 }
@@ -769,3 +771,11 @@ export interface StartupWarningsView {
 }
 export type AppPolicyMode = AppPolicy["mode"];
 export type GroupType = ProxyGroup["group_type"];
+
+export interface InstalledApp {
+  identity_key: string;
+  label: string;
+  bundle_id?: string | null;
+  path: string;
+  bundle_path: string;
+}

@@ -11,12 +11,18 @@ import {
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type { ModuleCapabilities, ModulePreviewView } from "@/types/network";
-import { Empty, Panel, useResource, useSubmit } from "./shared";
+import { Empty, Panel, useLocalize, useResource, useSubmit } from "./shared";
 
-const loadModules = () => networkApi.moduleView();
+const loadModules = () =>
+  Promise.all([
+    networkApi.moduleView(),
+    networkApi.overview(),
+    networkApi.getActiveProfile(),
+  ]).then(([view, overview, profile]) => ({ view, overview, profile }));
 
 export function Modules() {
   const { t } = useI18n();
+  const localize = useLocalize();
   const res = useResource(loadModules, 3000);
   const submit = useSubmit();
   const [text, setText] = useState("");
@@ -35,7 +41,11 @@ export function Modules() {
         onRetry={() => void res.refresh()}
       />
     );
-  const data = res.data;
+  const { view: data, overview, profile } = res.data;
+  const effectiveNow =
+    overview.gateway.state === "running" &&
+    profile.capture.mitm_enabled &&
+    profile.capture.authorized_hosts.length > 0;
 
   const doPreview = async () => {
     setPreview(null);
@@ -80,7 +90,10 @@ export function Modules() {
       {res.error && <Notice tone="warn">{res.error}</Notice>}
       <Panel
         title={t("net.modules.title")}
-        hint={`${data.modules.length} installed · ${data.active} active`}
+        hint={t("net.modules.summary", {
+          installed: data.modules.length,
+          active: data.active,
+        })}
       >
         {data.modules.length === 0 ? (
           <Empty>{t("net.modules.empty")}</Empty>
@@ -93,12 +106,16 @@ export function Modules() {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{module.name}</span>
-                  {module.active ? (
-                    <Tag tone="live">{t("net.active")}</Tag>
-                  ) : (
-                    <Tag tone={module.enabled ? "warn" : "neutral"}>
-                      {module.enabled ? t("net.enabled") : t("net.disabled")}
+                  {module.active && effectiveNow ? (
+                    <Tag tone="live">{t("net.modules.status_effective")}</Tag>
+                  ) : module.active || module.enabled ? (
+                    <Tag tone="warn">
+                      {module.enabled
+                        ? t("net.modules.status_enabled_pending")
+                        : t("net.modules.status_enabled_inactive")}
                     </Tag>
+                  ) : (
+                    <Tag>{t("net.disabled")}</Tag>
                   )}
                   <span className="flex-1" />
                   <Switch
@@ -112,9 +129,13 @@ export function Modules() {
                 </div>
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-secondary">
                   <span>{module.hosts.join(", ") || "—"}</span>
-                  <span>rules: {module.rules}</span>
-                  <span>scripts: {module.scripts}</span>
-                  <span>unsupported: {module.unsupported}</span>
+                  <span>
+                    {t("net.modules.meta", {
+                      rules: module.rules,
+                      scripts: module.scripts,
+                      unsupported: module.unsupported,
+                    })}
+                  </span>
                 </div>
                 {module.effective.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -154,7 +175,7 @@ export function Modules() {
                     {t("net.modules.header_status")}: {module.header_status}
                   </span>
                   {module.error && (
-                    <span className="text-error">{module.error}</span>
+                    <span className="text-error">{localize(module.error)}</span>
                   )}
                 </div>
               </div>
@@ -215,19 +236,23 @@ export function Modules() {
             )}
             {preview.requested_hosts.length > 0 && (
               <div className="text-xs">
-                hosts: {preview.requested_hosts.join(", ")}
+                {t("net.modules.preview_hosts")}:{" "}
+                {preview.requested_hosts.join(", ")}
               </div>
             )}
             {preview.unauthorized_hosts.length > 0 && (
               <Notice tone="warn">
-                未授权域名（不会解密）: {preview.unauthorized_hosts.join(", ")}
+                {t("net.modules.unauthorized_hosts")}:{" "}
+                {preview.unauthorized_hosts.join(", ")}
               </Notice>
             )}
             {preview.script_previews.map((script, index) => (
               <div key={index} className="text-xs text-text-secondary">
                 <span className="font-mono">{script.name}</span> ·{" "}
                 {script.stage} ·{" "}
-                {script.supported ? "supported" : "preview only"}
+                {script.supported
+                  ? t("net.modules.script_supported")
+                  : t("net.modules.script_preview")}
                 {script.notes.length > 0 ? ` — ${script.notes.join("; ")}` : ""}
               </div>
             ))}
@@ -238,10 +263,14 @@ export function Modules() {
               </div>
             ))}
             {preview.blockers.length > 0 && (
-              <Notice tone="bad">{preview.blockers.join("; ")}</Notice>
+              <Notice tone="bad">
+                {preview.blockers.map(localize).join("; ")}
+              </Notice>
             )}
             {preview.warnings.length > 0 && (
-              <Notice tone="warn">{preview.warnings.join("; ")}</Notice>
+              <Notice tone="warn">
+                {preview.warnings.map(localize).join("; ")}
+              </Notice>
             )}
             <div className="flex flex-wrap gap-x-3 text-xs text-text-secondary">
               <span>

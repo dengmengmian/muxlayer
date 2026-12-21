@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Plus, Search } from "lucide-react";
 import {
   LoadFailed,
   Loading,
@@ -23,16 +25,16 @@ import type {
 import {
   Empty,
   formatBytes,
+  formatRate,
   formatTime,
-  GatewayStateText,
   IssueList,
   newId,
   Panel,
   TargetSelect,
+  useLocalize,
+  useNetworkChanged,
   useResource,
   useSubmit,
-  configNodes,
-  configGroups,
 } from "./shared";
 
 const PROTOCOLS = [
@@ -52,9 +54,11 @@ const PROTOCOL_TEXT: Record<string, string> = {
 };
 
 const loadProxy = () =>
-  Promise.all([networkApi.proxyCenter(), networkApi.getActiveProfile()]).then(
-    ([center, profile]) => ({ center, profile })
-  );
+  Promise.all([
+    networkApi.proxyCenter(),
+    networkApi.getActiveProfile(),
+    networkApi.overview(),
+  ]).then(([center, profile, overview]) => ({ center, profile, overview }));
 
 interface NodeForm {
   id: string;
@@ -120,10 +124,39 @@ function formToNode(form: NodeForm, existing?: ProxyNode): ProxyNode {
   };
 }
 
+function smartRules() {
+  return [
+    {
+      id: "smart_private",
+      kind: "rule_set",
+      value: "builtin_private_cidr",
+      target: { kind: "direct" as const },
+      enabled: true,
+    },
+    {
+      id: "smart_cn_domains",
+      kind: "rule_set",
+      value: "builtin_cn_domains",
+      target: { kind: "direct" as const },
+      enabled: true,
+    },
+    {
+      id: "smart_cn_cidr",
+      kind: "rule_set",
+      value: "builtin_cn_cidr",
+      target: { kind: "direct" as const },
+      enabled: true,
+    },
+  ];
+}
+
 export function Proxy() {
   const { t } = useI18n();
-  const res = useResource(loadProxy, 4000);
+  const localize = useLocalize();
+  const res = useResource(loadProxy, 3500);
   const submit = useSubmit();
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
   const [nodeError, setNodeError] = useState<string | null>(null);
   const [groupForm, setGroupForm] = useState<ProxyGroup | null>(null);
@@ -131,18 +164,23 @@ export function Proxy() {
   const [importOpen, setImportOpen] = useState(false);
   const [yaml, setYaml] = useState("");
   const [importName, setImportName] = useState("");
+  const [importLoaded, setImportLoaded] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreviewView | null>(null);
   const [subOpen, setSubOpen] = useState(false);
   const [subUrl, setSubUrl] = useState("");
   const [subName, setSubName] = useState("");
   const [plan, setPlan] = useState<SubscriptionPlanView | null>(null);
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [smartExit, setSmartExit] = useState<Target>({ kind: "direct" });
   const [pendingDelete, setPendingDelete] = useState<{
-    kind: "sub" | "profile";
+    kind: "sub";
     id: string;
     name: string;
   } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => void res.refreshSilent();
+  useNetworkChanged(() => void res.refreshSilent());
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
     return (
@@ -153,9 +191,24 @@ export function Proxy() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile } = res.data;
-  const nodes = configNodes(profile.nodes);
-  const groups = configGroups(profile.groups);
+  const { center, profile, overview } = res.data;
+  const nodes = profile.nodes
+    .filter((node) => node.enabled)
+    .map((node) => ({ id: node.id, label: node.label }));
+  const groups = profile.groups
+    .filter((group) => group.enabled)
+    .map((group) => ({ id: group.id, name: group.name }));
+  const running = center.gateway.state === "running";
+  const smartActive =
+    profile.runtime.mode === "rule" &&
+    profile.runtime.default_target.kind !== "direct" &&
+    profile.rules.some(
+      (rule) =>
+        rule.kind === "rule_set" &&
+        rule.value === "builtin_cn_domains" &&
+        rule.target.kind === "direct" &&
+        rule.enabled
+    );
 
   const mutateProfile = async (next: Profile, success?: string) => {
     const ok = await submit.run(() => networkApi.saveProfile(next), success);
@@ -169,7 +222,11 @@ export function Proxy() {
     const existing = profile.nodes.find((n) => n.id === nodeForm.id);
     const node = formToNode(nodeForm, existing);
     if (!Number.isInteger(node.port) || node.port < 1 || node.port > 65535) {
-      setNodeError("端口需为 1..=65535");
+      setNodeError(t("net.validation.port"));
+      return;
+    }
+    if (!node.label || !node.host) {
+      setNodeError(t("net.validation.required"));
       return;
     }
     const ok = await submit.run(
@@ -190,7 +247,7 @@ export function Proxy() {
     if (!groupForm) return;
     setGroupError(null);
     if (groupForm.name.trim() === "") {
-      setGroupError("策略组名称不能为空");
+      setGroupError(t("net.validation.group_name"));
       return;
     }
     const exists = profile.groups.some((g) => g.id === groupForm.id);
@@ -210,6 +267,20 @@ export function Proxy() {
       t("net.save")
     );
 
+  const setDefaultExit = (target: Target) =>
+    saveRouting({ default_target: target });
+
+  const selectGroupMember = (group: ProxyGroup, member: string) =>
+    mutateProfile(
+      {
+        ...profile,
+        groups: profile.groups.map((item) =>
+          item.id === group.id ? { ...item, selected: member } : item
+        ),
+      },
+      t("net.save")
+    );
+
   const toggleFavorite = (node: ProxyNode, favorite: boolean) =>
     mutateProfile({
       ...profile,
@@ -226,6 +297,13 @@ export function Proxy() {
 
   const doPreviewClash = async () => {
     setPreview(null);
+    if (!yaml.trim()) {
+      setNodeError(null);
+      void submit.run(() =>
+        Promise.reject(new Error(t("net.validation.yaml")))
+      );
+      return;
+    }
     try {
       const result = await networkApi.importClashPreview(
         yaml,
@@ -233,7 +311,6 @@ export function Proxy() {
       );
       setPreview(result);
     } catch (reason) {
-      setNodeError(null);
       void submit.run(() => Promise.reject(reason));
     }
   };
@@ -249,6 +326,7 @@ export function Proxy() {
       setPreview(null);
       setYaml("");
       setImportName("");
+      setImportLoaded(null);
       refresh();
     }
   };
@@ -290,39 +368,135 @@ export function Proxy() {
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
-    const ok = await submit.run(async () => {
-      if (pendingDelete.kind === "sub") {
-        await networkApi.deleteSubscription(pendingDelete.id);
-      } else {
-        await networkApi.deleteProfile(pendingDelete.id);
-      }
-    }, t("net.delete"));
+    const ok = await submit.run(
+      () => networkApi.deleteSubscription(pendingDelete.id),
+      t("net.delete")
+    );
     if (ok) {
       setPendingDelete(null);
       refresh();
     }
   };
 
+  const openSmartDialog = () => {
+    const current = profile.runtime.default_target;
+    setSmartExit(
+      current.kind === "outbound" || current.kind === "group"
+        ? current
+        : nodes[0]
+          ? { kind: "outbound", id: nodes[0].id }
+          : groups[0]
+            ? { kind: "group", id: groups[0].id }
+            : { kind: "direct" }
+    );
+    setSmartOpen(true);
+  };
+
+  const applySmartPreset = async () => {
+    if (smartExit.kind !== "outbound" && smartExit.kind !== "group") {
+      void submit.run(() =>
+        Promise.reject(new Error(t("net.proxy.smart_need_exit")))
+      );
+      return;
+    }
+    const ok = await mutateProfile(
+      {
+        ...profile,
+        rules: smartRules(),
+        runtime: {
+          ...profile.runtime,
+          mode: "rule",
+          default_target: smartExit,
+        },
+      },
+      t("net.save")
+    );
+    if (ok) setSmartOpen(false);
+  };
+
+  const filteredNodes = center.nodes.filter((node) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return [
+      node.label,
+      node.protocol,
+      node.host,
+      String(node.port),
+      ...node.tags,
+    ].some((part) => part.toLowerCase().includes(q));
+  });
+  const sortedNodes = [...filteredNodes].sort((left, right) => {
+    if (left.favorite !== right.favorite) return left.favorite ? -1 : 1;
+    if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
+    return left.label.localeCompare(right.label);
+  });
+
+  const upRate = running
+    ? overview.connections.upload_bytes_per_sec
+    : overview.upload_bytes_per_sec;
+  const downRate = running
+    ? overview.connections.download_bytes_per_sec
+    : overview.download_bytes_per_sec;
+  const upTotal = running ? overview.connections.upload_bytes : undefined;
+  const downTotal = running ? overview.connections.download_bytes : undefined;
+
+  const profileMissing = profile.nodes.length === 0;
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
       {res.error && <Notice tone="warn">{res.error}</Notice>}
       {center.blocking_issues.length > 0 && (
-        <Panel title={t("net.blocking_issues")}>
-          <IssueList issues={center.blocking_issues} />
-        </Panel>
-      )}
-      {center.import_issues.length > 0 && (
-        <Panel title={t("net.warnings")}>
-          <IssueList issues={center.import_issues} />
-        </Panel>
+        <IssueList issues={center.blocking_issues} />
       )}
 
-      <Panel title={t("net.tab.proxy")}>
-        <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
-          <label className="flex flex-col gap-1 text-xs text-text-secondary">
-            {t("net.proxy.mode")}
+      {profileMissing && (
+        <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold">{t("net.proxy.import")}</h2>
+            <p className="text-xs text-text-secondary">
+              {t("net.proxy.no_nodes")}
+            </p>
+          </div>
+          <Button onClick={() => setSubOpen(true)}>
+            {t("net.proxy.add_subscription")}
+          </Button>
+          <Button kind="primary" onClick={() => setImportOpen(true)}>
+            {t("net.proxy.import")}
+          </Button>
+        </section>
+      )}
+
+      {!profileMissing && !smartActive && (
+        <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold">
+              {t("net.proxy.smart_preset")}
+            </h2>
+            <p className="text-xs text-text-secondary">
+              {t("net.proxy.smart_hint")}
+            </p>
+          </div>
+          <Button onClick={openSmartDialog}>
+            {t("net.proxy.smart_apply")}
+          </Button>
+        </section>
+      )}
+
+      <Panel title={t("net.proxy.session")}>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-5 gap-y-3">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-xs text-text-secondary">
+              {t("net.header.profile")}
+            </span>
+            <span className="truncate font-medium">{center.profile_name}</span>
+            <Link to="/network/settings" className="link w-fit text-xs">
+              {t("net.proxy.manage_profiles")}
+            </Link>
+          </div>
+          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+            {t("net.proxy.mode_col")}
             <select
-              className="form-input h-8 py-1"
+              className="form-input h-8 py-1 text-[13px] text-text-primary"
               value={profile.runtime.mode}
               onChange={(event) =>
                 void saveRouting({
@@ -335,91 +509,133 @@ export function Proxy() {
               <option value="direct">{t("net.mode.direct")}</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-xs text-text-secondary">
-            {t("net.proxy.default_exit")}
-            <div className="w-[180px]">
+          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+            {t("net.proxy.default_exit_col")}
+            <div className="min-w-0">
               <TargetSelect
-                label={t("net.proxy.default_exit")}
+                label={t("net.proxy.default_exit_col")}
                 value={profile.runtime.default_target}
                 nodes={nodes}
                 groups={groups}
                 allowReject={false}
-                onChange={(target: Target) =>
-                  void saveRouting({ default_target: target })
-                }
+                onChange={(target: Target) => void setDefaultExit(target)}
               />
             </div>
           </label>
-          <div className="flex items-center gap-2 pb-1 text-[13px]">
-            <Switch
-              label={t("net.proxy.system_proxy_switch")}
-              checked={center.system_proxy.owned}
-              onChange={(checked) =>
-                void submit
-                  .run(() => networkApi.setSystemProxy(checked, false))
-                  .then(() => refresh())
-              }
-            />
-            <span>{t("net.proxy.system_proxy_switch")}</span>
-          </div>
-          <div className="flex items-center gap-2 pb-1 text-[13px]">
-            <Switch
-              label={t("net.proxy.app_proxy_switch")}
-              checked={center.app_ingresses.length > 0}
-              disabled
-              onChange={() => {}}
-            />
-            <span>
-              {t("net.proxy.app_proxy_switch")} {center.app_ingresses.length}
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-xs text-text-secondary">
+              {running
+                ? t("net.proxy.live_traffic")
+                : t("net.proxy.system_traffic")}
+            </span>
+            <div className="flex items-baseline gap-3">
+              <span className="font-medium">↑ {formatRate(upRate)}</span>
+              <span className="font-medium">↓ {formatRate(downRate)}</span>
+            </div>
+            <span className="text-xs text-text-muted">
+              {running && upTotal != null
+                ? `↑ ${formatBytes(upTotal)} · ↓ ${formatBytes(downTotal ?? 0)}`
+                : t("net.proxy.status_connected_hint", {
+                    listen: `127.0.0.1:${profile.inbound.mixed_port || "auto"}`,
+                  })}
             </span>
           </div>
-          <span className="flex-1" />
-          <GatewayStateText gateway={center.gateway} />
-        </div>
-        {center.system_proxy.detail && (
-          <p className="text-xs text-text-secondary">
-            {center.system_proxy.detail}
-          </p>
-        )}
-        {center.system_proxy.state === "occupied" && (
-          <Notice
-            tone="warn"
-            action={
-              <Button
-                busy={submit.busy}
-                onClick={() =>
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-text-secondary">
+              {t("net.proxy.system_proxy_col")}
+            </span>
+            <div className="flex items-center gap-2">
+              <Switch
+                label={t("net.proxy.system_proxy_switch")}
+                checked={center.system_proxy.owned}
+                onChange={(checked) =>
                   void submit
-                    .run(() => networkApi.setSystemProxy(true, true))
+                    .run(
+                      () => networkApi.setSystemProxy(checked, false),
+                      checked
+                        ? t("net.proxy.system_proxy_owned")
+                        : t("net.proxy.system_proxy_off")
+                    )
                     .then(() => refresh())
                 }
-              >
-                {t("net.proxy.system_proxy_force")}
-              </Button>
-            }
-          >
-            {t("net.proxy.system_proxy_occupied")}
-          </Notice>
-        )}
-        {center.app_ingresses.length > 0 && (
-          <div className="flex flex-wrap gap-2 text-xs text-text-secondary">
-            {center.app_ingresses.map((ingress) => (
-              <span
-                key={ingress.id}
-                className="rounded-md bg-card-secondary px-2 py-1"
-              >
-                {ingress.label}: {ingress.listen ?? "—"} · {ingress.active}/
-                {ingress.max_connections}
+              />
+              <span className="text-[13px]">
+                {center.system_proxy.owned
+                  ? t("net.proxy.system_proxy_owned")
+                  : t("net.proxy.system_proxy_off")}
               </span>
-            ))}
+            </div>
+            {center.system_proxy.target && (
+              <span className="font-mono text-[11px] text-text-muted">
+                {center.system_proxy.target.host}:
+                {center.system_proxy.target.port}
+              </span>
+            )}
+          </div>
+        </div>
+        {smartActive && (
+          <div className="flex items-center gap-2 text-xs text-text-secondary">
+            <Tag tone="live">{t("net.proxy.smart_configured")}</Tag>
+            <Link to="/network/rules" className="link">
+              {t("net.tab.rules")} →
+            </Link>
           </div>
         )}
+        {center.system_proxy.state !== "active" &&
+          center.system_proxy.state !== "disabled" && (
+            <Notice
+              tone={center.system_proxy.state === "failed" ? "bad" : "warn"}
+              action={
+                center.system_proxy.state === "occupied" ? (
+                  <Button
+                    busy={submit.busy}
+                    onClick={() =>
+                      void submit
+                        .run(() => networkApi.setSystemProxy(true, true))
+                        .then(() => refresh())
+                    }
+                  >
+                    {t("net.proxy.system_proxy_force")}
+                  </Button>
+                ) : undefined
+              }
+            >
+              {localize(center.system_proxy.detail)}
+            </Notice>
+          )}
+        {center.system_proxy.owned && center.system_proxy.recovery_pending && (
+          <Notice tone="warn">{t("net.proxy.recovery_pending")}</Notice>
+        )}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
+          <Link to="/network/apps" className="link">
+            {t("net.proxy.app_ingress_link", {
+              n: center.app_ingresses.length,
+            })}
+          </Link>
+          <span>{t("net.proxy.tun_note")}</span>
+        </div>
       </Panel>
 
+      {center.import_issues.length > 0 && (
+        <Panel title={t("net.warnings")}>
+          <IssueList issues={center.import_issues} />
+        </Panel>
+      )}
+
       <Panel
-        title={t("net.proxy.nodes")}
-        hint={`${t("net.overview.probe")} ${center.probe_target}`}
+        title={`${t("net.proxy.nodes")} (${center.nodes.length})`}
         actions={
           <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+              <input
+                aria-label={t("net.search")}
+                className="form-input h-8 w-[200px] py-1 pl-7 text-xs"
+                placeholder={t("net.proxy.search_node")}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
             <Button
               busy={submit.busy}
               disabled={profile.nodes.length === 0}
@@ -431,52 +647,65 @@ export function Proxy() {
             >
               {t("net.proxy.probe_all")}
             </Button>
-            <Button
-              onClick={() => {
-                setNodeError(null);
-                setNodeForm(emptyNode());
-              }}
-            >
-              {t("net.proxy.add_node")}
-            </Button>
-            <Button kind="primary" onClick={() => setImportOpen(true)}>
-              {t("net.proxy.import")}
-            </Button>
+            {center.nodes.length > 0 && (
+              <>
+                <Button
+                  onClick={() => {
+                    setNodeError(null);
+                    setNodeForm(emptyNode());
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t("net.proxy.add_node")}
+                </Button>
+                <Button onClick={() => setSubOpen(true)}>
+                  {t("net.proxy.add_subscription")}
+                </Button>
+                <Button kind="primary" onClick={() => setImportOpen(true)}>
+                  {t("net.proxy.import")}
+                </Button>
+              </>
+            )}
           </>
         }
       >
         {center.nodes.length === 0 ? (
           <Empty>{t("net.proxy.no_nodes")}</Empty>
+        ) : sortedNodes.length === 0 ? (
+          <Empty>{t("net.empty")}</Empty>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[620px] border-collapse text-left text-[13px]">
-              <thead>
+          <div className="surface-scroll max-h-[360px] overflow-y-auto rounded-md border border-border">
+            <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+              <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                 <tr className="text-xs text-text-secondary">
-                  <th className="w-7 py-1.5" />
-                  <th className="py-1.5 pr-3 font-medium">
+                  <th className="w-7 px-2.5 py-1.5" />
+                  <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.node_label")}
                   </th>
-                  <th className="py-1.5 pr-3 font-medium">
+                  <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.protocol")}
                   </th>
-                  <th className="py-1.5 pr-3 font-medium">
+                  <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.endpoint")}
                   </th>
-                  <th className="py-1.5 pr-3 font-medium">
-                    {t("net.proxy.status")}
-                  </th>
-                  <th className="py-1.5 pr-3 font-medium">
+                  <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.latency")}
                   </th>
-                  <th className="py-1.5 text-right font-medium" />
+                  <th className="px-2.5 py-1.5 text-right font-medium" />
                 </tr>
               </thead>
               <tbody>
-                {center.nodes.map((node) => {
+                {sortedNodes.map((node) => {
                   const full = profile.nodes.find((n) => n.id === node.id);
+                  const inUse =
+                    profile.runtime.default_target.kind === "outbound" &&
+                    profile.runtime.default_target.id === node.id;
                   return (
-                    <tr key={node.id} className="border-t border-border">
-                      <td className="py-1.5">
+                    <tr
+                      key={node.id}
+                      className="border-t border-border hover:bg-hover"
+                    >
+                      <td className="px-2.5 py-1.5">
                         <button
                           type="button"
                           aria-label={t("net.proxy.favorite")}
@@ -489,43 +718,66 @@ export function Proxy() {
                           {node.favorite ? "★" : "☆"}
                         </button>
                       </td>
-                      <td className="max-w-[180px] truncate py-1.5 pr-3">
-                        {node.label}
-                        {node.tags.length > 0 && (
-                          <span className="ml-1.5 text-xs text-text-muted">
-                            {node.tags.join(", ")}
+                      <td className="max-w-[220px] px-2.5 py-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium">
+                            {node.label}
                           </span>
+                          {inUse && (
+                            <Tag tone="live">{t("net.proxy.in_use")}</Tag>
+                          )}
+                          {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
+                        </div>
+                        {(node.tags.length > 0 || node.subscription_id) && (
+                          <div className="truncate text-[11px] text-text-muted">
+                            {node.tags.join(", ")}
+                            {node.subscription_id
+                              ? ` · ${t("net.proxy.subscription_tag")}`
+                              : ""}
+                          </div>
                         )}
                       </td>
-                      <td className="py-1.5 pr-3">
+                      <td className="px-2.5 py-1.5">
                         <Tag tone="neutral">
                           {PROTOCOL_TEXT[node.protocol] ?? node.protocol}
                         </Tag>
                       </td>
-                      <td className="max-w-[200px] truncate py-1.5 pr-3 font-mono text-xs">
+                      <td className="max-w-[200px] truncate px-2.5 py-1.5 font-mono text-xs">
                         {node.host}:{node.port}
                       </td>
-                      <td className="py-1.5 pr-3">
-                        {!node.enabled ? (
-                          <Tag>{t("net.disabled")}</Tag>
-                        ) : node.probe ? (
-                          <Tag tone={node.probe.available ? "live" : "bad"}>
-                            {node.probe.available
-                              ? t("net.proxy.available")
-                              : t("net.proxy.unavailable")}
-                          </Tag>
+                      <td className="px-2.5 py-1.5 text-xs">
+                        {node.probe ? (
+                          <span className="flex items-center gap-1.5">
+                            <Tag tone={node.probe.available ? "live" : "bad"}>
+                              {node.probe.available
+                                ? t("net.proxy.available")
+                                : t("net.proxy.unavailable")}
+                            </Tag>
+                            <span className="text-text-secondary">
+                              {node.probe.latency_ms != null
+                                ? `${node.probe.latency_ms} ms`
+                                : localize(node.probe.detail)}
+                            </span>
+                          </span>
                         ) : (
-                          <Tag>{t("net.proxy.not_probed")}</Tag>
+                          <span className="text-text-muted">
+                            {t("net.proxy.not_probed")}
+                          </span>
                         )}
                       </td>
-                      <td className="py-1.5 pr-3 text-text-secondary">
-                        {node.probe?.latency_ms != null
-                          ? `${node.probe.latency_ms} ms`
-                          : node.probe && !node.probe.available
-                            ? node.probe.detail
-                            : "—"}
-                      </td>
-                      <td className="py-1.5 text-right whitespace-nowrap">
+                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                        <Button
+                          kind="ghost"
+                          disabled={!node.enabled || !full || inUse}
+                          onClick={() =>
+                            void setDefaultExit({
+                              kind: "outbound",
+                              id: node.id,
+                            })
+                          }
+                        >
+                          {t("net.proxy.use_node")}
+                        </Button>
                         <Button
                           kind="ghost"
                           busy={submit.busy}
@@ -558,24 +810,14 @@ export function Proxy() {
         )}
         {center.last_probe_at_ms && (
           <span className="text-xs text-text-muted">
-            {t("net.overview.probe")} · {formatTime(center.last_probe_at_ms)}
+            {t("net.overview.probe")} {center.probe_target} ·{" "}
+            {formatTime(center.last_probe_at_ms)}
           </span>
         )}
-        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-text-secondary">
-          {center.nodes.map((node) => {
-            const p = node.probe;
-            if (!p || !p.detail) return null;
-            return (
-              <span key={node.id}>
-                {node.label}: {p.detail}
-              </span>
-            );
-          })}
-        </div>
       </Panel>
 
       <Panel
-        title={t("net.proxy.groups")}
+        title={`${t("net.proxy.groups")} (${profile.groups.length})`}
         actions={
           <Button
             onClick={() => {
@@ -599,47 +841,87 @@ export function Proxy() {
         }
       >
         {profile.groups.length === 0 ? (
-          <Empty>{t("net.empty")}</Empty>
+          <Empty>{t("net.proxy.no_groups")}</Empty>
         ) : (
           <div className="flex flex-col gap-2">
-            {profile.groups.map((group) => (
-              <div
-                key={group.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
-              >
-                <span className="font-medium">{group.name}</span>
-                <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
-                {!group.enabled && <Tag>{t("net.disabled")}</Tag>}
-                <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
-                  {group.members
-                    .map(
-                      (id) =>
-                        nodes.find((n) => n.id === id)?.label ??
-                        profile.groups.find((g) => g.id === id)?.name ??
-                        id
-                    )
-                    .join(" / ")}
-                </span>
-                <Button
-                  kind="ghost"
-                  onClick={() => {
-                    setGroupError(null);
-                    setGroupForm(group);
-                  }}
+            {profile.groups.map((group) => {
+              const inUse =
+                profile.runtime.default_target.kind === "group" &&
+                profile.runtime.default_target.id === group.id;
+              const memberLabel = (id: string) =>
+                nodes.find((n) => n.id === id)?.label ??
+                profile.groups.find((g) => g.id === id)?.name ??
+                (id === "direct" ? "DIRECT" : id);
+              return (
+                <div
+                  key={group.id}
+                  className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2"
                 >
-                  {t("net.edit")}
-                </Button>
-                <Button kind="ghost" onClick={() => void removeGroup(group.id)}>
-                  {t("net.delete")}
-                </Button>
-              </div>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-medium">{group.name}</span>
+                    <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
+                    {inUse && <Tag tone="live">{t("net.proxy.in_use")}</Tag>}
+                    {!group.enabled && <Tag>{t("net.disabled")}</Tag>}
+                    <span className="flex-1" />
+                    {!inUse && group.enabled && (
+                      <Button
+                        kind="ghost"
+                        onClick={() =>
+                          void setDefaultExit({ kind: "group", id: group.id })
+                        }
+                      >
+                        {t("net.proxy.use_node")}
+                      </Button>
+                    )}
+                    <Button
+                      kind="ghost"
+                      onClick={() => {
+                        setGroupError(null);
+                        setGroupForm(group);
+                      }}
+                    >
+                      {t("net.edit")}
+                    </Button>
+                    <Button
+                      kind="ghost"
+                      onClick={() => void removeGroup(group.id)}
+                    >
+                      {t("net.delete")}
+                    </Button>
+                  </div>
+                  {group.group_type === "select" ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.members.map((member) => (
+                        <button
+                          key={member}
+                          type="button"
+                          aria-pressed={group.selected === member}
+                          onClick={() => void selectGroupMember(group, member)}
+                          className={
+                            group.selected === member
+                              ? "rounded-md bg-accent px-2 py-0.5 text-xs text-on-accent"
+                              : "rounded-md bg-card-secondary px-2 py-0.5 text-xs text-text-secondary hover:text-text-primary"
+                          }
+                        >
+                          {memberLabel(member)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="truncate text-xs text-text-secondary">
+                      {group.members.map(memberLabel).join(" / ")}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </Panel>
 
       <Panel
-        title={t("net.proxy.subscriptions")}
+        title={`${t("net.proxy.subscriptions")} (${center.subscriptions.length})`}
+        hint={t("net.proxy.subscriptions_hint")}
         actions={
           <Button
             onClick={() => {
@@ -683,7 +965,9 @@ export function Proxy() {
                     </div>
                   )}
                   {sub.last_error && (
-                    <div className="text-xs text-error">{sub.last_error}</div>
+                    <div className="text-xs text-error">
+                      {localize(sub.last_error)}
+                    </div>
                   )}
                 </div>
                 <Button
@@ -710,22 +994,49 @@ export function Proxy() {
         )}
       </Panel>
 
-      {center.profile_id && (
-        <div className="flex justify-end">
-          <Button
-            kind="ghost"
-            onClick={() =>
-              setPendingDelete({
-                kind: "profile",
-                id: center.profile_id,
-                name: center.profile_name,
-              })
-            }
-          >
-            {t("net.settings.delete_profile")}
-          </Button>
-        </div>
-      )}
+      <Dialog
+        open={smartOpen}
+        title={t("net.rules.smart_dialog_title")}
+        onClose={() => setSmartOpen(false)}
+        locked={submit.busy}
+        footer={
+          <>
+            <Button onClick={() => setSmartOpen(false)}>
+              {t("net.cancel")}
+            </Button>
+            <Button
+              kind="primary"
+              busy={submit.busy}
+              disabled={
+                smartExit.kind !== "outbound" && smartExit.kind !== "group"
+              }
+              onClick={() => void applySmartPreset()}
+            >
+              {t("net.proxy.smart_apply")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-text-secondary">
+          {t("net.rules.smart_replace_rules")}
+        </p>
+        <Field label={t("net.proxy.smart_choose_exit")}>
+          {() => (
+            <div className="min-w-0 flex-1">
+              <TargetSelect
+                label={t("net.proxy.smart_choose_exit")}
+                value={smartExit}
+                nodes={nodes}
+                groups={groups}
+                onChange={setSmartExit}
+              />
+            </div>
+          )}
+        </Field>
+        {smartExit.kind === "direct" && (
+          <Notice tone="warn">{t("net.proxy.smart_need_exit")}</Notice>
+        )}
+      </Dialog>
 
       <Dialog
         open={nodeForm !== null}
@@ -1035,6 +1346,37 @@ export function Proxy() {
             />
           )}
         </Field>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".yaml,.yml,.txt"
+            className="hidden"
+            onChange={async (event) => {
+              const file = event.target.files?.[0];
+              if (!file) return;
+              const text = await file.text();
+              setYaml(text);
+              setPreview(null);
+              setImportLoaded(file.name);
+              if (!importName) {
+                setImportName(file.name.replace(/\.(ya?ml|txt)$/i, ""));
+              }
+              event.target.value = "";
+            }}
+          />
+          <Button onClick={() => fileRef.current?.click()}>
+            {t("net.proxy.import_file")}
+          </Button>
+          {importLoaded && (
+            <Tag tone="live">
+              {t("net.proxy.import_loaded", { name: importLoaded })}
+            </Tag>
+          )}
+          <span className="text-xs text-text-secondary">
+            {t("net.proxy.import_paste")}
+          </span>
+        </div>
         <textarea
           aria-label="Clash YAML"
           className="form-input min-h-[180px] font-mono text-xs"
@@ -1091,7 +1433,7 @@ export function Proxy() {
       >
         <Field
           label={t("net.proxy.subscription_url")}
-          hint="仅支持 http/https，凭据保存在系统密钥库"
+          hint={t("net.proxy.subscription_url_hint")}
         >
           {({ id }) => (
             <input

@@ -312,6 +312,7 @@ pub fn plan_subscription_update(
         profile_name: profile.name.clone(),
         existing_nodes: existing_nodes.clone(),
         subscription_id: Some(id.clone()),
+        nodes_only: true,
     };
     let bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
 
@@ -369,6 +370,17 @@ pub fn plan_subscription_update(
         .filter(|issue| issue.is_blocking())
         .cloned()
         .collect();
+    if bundle.profile.nodes.is_empty()
+        && !blocking_issues
+            .iter()
+            .any(|issue| issue.code == "subscription_no_supported_nodes")
+    {
+        blocking_issues.push(ConfigIssue::blocking(
+            "subscription_no_supported_nodes",
+            "nodes",
+            "订阅里没有受支持的节点（当前支持 HTTP / SOCKS5 / Shadowsocks / Trojan）",
+        ));
+    }
     // Duplicate natural keys with nodes outside this subscription.
     let manual_keys: BTreeSet<String> = profile
         .nodes
@@ -751,10 +763,12 @@ mod tests {
         .unwrap();
         assert!(plan.summary.blocking);
         assert_eq!(plan.profile.nodes.len(), 2);
+        // vmess is the only node in this payload; nodes-only subscription
+        // import must refuse it instead of confirming an empty subscription.
         assert!(plan
             .blocking_issues
             .iter()
-            .any(|issue| issue.code == "unsupported_protocol_reference"));
+            .any(|issue| issue.code == "subscription_no_supported_nodes"));
     }
 
     #[test]

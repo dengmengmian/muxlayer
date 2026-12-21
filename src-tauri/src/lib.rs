@@ -489,6 +489,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_module_set_enabled,
             commands::network_module_remove,
             commands::network_ai_view,
+            commands::network_installed_apps,
+            commands::network_app_icon,
         ])
 }
 

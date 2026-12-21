@@ -105,7 +105,12 @@ impl DnsRuntime {
                 continue;
             }
             for address in &entry.addresses {
-                hints.entry(*address).or_insert_with(|| host.clone());
+                let slot = hints.entry(*address).or_insert_with(|| host.clone());
+                if slot != host {
+                    // Shared IPs (CDNs, reverse proxies) cannot be attributed to
+                    // one hostname; mark ambiguous instead of guessing.
+                    slot.clear();
+                }
             }
         }
         hints

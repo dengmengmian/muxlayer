@@ -8,7 +8,7 @@ import {
 import { toast } from "@/components/common/Toast";
 import { Button, Dot, Notice, type Tone } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { errorText } from "@/lib/networkApi";
+import { errorText, networkApi } from "@/lib/networkApi";
 import { usePolling } from "@/lib/usePolling";
 import { cn } from "@/lib/utils";
 import type {
@@ -135,7 +135,7 @@ export function formatDuration(ms: number): string {
   const seconds = ms / 1000;
   if (seconds < 60) return `${seconds.toFixed(1)} s`;
   const minutes = Math.floor(seconds / 60);
-  return `${minutes} 分 ${Math.round(seconds % 60)} 秒`;
+  return `${minutes}m ${Math.round(seconds % 60)}s`;
 }
 
 export function formatTime(ms?: number | null): string {
@@ -387,8 +387,9 @@ export function RuleEditor({
   nodes,
   groups,
   ruleSets,
-  showProcessName = true,
+  showProcessName = false,
   allowReorder = false,
+  hits,
 }: {
   rules: Rule[];
   onChange: (rules: Rule[]) => void;
@@ -397,6 +398,7 @@ export function RuleEditor({
   ruleSets: RuleSet[];
   showProcessName?: boolean;
   allowReorder?: boolean;
+  hits?: Record<string, number>;
 }) {
   const { t } = useI18n();
   // rule_set 必须有可选规则集，否则先隐藏该选项，避免产生必然阻断的规则。
@@ -494,6 +496,14 @@ export function RuleEditor({
             />
           </div>
           <div className="flex items-center gap-1">
+            {hits && (
+              <span
+                className="mr-1 whitespace-nowrap text-[11px] text-text-muted"
+                title={t("net.rules.hits")}
+              >
+                {t("net.rules.hits")} {hits[rule.id] ?? 0}
+              </span>
+            )}
             {allowReorder && (
               <>
                 <Button
@@ -522,7 +532,7 @@ export function RuleEditor({
               title={t("net.delete")}
               onClick={() => onChange(rules.filter((_, i) => i !== index))}
             >
-              删除
+              {t("net.delete")}
             </Button>
           </div>
         </div>
@@ -547,6 +557,179 @@ export function RuleEditor({
       </div>
     </div>
   );
+}
+
+const BACKEND_EN: Record<string, string> = {
+  尚未采样系统观测: "System observation has not sampled yet",
+  本机回环: "Loopback",
+  未知应用: "Unknown app",
+  "仅系统观测：连接未经过网络网关接管，无法在此断开":
+    "Observed only: not routed through the proxy gateway; cannot disconnect here",
+  "监听套接字没有远端连接，不可断开":
+    "Listening socket has no remote connection; cannot disconnect",
+  "系统代理已指向 MeshVia 本地入口。":
+    "System proxy points to the local proxy ingress.",
+  "系统代理未接管。": "System proxy is not taken over.",
+  "系统代理当前由其他应用占用；接管会临时覆盖它并保存原设置。":
+    "System proxy is currently used by another app; taking over snapshots and temporarily overrides it.",
+  "MeshVia 设置的系统代理已被其他应用修改；当前流量不会按 MeshVia 规则转发。":
+    "The system proxy set by MuxLayer was changed by another app; traffic is not routed by MuxLayer rules.",
+  "代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举，可能存在同一连接的两条视图，不会被合并为同一事实":
+    "Proxy-controlled and system-observed connections come from the gateway tracker and the OS socket table; the same connection may appear twice and is never merged as one fact.",
+  "连接建立后按当前应用策略转发；不遵循代理设置的应用不会被系统透明接管":
+    "Connections follow the app policy once sent to the dedicated ingress; apps ignoring proxy settings are not transparently intercepted",
+  "系统级透明拦截需要 Apple Network Extension 授权，当前版本未启用":
+    "System-wide transparent interception needs an Apple Network Extension authorization, not enabled in this build",
+  系统关键进程: "Critical system process",
+  系统进程: "System process",
+  当前应用: "This app",
+  其他用户的进程: "Process owned by another user",
+  进程身份已变化: "Process identity changed",
+};
+
+/// Translate known backend limitation/status strings for the English UI. Unknown
+/// technical details pass through untouched instead of being guessed.
+export function localizeBackend(text: string, locale: string): string {
+  if (!text) return text;
+  const exact = BACKEND_EN[text];
+  if (exact) return locale === "en" ? exact : text;
+  if (locale !== "en") return text;
+  if (text.startsWith("应用 ") && text.includes(" → ")) {
+    return text.replace("应用 ", "App ");
+  }
+  if (text.startsWith("netstat 未返回连接数据")) {
+    const protocols = text.match(/；([^；]+) 连接来自 lsof 枚举/)?.[1] ?? "";
+    const prefix = protocols ? `${protocols.toUpperCase()} ` : "";
+    return `netstat returned no connection data (system privacy or permission restriction); ${prefix}connections come from lsof enumeration and per-connection byte counters are unavailable`;
+  }
+  if (text.includes("系统观测约每 2 秒采样一次")) {
+    return "System observation samples about every 2 seconds; very short connections may be missed.";
+  }
+  if (text.includes("连接来自 lsof 枚举")) {
+    return text.replace(
+      "连接来自 lsof 枚举，连接级上下行字节不可用",
+      "connections come from lsof; per-connection byte counters are unavailable"
+    );
+  }
+  if (text.startsWith("netstat ") && text.includes("未返回连接数据")) {
+    return `${text.replace("未返回连接数据", "returned no connection data")}`;
+  }
+  if (text.includes("未返回连接数据")) {
+    return text
+      .replace(
+        /netstat (\w+) 未返回连接数据/g,
+        "netstat $1 returned no connection data"
+      )
+      .replace(/lsof (\w+) 返回失败状态/g, "lsof $1 failed with status")
+      .replace(/lsof (\w+) 不可用/g, "lsof $1 unavailable")
+      .replace(/与 /g, " and ")
+      .replace(/均未返回连接数据/g, "both returned no connection data");
+  }
+  return text;
+}
+
+export function useLocalize() {
+  const { locale } = useI18n();
+  return (text: string | null | undefined) =>
+    text ? localizeBackend(text, locale) : "";
+}
+
+const appIconCache = new Map<string, Promise<string | null>>();
+
+export function AppIcon({
+  identityKey,
+  label,
+  size = 28,
+}: {
+  identityKey?: string | null;
+  label: string;
+  size?: number;
+}) {
+  const [src, setSrc] = useState<string | null>(() => null);
+  useEffect(() => {
+    if (!identityKey) return;
+    let alive = true;
+    let promise = appIconCache.get(identityKey);
+    if (!promise) {
+      promise = networkApi.appIcon(identityKey).catch(() => null);
+      appIconCache.set(identityKey, promise);
+    }
+    void promise.then((value) => {
+      if (alive) setSrc(value ?? null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [identityKey]);
+  const initial = (label.trim()[0] ?? "?").toUpperCase();
+  return (
+    <span
+      aria-hidden="true"
+      className="flex flex-none items-center justify-center overflow-hidden rounded-[7px] bg-card-secondary text-xs font-semibold text-text-secondary shadow-hairline"
+      style={{ width: size, height: size }}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          width={size}
+          height={size}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        initial
+      )}
+    </span>
+  );
+}
+
+export function targetLabel(
+  target: Target | null | undefined,
+  profile: {
+    nodes: { id: string; label: string; enabled: boolean }[];
+    groups: { id: string; name: string }[];
+  } | null
+): string {
+  if (!target) return "—";
+  switch (target.kind) {
+    case "direct":
+      return "DIRECT";
+    case "reject":
+      return "REJECT";
+    case "outbound":
+      return (
+        profile?.nodes.find((node) => node.id === target.id)?.label ??
+        target.id ??
+        "—"
+      );
+    case "group":
+      return (
+        profile?.groups.find((group) => group.id === target.id)?.name ??
+        target.id ??
+        "—"
+      );
+  }
+}
+
+const NETWORK_CHANGED_EVENT = "muxlayer-network-changed";
+
+/// Broadcast that the shared proxy/runtime state changed (connect, disconnect,
+/// profile switch) so sibling pages refresh immediately instead of waiting
+/// for their next poll tick.
+export function notifyNetworkChanged() {
+  window.dispatchEvent(new Event(NETWORK_CHANGED_EVENT));
+}
+
+export function useNetworkChanged(callback: () => void) {
+  const ref = useRef(callback);
+  useEffect(() => {
+    ref.current = callback;
+  });
+  useEffect(() => {
+    const listener = () => ref.current();
+    window.addEventListener(NETWORK_CHANGED_EVENT, listener);
+    return () => window.removeEventListener(NETWORK_CHANGED_EVENT, listener);
+  }, []);
 }
 
 export function configNodes(nodes: ProxyNode[] | undefined) {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Button,
   Inspector,
@@ -20,77 +20,109 @@ import {
   formatDuration,
   formatTime,
   KeyValue,
-  Panel,
+  useLocalize,
   useResource,
   useSubmit,
 } from "./shared";
+import { HttpRequests } from "./HttpRequests";
 
 const loadConnections = () => networkApi.connectionsView();
 
-function stateTone(status: string): Tone {
+type Tab = "all" | "controlled" | "observed" | "http" | "history";
+
+function statusKey(status: string): string {
+  switch (status) {
+    case "connecting":
+      return "connecting";
+    case "active":
+      return "active";
+    case "closed":
+      return "closed";
+    case "failed":
+      return "failed";
+    case "rejected":
+      return "rejected";
+    default:
+      return status;
+  }
+}
+
+function statusTone(status: string): Tone {
   if (status === "active" || status === "connecting") return "live";
-  if (status === "failed") return "bad";
+  if (status === "failed" || status === "rejected") return "bad";
   return "neutral";
 }
 
-function transportTag(origin: string): { tone: Tone; key: string } {
-  return origin === "gateway"
-    ? { tone: "live", key: "net.connections.gateway_origin" }
-    : { tone: "neutral", key: "net.connections.system_origin" };
+function isOpenGateway(conn: GatewayConnection): boolean {
+  return conn.status === "active" || conn.status === "connecting";
 }
 
 export function Connections() {
   const { t } = useI18n();
-  const navigate = useNavigate();
+  const localize = useLocalize();
   const res = useResource(loadConnections, 2000);
   const submit = useSubmit();
-  const [view, setView] = useState<"gateway" | "system">("gateway");
   const [searchParams] = useSearchParams();
+  const [view, setView] = useState<Tab>("all");
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
-  const [selectedGateway, setSelectedGateway] =
-    useState<GatewayConnection | null>(null);
-  const [selectedObserved, setSelectedObserved] =
-    useState<ObservedConnection | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
-  const gatewayRows = useMemo(() => {
-    if (!res.data) return [];
+  const data = res.data;
+  const gatewayRows = useMemo(() => data?.gateway.connections ?? [], [data]);
+  const systemRows = useMemo(
+    () =>
+      (data?.system.connections ?? []).filter(
+        (conn) => conn.state !== "LISTEN" && conn.remote_addr !== "*"
+      ),
+    [data]
+  );
+  const openGateway = useMemo(
+    () => gatewayRows.filter(isOpenGateway),
+    [gatewayRows]
+  );
+  const historyGateway = useMemo(
+    () => gatewayRows.filter((conn) => !isOpenGateway(conn)),
+    [gatewayRows]
+  );
+
+  const filteredGateway = (rows: GatewayConnection[]) => {
     const q = query.trim().toLowerCase();
-    return res.data.gateway.connections.filter((c) => {
-      if (!q) return true;
-      return [
-        c.target_host,
-        c.app_name,
-        c.app_policy_label,
-        c.rule_label,
-        c.outbound_label,
-        String(c.target_port),
+    if (!q) return rows;
+    return rows.filter((conn) =>
+      [
+        conn.target_host,
+        conn.target_port,
+        conn.app_name,
+        conn.app_policy_label,
+        conn.app_key,
+        conn.rule_label,
+        conn.outbound_label,
+        conn.ingress,
       ]
-        .filter(Boolean)
-        .some((part) => String(part).toLowerCase().includes(q));
-    });
-  }, [res.data, query]);
-
-  const observedRows = useMemo(() => {
-    if (!res.data) return [];
+        .filter((part) => part !== undefined && part !== null)
+        .some((part) => String(part).toLowerCase().includes(q))
+    );
+  };
+  const filteredSystem = (rows: ObservedConnection[]) => {
     const q = query.trim().toLowerCase();
-    return res.data.system.connections.filter((c) => {
-      if (c.state === "LISTEN") return false;
-      if (!q) return true;
-      return [
-        c.remote_addr,
-        String(c.remote_port),
-        c.process_name,
-        c.app_label,
-        c.domain,
-        String(c.pid ?? ""),
+    if (!q) return rows;
+    return rows.filter((conn) =>
+      [
+        conn.remote_addr,
+        conn.remote_port,
+        conn.process_name,
+        conn.app_label,
+        conn.app_key,
+        conn.domain,
+        conn.pid,
       ]
-        .filter(Boolean)
-        .some((part) => String(part).toLowerCase().includes(q));
-    });
-  }, [res.data, query]);
+        .filter((part) => part !== undefined && part !== null)
+        .some((part) => String(part).toLowerCase().includes(q))
+    );
+  };
 
-  if (res.loading && !res.data) return <Loading />;
-  if (!res.data)
+  if (res.loading && !data) return <Loading />;
+  if (!data)
     return (
       <LoadFailed
         title={t("net.load_failed")}
@@ -99,422 +131,645 @@ export function Connections() {
         onRetry={() => void res.refresh()}
       />
     );
-  const data = res.data;
   const stats = data.gateway.stats;
+  const tabOptions: (readonly [Tab, string])[] = [
+    [
+      "all",
+      `${t("net.connections.tab.all")} ${openGateway.length + systemRows.length}`,
+    ],
+    [
+      "controlled",
+      `${t("net.connections.tab.controlled")} ${openGateway.length}`,
+    ],
+    ["observed", `${t("net.connections.tab.observed")} ${systemRows.length}`],
+    ["http", t("net.connections.tab.http")],
+    [
+      "history",
+      `${t("net.connections.tab.history")} ${historyGateway.length + data.gateway.failures.length}`,
+    ],
+  ];
+
+  const clearSelection = () => setSelectedKey(null);
+  const gatewayInView =
+    view === "all" || view === "controlled"
+      ? filteredGateway(openGateway)
+      : view === "history"
+        ? filteredGateway(historyGateway)
+        : [];
+  const systemInView =
+    view === "all" || view === "observed" ? filteredSystem(systemRows) : [];
+
+  const selectedGateway = selectedKey?.startsWith("g:")
+    ? (gatewayRows.find((conn) => `g:${conn.id}` === selectedKey) ?? null)
+    : null;
+  const selectedObserved = selectedKey?.startsWith("s:")
+    ? (systemRows.find((conn) => `s:${conn.id}` === selectedKey) ?? null)
+    : null;
+
+  const renderGatewayRow = (conn: GatewayConnection, history = false) => (
+    <tr
+      key={`g:${conn.id}`}
+      className={`cursor-pointer border-t border-border hover:bg-hover ${
+        selectedKey === `g:${conn.id}` ? "bg-selected" : ""
+      }`}
+      onClick={() => setSelectedKey(`g:${conn.id}`)}
+    >
+      <td className="max-w-[160px] px-3 py-1.5">
+        <span className="block truncate">
+          {conn.app_policy_label ?? conn.app_name ?? t("net.unknown")}
+        </span>
+        {conn.app_policy_label && conn.app_name && (
+          <span className="block truncate text-[11px] text-text-muted">
+            {conn.app_name}
+          </span>
+        )}
+      </td>
+      <td className="max-w-[220px] truncate px-3 py-1.5 font-mono text-xs">
+        {conn.target_host}:{conn.target_port}
+      </td>
+      <td className="max-w-[150px] truncate px-3 py-1.5 text-xs">
+        {conn.outbound_label ?? t("net.connections.exit_unknown")}
+        {conn.rule_label && (
+          <span className="block truncate text-[11px] text-text-muted">
+            {conn.rule_label}
+          </span>
+        )}
+      </td>
+      <td className="whitespace-nowrap px-3 py-1.5 text-xs text-text-secondary">
+        ↑ {formatBytes(conn.upload_bytes)} · ↓{" "}
+        {formatBytes(conn.download_bytes)}
+      </td>
+      <td className="px-3 py-1.5">
+        <Tag tone={statusTone(conn.status)}>
+          {t(`net.connections.status.${statusKey(conn.status)}`, conn.status)}
+        </Tag>
+      </td>
+      <td className="px-3 py-1.5 text-xs text-text-secondary">
+        <Tag tone={history ? "neutral" : "live"}>
+          {history
+            ? t("net.connections.tab.history")
+            : t("net.connections.gateway_origin")}
+        </Tag>
+      </td>
+      <td
+        className="px-3 py-1.5 text-right whitespace-nowrap"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {conn.disconnectable ? (
+          <Button
+            kind="ghost"
+            busy={submit.busy}
+            onClick={() =>
+              void submit
+                .run(
+                  () => networkApi.disconnectConnection(conn.id),
+                  t("net.connections.disconnect")
+                )
+                .then(() => res.refreshSilent())
+            }
+          >
+            {t("net.connections.disconnect")}
+          </Button>
+        ) : null}
+      </td>
+    </tr>
+  );
+
+  const renderObservedRow = (conn: ObservedConnection) => (
+    <tr
+      key={`s:${conn.id}`}
+      className={`cursor-pointer border-t border-border hover:bg-hover ${
+        selectedKey === `s:${conn.id}` ? "bg-selected" : ""
+      }`}
+      onClick={() => setSelectedKey(`s:${conn.id}`)}
+    >
+      <td className="max-w-[160px] px-3 py-1.5">
+        <span className="block truncate">
+          {conn.app_label ?? conn.process_name ?? t("net.unknown")}
+        </span>
+        <span className="block text-[11px] text-text-muted">
+          PID {conn.pid ?? "—"}
+        </span>
+      </td>
+      <td className="max-w-[210px] px-3 py-1.5">
+        <span className="block truncate font-mono text-xs">
+          {conn.remote_addr}:{conn.remote_port}
+        </span>
+        <span className="block truncate text-[11px] text-text-muted">
+          {conn.domain
+            ? conn.domain
+            : conn.domain_evidence === "dns_cache_ambiguous"
+              ? t("net.connections.domain_shared")
+              : t("net.connections.domain_unknown")}
+        </span>
+      </td>
+      <td className="max-w-[150px] px-3 py-1.5 text-xs">
+        <span className="block truncate">
+          {conn.exit_label
+            ? localize(conn.exit_label)
+            : t("net.connections.exit_unknown")}
+        </span>
+        {!conn.exit_label && (
+          <span className="block text-[11px] text-text-muted">
+            {t("net.connections.exit_unverified")}
+          </span>
+        )}
+      </td>
+      <td className="whitespace-nowrap px-3 py-1.5 text-xs text-text-secondary">
+        ↑ {formatBytes(conn.upload_bytes)} · ↓{" "}
+        {formatBytes(conn.download_bytes)}
+      </td>
+      <td className="px-3 py-1.5 text-xs">
+        <span className="block">{conn.transport.toUpperCase()}</span>
+        <span className="block text-[11px] text-text-muted">{conn.state}</span>
+      </td>
+      <td className="px-3 py-1.5 text-xs text-text-secondary">
+        <Tag>{t("net.connections.system_origin")}</Tag>
+      </td>
+      <td className="px-3 py-1.5" />
+    </tr>
+  );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
-          label={t("net.connections.gateway")}
+          label={t("net.tab.connections")}
           value={view}
-          options={[
-            [
-              "gateway",
-              `${t("net.connections.gateway")} ${data.gateway.connections.length}`,
-            ],
-            [
-              "system",
-              `${t("net.connections.system")} ${data.system.connections.filter((c) => c.state !== "LISTEN").length}`,
-            ],
-          ]}
+          options={tabOptions}
           onChange={(next) => {
             setView(next);
-            setSelectedGateway(null);
-            setSelectedObserved(null);
+            clearSelection();
           }}
         />
-        <input
-          aria-label={t("net.search")}
-          className="form-input h-8 max-w-[260px] py-1"
-          placeholder={t("net.connections.filter_placeholder")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Button kind="ghost" onClick={() => navigate("/network/http")}>
-          {t("net.connections.http")}
-        </Button>
+        {view !== "http" && (
+          <div className="relative">
+            <input
+              aria-label={t("net.search")}
+              className="form-input h-8 w-[220px] py-1 text-xs"
+              placeholder={t("net.connections.filter_placeholder")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        )}
+        {view !== "http" && (
+          <span className="text-xs text-text-secondary">
+            {t("net.connections.stats", {
+              controlled: openGateway.length,
+              observed: systemRows.length,
+            })}
+            {" · "}↑ {formatBytes(stats.upload_bytes)} ↓{" "}
+            {formatBytes(stats.download_bytes)}
+          </span>
+        )}
         <span className="flex-1" />
-        <span className="text-xs text-text-secondary">
-          {t("net.overview.up")} {formatBytes(stats.upload_bytes)} /{" "}
-          {t("net.overview.down")} {formatBytes(stats.download_bytes)}
-        </span>
+        {view !== "http" && (
+          <Button
+            kind="ghost"
+            busy={submit.busy}
+            onClick={() =>
+              void submit
+                .run(() => networkApi.observeNow(), t("net.refresh"))
+                .then(() => res.refreshSilent())
+            }
+          >
+            {t("net.refresh")}
+          </Button>
+        )}
       </div>
       {res.error && <Notice tone="warn">{res.error}</Notice>}
 
-      <div className="flex min-h-0 flex-1 gap-0">
-        <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
-          {view === "gateway" ? (
-            <Panel
-              title={t("net.connections.gateway")}
-              hint={`${stats.active} active · ${stats.total_connections} total · ${stats.failed_connections} failed`}
-            >
-              {gatewayRows.length === 0 ? (
-                <Empty>{t("net.connections.empty_gateway")}</Empty>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
-                    <thead>
-                      <tr className="text-xs text-text-secondary">
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.state")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.target")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.app")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.rule")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.outbound")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.bytes")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.duration")}
-                        </th>
-                        <th className="py-1.5 text-right font-medium" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {gatewayRows.map((conn) => (
-                        <tr
-                          key={conn.id}
-                          className="cursor-pointer border-t border-border hover:bg-hover"
-                          onClick={() => setSelectedGateway(conn)}
-                        >
-                          <td className="py-1.5 pr-3">
-                            <Tag tone={stateTone(conn.status)}>
-                              {conn.status}
-                            </Tag>
-                          </td>
-                          <td className="max-w-[220px] truncate py-1.5 pr-3 font-mono text-xs">
-                            {conn.target_host}:{conn.target_port}
-                          </td>
-                          <td className="py-1.5 pr-3">
-                            <span>
-                              {conn.app_policy_label ?? conn.app_name ?? "—"}
-                            </span>
-                            <span className="ml-1 text-xs text-text-muted">
-                              {conn.ingress}
-                            </span>
-                          </td>
-                          <td className="max-w-[140px] truncate py-1.5 pr-3 text-text-secondary">
-                            {conn.rule_label ?? "—"}
-                          </td>
-                          <td className="max-w-[140px] truncate py-1.5 pr-3 text-text-secondary">
-                            {conn.outbound_label ?? "—"}
-                          </td>
-                          <td className="py-1.5 pr-3 text-xs text-text-secondary">
-                            ↑{formatBytes(conn.upload_bytes)} ↓
-                            {formatBytes(conn.download_bytes)}
-                          </td>
-                          <td className="py-1.5 pr-3 text-xs text-text-secondary">
-                            {formatDuration(conn.duration_ms)}
-                          </td>
-                          <td className="py-1.5 text-right">
-                            {conn.disconnectable && (
-                              <Button
-                                kind="ghost"
-                                busy={submit.busy}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void submit
-                                    .run(() =>
-                                      networkApi.disconnectConnection(conn.id)
-                                    )
-                                    .then(() => res.refreshSilent());
-                                }}
-                              >
-                                {t("net.connections.disconnect")}
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Panel>
-          ) : (
-            <Panel
-              title={t("net.connections.system")}
-              hint={`${data.system.coverage.source} · ${formatTime(data.system.sampled_at_ms)}`}
-            >
-              {observedRows.length === 0 ? (
-                <Empty>{t("net.connections.empty_system")}</Empty>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[700px] border-collapse text-left text-[13px]">
-                    <thead>
-                      <tr className="text-xs text-text-secondary">
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.app")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.target")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.domain")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.state")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.outbound")}
-                        </th>
-                        <th className="py-1.5 pr-3 font-medium">
-                          {t("net.connections.bytes")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {observedRows.map((conn) => (
-                        <tr
-                          key={conn.id}
-                          className="cursor-pointer border-t border-border hover:bg-hover"
-                          onClick={() => setSelectedObserved(conn)}
-                        >
-                          <td className="py-1.5 pr-3">
-                            <div className="max-w-[180px] truncate">
-                              {conn.app_label ??
-                                conn.process_name ??
-                                t("net.unknown")}
-                            </div>
-                            <div className="text-xs text-text-muted">
-                              PID {conn.pid ?? "—"}
-                            </div>
-                          </td>
-                          <td className="max-w-[190px] truncate py-1.5 pr-3 font-mono text-xs">
-                            {conn.remote_addr}:{conn.remote_port}
-                          </td>
-                          <td className="py-1.5 pr-3">
-                            {conn.domain ? (
-                              <span className="truncate">{conn.domain}</span>
-                            ) : (
-                              <span className="text-text-muted">
-                                {t("net.connections.domain_unknown")}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-1.5 pr-3 text-xs">
-                            {conn.transport.toUpperCase()} · {conn.state}
-                          </td>
-                          <td className="py-1.5 pr-3">
-                            {conn.exit_verified ? (
-                              <span>{conn.exit_label}</span>
-                            ) : (
-                              <Tag>{t("net.connections.exit_unverified")}</Tag>
-                            )}
-                          </td>
-                          <td className="py-1.5 pr-3 text-xs text-text-secondary">
-                            ↑{formatBytes(conn.upload_bytes)} ↓
-                            {formatBytes(conn.download_bytes)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Panel>
-          )}
-
-          {view === "gateway" && data.gateway.failures.length > 0 && (
-            <Panel title={t("net.connections.failed")}>
-              <div className="flex flex-col gap-1.5 text-[13px]">
-                {data.gateway.failures.map((failure) => (
-                  <div
-                    key={failure.id}
-                    className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5"
-                  >
-                    <Tag tone="bad">{failure.category}</Tag>
-                    <span className="font-mono text-xs">
-                      {failure.target_host}:{failure.target_port}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs">
-                      {failure.message ?? failure.code ?? ""}
-                    </span>
-                    <span className="text-xs text-text-muted">
-                      {formatTime(failure.at_ms)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </Panel>
-          )}
-
-          <Panel title={t("net.limitations")}>
-            <ul className="flex flex-col gap-1 text-xs text-text-secondary">
-              {data.limitations.map((item, index) => (
-                <li key={index}>· {item}</li>
-              ))}
-            </ul>
-          </Panel>
+      {view === "http" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <HttpRequests />
         </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 gap-0">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+            <div className="surface-panel flex min-h-0 flex-1 flex-col">
+              {view === "all" && (
+                <>
+                  {gatewayInView.length === 0 && systemInView.length === 0 ? (
+                    <Empty>{t("net.connections.empty_all")}</Empty>
+                  ) : (
+                    <div className="surface-scroll min-h-0 flex-1 overflow-auto">
+                      <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
+                        <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+                          <tr className="text-xs text-text-secondary">
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.app")}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.target")}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.outbound")}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.bytes")}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.state")}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {t("net.connections.source_col")}
+                            </th>
+                            <th className="px-3 py-2" />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {gatewayInView.map((conn) =>
+                            renderGatewayRow(conn, false)
+                          )}
+                          {systemInView.map(renderObservedRow)}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+              {view === "controlled" && (
+                <div className="surface-scroll min-h-0 flex-1 overflow-auto">
+                  {gatewayInView.length === 0 ? (
+                    <Empty>{t("net.connections.empty_gateway")}</Empty>
+                  ) : (
+                    <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+                      <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+                        <tr className="text-xs text-text-secondary">
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.app")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.target")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.outbound")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.bytes")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.state")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.source_col")}
+                          </th>
+                          <th className="px-3 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {gatewayInView.map((conn) =>
+                          renderGatewayRow(conn, false)
+                        )}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+              {view === "observed" && (
+                <div className="surface-scroll min-h-0 flex-1 overflow-auto">
+                  {systemInView.length === 0 ? (
+                    <Empty>{t("net.connections.empty_system")}</Empty>
+                  ) : (
+                    <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
+                      <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+                        <tr className="text-xs text-text-secondary">
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.app")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.target")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.outbound")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.bytes")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.state")}
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            {t("net.connections.source_col")}
+                          </th>
+                          <th className="px-3 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody>{systemInView.map(renderObservedRow)}</tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+              {view === "history" && (
+                <div className="surface-scroll min-h-0 flex-1 overflow-auto">
+                  {gatewayInView.length === 0 &&
+                  data.gateway.failures.length === 0 ? (
+                    <Empty>{t("net.connections.empty_history")}</Empty>
+                  ) : (
+                    <>
+                      {gatewayInView.length > 0 && (
+                        <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+                          <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+                            <tr className="text-xs text-text-secondary">
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.app")}
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.target")}
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.outbound")}
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.bytes")}
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.state")}
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                {t("net.connections.source_col")}
+                              </th>
+                              <th className="px-3 py-2" />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {gatewayInView.map((conn) =>
+                              renderGatewayRow(conn, true)
+                            )}
+                          </tbody>
+                        </table>
+                      )}
+                      {data.gateway.failures.length > 0 && (
+                        <div className="flex flex-col gap-1.5 border-t border-border p-3">
+                          <h3 className="text-xs font-medium text-text-secondary">
+                            {t("net.connections.failed")}
+                          </h3>
+                          {data.gateway.failures.map((failure) => (
+                            <div
+                              key={failure.id}
+                              className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5 text-xs"
+                            >
+                              <Tag tone="bad">{failure.category}</Tag>
+                              <span className="font-mono">
+                                {failure.target_host}:{failure.target_port}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">
+                                {localize(
+                                  failure.message ?? failure.code ?? ""
+                                )}
+                              </span>
+                              <span className="text-text-muted">
+                                {formatTime(failure.at_ms)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-text-muted">
+              <span>
+                {t("net.connections.sample", {
+                  time: formatTime(data.sampled_at_ms),
+                })}
+              </span>
+              {data.limitations.length > 0 && (
+                <details className="min-w-0">
+                  <summary className="cursor-pointer">
+                    {t("net.connections.limitations_toggle", {
+                      n: data.limitations.length,
+                    })}
+                  </summary>
+                  <ul className="mt-1 flex flex-col gap-0.5">
+                    {data.limitations.map((item, index) => (
+                      <li key={index}>· {localize(item)}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          </div>
 
-        {view === "gateway" && selectedGateway && (
-          <Inspector
-            title={t("net.connections.detail")}
-            subtitle={`#${selectedGateway.id} · ${selectedGateway.status}`}
-            onClose={() => setSelectedGateway(null)}
-          >
-            <InspectorSection title={t("net.connections.target")}>
-              <KeyValue label={t("net.connections.target")} mono>
-                {selectedGateway.target_host}:{selectedGateway.target_port}
-              </KeyValue>
-              <KeyValue label={t("net.connections.domain")} mono>
-                {selectedGateway.protocol.toUpperCase()} /{" "}
-                {selectedGateway.network}
-              </KeyValue>
-              {selectedGateway.resolved_ips.length > 0 && (
-                <KeyValue label="IP" mono>
-                  {selectedGateway.resolved_ips.join(", ")}
+          {selectedGateway && (
+            <Inspector
+              title={t("net.connections.detail")}
+              subtitle={`#${selectedGateway.id} · ${t(
+                `net.connections.status.${statusKey(selectedGateway.status)}`,
+                selectedGateway.status
+              )}`}
+              onClose={clearSelection}
+            >
+              <InspectorSection title={t("net.connections.target")}>
+                <KeyValue label={t("net.connections.target")} mono>
+                  {selectedGateway.target_host}:{selectedGateway.target_port}
                 </KeyValue>
-              )}
-              <KeyValue label={t("net.connections.source")} mono>
-                {selectedGateway.source_ip}:{selectedGateway.source_port}
-              </KeyValue>
-            </InspectorSection>
-            <InspectorSection title={t("net.connections.app")}>
-              <KeyValue label={t("net.connections.app")}>
-                {selectedGateway.app_policy_label ??
-                  selectedGateway.app_name ??
-                  "—"}
-              </KeyValue>
-              <KeyValue label={t("net.connections.ingress")} mono>
-                {selectedGateway.ingress}
-              </KeyValue>
-              {selectedGateway.app_key && (
-                <KeyValue label={t("net.apps.identity")} mono>
-                  {selectedGateway.app_key}
+                <KeyValue label={t("net.connections.state")}>
+                  {selectedGateway.protocol.toUpperCase()} /{" "}
+                  {selectedGateway.network}
                 </KeyValue>
-              )}
-              {selectedGateway.app_policy_id && (
-                <KeyValue label={t("net.connections.app_policy")} mono>
-                  {selectedGateway.app_policy_id}
-                </KeyValue>
-              )}
-            </InspectorSection>
-            <InspectorSection title={t("net.connections.outbound")}>
-              <KeyValue label={t("net.connections.rule")}>
-                {selectedGateway.rule_label ?? "—"}
-              </KeyValue>
-              <KeyValue label={t("net.connections.outbound")}>
-                {selectedGateway.outbound_label ?? "—"}
-                {selectedGateway.outbound_kind
-                  ? ` (${selectedGateway.outbound_kind})`
-                  : ""}
-              </KeyValue>
-              <KeyValue label={t("net.connections.duration")}>
-                {formatDuration(selectedGateway.duration_ms)}
-              </KeyValue>
-              <KeyValue label={t("net.connections.bytes")}>
-                ↑ {formatBytes(selectedGateway.upload_bytes)} · ↓{" "}
-                {formatBytes(selectedGateway.download_bytes)}
-              </KeyValue>
-            </InspectorSection>
-            {(selectedGateway.detail || selectedGateway.failure) && (
-              <InspectorSection title={t("net.http.notes")}>
-                {selectedGateway.detail && (
-                  <p className="text-xs text-text-secondary">
-                    {selectedGateway.detail}
-                  </p>
+                {selectedGateway.resolved_ips.length > 0 && (
+                  <KeyValue label="IP" mono>
+                    {selectedGateway.resolved_ips.join(", ")}
+                  </KeyValue>
                 )}
-                {selectedGateway.failure && (
-                  <Notice tone="bad">
-                    {selectedGateway.failure.category}
-                    {selectedGateway.failure.message
-                      ? `: ${selectedGateway.failure.message}`
-                      : ""}
-                  </Notice>
+                <KeyValue label={t("net.connections.source")} mono>
+                  {selectedGateway.source_ip}:{selectedGateway.source_port}
+                </KeyValue>
+              </InspectorSection>
+              <InspectorSection title={t("net.connections.app")}>
+                <KeyValue label={t("net.connections.app")}>
+                  {selectedGateway.app_policy_label ??
+                    selectedGateway.app_name ??
+                    t("net.unknown")}
+                </KeyValue>
+                <KeyValue label={t("net.connections.ingress")} mono>
+                  {selectedGateway.ingress}
+                </KeyValue>
+                {selectedGateway.app_key && (
+                  <KeyValue label={t("net.apps.identity")} mono>
+                    {selectedGateway.app_key}
+                  </KeyValue>
+                )}
+                {selectedGateway.app_key && (
+                  <Link
+                    to={`/network/apps?q=${encodeURIComponent(selectedGateway.app_key)}`}
+                    className="link text-xs"
+                  >
+                    {t("net.connections.jump_app")} →
+                  </Link>
                 )}
               </InspectorSection>
-            )}
-          </Inspector>
-        )}
+              <InspectorSection title={t("net.connections.outbound")}>
+                <KeyValue label={t("net.connections.rule")}>
+                  {selectedGateway.rule_label ?? "—"}
+                </KeyValue>
+                <KeyValue label={t("net.connections.outbound")}>
+                  {selectedGateway.outbound_label ??
+                    t("net.connections.exit_unknown")}
+                  {selectedGateway.outbound_kind
+                    ? ` (${selectedGateway.outbound_kind})`
+                    : ""}
+                </KeyValue>
+                <KeyValue label={t("net.connections.duration")}>
+                  {formatDuration(selectedGateway.duration_ms)}
+                </KeyValue>
+                <KeyValue label={t("net.connections.bytes")}>
+                  ↑ {formatBytes(selectedGateway.upload_bytes)} · ↓{" "}
+                  {formatBytes(selectedGateway.download_bytes)}
+                </KeyValue>
+                {selectedGateway.rule_id && (
+                  <Link to="/network/rules" className="link text-xs">
+                    {t("net.connections.jump_rule")} →
+                  </Link>
+                )}
+              </InspectorSection>
+              {(selectedGateway.detail || selectedGateway.failure) && (
+                <InspectorSection title={t("net.http.notes")}>
+                  {selectedGateway.detail && (
+                    <p className="text-xs text-text-secondary">
+                      {localize(selectedGateway.detail)}
+                    </p>
+                  )}
+                  {selectedGateway.failure && (
+                    <Notice tone="bad">
+                      {selectedGateway.failure.category}
+                      {selectedGateway.failure.message
+                        ? `: ${localize(selectedGateway.failure.message)}`
+                        : ""}
+                    </Notice>
+                  )}
+                </InspectorSection>
+              )}
+              {selectedGateway.disconnectable && (
+                <InspectorSection>
+                  <Button
+                    busy={submit.busy}
+                    onClick={() =>
+                      void submit
+                        .run(
+                          () =>
+                            networkApi.disconnectConnection(selectedGateway.id),
+                          t("net.connections.disconnect")
+                        )
+                        .then(() => res.refreshSilent())
+                    }
+                  >
+                    {t("net.connections.disconnect")}
+                  </Button>
+                </InspectorSection>
+              )}
+            </Inspector>
+          )}
 
-        {view === "system" && selectedObserved && (
-          <Inspector
-            title={t("net.connections.detail")}
-            subtitle={selectedObserved.origin}
-            onClose={() => setSelectedObserved(null)}
-          >
-            <InspectorSection title={t("net.connections.target")}>
-              <KeyValue label={t("net.connections.source")} mono>
-                {selectedObserved.local_addr}:{selectedObserved.local_port}
-              </KeyValue>
-              <KeyValue label={t("net.connections.target")} mono>
-                {selectedObserved.remote_addr}:{selectedObserved.remote_port}
-              </KeyValue>
-              <KeyValue label={t("net.connections.state")}>
-                {selectedObserved.family} ·{" "}
-                {selectedObserved.transport.toUpperCase()} ·{" "}
-                {selectedObserved.state}
-              </KeyValue>
-              {selectedObserved.interface && (
-                <KeyValue label="interface" mono>
-                  {selectedObserved.interface}
+          {selectedObserved && (
+            <Inspector
+              title={t("net.connections.detail")}
+              subtitle={selectedObserved.transport.toUpperCase()}
+              onClose={clearSelection}
+            >
+              <InspectorSection title={t("net.connections.target")}>
+                <KeyValue label={t("net.connections.source")} mono>
+                  {selectedObserved.local_addr}:{selectedObserved.local_port}
                 </KeyValue>
-              )}
-            </InspectorSection>
-            <InspectorSection title={t("net.connections.app")}>
-              <KeyValue label={t("net.connections.app")}>
-                {selectedObserved.app_label ??
-                  selectedObserved.process_name ??
-                  t("net.unknown")}
-              </KeyValue>
-              <KeyValue label={t("net.connections.pid")} mono>
-                {selectedObserved.pid ?? "—"}
-              </KeyValue>
-              {selectedObserved.app_key && (
-                <KeyValue label={t("net.apps.identity")} mono>
-                  {selectedObserved.app_key}
+                <KeyValue label={t("net.connections.target")} mono>
+                  {selectedObserved.remote_addr}:{selectedObserved.remote_port}
                 </KeyValue>
-              )}
-            </InspectorSection>
-            <InspectorSection title={t("net.connections.domain")}>
-              <KeyValue label={t("net.connections.domain")}>
-                {selectedObserved.domain ?? t("net.connections.domain_unknown")}
-              </KeyValue>
-              <KeyValue label={t("net.connections.source")} mono>
-                {selectedObserved.domain_evidence}
-              </KeyValue>
-              <KeyValue label={t("net.connections.exit_unverified")}>
-                <Tag tone={transportTag(selectedObserved.origin).tone}>
-                  {t(transportTag(selectedObserved.origin).key)}
-                </Tag>
-              </KeyValue>
-              {selectedObserved.control_reason && (
-                <p className="mt-1 text-xs text-text-muted">
-                  {selectedObserved.control_reason}
+                <KeyValue label={t("net.connections.state")}>
+                  {selectedObserved.family} ·{" "}
+                  {selectedObserved.transport.toUpperCase()} ·{" "}
+                  {selectedObserved.state}
+                </KeyValue>
+                {selectedObserved.interface && (
+                  <KeyValue label={t("net.connections.ingress")} mono>
+                    {selectedObserved.interface}
+                  </KeyValue>
+                )}
+              </InspectorSection>
+              <InspectorSection title={t("net.connections.app")}>
+                <KeyValue label={t("net.connections.app")}>
+                  {selectedObserved.app_label ??
+                    selectedObserved.process_name ??
+                    t("net.unknown")}
+                </KeyValue>
+                <KeyValue label={t("net.connections.pid")} mono>
+                  {selectedObserved.pid ?? "—"}
+                </KeyValue>
+                {selectedObserved.app_key && (
+                  <KeyValue label={t("net.apps.identity")} mono>
+                    {selectedObserved.app_key}
+                  </KeyValue>
+                )}
+                <div className="flex flex-wrap gap-3">
+                  {selectedObserved.pid && (
+                    <Link
+                      to={`/network/processes?q=${selectedObserved.pid}`}
+                      className="link text-xs"
+                    >
+                      {t("net.connections.jump_process")} →
+                    </Link>
+                  )}
+                  {selectedObserved.app_key && (
+                    <Link
+                      to={`/network/apps?q=${encodeURIComponent(selectedObserved.app_key)}`}
+                      className="link text-xs"
+                    >
+                      {t("net.connections.jump_app")} →
+                    </Link>
+                  )}
+                </div>
+              </InspectorSection>
+              <InspectorSection title={t("net.connections.domain")}>
+                <KeyValue label={t("net.connections.domain")}>
+                  {selectedObserved.domain ??
+                    (selectedObserved.domain_evidence === "dns_cache_ambiguous"
+                      ? t("net.connections.domain_shared")
+                      : t("net.connections.domain_unknown"))}
+                </KeyValue>
+                <KeyValue label={t("net.connections.evidence")}>
+                  {t(
+                    `net.connections.evidence.${selectedObserved.domain_evidence}`,
+                    selectedObserved.domain_evidence
+                  )}
+                </KeyValue>
+                <KeyValue label={t("net.connections.outbound")}>
+                  {selectedObserved.exit_label
+                    ? localize(selectedObserved.exit_label)
+                    : t("net.connections.exit_unknown")}
+                </KeyValue>
+                <span className="text-[11px] text-text-muted">
+                  {t("net.connections.exit_unverified")}
+                </span>
+              </InspectorSection>
+              <InspectorSection title={t("net.connections.bytes")}>
+                <KeyValue label={t("net.overview.up")}>
+                  {formatBytes(selectedObserved.upload_bytes)}
+                </KeyValue>
+                <KeyValue label={t("net.overview.down")}>
+                  {formatBytes(selectedObserved.download_bytes)}
+                </KeyValue>
+                <KeyValue label={t("net.processes.started")}>
+                  {selectedObserved.started_at_ms
+                    ? formatTime(selectedObserved.started_at_ms)
+                    : "—"}
+                </KeyValue>
+                {selectedObserved.failure && (
+                  <Notice tone="warn">
+                    {localize(selectedObserved.failure)}
+                  </Notice>
+                )}
+                <p className="text-xs text-text-secondary">
+                  {localize(selectedObserved.control_reason) ||
+                    t("net.connections.observed_only_reason")}
                 </p>
-              )}
-            </InspectorSection>
-            <InspectorSection title={t("net.connections.bytes")}>
-              <KeyValue label={t("net.overview.up")}>
-                {formatBytes(selectedObserved.upload_bytes)}
-              </KeyValue>
-              <KeyValue label={t("net.overview.down")}>
-                {formatBytes(selectedObserved.download_bytes)}
-              </KeyValue>
-              <KeyValue label={t("net.connections.duration")}>
-                {selectedObserved.started_at_ms
-                  ? formatTime(selectedObserved.started_at_ms)
-                  : "—"}
-              </KeyValue>
-              {selectedObserved.failure && (
-                <Notice tone="warn">{selectedObserved.failure}</Notice>
-              )}
-            </InspectorSection>
-          </Inspector>
-        )}
-      </div>
+              </InspectorSection>
+            </Inspector>
+          )}
+        </div>
+      )}
     </div>
   );
 }

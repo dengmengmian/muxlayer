@@ -8,6 +8,7 @@
 
 pub mod ai;
 pub mod apps;
+pub mod builtin;
 pub mod clash;
 pub mod compile;
 pub mod config;

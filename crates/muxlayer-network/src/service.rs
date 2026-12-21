@@ -312,6 +312,7 @@ pub struct AppPolicyView {
     pub enabled: bool,
     pub status: String,
     pub listen: Option<String>,
+    pub planned_listen: Option<String>,
     pub accepted: u64,
     pub active_connections: u64,
     pub upload_limit_kbps: Option<u32>,
@@ -359,6 +360,7 @@ pub struct ProcessPageView {
     pub traffic: Vec<ProcessTrafficDelta>,
     pub connection_counts: BTreeMap<u32, usize>,
     pub app_keys: BTreeMap<u32, String>,
+    pub app_labels: BTreeMap<u32, String>,
     pub sampled_at_ms: u64,
     pub limitations: Vec<String>,
 }
@@ -570,7 +572,6 @@ impl NetworkService {
         };
         // Recover a system proxy journal left by a previous abnormal exit.
         system_proxy.recover();
-        let recovery_note = false;
         let ai_shim_listener =
             std::net::TcpListener::bind("127.0.0.1:0")
                 .ok()
@@ -617,12 +618,18 @@ impl NetworkService {
         if let Some(addr) = ai_shim_addr {
             ai::set_proxy_shim_url(Some(format!("http://{addr}")));
         }
-        if recovery_note {
+        // Secrets loaded from the keychain need their envelope format before
+        // any probe/connect happens after a restart (otherwise HTTP/SOCKS
+        // credentials are misread as plain passwords).
+        if let Some(active) = config.active() {
+            service.resolver.set_formats_for_profile(active);
+        }
+        if let Some(note) = service.system_proxy.recovery_note() {
             service
                 .startup_warnings
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push("系统代理恢复流程异常，已保留恢复记录".to_owned());
+                .push(note);
         }
         // Restore a persisted debugging CA from the secret store (never from
         // the profile JSON).
@@ -816,6 +823,23 @@ impl NetworkService {
             }
             *background = Some(BackgroundState { cancel, tasks });
         }
+        // Respect the persisted "connect on launch" switch (default off).
+        if let Ok(config) = self.store.load() {
+            if config
+                .active()
+                .is_some_and(|profile| profile.inbound.auto_connect)
+            {
+                let status = self.runtime.status().await;
+                if status.state != GatewayState::Running {
+                    if let Err(error) = self.set_connected(true, false).await {
+                        self.startup_warnings
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(format!("自动连接失败：{}", error.message));
+                    }
+                }
+            }
+        }
     }
 
     pub fn stop_background(&self) {
@@ -946,6 +970,7 @@ impl NetworkService {
             enabled: profile.capture.mitm_enabled && !authorized_hosts.is_empty(),
             authorized_hosts,
             max_body_bytes: profile.capture.max_body_bytes as usize,
+            max_records: profile.capture.max_records as usize,
         };
         self.runtime
             .https_debug()
@@ -1115,7 +1140,15 @@ impl NetworkService {
             .active()
             .cloned()
             .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
-        let was_running = self.runtime.status().await.state == GatewayState::Running;
+        let old_status = self.runtime.status().await;
+        let was_running = old_status.state == GatewayState::Running;
+        let old_target = self.current_target(&old_status);
+        let old_proxy = if was_running {
+            Some(self.system_proxy_status_async(&old_status).await?)
+        } else {
+            None
+        };
+        let mut retargeted = false;
         if was_running {
             let compiled = match compile_profile(&new_active) {
                 Ok(compiled) => compiled,
@@ -1133,6 +1166,45 @@ impl NetworkService {
                     self.rollback_runtime_to(old).await;
                 }
                 return Err(error.into());
+            }
+            // If the system proxy is owned and the listen address changed
+            // (port edit or profile switch), point it at the new listener.
+            if old_proxy.as_ref().is_some_and(|proxy| proxy.owned) {
+                let new_status = self.runtime.status().await;
+                let new_target = self.current_target(&new_status);
+                if new_target != old_target {
+                    if let Some(target) = new_target.clone() {
+                        let manager = self.system_proxy.clone();
+                        let target_for_task = target.clone();
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            manager.enable(&target_for_task, true)
+                        })
+                        .await;
+                        let failed = match outcome {
+                            Ok(Ok(_)) => None,
+                            Ok(Err(error)) => Some(NetworkError::from(error)),
+                            Err(error) => Some(NetworkError::with_detail(
+                                "system_proxy_failed",
+                                "更新系统代理端口任务失败",
+                                error.to_string(),
+                            )),
+                        };
+                        if let Some(error) = failed {
+                            if let Some(old) = old_active {
+                                self.rollback_runtime_to(old).await;
+                            }
+                            if let Some(old_target) = old_target.clone() {
+                                let manager = self.system_proxy.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    manager.enable(&old_target, true)
+                                })
+                                .await;
+                            }
+                            return Err(error);
+                        }
+                        retargeted = true;
+                    }
+                }
             }
         } else {
             self.resolver.set_formats_for_profile(&new_active);
@@ -1153,6 +1225,14 @@ impl NetworkService {
                         self.rollback_runtime_to(old).await;
                     }
                 }
+                if retargeted {
+                    if let Some(old_target) = old_target.clone() {
+                        let manager = self.system_proxy.clone();
+                        let _ =
+                            tokio::task::spawn_blocking(move || manager.enable(&old_target, true))
+                                .await;
+                    }
+                }
                 Err(error)
             }
         }
@@ -1166,6 +1246,15 @@ impl NetworkService {
     ) -> NetworkResult<(NativeConfig, Option<Profile>, Vec<String>)> {
         let mut config = self.store.load()?;
         let old_profile = config.profile(&incoming.id).cloned();
+        if let Some(old) = old_profile.as_ref() {
+            if incoming.revision != 0 && incoming.revision != old.revision {
+                return Err(NetworkError::with_detail(
+                    "config_revision_conflict",
+                    "配置已在其他页面更新，请刷新后重试",
+                    format!("当前版本 {}，提交版本 {}", old.revision, incoming.revision),
+                ));
+            }
+        }
         let prepared = Self::prepare_profile_for_save(&incoming, old_profile.as_ref());
         let blocking: Vec<ConfigIssue> = prepared
             .validate()
@@ -1475,6 +1564,7 @@ impl NetworkService {
                 .map(|p| p.nodes.clone())
                 .unwrap_or_default(),
             subscription_id: None,
+            nodes_only: false,
         };
         let bundle = import_clash_yaml(yaml, &options)?;
         let blocking: Vec<ConfigIssue> = bundle
@@ -2047,12 +2137,17 @@ impl NetworkService {
             result.map_err(NetworkError::from)?;
         }
         // Persist the user's intent on the active profile without re-applying
-        // the runtime (the takeover itself is already in effect).
+        // the runtime (the takeover itself is already in effect). Bump the
+        // revision so stale editors get a conflict instead of overwriting it.
         if let Ok(mut config) = self.store.load() {
             if let Some(active_id) = config.active_profile.clone() {
                 if let Some(profile) = config.profile_mut(&active_id) {
-                    profile.inbound.system_proxy = enabled;
-                    let _ = self.store.save(&config);
+                    if profile.inbound.system_proxy != enabled {
+                        profile.inbound.system_proxy = enabled;
+                        profile.revision = profile.revision.saturating_add(1);
+                        profile.updated_at_ms = now_ms();
+                        let _ = self.store.save(&config);
+                    }
                 }
             }
         }
@@ -2320,7 +2415,17 @@ impl NetworkService {
                     .count(),
             })
             .collect();
-        let blocking_issues = profile.blocking_issues();
+        let mut blocking_issues = profile.blocking_issues();
+        if let Err(issues) = compile_profile(&profile) {
+            for issue in issues {
+                if !blocking_issues
+                    .iter()
+                    .any(|existing| existing.code == issue.code && existing.field == issue.field)
+                {
+                    blocking_issues.push(issue);
+                }
+            }
+        }
         Ok(ProxyCenterView {
             profile_id: profile.id.clone(),
             profile_name: profile.name.clone(),
@@ -2413,6 +2518,7 @@ impl NetworkService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let gateway_connections = self.runtime.connections();
+        let planned_ports = crate::compile::planned_app_ingress_ports(&profile);
         let mut policies = Vec::new();
         for policy in &profile.app_policies {
             let runtime = ingress_by_id.get(&policy.id);
@@ -2434,9 +2540,25 @@ impl NetworkService {
             let listen = runtime
                 .and_then(|item| item.listen)
                 .map(|addr| addr.to_string());
-            let launch_env = runtime.and_then(|item| item.listen).map(|addr| {
-                crate::apps::proxy_environment_text(&addr.ip().to_string(), addr.port(), &[])
-            });
+            let planned_listen = if policy.enabled {
+                planned_ports
+                    .get(&policy.id)
+                    .map(|port| format!("127.0.0.1:{port}"))
+            } else {
+                None
+            };
+            let launch_listen = runtime
+                .and_then(|item| item.listen)
+                .map(|addr| (addr.ip().to_string(), addr.port()))
+                .or_else(|| {
+                    policy.enabled.then(|| {
+                        planned_ports
+                            .get(&policy.id)
+                            .map(|port| ("127.0.0.1".to_owned(), *port))
+                    })?
+                });
+            let launch_env =
+                launch_listen.map(|(ip, port)| crate::apps::proxy_environment_text(&ip, port, &[]));
             let quota_entry = quota.get(&policy.id);
             let quota_view = PolicyQuotaView {
                 quota_bytes: policy.quota_bytes,
@@ -2454,6 +2576,7 @@ impl NetworkService {
                 enabled: policy.enabled,
                 status,
                 listen,
+                planned_listen,
                 accepted,
                 active_connections,
                 upload_limit_kbps: policy.upload_limit_kbps,
@@ -2655,6 +2778,7 @@ impl NetworkService {
         };
         let mut connection_counts: BTreeMap<u32, usize> = BTreeMap::new();
         let mut app_keys: BTreeMap<u32, String> = BTreeMap::new();
+        let mut app_labels: BTreeMap<u32, String> = BTreeMap::new();
         for connection in &latest.connections {
             if connection.state == "LISTEN" || connection.remote_addr == "*" {
                 continue;
@@ -2663,6 +2787,9 @@ impl NetworkService {
                 *connection_counts.entry(pid).or_insert(0) += 1;
                 if let Some(key) = &connection.app_key {
                     app_keys.entry(pid).or_insert_with(|| key.clone());
+                }
+                if let Some(label) = &connection.app_label {
+                    app_labels.entry(pid).or_insert_with(|| label.clone());
                 }
             }
         }
@@ -2673,6 +2800,7 @@ impl NetworkService {
             traffic: latest.traffic,
             connection_counts,
             app_keys,
+            app_labels,
             sampled_at_ms: last_sampled.max(latest.sampled_at_ms),
             limitations,
         }
@@ -3106,20 +3234,32 @@ impl NetworkService {
     // ── misc helpers ───────────────────────────────────────────
 
     pub fn app_launch_env(&self, policy_id: &str) -> NetworkResult<String> {
-        let status = self
-            .runtime
-            .app_ingress_status()
-            .into_iter()
+        let profile = self.get_active_profile()?;
+        let policy = profile
+            .app_policies
+            .iter()
+            .find(|policy| policy.id == policy_id && policy.enabled)
+            .ok_or_else(|| NetworkError::new("app_policy_missing", "应用策略不存在或未启用"))?;
+        // The ingress port is derived deterministically from the policy id so
+        // the launch env keeps working across reconnects and restarts even
+        // when the gateway is currently stopped.
+        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+        let port = compiled
+            .config
+            .app_ingresses
+            .iter()
             .find(|item| item.id == policy_id)
-            .ok_or_else(|| NetworkError::new("app_ingress_not_running", "应用代理入口尚未运行"))?;
-        let listen = status.listen.ok_or_else(|| {
-            NetworkError::new("app_ingress_not_running", "应用代理入口没有监听地址")
-        })?;
-        Ok(crate::apps::proxy_environment_text(
-            &listen.ip().to_string(),
-            listen.port(),
-            &[],
-        ))
+            .map(|item| item.listen_port)
+            .filter(|port| *port != 0)
+            .or_else(|| {
+                crate::compile::planned_app_ingress_ports(&profile)
+                    .get(&policy.id)
+                    .copied()
+            })
+            .ok_or_else(|| {
+                NetworkError::new("app_ingress_unavailable", "应用代理入口无法分配端口")
+            })?;
+        Ok(crate::apps::proxy_environment_text("127.0.0.1", port, &[]))
     }
 }
 

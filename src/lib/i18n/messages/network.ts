@@ -4,10 +4,6 @@ export const network: MessageTable = {
   "shell.network": ["网络", "Network"],
 
   "net.title": ["网络中心", "Network Center"],
-  "net.subtitle": [
-    "代理、应用网络策略、系统观测与连接管理",
-    "Proxy, per-app policy, system observation and connections",
-  ],
   "net.connect": ["连接", "Connect"],
   "net.disconnect": ["断开", "Disconnect"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
@@ -52,17 +48,12 @@ export const network: MessageTable = {
   "net.proxy.group_name": ["策略组名称", "Group name"],
   "net.apps.label": ["显示名称", "Display name"],
   "net.apps.identity_value": ["身份值", "Identity value"],
-  "net.processes.filter_network": ["有网络活动", "With network activity"],
   "net.processes.self": ["当前应用", "This app"],
   "net.overview.up": ["上传", "Upload"],
   "net.overview.down": ["下载", "Download"],
-  "net.overview.active_conn": ["活跃连接", "Active connections"],
   "net.overview.observed_conn": ["系统可观测连接", "Observed connections"],
   "net.overview.observed_proc": ["可观测进程", "Observed processes"],
-  "net.overview.mode": ["工作模式", "Mode"],
-  "net.overview.default_target": ["默认出口", "Default exit"],
   "net.overview.system_proxy": ["系统代理", "System proxy"],
-  "net.overview.app_proxy": ["应用代理入口", "App ingress"],
   "net.overview.tun": ["通用 TUN", "General TUN"],
   "net.overview.tun_state": [
     "未实现（M1 未通过真机验收）",
@@ -118,14 +109,7 @@ export const network: MessageTable = {
   "net.proxy.group.url_test": ["延迟优选", "URL test"],
   "net.proxy.group.fallback": ["故障转移", "Fallback"],
   "net.proxy.group.load_balance": ["负载均衡", "Load balance"],
-  "net.proxy.mode": ["分流模式", "Routing mode"],
-  "net.proxy.default_exit": ["默认出口", "Default exit"],
   "net.proxy.system_proxy_switch": ["系统代理", "System proxy"],
-  "net.proxy.app_proxy_switch": ["应用代理", "App proxy"],
-  "net.proxy.system_proxy_occupied": [
-    "系统代理被其他应用占用，强制接管会临时覆盖并保存原设置",
-    "System proxy is used by another app; forcing will snapshot and override it",
-  ],
   "net.proxy.system_proxy_force": ["强制接管", "Force takeover"],
   "net.proxy.import_title": ["导入 Clash 配置", "Import Clash config"],
   "net.proxy.import_hint": [
@@ -161,7 +145,6 @@ export const network: MessageTable = {
   ],
 
   "net.apps.policies": ["应用网络策略", "App network policies"],
-  "net.apps.observed": ["系统观测到的应用", "Observed apps"],
   "net.apps.add_policy": ["添加应用策略", "Add app policy"],
   "net.apps.no_policies": [
     "还没有应用策略。选择下方观测到的应用，或手动添加。",
@@ -183,8 +166,6 @@ export const network: MessageTable = {
   "net.apps.mode.custom": ["自定义分流", "Custom rules"],
   "net.apps.mode.block": ["禁止联网", "Block network"],
   "net.apps.target": ["出口", "Exit"],
-  "net.apps.status.configured": ["已配置", "Configured"],
-  "net.apps.status.active": ["已生效", "Active"],
   "net.apps.status.disabled": ["已停用", "Disabled"],
   "net.apps.status.unavailable": ["不可用", "Unavailable"],
   "net.apps.status.quota_exceeded": ["配额已用尽", "Quota exceeded"],
@@ -196,27 +177,11 @@ export const network: MessageTable = {
   "net.apps.quota_period": ["配额周期", "Quota period"],
   "net.apps.quota_daily": ["每日", "Daily"],
   "net.apps.quota_monthly": ["每月", "Monthly"],
-  "net.apps.quota_used": ["已用 {used} / {total}", "Used {used} / {total}"],
-  "net.apps.quota_exceeded": [
-    "配额已用尽，已阻止该应用继续联网",
-    "Quota exhausted; the app is blocked",
-  ],
   "net.apps.reset_quota": ["重置配额", "Reset quota"],
   "net.apps.rules": ["应用专属规则", "App-specific rules"],
-  "net.apps.no_app_control_hint": [
-    "应用级控制通过专用本地 HTTP/SOCKS 入口生效，不需要开启 TUN。只有指向该入口的应用流量受此策略约束。",
-    "Per-app control works through a dedicated local HTTP/SOCKS ingress without TUN. Only traffic pointed at that ingress is governed.",
-  ],
-  "net.apps.not_in_scope_note": [
-    "系统观测到的原生应用不会自动被接管；需要应用支持代理配置或环境变量。",
-    "Observed native apps are not intercepted automatically; the app must support proxy settings or environment variables.",
-  ],
-  "net.apps.pin_from_observed": ["为此应用设置策略", "Set policy for this app"],
   "net.apps.delete_policy": ["删除策略", "Delete policy"],
   "net.apps.conn_count": ["连接 {n}", "{n} conns"],
 
-  "net.connections.gateway": ["网关接管连接", "Gateway-controlled"],
-  "net.connections.system": ["系统观测连接", "System-observed"],
   "net.connections.http": ["HTTP 请求", "HTTP requests"],
   "net.connections.failed": ["失败记录", "Failures"],
   "net.connections.target": ["目标", "Target"],
@@ -251,9 +216,7 @@ export const network: MessageTable = {
   ],
   "net.connections.system_origin": ["仅观测", "Observed"],
   "net.connections.gateway_origin": ["已接管", "Controlled"],
-  "net.connections.app_policy": ["应用策略", "App policy"],
 
-  "net.processes.all": ["全部进程", "Processes"],
   "net.processes.pid": ["PID", "PID"],
   "net.processes.name": ["名称", "Name"],
   "net.processes.user": ["用户", "User"],
@@ -262,7 +225,6 @@ export const network: MessageTable = {
   "net.processes.network": ["网络速率", "Network rate"],
   "net.processes.connections": ["连接数", "Conns"],
   "net.processes.terminate": ["结束进程", "Terminate"],
-  "net.processes.force_terminate": ["强制结束", "Force kill"],
   "net.processes.confirm_title": [
     "结束进程 {name} (PID {pid})？",
     "Terminate {name} (PID {pid})?",
@@ -297,7 +259,6 @@ export const network: MessageTable = {
   "net.rules.group_edit": ["编辑策略组", "Edit group"],
   "net.rules.target_direct": ["DIRECT（直连）", "DIRECT"],
   "net.rules.target_reject": ["REJECT（拒绝）", "REJECT"],
-  "net.rules.ai_title": ["AI 网络路由", "AI network routing"],
   "net.rules.ai_enable": [
     "让 Model Gateway 上游请求经网络中心 AI 入口",
     "Route Model Gateway upstream requests through the Network Center AI ingress",
@@ -467,4 +428,408 @@ export const network: MessageTable = {
   "net.settings.copy_env": ["复制环境变量", "Copy env vars"],
   "net.settings.save_basic": ["保存基本设置", "Save basic settings"],
   "net.settings.diagnostics": ["网络诊断", "Diagnostics"],
+
+  // ── M1-R2 product UI ───────────────────────────────────────
+  "net.advanced": ["高级", "Advanced"],
+  "net.refresh": ["刷新", "Refresh"],
+  "net.header.connected": ["已连接", "Connected"],
+  "net.header.disconnected": ["未连接", "Disconnected"],
+  "net.header.current_exit": ["当前出口", "Current exit"],
+  "net.header.profile": ["当前配置", "Profile"],
+  "net.proxy.session": ["当前连接", "Current session"],
+  "net.proxy.live_traffic": ["实时流量", "Live traffic"],
+  "net.proxy.smart_preset": ["开启智能分流", "Enable smart routing"],
+  "net.proxy.smart_hint": [
+    "国内域名与局域网直连，其他流量走所选出口。",
+    "Domestic domains and LAN connect directly; other traffic uses the selected exit.",
+  ],
+  "net.proxy.smart_choose_exit": ["其他流量出口", "Exit for other traffic"],
+  "net.proxy.smart_apply": ["启用智能分流", "Enable smart routing"],
+  "net.proxy.smart_configured": ["智能分流已启用", "Smart routing enabled"],
+  "net.proxy.smart_need_exit": [
+    "请选择代理节点或策略组（不能是 DIRECT）",
+    "Choose a proxy node or group (not DIRECT)",
+  ],
+  "net.proxy.use_node": ["设为默认出口", "Set as default exit"],
+  "net.proxy.in_use": ["当前使用", "In use"],
+  "net.proxy.search_node": [
+    "搜索节点名称、协议或地址…",
+    "Search nodes, protocol or address…",
+  ],
+  "net.proxy.import_file": ["选择 Clash YAML 文件", "Choose Clash YAML file"],
+  "net.proxy.import_paste": [
+    "或粘贴 Clash YAML / 订阅内容",
+    "Or paste Clash YAML / subscription content",
+  ],
+  "net.proxy.import_loaded": ["已读取文件：{name}", "Loaded file: {name}"],
+  "net.proxy.manage_profiles": [
+    "配置管理与高级设置",
+    "Profiles & advanced settings",
+  ],
+  "net.proxy.app_ingress_link": ["应用代理入口 {n} 个", "{n} app ingress(es)"],
+  "net.proxy.subscriptions_hint": [
+    "更新订阅只替换节点，保留收藏、规则和应用策略。",
+    "Updating a subscription replaces only nodes and keeps favorites, rules and app policies.",
+  ],
+  "net.proxy.no_groups": ["还没有策略组", "No policy groups yet"],
+  "net.proxy.system_proxy_col": ["系统代理", "System proxy"],
+  "net.proxy.mode_col": ["分流模式", "Routing mode"],
+  "net.proxy.default_exit_col": ["默认出口", "Default exit"],
+  "net.proxy.tun_note": [
+    "TUN 与透明拦截在当前版本未启用，不会修改系统路由。",
+    "TUN and transparent interception are not enabled in this build and never modify system routes.",
+  ],
+  "net.proxy.status_connected_hint": [
+    "连接后本机代理监听 {listen}",
+    "Local proxy listens on {listen} once connected",
+  ],
+  "net.proxy.system_proxy_off": ["未接管", "Not taken over"],
+  "net.proxy.system_proxy_owned": ["已接管系统代理", "System proxy taken over"],
+  "net.proxy.recovery_pending": [
+    "系统代理有待恢复记录",
+    "System proxy restore pending",
+  ],
+
+  "net.apps.scope_short": [
+    "应用策略通过专用本地代理入口生效：应用需指向该入口（复制启动环境或手动设置代理）。不遵循代理设置的应用不会被接管。",
+    "Per-app policies apply through a dedicated local proxy ingress. The app must point at it (copy launch env or set proxy manually); apps that ignore proxy settings are not intercepted.",
+  ],
+  "net.apps.why_not_all": ["为什么不是所有流量？", "Why not all traffic?"],
+  "net.apps.why_detail": [
+    "系统级透明接管需要 Apple 网络扩展授权（Network Extension），当前构建未签名该能力，也没有启用 TUN。因此只有使用专用入口的应用流量会被策略约束；系统观测到的其他连接在连接页会标记为“仅观测”。",
+    "System-wide transparent interception needs an Apple Network Extension authorization that this build is not signed for, and TUN is not enabled. Only traffic sent through the dedicated ingress follows the policy; other observed connections are marked “Observed only” on the Connections page.",
+  ],
+  "net.apps.filter_active": ["已观测与策略", "Active & policies"],
+  "net.apps.filter_all": ["全部应用", "All apps"],
+  "net.apps.search_app": [
+    "搜索应用名称或标识…",
+    "Search app name or identity…",
+  ],
+  "net.apps.pick_app": ["选择应用", "Choose app"],
+  "net.apps.pick_search": [
+    "搜索已安装或正在运行的应用…",
+    "Search installed or running apps…",
+  ],
+  "net.apps.no_match": ["没有匹配的应用", "No matching apps"],
+  "net.apps.tag_installed": ["已安装", "Installed"],
+  "net.apps.tag_observed": ["观测到", "Observed"],
+  "net.apps.select_policy": ["网络策略", "Policy"],
+  "net.apps.mode_help": [
+    "选择策略后立即保存；指定出口与自定义规则会打开详细设置。",
+    "Choosing a policy saves immediately; fixed exit and custom rules open detailed settings.",
+  ],
+  "net.apps.status.not_set": ["跟随全局规则", "Follows global rules"],
+  "net.apps.status.offline": [
+    "未生效 · 代理未连接",
+    "Inactive · proxy stopped",
+  ],
+  "net.apps.status.ready": [
+    "入口就绪 · 等待应用使用",
+    "Ingress ready · waiting for app",
+  ],
+  "net.apps.status.controlled": [
+    "已接管 · 活跃 {n}",
+    "Controlled · {n} active",
+  ],
+  "net.apps.status.blocking": ["入口拒绝连接", "Ingress rejecting connections"],
+  "net.apps.exit_label": ["实际出口", "Actual exit"],
+  "net.apps.guide_title": ["让应用使用该入口", "Point the app at this ingress"],
+  "net.apps.guide_step1": [
+    "复制环境变量后从终端启动应用，或在应用自身的代理设置中填入 HTTP/SOCKS5 代理 127.0.0.1:{port}。",
+    "Copy the env vars and launch the app from a terminal, or set HTTP/SOCKS5 proxy 127.0.0.1:{port} in the app's own settings.",
+  ],
+  "net.apps.guide_step2": [
+    "应用连接该入口后，这里会显示“已接管”和实时流量。",
+    "Once the app connects through the ingress, status shows Controlled with live traffic.",
+  ],
+  "net.apps.guide_limit": [
+    "不读取系统或应用代理设置的应用不会被接管；透明接管需要系统扩展授权，当前版本未启用。",
+    "Apps that do not read proxy settings are not intercepted; transparent interception needs a system extension authorization and is not enabled in this build.",
+  ],
+  "net.apps.accepted": ["已接受 {n}", "{n} accepted"],
+  "net.apps.details": ["应用网络详情", "App network details"],
+  "net.apps.desc.default": [
+    "完全跟随全局分流规则",
+    "Follow global routing rules",
+  ],
+  "net.apps.desc.smart": [
+    "国内域名/IP 直连，其余走全局规则",
+    "CN domains/IPs direct, others follow global rules",
+  ],
+  "net.apps.desc.direct": ["无论规则如何都直连", "Always connect directly"],
+  "net.apps.desc.fixed": [
+    "始终使用指定节点或策略组，失败不回退直连",
+    "Always use a node/group; failures never fall back to DIRECT",
+  ],
+  "net.apps.desc.custom": [
+    "应用专属规则，未命中时可回退或继承全局",
+    "App-specific rules with optional fallback or global inheritance",
+  ],
+  "net.apps.desc.block": [
+    "拒绝该入口的全部连接",
+    "Reject all connections to this ingress",
+  ],
+  "net.apps.limits_advanced": [
+    "限速、并发与配额",
+    "Limits, concurrency & quota",
+  ],
+  "net.apps.quota_progress": [
+    "配额 {used} / {total}",
+    "Quota {used} / {total}",
+  ],
+  "net.apps.identity_weak": [
+    "按进程名匹配同名程序可能不精确，建议从已安装应用或观测到的 Bundle ID 选择。",
+    "Matching by process name can be imprecise; prefer a Bundle ID from installed or observed apps.",
+  ],
+
+  "net.connections.tab.all": ["全部", "All"],
+  "net.connections.tab.controlled": ["已接管", "Controlled"],
+  "net.connections.tab.observed": ["仅观测", "Observed"],
+  "net.connections.tab.history": ["历史连接", "History"],
+  "net.connections.tab.http": ["HTTP 请求", "HTTP"],
+  "net.connections.sample": [
+    "采样于 {time}，约每 2 秒刷新",
+    "Sampled at {time}, refreshed about every 2s",
+  ],
+  "net.connections.source_col": ["来源", "Source"],
+  "net.connections.exit_unknown": ["出口未知", "Exit unknown"],
+  "net.connections.domain_shared": [
+    "共享 IP（多域名）",
+    "Shared IP (multiple domains)",
+  ],
+  "net.connections.evidence": ["域名依据", "Domain evidence"],
+  "net.connections.evidence.proxy_target": ["代理目标", "Proxy target"],
+  "net.connections.evidence.dns_port": ["DNS 端口", "DNS port"],
+  "net.connections.evidence.dns_cache": ["DNS 缓存", "DNS cache"],
+  "net.connections.evidence.dns_cache_ambiguous": ["共享 IP", "Shared IP"],
+  "net.connections.evidence.unknown": ["未知", "Unknown"],
+  "net.connections.jump_app": ["应用策略", "App policy"],
+  "net.connections.jump_process": ["进程", "Process"],
+  "net.connections.jump_rule": ["规则", "Rules"],
+  "net.connections.empty_all": [
+    "当前没有活跃连接。发起访问后会在这里显示网关接管与系统观测到的连接。",
+    "No active connections. Controlled and observed connections appear here once traffic starts.",
+  ],
+  "net.connections.empty_history": [
+    "还没有历史连接。",
+    "No connection history yet.",
+  ],
+  "net.connections.status.connecting": ["连接中", "Connecting"],
+  "net.connections.status.active": ["活跃", "Active"],
+  "net.connections.status.closed": ["已关闭", "Closed"],
+  "net.connections.status.failed": ["失败", "Failed"],
+  "net.connections.status.rejected": ["已拒绝", "Rejected"],
+  "net.connections.observed_only_reason": [
+    "仅系统观测，不经过代理网关，无法在此断开",
+    "Observed only; not routed through the proxy, cannot disconnect here",
+  ],
+  "net.connections.stats": [
+    "已接管 {controlled} · 仅观测 {observed}",
+    "Controlled {controlled} · Observed {observed}",
+  ],
+  "net.connections.limitations_toggle": [
+    "观测限制（{n}）",
+    "Observation limits ({n})",
+  ],
+
+  "net.processes.tab.all": ["全部进程", "All processes"],
+  "net.processes.tab.apps": ["应用聚合", "Apps"],
+  "net.processes.tab.tree": ["进程树", "Process tree"],
+  "net.processes.network_only": ["仅有网络活动", "Network active only"],
+  "net.processes.search": [
+    "搜索名称、PID、路径或命令…",
+    "Search name, PID, path or command…",
+  ],
+  "net.processes.detail": ["进程详情", "Process detail"],
+  "net.processes.path": ["可执行文件", "Executable"],
+  "net.processes.started": ["启动时间", "Started"],
+  "net.processes.elapsed": ["运行时长", "Elapsed"],
+  "net.processes.status": ["状态", "Status"],
+  "net.processes.ppid": ["父进程", "Parent PID"],
+  "net.processes.reveal": ["在访达中显示", "Reveal in Finder"],
+  "net.processes.view_policy": ["网络策略", "Network policy"],
+  "net.processes.signal_term": ["正常结束（TERM）", "Graceful (TERM)"],
+  "net.processes.signal_kill": ["强制结束（KILL）", "Force kill (KILL)"],
+  "net.processes.term_desc": [
+    "发送 TERM，允许进程清理后退出。",
+    "Send TERM so the process can exit cleanly.",
+  ],
+  "net.processes.kill_desc": [
+    "发送 KILL，立即终止，未保存的数据可能丢失。",
+    "Send KILL immediately; unsaved data may be lost.",
+  ],
+  "net.processes.confirm_action": ["确认结束", "Terminate"],
+  "net.processes.protected_short": ["受保护", "Protected"],
+  "net.processes.summary": [
+    "共 {total} 个进程，当前显示 {shown} 个",
+    "{total} processes, {shown} shown",
+  ],
+  "net.processes.tree_hint": [
+    "按父子关系缩进显示",
+    "Indented by parent/child relationship",
+  ],
+  "net.processes.empty": ["没有匹配的进程", "No matching processes"],
+  "net.processes.redacted_note": [
+    "命令行中的密码、Token 与凭据参数已脱敏；系统关键进程与当前应用受保护。",
+    "Passwords, tokens and credential arguments in command lines are redacted; critical system processes and this app are protected.",
+  ],
+  "net.processes.sort_hint": ["点击列头排序", "Click headers to sort"],
+
+  "net.rules.smart_title": ["智能分流", "Smart routing"],
+  "net.rules.smart_desc": [
+    "国内域名与局域网直连，其他流量走所选出口；规则仍可继续自定义。",
+    "CN domains and LAN connect directly; other traffic uses the selected exit. Rules stay editable.",
+  ],
+  "net.rules.smart_dialog_title": ["启用智能分流", "Enable smart routing"],
+  "net.rules.smart_choose_exit": ["其他流量出口", "Exit for other traffic"],
+  "net.rules.smart_apply": ["应用预设", "Apply preset"],
+  "net.rules.smart_active": ["已启用智能分流", "Smart routing active"],
+  "net.rules.smart_replace_rules": [
+    "应用预设会替换当前全局规则，并将默认出口设为所选节点/策略组。",
+    "Applying the preset replaces the global rules and sets the default exit to the chosen node/group.",
+  ],
+  "net.rules.hits": ["命中", "Hits"],
+  "net.rules.hits_hint": [
+    "命中数来自当前网关连接追踪（最近 {n} 条连接）。",
+    "Hits come from the gateway connection tracker (last {n} connections).",
+  ],
+  "net.rules.builtin_sets": ["内置规则集", "Built-in rule sets"],
+  "net.rules.builtin_note": [
+    "内置 v2fly 国内域名（MIT）与 APNIC 国内 IP 段；只读，可用于规则或 Clash GEOIP/GEOSITE 导入。",
+    "Built-in v2fly CN domains (MIT) and APNIC CN prefixes; read-only, usable in rules and Clash GEOIP/GEOSITE import.",
+  ],
+  "net.rules.entries": ["{n} 条", "{n} entries"],
+  "net.rules.explain_body": [
+    "规则自上而下，先命中先生效。可在连接页查看每条连接实际命中的规则与出口。",
+    "Rules run top to bottom, first match wins. Open Connections to see each connection's matched rule and exit.",
+  ],
+  "net.rules.builtin_cn_domains": ["国内域名", "CN domains"],
+  "net.rules.builtin_cn_cidr": ["国内 IP", "CN IPs"],
+  "net.rules.builtin_private_cidr": ["局域网 / 本机", "LAN / local"],
+  "net.rules.ai_collapse": [
+    "AI 网络路由（高级）",
+    "AI network routing (advanced)",
+  ],
+  "net.rules.ai_agent_note": [
+    "Provider 级路由通过本机 AI 入口生效；Agent 级路由当前仅保存，不参与转发。",
+    "Provider routes work through the local AI ingress; agent-level routes are saved only and not applied.",
+  ],
+  "net.rules.default_rule": [
+    "未命中任何规则时使用默认出口",
+    "Fallback to the default exit when no rule matches",
+  ],
+
+  "net.settings.terminal_hint": [
+    "需先连接代理，以下终端命令才会生效。",
+    "Connect the proxy first; these terminal commands only work while connected.",
+  ],
+  "net.modules.status_effective": ["生效中", "Effective"],
+  "net.modules.status_enabled_pending": [
+    "已启用 · 需连接代理并开启 HTTPS 调试后生效",
+    "Enabled · needs proxy connected and HTTPS debug on to take effect",
+  ],
+
+  "net.validation.port": ["端口需为 1..=65535", "Port must be 1..=65535"],
+  "net.validation.required": [
+    "名称与服务器不能为空",
+    "Name and server are required",
+  ],
+  "net.validation.group_name": ["策略组名称不能为空", "Group name is required"],
+  "net.validation.yaml": [
+    "请先粘贴或选择 Clash YAML 内容",
+    "Paste or choose Clash YAML content first",
+  ],
+  "net.proxy.subscription_url_hint": [
+    "仅支持 http/https，URL 凭据保存在系统密钥库",
+    "HTTP/HTTPS only; URL credentials stay in the system keychain",
+  ],
+  "net.proxy.subscription_tag": ["来自订阅", "From subscription"],
+
+  "net.validation.app_identity": [
+    "应用身份值不能为空",
+    "App identity value is required",
+  ],
+  "net.validation.app_label": ["显示名称不能为空", "Display name is required"],
+  "net.validation.app_numbers": [
+    "限速、并发与配额必须是数字",
+    "Limits, concurrency and quota must be numbers",
+  ],
+  "net.validation.app_fixed": [
+    "指定出口策略必须选择出口",
+    "A fixed-exit policy needs an exit",
+  ],
+  "net.validation.app_custom": [
+    "自定义规则策略至少需要一条规则或回退出口",
+    "Custom policy needs at least one rule or a fallback exit",
+  ],
+  "net.validation.probe_target": [
+    "测速目标需为 HOST:PORT 格式",
+    "Probe target must be HOST:PORT",
+  ],
+  "net.validation.probe_interval": [
+    "测速间隔需为 5..=86400 秒",
+    "Probe interval must be 5..=86400 seconds",
+  ],
+  "net.validation.port_range": [
+    "端口需为 0..=65535（0 表示自动分配）",
+    "Port must be 0..=65535 (0 = auto)",
+  ],
+
+  "net.actions": ["操作", "Actions"],
+  "net.processes.proc_count": ["进程数", "Procs"],
+
+  "net.settings.profile_counts": [
+    "{nodes} 节点 · {groups} 策略组 · {rules} 规则",
+    "{nodes} nodes · {groups} groups · {rules} rules",
+  ],
+  "net.sysproxy.state.disabled": ["未接管", "Not taken over"],
+  "net.sysproxy.state.active": ["已接管", "Active"],
+  "net.sysproxy.state.occupied": ["被其他应用占用", "Occupied by another app"],
+  "net.sysproxy.state.overridden": ["被外部修改", "Overridden externally"],
+  "net.sysproxy.state.unsupported": ["不支持", "Unsupported"],
+  "net.sysproxy.state.failed": ["失败", "Failed"],
+  "net.modules.summary": [
+    "已安装 {installed} 个 · 已启用 {active} 个",
+    "{installed} installed · {active} enabled",
+  ],
+  "net.modules.status_enabled_inactive": [
+    "已启用 · 当前不可用",
+    "Enabled · currently inactive",
+  ],
+  "net.modules.meta": [
+    "规则 {rules} · 脚本 {scripts} · 不支持 {unsupported}",
+    "Rules {rules} · scripts {scripts} · unsupported {unsupported}",
+  ],
+  "net.modules.preview_hosts": ["请求域名", "Requested hosts"],
+  "net.modules.unauthorized_hosts": [
+    "未授权域名（不会解密）",
+    "Unauthorized hosts (not decrypted)",
+  ],
+  "net.modules.script_supported": ["支持", "Supported"],
+  "net.modules.script_preview": ["仅预览", "Preview only"],
+  "net.mitm.max_records": ["抓包记录上限", "Max captured records"],
+  "net.mitm.draft_mismatch": [
+    "运行中的抓包设置与草稿不同，保存后生效",
+    "Running capture settings differ from this draft; save to apply",
+  ],
+  "net.validation.mitm_no_hosts": [
+    "开启 HTTPS 调试前必须明确授权至少一个域名",
+    "Authorize at least one exact host before enabling HTTPS debug",
+  ],
+  "net.validation.mitm_host_exact": [
+    "授权域名只支持精确匹配，不支持通配符",
+    "Authorized hosts must be exact; wildcards are not supported",
+  ],
+  "net.validation.mitm_numbers": [
+    "记录数与正文上限需为正整数",
+    "Record and body limits must be positive integers",
+  ],
+
+  "net.proxy.system_traffic": ["系统观测流量", "Observed system traffic"],
+  "net.rules.builtin_tag": ["内置", "Built-in"],
+
+  "net.apps.smart_exit": [
+    "国内直连 · 其他 → {exit}",
+    "CN direct · others → {exit}",
+  ],
 };

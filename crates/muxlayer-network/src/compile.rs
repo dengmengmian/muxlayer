@@ -14,9 +14,10 @@ use meshvia_gateway::policy::{
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
     AppIngressPolicy, GatewayAppIngressConfig, GatewayConfig, GatewayOutboundConfig,
-    GatewayOutboundKind as GwKind,
+    GatewayOutboundKind as GwKind, GatewaySubscriptionConfig,
 };
 
+use crate::builtin;
 use crate::config::{
     AppPolicyMode, ConfigIssue, DnsRoute, GroupType, NativeConfig, Profile, ProxyProtocol, Rule,
     RuleKind, RuleSetKind, RuntimeMode, Target,
@@ -323,7 +324,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         });
     }
 
-    let gateway_rule_sets: Vec<GatewayRuleSetConfig> = profile
+    let mut gateway_rule_sets: Vec<GatewayRuleSetConfig> = profile
         .rule_sets
         .iter()
         .map(|set| GatewayRuleSetConfig {
@@ -333,6 +334,46 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
                 RuleSetKind::IpCidr => GatewayRuleSetKind::IpCidr,
             },
             entries: set.entries.clone(),
+        })
+        .collect();
+    // Built-in smart-splitting datasets stay available without polluting the
+    // persisted profile; user-defined ids cannot collide (validation blocks
+    // the reserved `builtin_` prefix). Only referenced sets are compiled.
+    let mut needed_builtin: BTreeSet<String> = BTreeSet::new();
+    for rule in profile.rules.iter().filter(|rule| rule.enabled) {
+        if rule.kind == RuleKind::RuleSet && builtin::is_builtin_rule_set(rule.value.trim()) {
+            needed_builtin.insert(rule.value.trim().to_owned());
+        }
+    }
+    for policy in profile.app_policies.iter().filter(|policy| policy.enabled) {
+        match policy.mode {
+            AppPolicyMode::Smart => {
+                needed_builtin.insert(builtin::BUILTIN_CN_DOMAINS.to_owned());
+                needed_builtin.insert(builtin::BUILTIN_CN_CIDR.to_owned());
+                needed_builtin.insert(builtin::BUILTIN_PRIVATE_CIDR.to_owned());
+            }
+            AppPolicyMode::Custom => {
+                for rule in policy.rules.iter().filter(|rule| rule.enabled) {
+                    if rule.kind == RuleKind::RuleSet
+                        && builtin::is_builtin_rule_set(rule.value.trim())
+                    {
+                        needed_builtin.insert(rule.value.trim().to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    gateway_rule_sets.extend(builtin::gateway_rule_sets_for(&needed_builtin));
+    let gateway_subscriptions: Vec<GatewaySubscriptionConfig> = profile
+        .subscriptions
+        .iter()
+        .map(|sub| GatewaySubscriptionConfig {
+            id: sub.id.clone(),
+            name: sub.name.clone(),
+            source: (!sub.source_label.trim().is_empty()).then(|| sub.source_label.clone()),
+            url_reference: None,
+            updated_at_ms: sub.updated_at_ms,
         })
         .collect();
 
@@ -350,12 +391,29 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         &mut issues,
         "runtime.default_target",
     );
+    // In Global mode the gateway routes every connection to
+    // `default_outbound`; leaving it empty silently sent all traffic DIRECT.
+    let default_outbound = if profile.runtime.mode == RuntimeMode::Global {
+        resolve_global_outbound(
+            &profile.runtime.default_target,
+            profile,
+            &node_ids,
+            &mut issues,
+        )
+    } else {
+        None
+    };
 
+    let ingress_ports = planned_app_ingress_ports(profile);
     let mut app_ingresses = Vec::new();
     for policy in profile.app_policies.iter().filter(|policy| policy.enabled) {
         let field = format!("app_policies[{}]", policy.id);
         let ingress_policy = match policy.mode {
-            AppPolicyMode::Default | AppPolicyMode::Smart => AppIngressPolicy::Inherit,
+            AppPolicyMode::Default => AppIngressPolicy::Inherit,
+            AppPolicyMode::Smart => AppIngressPolicy::Custom {
+                rules: builtin::smart_direct_rules(),
+                fallback: None,
+            },
             AppPolicyMode::Direct => AppIngressPolicy::Direct,
             AppPolicyMode::Block => AppIngressPolicy::Reject,
             AppPolicyMode::Fixed => {
@@ -396,7 +454,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             id: policy.id.clone(),
             app_key: policy.identity_key.clone(),
             label: policy.label.clone(),
-            listen_port: 0,
+            listen_port: ingress_ports.get(&policy.id).copied().unwrap_or(0),
             policy: ingress_policy,
             upload_limit_bps: policy
                 .upload_limit_kbps
@@ -446,7 +504,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             id: "ai_gateway".to_owned(),
             app_key: "ai:model-gateway".to_owned(),
             label: "AI 上游".to_owned(),
-            listen_port: 0,
+            listen_port: ingress_ports.get("ai_gateway").copied().unwrap_or(0),
             policy,
             upload_limit_bps: None,
             download_limit_bps: None,
@@ -469,7 +527,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
     let config = GatewayConfig {
         enabled: true,
         listen_port: profile.inbound.mixed_port,
-        default_outbound: None,
+        default_outbound,
         mode: match profile.runtime.mode {
             RuntimeMode::Rule => meshvia_gateway::policy::GatewayMode::Rule,
             RuntimeMode::Global => meshvia_gateway::policy::GatewayMode::Global,
@@ -478,7 +536,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         rules: gateway_rules,
         default_target: default_target.unwrap_or(RuleTarget::Direct),
         outbounds: gateway_outbounds,
-        subscriptions: Vec::new(),
+        subscriptions: gateway_subscriptions,
         rule_sets: gateway_rule_sets,
         groups: gateway_groups,
         app_ingresses,
@@ -491,6 +549,154 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         probe_target,
         probe_interval_seconds: profile.runtime.probe_interval_seconds,
     })
+}
+
+fn stable_port_seed(hash: u64, attempt: u16) -> u16 {
+    // Deterministic loopback range 20000..=28999 so an app launch env keeps
+    // pointing at the same address across gateway reconnects and app restarts.
+    20_000 + ((hash % 9_000) as u16 + attempt) % 9_000
+}
+
+fn fnv1a64(value: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Planned stable loopback ports for every enabled app ingress (including the
+/// AI ingress when enabled). Sorted by id so ordering in the profile does not
+/// change ports.
+pub fn planned_app_ingress_ports(profile: &Profile) -> BTreeMap<String, u16> {
+    let mut ids: Vec<String> = profile
+        .app_policies
+        .iter()
+        .filter(|policy| policy.enabled)
+        .map(|policy| policy.id.clone())
+        .collect();
+    if profile.ai_routing.enabled {
+        ids.push("ai_gateway".to_owned());
+    }
+    ids.sort();
+    ids.dedup();
+    let mut used: BTreeSet<u16> = BTreeSet::new();
+    if profile.inbound.mixed_port != 0 {
+        used.insert(profile.inbound.mixed_port);
+    }
+    let mut ports = BTreeMap::new();
+    for id in ids {
+        let hash = fnv1a64(&id);
+        for attempt in 0..9_000u16 {
+            let port = stable_port_seed(hash, attempt);
+            if used.insert(port) {
+                ports.insert(id, port);
+                break;
+            }
+        }
+    }
+    ports
+}
+
+/// Resolve a global-mode target to a concrete outbound id without falling
+/// back to DIRECT when a node or group was selected.
+fn resolve_global_outbound(
+    target: &Target,
+    profile: &Profile,
+    node_ids: &BTreeMap<String, String>,
+    issues: &mut Vec<ConfigIssue>,
+) -> Option<String> {
+    fn resolve(
+        target: &Target,
+        profile: &Profile,
+        node_ids: &BTreeMap<String, String>,
+        visited: &mut BTreeSet<String>,
+        field: &str,
+        issues: &mut Vec<ConfigIssue>,
+    ) -> Option<String> {
+        match target {
+            Target::Direct => None,
+            Target::Reject => {
+                issues.push(ConfigIssue::blocking(
+                    "global_reject_unsupported",
+                    field,
+                    "全局模式下默认出口不能是 REJECT",
+                ));
+                None
+            }
+            Target::Outbound { id } => node_ids.get(id).cloned(),
+            Target::Group { id } => {
+                let group = profile.group(id)?;
+                if !visited.insert(id.clone()) {
+                    return None;
+                }
+                if !group.enabled {
+                    return None;
+                }
+                let member = group
+                    .selected
+                    .clone()
+                    .or_else(|| group.members.first().cloned());
+                let resolved = match member.as_deref() {
+                    Some("direct") => Some(None),
+                    Some("reject") => {
+                        issues.push(ConfigIssue::blocking(
+                            "global_reject_unsupported",
+                            field,
+                            "全局模式下策略组选择的成员不能是 REJECT",
+                        ));
+                        Some(None)
+                    }
+                    Some(other) => {
+                        if let Some(mapped) = node_ids.get(other) {
+                            Some(Some(mapped.clone()))
+                        } else if profile.group(other).is_some() {
+                            match resolve(
+                                &Target::Group {
+                                    id: other.to_owned(),
+                                },
+                                profile,
+                                node_ids,
+                                visited,
+                                field,
+                                issues,
+                            ) {
+                                value @ Some(_) => Some(value),
+                                None => Some(None),
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                resolved.flatten()
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let result = resolve(
+        target,
+        profile,
+        node_ids,
+        &mut visited,
+        "runtime.default_target",
+        issues,
+    );
+    if matches!(profile.runtime.default_target, Target::Outbound { .. })
+        && result.is_none()
+        && !issues
+            .iter()
+            .any(|issue| issue.field == "runtime.default_target")
+    {
+        issues.push(ConfigIssue::blocking(
+            "global_default_outbound_missing",
+            "runtime.default_target",
+            "全局模式的默认出口节点不可用",
+        ));
+    }
+    result
 }
 
 pub fn parse_probe_target(value: &str) -> Option<ProxyTarget> {
@@ -711,5 +917,190 @@ mod tests {
         assert_eq!(parse_probe_target("[::1]:8080").unwrap().port, 8080);
         assert!(parse_probe_target("nope").is_none());
         assert!(parse_probe_target("example.com:0").is_none());
+    }
+
+    #[test]
+    fn subscription_nodes_compile_with_subscription_registry() {
+        let mut profile = sample_profile();
+        profile.subscriptions.push(crate::config::Subscription {
+            id: "sub_1".to_owned(),
+            name: "测试订阅".to_owned(),
+            url_ref: "url/sub_1".to_owned(),
+            source_label: "https://sub.example".to_owned(),
+            auto_refresh: false,
+            refresh_interval_hours: 24,
+            updated_at_ms: 0,
+            last_error: None,
+            usage: None,
+        });
+        let mut node = profile.nodes[0].clone();
+        node.id = "node_sub".to_owned();
+        node.label = "订阅节点".to_owned();
+        node.host = "sub.example.com".to_owned();
+        node.port = 443;
+        node.subscription_id = Some("sub_1".to_owned());
+        profile.nodes.push(node);
+        let compiled = compile_profile(&profile).unwrap();
+        assert!(compiled
+            .config
+            .subscriptions
+            .iter()
+            .any(|sub| sub.id == "sub_1"));
+        compiled.config.validate().unwrap();
+    }
+
+    #[test]
+    fn global_mode_uses_selected_default_exit() {
+        let mut profile = sample_profile();
+        profile.runtime.mode = RuntimeMode::Global;
+        profile.runtime.default_target = Target::Outbound {
+            id: "node_a".to_owned(),
+        };
+        let compiled = compile_profile(&profile).unwrap();
+        assert_eq!(
+            compiled.config.default_outbound.as_deref(),
+            compiled.node_outbound_ids.get("node_a").map(String::as_str)
+        );
+        // A policy group resolves to its selected member for global mode.
+        profile.runtime.default_target = Target::Group {
+            id: "grp".to_owned(),
+        };
+        let compiled = compile_profile(&profile).unwrap();
+        assert_eq!(
+            compiled.config.default_outbound.as_deref(),
+            compiled.node_outbound_ids.get("node_b").map(String::as_str)
+        );
+        compiled.config.validate().unwrap();
+    }
+
+    #[test]
+    fn smart_app_policy_compiles_to_builtin_direct_rules() {
+        let mut profile = sample_profile();
+        profile.app_policies.push(AppPolicy {
+            id: "app_smart".to_owned(),
+            identity_key: "bundle:com.example.smart".to_owned(),
+            label: "智能应用".to_owned(),
+            mode: AppPolicyMode::Smart,
+            target: None,
+            rules: Vec::new(),
+            route_after_rules: None,
+            upload_limit_kbps: None,
+            download_limit_kbps: None,
+            max_connections: None,
+            quota_bytes: None,
+            quota_period: None,
+            enabled: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        });
+        let compiled = compile_profile(&profile).unwrap();
+        let ingress = compiled
+            .config
+            .app_ingresses
+            .iter()
+            .find(|item| item.id == "app_smart")
+            .unwrap();
+        match &ingress.policy {
+            AppIngressPolicy::Custom { rules, fallback } => {
+                assert!(fallback.is_none());
+                assert!(!rules.is_empty());
+                assert!(rules.iter().all(|rule| rule.target == RuleTarget::Direct));
+                assert!(rules.iter().any(|rule| rule.value == "builtin_cn_domains"));
+            }
+            other => panic!("unexpected smart policy: {other:?}"),
+        }
+        compiled.config.validate().unwrap();
+    }
+
+    #[test]
+    fn app_ingress_ports_are_stable_and_unique() {
+        let mut profile = sample_profile();
+        profile.app_policies.push(AppPolicy {
+            id: "app_two".to_owned(),
+            identity_key: "bundle:com.example.two".to_owned(),
+            label: "应用二".to_owned(),
+            mode: AppPolicyMode::Direct,
+            target: None,
+            rules: Vec::new(),
+            route_after_rules: None,
+            upload_limit_kbps: None,
+            download_limit_kbps: None,
+            max_connections: None,
+            quota_bytes: None,
+            quota_period: None,
+            enabled: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        });
+        let first = compile_profile(&profile).unwrap();
+        let second = compile_profile(&profile).unwrap();
+        let ports: Vec<u16> = first
+            .config
+            .app_ingresses
+            .iter()
+            .map(|item| item.listen_port)
+            .collect();
+        let ports_again: Vec<u16> = second
+            .config
+            .app_ingresses
+            .iter()
+            .map(|item| item.listen_port)
+            .collect();
+        assert_eq!(ports, ports_again);
+        assert!(ports.iter().all(|port| *port >= 1024));
+        let unique: BTreeSet<u16> = ports.iter().copied().collect();
+        assert_eq!(unique.len(), ports.len());
+        assert!(!ports.contains(&profile.inbound.mixed_port));
+        assert!(!ports.contains(&0));
+        first.config.validate().unwrap();
+    }
+
+    #[test]
+    fn builtin_rule_sets_are_embedded_and_validated() {
+        let mut profile = sample_profile();
+        profile.app_policies.push(AppPolicy {
+            id: "app_builtin".to_owned(),
+            identity_key: "bundle:com.example.builtin".to_owned(),
+            label: "内置规则".to_owned(),
+            mode: AppPolicyMode::Smart,
+            target: None,
+            rules: Vec::new(),
+            route_after_rules: None,
+            upload_limit_kbps: None,
+            download_limit_kbps: None,
+            max_connections: None,
+            quota_bytes: None,
+            quota_period: None,
+            enabled: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        });
+        let compiled = compile_profile(&profile).unwrap();
+        let domains = compiled
+            .config
+            .rule_sets
+            .iter()
+            .find(|set| set.id == "builtin_cn_domains")
+            .expect("cn domain rule set");
+        assert!(domains.entries.len() > 1000);
+        assert!(domains.entries.iter().any(|entry| entry == "baidu.com"));
+        let cidrs = compiled
+            .config
+            .rule_sets
+            .iter()
+            .find(|set| set.id == "builtin_cn_cidr")
+            .expect("cn cidr rule set");
+        assert!(cidrs.entries.len() > 1000);
+        let private = compiled
+            .config
+            .rule_sets
+            .iter()
+            .find(|set| set.id == "builtin_private_cidr")
+            .expect("private cidr rule set");
+        assert!(private
+            .entries
+            .iter()
+            .any(|entry| entry == "192.168.0.0/16"));
+        compiled.config.validate().unwrap();
     }
 }

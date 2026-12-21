@@ -59,6 +59,9 @@ pub enum DomainEvidence {
     DnsPort,
     /// Matched through the local DNS runtime cache.
     DnsCache,
+    /// The remote IP is shared by several cached hostnames; no single domain
+    /// can be attributed safely.
+    DnsCacheAmbiguous,
     Unknown,
 }
 
@@ -463,7 +466,9 @@ impl ProcessTrafficTracker {
                     };
                     (delta_in, delta_out)
                 }
-                _ => (sample.bytes_in, sample.bytes_out),
+                // First sight of a process only establishes a baseline; its
+                // lifetime nettop totals are not traffic observed by us.
+                _ => (0, 0),
             };
             let totals = self.totals.entry(sample.pid).or_insert((0, 0));
             totals.0 = totals.0.saturating_add(delta_in);
@@ -571,37 +576,55 @@ impl SystemObserver {
         // netstat can be denied by the host's privacy policy and still exit 0
         // with empty output. Fall back to lsof so connections remain visible,
         // and state clearly that per-connection byte counters are unavailable.
-        let mut used_lsof = false;
-        let mut lsof_failure: Option<String> = None;
-        if netstat_rows.is_empty() {
-            let mut lsof_rows = Vec::new();
-            for (transport, flag) in [(Transport::Tcp, "TCP"), (Transport::Udp, "UDP")] {
-                match std::process::Command::new("/usr/sbin/lsof")
-                    .args(["-nP", "-F", "pcnTt", "-i", flag])
-                    .output()
-                {
-                    Ok(output) if output.status.success() || !output.stdout.is_empty() => {
-                        let text = String::from_utf8_lossy(&output.stdout);
-                        lsof_rows.extend(parse_lsof_output(&text, transport));
+        let mut used_lsof_transports: Vec<&str> = Vec::new();
+        let mut lsof_fallbacks: Vec<String> = Vec::new();
+        // Fall back per protocol: netstat can be denied silently (exit 0, empty
+        // output) for TCP, UDP or both. Only the missing protocol is replaced
+        // so a partially denied netstat never hides the other family.
+        for (transport, flag) in [(Transport::Tcp, "tcp"), (Transport::Udp, "udp")] {
+            let has_rows = netstat_rows
+                .iter()
+                .any(|row| row.transport == transport && !row.remote_addr.is_empty());
+            if has_rows {
+                continue;
+            }
+            let lsof_flag = match transport {
+                Transport::Tcp => "TCP",
+                Transport::Udp => "UDP",
+            };
+            match std::process::Command::new("/usr/sbin/lsof")
+                .args(["-nP", "-F", "pcnTt", "-i", lsof_flag])
+                .output()
+            {
+                Ok(output) if output.status.success() || !output.stdout.is_empty() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let rows = parse_lsof_output(&text, transport);
+                    if !rows.is_empty() {
+                        netstat_rows.extend(rows);
+                        used_lsof_transports.push(flag);
+                    } else if !netstat_rows.iter().any(|row| row.transport == transport) {
+                        lsof_fallbacks.push(format!(
+                            "netstat {flag} 与 lsof {lsof_flag} 均未返回连接数据"
+                        ));
                     }
-                    Ok(output) => {
-                        lsof_failure = Some(format!("lsof {flag} 返回失败状态：{}", output.status));
-                    }
-                    Err(error) => lsof_failure = Some(format!("lsof {flag} 不可用：{error}")),
                 }
-            }
-            if !lsof_rows.is_empty() {
-                netstat_rows = lsof_rows;
-                used_lsof = true;
-            } else if let Some(failure) = lsof_failure {
-                limitations.push(failure);
+                Ok(output) => lsof_fallbacks.push(format!(
+                    "netstat {flag} 未返回连接数据；lsof {lsof_flag} 返回失败状态：{}",
+                    output.status
+                )),
+                Err(error) => lsof_fallbacks.push(format!(
+                    "netstat {flag} 未返回连接数据；lsof {lsof_flag} 不可用：{error}"
+                )),
             }
         }
-        if used_lsof {
-            limitations.push(
-                "netstat 未返回连接数据（系统隐私或权限限制）；连接来自 lsof 枚举，连接级上下行字节不可用".to_owned(),
-            );
+        limitations.extend(lsof_fallbacks);
+        if !used_lsof_transports.is_empty() {
+            limitations.push(format!(
+                "netstat 未返回连接数据（系统隐私或权限限制）；{} 连接来自 lsof 枚举，连接级上下行字节不可用",
+                used_lsof_transports.join("/").to_uppercase()
+            ));
         }
+        limitations.push("系统观测约每 2 秒采样一次，持续时间很短的连接可能未被采集".to_owned());
 
         let mut traffic = Vec::new();
         let traffic_samples = match std::process::Command::new("/usr/bin/nettop")
@@ -621,10 +644,13 @@ impl SystemObserver {
                 Vec::new()
             }
         };
-        let active_processes_with_traffic = traffic_samples.len();
         if !traffic_samples.is_empty() {
             traffic = self.tracker.observe(&traffic_samples, sampled_at);
         }
+        let active_processes_with_traffic = traffic
+            .iter()
+            .filter(|item| item.upload_bytes.saturating_add(item.download_bytes) > 0)
+            .count();
 
         let mut connections = Vec::with_capacity(netstat_rows.len());
         for row in &netstat_rows {
@@ -648,7 +674,10 @@ impl SystemObserver {
                 (None, DomainEvidence::DnsPort)
             } else if let Ok(ip) = row.remote_addr.parse::<IpAddr>() {
                 match dns_hints.get(&ip) {
-                    Some(hint) => (Some(hint.domain.clone()), DomainEvidence::DnsCache),
+                    Some(hint) if !hint.domain.is_empty() => {
+                        (Some(hint.domain.clone()), DomainEvidence::DnsCache)
+                    }
+                    Some(_) => (None, DomainEvidence::DnsCacheAmbiguous),
                     None => (None, DomainEvidence::Unknown),
                 }
             } else {
@@ -716,10 +745,8 @@ impl SystemObserver {
                 exit_verified: false,
                 exit_label: if is_loopback {
                     Some("本机回环".to_owned())
-                } else if is_wildcard {
-                    None
                 } else {
-                    Some("未验证（仅观测，出口未知）".to_owned())
+                    None
                 },
             });
         }
@@ -858,6 +885,36 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
     }
 
     #[test]
+    fn traffic_tracker_first_sample_is_baseline_not_lifetime() {
+        let mut tracker = ProcessTrafficTracker::default();
+        let first = tracker.observe(
+            &[ProcessTrafficSample {
+                pid: 11,
+                name: "curl".to_owned(),
+                bytes_in: 1_000_000,
+                bytes_out: 500_000,
+            }],
+            1_000,
+        );
+        assert_eq!(first[0].download_bytes, 0);
+        assert_eq!(first[0].upload_bytes, 0);
+        assert_eq!(first[0].download_total, 0);
+        assert_eq!(first[0].upload_total, 0);
+        let second = tracker.observe(
+            &[ProcessTrafficSample {
+                pid: 11,
+                name: "curl".to_owned(),
+                bytes_in: 1_000_200,
+                bytes_out: 500_050,
+            }],
+            2_000,
+        );
+        assert_eq!(second[0].download_bytes, 200);
+        assert_eq!(second[0].upload_bytes, 50);
+        assert_eq!(second[0].download_total, 200);
+    }
+
+    #[test]
     fn traffic_tracker_computes_deltas_rates_totals_and_handles_reset() {
         let mut tracker = ProcessTrafficTracker::default();
         let first = tracker.observe(
@@ -869,9 +926,11 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
             }],
             1_000,
         );
-        assert_eq!(first[0].upload_bytes, 200);
-        assert_eq!(first[0].download_bytes, 1000);
+        assert_eq!(first[0].upload_bytes, 0);
+        assert_eq!(first[0].download_bytes, 0);
         assert_eq!(first[0].upload_bytes_per_sec, 0);
+        assert_eq!(first[0].upload_total, 0);
+        assert_eq!(first[0].download_total, 0);
 
         let second = tracker.observe(
             &[ProcessTrafficSample {
@@ -886,8 +945,8 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
         assert_eq!(second[0].download_bytes, 2000);
         assert_eq!(second[0].upload_bytes_per_sec, 250);
         assert_eq!(second[0].download_bytes_per_sec, 1000);
-        assert_eq!(second[0].upload_total, 700);
-        assert_eq!(second[0].download_total, 3000);
+        assert_eq!(second[0].upload_total, 500);
+        assert_eq!(second[0].download_total, 2000);
 
         // Counter reset (process restarted with same pid/name).
         let third = tracker.observe(
@@ -901,7 +960,7 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
         );
         assert_eq!(third[0].download_bytes, 50);
         assert_eq!(third[0].upload_bytes, 10);
-        assert_eq!(third[0].download_total, 3050);
+        assert_eq!(third[0].download_total, 2050);
 
         // Process disappeared → totals pruned.
         let fourth = tracker.observe(&[], 5_000);
@@ -915,7 +974,8 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
             }],
             6_000,
         );
-        assert_eq!(again[0].download_total, 100);
+        assert_eq!(again[0].download_total, 0);
+        assert_eq!(again[0].upload_total, 0);
     }
 
     #[test]

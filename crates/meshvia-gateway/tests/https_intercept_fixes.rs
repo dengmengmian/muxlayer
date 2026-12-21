@@ -314,6 +314,7 @@ impl Harness {
             enabled: true,
             authorized_hosts: vec![host.to_owned()],
             max_body_bytes: 64 * 1024,
+            max_records: 512,
         }));
         runtime.install_ca(ca.clone());
         if let Some(text) = module {
@@ -784,6 +785,7 @@ async fn disabling_mitm_closes_live_decrypted_sessions_and_future_requests() {
             enabled: false,
             authorized_hosts: vec![HOST.to_owned()],
             max_body_bytes: 64 * 1024,
+            max_records: 512,
         })
         .unwrap();
     assert_eq!(harness.runtime.active_session_count(), 0);

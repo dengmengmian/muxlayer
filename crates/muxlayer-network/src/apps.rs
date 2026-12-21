@@ -254,6 +254,221 @@ pub fn proxy_environment_text(host: &str, port: u16, excluded: &[String]) -> Str
         .join(" ")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub identity_key: String,
+    pub label: String,
+    pub bundle_id: Option<String>,
+    pub path: String,
+    pub bundle_path: String,
+}
+
+fn parse_xml_plist_string(plist: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let start = plist.find(&marker)? + marker.len();
+    let rest = &plist[start..];
+    let string_start = rest.find("<string>")? + "<string>".len();
+    let after = &rest[string_start..];
+    let end = after.find("</string>")?;
+    let value = after[..end].trim();
+    (!value.is_empty() && !value.contains('<')).then(|| value.to_owned())
+}
+
+/// Read one string value from an Info.plist (XML directly, binary via plutil).
+pub fn read_plist_string(plist: &Path, key: &str) -> Option<String> {
+    let bytes = std::fs::read(plist).ok()?;
+    if bytes.starts_with(b"bplist") {
+        #[cfg(target_os = "macos")]
+        {
+            let output = std::process::Command::new("/usr/bin/plutil")
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(plist)
+                .output()
+                .ok()?;
+            if output.status.success() {
+                let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                return (!value.is_empty()).then_some(value);
+            }
+        }
+        return None;
+    }
+    parse_xml_plist_string(&String::from_utf8_lossy(&bytes), key)
+}
+
+fn scan_app_dir(dir: &Path, out: &mut BTreeMap<String, InstalledApp>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("app") {
+            continue;
+        }
+        let label = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        let bundle_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canonical = bundle_path.to_string_lossy().into_owned();
+        let bundle_id = read_bundle_id(&bundle_path.join("Contents/Info.plist"));
+        let identity_key = if let Some(id) = bundle_id.as_deref() {
+            format!("bundle:{id}")
+        } else {
+            let executable = read_plist_string(
+                &bundle_path.join("Contents/Info.plist"),
+                "CFBundleExecutable",
+            )
+            .unwrap_or_else(|| label.clone());
+            format!(
+                "path:{}",
+                bundle_path
+                    .join("Contents/MacOS")
+                    .join(executable)
+                    .display()
+            )
+        };
+        let executable_path = if identity_key.starts_with("path:") {
+            identity_key.trim_start_matches("path:").to_owned()
+        } else {
+            let executable = read_plist_string(
+                &bundle_path.join("Contents/Info.plist"),
+                "CFBundleExecutable",
+            )
+            .unwrap_or_else(|| label.clone());
+            bundle_path
+                .join("Contents/MacOS")
+                .join(executable)
+                .to_string_lossy()
+                .into_owned()
+        };
+        out.entry(identity_key.clone()).or_insert(InstalledApp {
+            identity_key,
+            label,
+            bundle_id,
+            path: executable_path,
+            bundle_path: canonical,
+        });
+    }
+}
+
+/// List installed .app bundles from the standard macOS application folders.
+pub fn list_installed_apps() -> Vec<InstalledApp> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    type InstalledAppsCache = Mutex<Option<(Instant, Vec<InstalledApp>)>>;
+    static CACHE: OnceLock<InstalledAppsCache> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, apps)) = guard.as_ref() {
+        if at.elapsed() < Duration::from_secs(60) {
+            return apps.clone();
+        }
+    }
+    let mut out = BTreeMap::new();
+    scan_app_dir(Path::new("/Applications"), &mut out);
+    scan_app_dir(Path::new("/System/Applications"), &mut out);
+    scan_app_dir(Path::new("/System/Applications/Utilities"), &mut out);
+    if let Some(home) = std::env::var_os("HOME") {
+        scan_app_dir(&PathBuf::from(home).join("Applications"), &mut out);
+    }
+    let mut apps: Vec<InstalledApp> = out.into_values().collect();
+    apps.sort_by_key(|left| left.label.to_lowercase());
+    *guard = Some((Instant::now(), apps.clone()));
+    apps
+}
+
+fn find_app_bundle(identity_key: &str) -> Option<PathBuf> {
+    if let Some(path) = identity_key.strip_prefix("path:") {
+        return app_bundle_path(path);
+    }
+    if let Some(bundle_id) = identity_key.strip_prefix("bundle:") {
+        return list_installed_apps()
+            .into_iter()
+            .find(|app| app.bundle_id.as_deref() == Some(bundle_id))
+            .map(|app| PathBuf::from(app.bundle_path));
+    }
+    None
+}
+
+fn app_icon_from_bundle(bundle: &Path) -> Option<String> {
+    let resources = bundle.join("Contents/Resources");
+    let info = bundle.join("Contents/Info.plist");
+    let mut icon = read_plist_string(&info, "CFBundleIconFile").map(|name| {
+        let candidate = resources.join(&name);
+        if candidate.extension().is_some() {
+            candidate
+        } else {
+            resources.join(format!("{name}.icns"))
+        }
+    });
+    if !icon.as_ref().is_some_and(|path| path.exists()) {
+        icon = std::fs::read_dir(&resources).ok().and_then(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("icns"))
+        });
+    }
+    let icon = icon?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "muxlayer-icon-{}-{}-{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let output = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-Z", "64"])
+        .arg(&icon)
+        .arg("--out")
+        .arg(&tmp)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    let bytes = std::fs::read(&tmp).ok();
+    let _ = std::fs::remove_file(&tmp);
+    let bytes = bytes?;
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    use base64::Engine as _;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// Return a 64px PNG data URI for an installed application, if resolvable.
+pub fn app_icon_data_uri(identity_key: &str) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Option<String>>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(cached) = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(identity_key)
+        .cloned()
+    {
+        return cached;
+    }
+    let resolved = find_app_bundle(identity_key).and_then(|bundle| app_icon_from_bundle(&bundle));
+    lock.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(identity_key.to_owned(), resolved.clone());
+    resolved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

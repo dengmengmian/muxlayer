@@ -13,6 +13,7 @@ import type {
   HttpsDebugView,
   HttpRequestView,
   ImportPreviewView,
+  InstalledApp,
   ModulePreviewView,
   ModuleSetView,
   NativeConfig,
@@ -174,6 +175,10 @@ export const networkApi = {
   moduleRemove: (id: string) =>
     unwrapJson<ModuleSetView>(commands.networkModuleRemove(id)),
   aiView: () => unwrapJson<AiCorrelationView>(commands.networkAiView()),
+  installedApps: () =>
+    unwrapJson<InstalledApp[]>(commands.networkInstalledApps()),
+  appIcon: (identityKey: string) =>
+    unwrapValue<string | null>(commands.networkAppIcon(identityKey)),
 };
 
 export function errorText(error: unknown): string {

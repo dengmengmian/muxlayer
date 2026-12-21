@@ -640,6 +640,12 @@ impl Profile {
                     format!("{field}.id"),
                     "规则集 id 格式无效",
                 ));
+            } else if crate::builtin::is_builtin_rule_set(&set.id) {
+                issues.push(ConfigIssue::blocking(
+                    "reserved_rule_set_id",
+                    format!("{field}.id"),
+                    "内置规则集 id 为保留名称，请改用其他名称",
+                ));
             }
             if !rule_set_ids.insert(set.id.clone()) {
                 issues.push(ConfigIssue::blocking(
@@ -995,6 +1001,7 @@ fn validate_rules(
             ));
         }
         if rule.kind == RuleKind::RuleSet
+            && !crate::builtin::is_builtin_rule_set(rule.value.trim())
             && !profile
                 .rule_sets
                 .iter()

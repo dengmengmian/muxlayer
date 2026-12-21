@@ -414,8 +414,40 @@ impl SystemProxyManager {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.applied.is_some() {
+        if let Some(applied) = state.applied.clone() {
+            if applied.target == *target {
+                drop(state);
+                return self.status(Some(target.clone())).into_result();
+            }
+            // The local listener moved (port change or profile switch): keep
+            // the original pre-takeover snapshot and point the system proxy at
+            // the new target instead of reporting the stale address as active.
+            if let Err(error) = self.apply_target(&applied.snapshot, target) {
+                state.last_error = Some(error.clone());
+                return Err(error);
+            }
+            if let Err(error) = self.verify_target(target) {
+                let _ = self.apply_target(&applied.snapshot, &applied.target);
+                state.last_error = Some(error.clone());
+                return Err(error);
+            }
+            let journal = SystemProxyJournal {
+                created_at_ms: now_ms(),
+                snapshot: applied.snapshot.clone(),
+                target: target.clone(),
+            };
+            if let Err(error) = self.write_journal(&journal) {
+                let _ = self.apply_target(&applied.snapshot, &applied.target);
+                state.last_error = Some(error.clone());
+                return Err(error);
+            }
+            state.applied = Some(AppliedProxy {
+                snapshot: applied.snapshot,
+                target: target.clone(),
+            });
+            state.last_error = None;
             drop(state);
+            self.invalidate_cache();
             return self.status(Some(target.clone())).into_result();
         }
         let current = self.current_snapshot(true)?;

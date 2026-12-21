@@ -72,6 +72,9 @@ pub struct ImportOptions {
     pub existing_nodes: Vec<ProxyNode>,
     /// Used for subscription imports so refreshed nodes keep their provenance.
     pub subscription_id: Option<String>,
+    /// Subscription imports only consume `proxies`; rules, groups and other
+    /// sections are ignored with a warning instead of blocking the plan.
+    pub nodes_only: bool,
 }
 
 impl Default for ImportOptions {
@@ -81,6 +84,7 @@ impl Default for ImportOptions {
             profile_name: "导入配置".to_owned(),
             existing_nodes: Vec::new(),
             subscription_id: None,
+            nodes_only: false,
         }
     }
 }
@@ -433,6 +437,29 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
                 }
             }
         }
+    }
+
+    if options.nodes_only {
+        // Subscription payloads are node sources first. Rules/groups inside
+        // them belong to another tool's runtime and must not block importing
+        // the nodes users actually need.
+        let extra_sections: Vec<&str> =
+            ["proxy-groups", "rules", "rule-providers", "proxy-providers"]
+                .into_iter()
+                .filter(|key| root.contains_key(*key))
+                .collect();
+        if !extra_sections.is_empty() {
+            ctx.warning(
+                "subscription_extra_sections_ignored",
+                "subscriptions",
+                format!(
+                    "订阅中的 {} 不会导入，仅使用其中的节点",
+                    extra_sections.join(" / ")
+                ),
+            );
+        }
+        profile.runtime.default_target = Target::Direct;
+        return Ok(finish(profile, ctx, options));
     }
 
     // ── proxy-providers (recognised, never fetched/executed) ───
@@ -1535,6 +1562,7 @@ fn convert_rule_line(
         );
         return RuleConversion::Ignored;
     }
+    let mut mapped_rule_set: Option<String> = None;
     let kind = match kind_token.as_str() {
         "DOMAIN" => Some(RuleKind::Domain),
         "DOMAIN-SUFFIX" => Some(RuleKind::DomainSuffix),
@@ -1542,22 +1570,45 @@ fn convert_rule_line(
         "IP-CIDR" | "IP-CIDR6" => Some(RuleKind::IpCidr),
         "PROCESS-NAME" => Some(RuleKind::ProcessName),
         "GEOIP" | "GEOIP6" => {
-            ctx.blocking(
-                "geoip_data_missing",
-                field,
-                format!("规则 {line} 依赖 GeoIP 数据；M1 未内置 GeoIP 数据库，无法保证分流一致"),
-            );
-            return RuleConversion::Ignored;
+            let category = value.to_ascii_lowercase();
+            let builtin = match category.as_str() {
+                "cn" => Some(crate::builtin::BUILTIN_CN_CIDR),
+                "private" | "lan" => Some(crate::builtin::BUILTIN_PRIVATE_CIDR),
+                _ => None,
+            };
+            match builtin {
+                Some(id) => {
+                    mapped_rule_set = Some(id.to_owned());
+                    Some(RuleKind::RuleSet)
+                }
+                None => {
+                    ctx.blocking(
+                        "geoip_data_missing",
+                        field,
+                        format!(
+                            "规则 {line} 使用的 GeoIP 分类 {value} 未内置（仅内置 CN 与 PRIVATE 数据）"
+                        ),
+                    );
+                    return RuleConversion::Ignored;
+                }
+            }
         }
         "GEOSITE" => {
-            ctx.blocking(
-                "geosite_data_missing",
-                field,
-                format!(
-                    "规则 {line} 依赖 GeoSite 数据；M1 未内置 GeoSite 数据库，无法保证分流一致"
-                ),
-            );
-            return RuleConversion::Ignored;
+            let category = value.to_ascii_lowercase();
+            match category.as_str() {
+                "cn" | "geolocation-cn" => {
+                    mapped_rule_set = Some(crate::builtin::BUILTIN_CN_DOMAINS.to_owned());
+                    Some(RuleKind::RuleSet)
+                }
+                _ => {
+                    ctx.blocking(
+                        "geosite_data_missing",
+                        field,
+                        format!("规则 {line} 使用的 GeoSite 分类 {value} 未内置（仅内置 CN）"),
+                    );
+                    return RuleConversion::Ignored;
+                }
+            }
         }
         "AND" | "OR" | "NOT" | "SRC-IP-CIDR" | "SRC-PORT" | "DST-PORT" | "IN-PORT" | "IN-TYPE"
         | "IN-USER" | "IN-NAME" | "UID" | "SUB-RULE" | "COMPLEX" => {
@@ -1624,7 +1675,8 @@ fn convert_rule_line(
         };
         return RuleConversion::Process(normalized.clone(), kind, normalized, target);
     }
-    let normalized = match normalize_rule_value(kind, value) {
+    let normalized_value = mapped_rule_set.as_deref().unwrap_or(value);
+    let normalized = match normalize_rule_value(kind, normalized_value) {
         Ok(value) => value,
         Err(message) => {
             ctx.blocking(
@@ -2096,6 +2148,18 @@ fn import_uri_list(text: &str, options: &ImportOptions) -> NetworkResult<Importe
         }
     }
 
+    if profile.nodes.is_empty()
+        && !ctx
+            .issues
+            .iter()
+            .any(|issue| issue.severity == IssueSeverity::Blocking)
+    {
+        ctx.blocking(
+            "subscription_no_supported_nodes",
+            "nodes",
+            "订阅中没有受支持的节点（当前支持 HTTP / SOCKS5 / Shadowsocks / Trojan）",
+        );
+    }
     profile.import_issues.clear();
     profile.import_issues.extend(ctx.issues.iter().cloned());
     let report = ImportReport {
@@ -2538,7 +2602,7 @@ proxies:
     server: 127.0.0.1
     port: 1080
 rules:
-  - GEOIP,CN,DIRECT
+  - GEOIP,US,DIRECT
   - AND,((DOMAIN,a.com),(NETWORK,UDP)),a
   - MATCH,DIRECT
 "#;
@@ -2554,6 +2618,90 @@ rules:
         assert!(codes.contains(&"geoip_data_missing"));
         assert!(codes.contains(&"rule_type_unsupported"));
         assert!(!bundle.profile.blocking_issues().is_empty());
+    }
+
+    #[test]
+    fn builtin_geo_rules_convert_to_smart_rule_sets() {
+        let yaml = r#"
+proxies:
+  - name: a
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+rules:
+  - GEOIP,CN,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,PRIVATE,DIRECT,no-resolve
+  - MATCH,a
+"#;
+        let bundle = import_clash_yaml(yaml, &opts("x")).unwrap();
+        assert!(
+            bundle.profile.blocking_issues().is_empty(),
+            "{:?}",
+            bundle.profile.blocking_issues()
+        );
+        let values: Vec<&str> = bundle
+            .profile
+            .rules
+            .iter()
+            .filter(|rule| rule.kind == RuleKind::RuleSet)
+            .map(|rule| rule.value.as_str())
+            .collect();
+        assert!(values.contains(&crate::builtin::BUILTIN_CN_CIDR));
+        assert!(values.contains(&crate::builtin::BUILTIN_CN_DOMAINS));
+        assert!(values.contains(&crate::builtin::BUILTIN_PRIVATE_CIDR));
+        assert!(bundle
+            .report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "no_resolve_ignored"));
+    }
+
+    #[test]
+    fn subscription_payload_only_uses_supported_nodes() {
+        let yaml = r#"
+proxies:
+  - name: good
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: vless-node
+    type: vless
+    server: b.example.com
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+proxy-groups:
+  - name: auto
+    type: select
+    proxies:
+      - vless-node
+rules:
+  - GEOIP,US,DIRECT
+  - MATCH,auto
+"#;
+        let options = ImportOptions {
+            subscription_id: Some("sub_1".to_owned()),
+            nodes_only: true,
+            ..ImportOptions::default()
+        };
+        let bundle = import_subscription_payload(yaml, &options).unwrap();
+        assert_eq!(bundle.profile.nodes.len(), 1);
+        assert!(bundle.profile.nodes[0].label == "good");
+        assert!(!bundle.report.has_blocking(), "{:?}", bundle.report.issues);
+        assert!(bundle
+            .report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "subscription_extra_sections_ignored"));
+
+        let unsupported = "vless://11111111-1111-1111-1111-111111111111@a.example.com:443#node";
+        let empty = import_subscription_payload(unsupported, &options).unwrap();
+        assert!(empty.report.has_blocking());
+        assert!(empty
+            .report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "subscription_no_supported_nodes"));
     }
 
     #[test]

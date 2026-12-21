@@ -100,7 +100,7 @@ describe("Gateway settings", () => {
 
   it("改端口前说明哪些工具会断，确认后保存并重启", async () => {
     await open();
-    await screen.findByText("网关运行中");
+    await screen.findByText("模型网关运行中");
     fireEvent.change(screen.getByLabelText("端口"), {
       target: { value: "8080" },
     });
@@ -152,7 +152,7 @@ describe("Gateway settings", () => {
   it("保存成功但重启失败时，不说成没保存", async () => {
     vi.mocked(api.restartGateway).mockRejectedValue({ message: "端口被占用" });
     await open();
-    await screen.findByText("网关运行中");
+    await screen.findByText("模型网关运行中");
     fireEvent.change(screen.getByLabelText("端口"), {
       target: { value: "8080" },
     });

@@ -50,7 +50,7 @@ describe("Sidebar", () => {
       "/sessions",
       "/agents",
       "/extensions",
-      "/network/overview",
+      "/network/proxy",
       "/clients",
       "/settings",
     ]);
@@ -126,13 +126,15 @@ describe("Sidebar", () => {
         <ToastContainer />
       </>
     );
-    fireEvent.click(screen.getByRole("button", { name: /Gateway stopped/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Model gateway stopped/ })
+    );
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
     });
     expect(
       await screen.findByRole("button", {
-        name: "Gateway did not start Port 9090 is in use",
+        name: "Model gateway did not start Port 9090 is in use",
       })
     ).toBeInTheDocument();
   });
@@ -148,7 +150,9 @@ describe("Sidebar", () => {
     });
     vi.mocked(api.stopGateway).mockResolvedValue(status(false));
     renderWithProviders(<Sidebar />);
-    fireEvent.click(screen.getByRole("button", { name: /Gateway running/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Model gateway running/ })
+    );
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(api.stopGateway).not.toHaveBeenCalled();
     expect(screen.getByText(/2 requests are in progress/)).toBeVisible();
@@ -157,7 +161,7 @@ describe("Sidebar", () => {
     });
     expect(api.stopGateway).toHaveBeenCalledTimes(1);
     expect(
-      screen.getByRole("button", { name: /Gateway stopped/ })
+      screen.getByRole("button", { name: /Model gateway stopped/ })
     ).toBeInTheDocument();
   });
 

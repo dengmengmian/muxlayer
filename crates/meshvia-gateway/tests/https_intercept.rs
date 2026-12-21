@@ -356,6 +356,7 @@ impl Harness {
                 .map(|host| (*host).to_owned())
                 .collect(),
             max_body_bytes: 64 * 1024,
+            max_records: 512,
         }));
         runtime.install_ca(ca.clone());
         if let Some((text, enabled)) = options.module {
