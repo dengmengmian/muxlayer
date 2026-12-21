@@ -10,6 +10,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { PanelApp } from "./PanelApp";
 
 const ipc = vi.hoisted(() => ({
+  previewCleanup: vi.fn(),
+  confirmCleanup: vi.fn(),
   icons: vi.fn(),
   patch: vi.fn(),
   mutate: vi.fn(),
@@ -19,6 +21,7 @@ const ipc = vi.hoisted(() => ({
   status: vi.fn(),
   geometry: vi.fn(),
   visible: vi.fn(),
+  focused: vi.fn(),
   hide: vi.fn(),
   layout: vi.fn(),
   readPrefs: vi.fn(),
@@ -39,7 +42,7 @@ vi.mock("@/lib/bindings", () => ({
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    isFocused: async () => true,
+    isFocused: ipc.focused,
     isVisible: ipc.visible,
     hide: ipc.hide,
     onFocusChanged: async (fn: typeof ipc.focus) => {
@@ -49,6 +52,8 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("./api", () => ({
+  previewClipboardCleanup: ipc.previewCleanup,
+  confirmClipboardCleanup: ipc.confirmCleanup,
   fetchSourceIcons: ipc.icons,
   fetchHistoryPreview: async ({ id }: { id: string }) => ({
     id,
@@ -86,8 +91,10 @@ const page = {
 };
 beforeEach(async () => {
   vi.clearAllMocks();
+  localStorage.removeItem("agentgate_clipboard_quick_cleanup_range");
   ipc.icons.mockResolvedValue({});
   ipc.visible.mockResolvedValue(true);
+  ipc.focused.mockResolvedValue(true);
   ipc.geometry.mockResolvedValue(undefined);
   ipc.readPrefs.mockResolvedValue({
     panel_rows: 2,
@@ -118,6 +125,125 @@ beforeEach(async () => {
   render(<PanelApp />);
   await screen.findByText("first");
 });
+it("quick cleanup previews only old non-favorites and confirms the chosen cutoff", async () => {
+  ipc.previewCleanup.mockImplementation(async (scope) => ({
+    token: scope + "-token",
+    affected_entries: scope === "older_than_1d" ? 1 : 2,
+  }));
+  ipc.confirmCleanup.mockResolvedValue({});
+  expect(ipc.previewCleanup).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "快速清理" }));
+  expect(screen.getByRole("dialog", { name: "快速清理" })).toBeVisible();
+  expect(screen.getByRole("radio", { name: "1 小时" })).toBeChecked();
+  expect(ipc.previewCleanup).toHaveBeenCalledWith("older_than_1h", false);
+  for (const [label, scope] of [
+    ["3 小时", "older_than_3h"],
+    ["6 小时", "older_than_6h"],
+    ["1 天", "older_than_1d"],
+  ]) {
+    fireEvent.click(await screen.findByRole("radio", { name: label }));
+    expect(ipc.previewCleanup).toHaveBeenLastCalledWith(scope, false);
+  }
+  expect(ipc.confirmCleanup).not.toHaveBeenCalled();
+  ipc.query.mockResolvedValue({
+    ...page,
+    items: [cards[0]],
+    total_estimate: 1,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "删除 1 条" }));
+  expect(ipc.confirmCleanup).toHaveBeenCalledExactlyOnceWith(
+    "older_than_1d-token"
+  );
+  expect(await screen.findByText("已删除 1 条记录")).toBeVisible();
+  await waitFor(() => expect(screen.queryByText("second")).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("remembers the last cleanup range after cancel and previews it again on reopen", async () => {
+  ipc.previewCleanup.mockResolvedValue({ token: "old", affected_entries: 2 });
+  fireEvent.click(screen.getByRole("button", { name: "快速清理" }));
+  fireEvent.click(screen.getByRole("radio", { name: "6 小时" }));
+  await screen.findByRole("button", { name: "删除 2 条" });
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+  cleanup();
+  render(<PanelApp />);
+  await screen.findByText("first");
+  ipc.previewCleanup.mockClear();
+  ipc.previewCleanup.mockResolvedValue({ token: "new", affected_entries: 5 });
+  fireEvent.click(screen.getByRole("button", { name: "快速清理" }));
+  const selected = screen.getByRole("radio", { name: "6 小时" });
+  expect(selected).toBeChecked();
+  expect(selected).toHaveFocus();
+  expect(ipc.previewCleanup).toHaveBeenCalledExactlyOnceWith(
+    "older_than_6h",
+    false
+  );
+  expect(
+    await screen.findByRole("button", { name: "删除 5 条" })
+  ).toBeEnabled();
+  expect(ipc.confirmCleanup).not.toHaveBeenCalled();
+});
+
+it("never confirms a stale preview when switching cleanup ranges", async () => {
+  let finish!: () => void;
+  const slow = new Promise((resolve) => {
+    finish = () => resolve({ token: "slow", affected_entries: 4 });
+  });
+  ipc.previewCleanup
+    .mockResolvedValueOnce({ token: "first", affected_entries: 7 })
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce({ token: "last", affected_entries: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "快速清理" }));
+  await screen.findByRole("button", { name: "删除 7 条" });
+  fireEvent.click(screen.getByRole("radio", { name: "3 小时" }));
+  expect(screen.getByRole("button", { name: "删除" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("radio", { name: "6 小时" }));
+  await screen.findByRole("button", { name: "删除 1 条" });
+  await act(async () => finish());
+  fireEvent.click(screen.getByRole("button", { name: "删除 1 条" }));
+  await screen.findByText("已删除 1 条记录");
+  expect(ipc.confirmCleanup).toHaveBeenCalledExactlyOnceWith("last");
+});
+
+it("keeps panel shortcuts out of quick cleanup and cancels on Escape or blur", async () => {
+  ipc.previewCleanup.mockResolvedValue({ token: "empty", affected_entries: 0 });
+  const trigger = screen.getByRole("button", { name: "快速清理" });
+  fireEvent.click(trigger);
+  expect(await screen.findByText(/没有可清理的记录/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "删除" })).toBeDisabled();
+  for (const key of ["Enter", "Delete", "Escape"])
+    fireEvent.keyDown(window, { key });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ipc.perform).not.toHaveBeenCalled();
+  expect(ipc.mutate).not.toHaveBeenCalled();
+  expect(ipc.hide).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  await act(async () => ipc.focus({ payload: false }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ipc.confirmCleanup).not.toHaveBeenCalled();
+});
+
+it("requires a fresh preview when quick cleanup fails", async () => {
+  ipc.previewCleanup.mockResolvedValue({ token: "old", affected_entries: 2 });
+  ipc.confirmCleanup.mockRejectedValueOnce({
+    code: "clipboard_cleanup",
+    message: "确认 token 无效",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "快速清理" }));
+  fireEvent.click(await screen.findByRole("button", { name: "删除 2 条" }));
+  expect(await screen.findByText(/请重新预览/)).toBeVisible();
+  ipc.previewCleanup.mockResolvedValueOnce({
+    token: "new",
+    affected_entries: 1,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "重新预览" }));
+  expect(
+    await screen.findByRole("button", { name: "删除 1 条" })
+  ).toBeEnabled();
+  expect(ipc.confirmCleanup).toHaveBeenCalledTimes(1);
+});
+
 it("gives each source a stable header color across names and card order", async () => {
   const sources = [
     "Chrome",
@@ -325,9 +451,8 @@ it("adjusts height by one row with the keyboard and retains the filter", async (
     )
   );
   expect(ipc.perform).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByRole("combobox", { name: "按类型筛选" }), {
-    target: { value: "image" },
-  });
+  fireEvent.click(screen.getByLabelText("按类型筛选"));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "图片" }));
   await waitFor(() =>
     expect(ipc.query).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind_filter: "image" })
@@ -340,6 +465,82 @@ it("pauses without closing history", async () => {
   expect(ipc.patch).toHaveBeenCalledWith({ pause_until: "manual" });
   expect(screen.getByText("first")).toBeVisible();
 });
+const freshPage = {
+  ...page,
+  items: [
+    { ...cards[0], id: "fresh", preview: "fresh", kind: "rich_text" },
+    ...cards,
+  ],
+  total_estimate: 3,
+  revision: "2",
+};
+
+it.each(["before", "after"])(
+  "Shift+Enter targets the newest copy when it arrives %s the wake query",
+  async (when) => {
+    fireEvent.click(screen.getByText("second"));
+    await act(async () => ipc.focus({ payload: false }));
+    if (when === "before") ipc.query.mockResolvedValue(freshPage);
+    await act(async () => ipc.focus({ payload: true }));
+    if (when === "after") {
+      ipc.query.mockResolvedValue(freshPage);
+      await act(async () => ipc.changed());
+    }
+    expect(screen.getByText("fresh").closest("article")).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+    expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "paste_plain", entry_ids: ["fresh"] })
+    );
+  }
+);
+
+it("accepts one early Shift+Enter without pasting the parked card", async () => {
+  await act(async () => ipc.focus({ payload: false }));
+  let finish!: (value: typeof freshPage) => void;
+  ipc.query.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  await act(async () => ipc.focus({ payload: true }));
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true, repeat: true });
+  expect(ipc.perform).not.toHaveBeenCalled();
+  await act(async () => finish(freshPage));
+  expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: "paste_plain", entry_ids: ["fresh"] })
+  );
+});
+
+it("discards an early paste if the panel loses focus before the query finishes", async () => {
+  await act(async () => ipc.focus({ payload: false }));
+  let finish!: (value: typeof freshPage) => void;
+  ipc.query.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  await act(async () => ipc.focus({ payload: true }));
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  await act(async () => ipc.focus({ payload: false }));
+  await act(async () => finish(freshPage));
+  await act(async () => ipc.focus({ payload: true }));
+  expect(ipc.perform).not.toHaveBeenCalled();
+});
+
+it("respects a deliberate first-card selection when a new copy arrives", async () => {
+  fireEvent.click(screen.getByText("first"));
+  ipc.query.mockResolvedValue(freshPage);
+  await act(async () => ipc.changed());
+  fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
+  expect(ipc.perform).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: "paste_plain", entry_ids: ["first"] })
+  );
+});
+
 it("keeps selection by id across new captures", async () => {
   fireEvent.click(screen.getByText("second"));
   ipc.query.mockResolvedValue({
@@ -380,7 +581,7 @@ it("keeps multi-selection actions in the toolbar without a permanent footer", as
     entry_ids: ["first", "second"],
   });
 });
-it("preserves the first slide on a new WebView without delaying later opens", async () => {
+it("starts a 150 ms slide immediately on both first and repeat opens", async () => {
   cleanup();
   const old = Element.prototype.animate;
   const options: KeyframeAnimationOptions[] = [];
@@ -396,11 +597,32 @@ it("preserves the first slide on a new WebView without delaying later opens", as
     await act(async () => ipc.focus({ payload: true }));
     expect(options.map(({ duration, delay = 0 }) => [duration, delay])).toEqual(
       [
-        [160, 0],
-        [100, 0],
+        [150, 0],
+        [150, 0],
       ]
     );
-    expect(options[1]?.easing).toBe("cubic-bezier(0.22, 0.75, 0.3, 1)");
+    expect(options[1]?.easing).toBe("cubic-bezier(0.25, 0.55, 0.32, 1)");
+  } finally {
+    Element.prototype.animate = old;
+  }
+});
+
+it("does not slide twice on native cold launch and still animates a warm reopen", async () => {
+  cleanup();
+  const old = Element.prototype.animate;
+  const slides: number[] = [];
+  Element.prototype.animate = function (_frames, timing) {
+    if (this.classList.contains("clipboard-root"))
+      slides.push(Number((timing as KeyframeAnimationOptions).duration));
+    return {} as Animation;
+  };
+  try {
+    render(<PanelApp nativeSlide />);
+    await screen.findByText("first");
+    expect(slides).toEqual([]);
+    await act(async () => ipc.focus({ payload: false }));
+    await act(async () => ipc.focus({ payload: true }));
+    expect(slides).toEqual([150]);
   } finally {
     Element.prototype.animate = old;
   }
@@ -446,7 +668,7 @@ it("animates cards once per opening without flashing the surface or fading on re
     surface.mock.results[0]!.value.startTime
   );
   expect(surface).toHaveBeenCalledTimes(1);
-  expect(surface.mock.calls[0]![1].duration).toBe(100);
+  expect(surface.mock.calls[0]![1].duration).toBe(150);
   expect(surface.mock.calls[0]![0][0].transform).toContain("100%");
   for (const frame of surface.mock.calls[0]![0]) {
     expect(frame).not.toHaveProperty("opacity");
@@ -542,29 +764,68 @@ it("leaves a button's own delete key alone", () => {
   fireEvent.keyDown(button, { key: "Delete" });
   expect(ipc.mutate).not.toHaveBeenCalled();
 });
+it("returns directly to the current card when the type menu is dismissed outside", () => {
+  fireEvent.click(screen.getByText("second"));
+  const trigger = screen.getByLabelText("按类型筛选");
+  trigger.focus();
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu", { name: "按类型筛选" });
+  fireEvent.mouseDown(menu.parentElement!);
+  expect(trigger).not.toHaveFocus();
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText("second").closest("article")).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  expect(screen.getByText("first").closest("article")).toHaveFocus();
+  expect(ipc.hide).not.toHaveBeenCalled();
+});
+
+it("keeps the applied type when navigating the menu and clicking outside", async () => {
+  const trigger = screen.getByLabelText("按类型筛选");
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "图片" }));
+  await waitFor(() =>
+    expect(ipc.query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind_filter: "image" })
+    )
+  );
+  expect(trigger).not.toHaveFocus();
+  fireEvent.click(trigger);
+  const checked = screen.getByRole("menuitemradio", { checked: true });
+  expect(checked).toHaveFocus();
+  fireEvent.keyDown(checked, { key: "ArrowUp" });
+  expect(screen.getByRole("menuitemradio", { name: "颜色" })).toHaveFocus();
+  fireEvent.mouseDown(screen.getByRole("menu").parentElement!);
+  expect(trigger).toHaveTextContent("图片");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(ipc.hide).toHaveBeenCalledTimes(1);
+});
+
 it("returns to history from a focused filter", () => {
-  const menu = screen.getByRole("combobox", { name: "按类型筛选" });
-  fireEvent.change(menu, { target: { value: "code" } });
-  fireEvent.keyDown(menu, { key: "1", metaKey: true });
-  expect(menu).toHaveValue("all");
+  const filter = screen.getByLabelText("按类型筛选");
+  fireEvent.click(filter);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "代码" }));
+  filter.focus();
+  fireEvent.keyDown(filter, { key: "1", metaKey: true });
+  expect(filter).toHaveTextContent("全部类型");
 });
 it("leaves the type filter on Escape without clearing it or hiding the panel", async () => {
   const filter = screen.getByLabelText("按类型筛选");
-  filter.focus();
-  fireEvent.change(filter, { target: { value: "code" } });
+  fireEvent.click(filter);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "代码" }));
   const first = (await screen.findByText("first")).closest("article");
-  expect(fireEvent.keyDown(filter, { key: "ArrowDown" })).toBe(true);
-  expect(filter).toHaveFocus();
+  filter.focus();
+  fireEvent.keyDown(filter, { key: "ArrowDown" });
+  expect(screen.getByRole("menuitemradio", { name: "代码" })).toHaveFocus();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(first).toHaveFocus();
-  expect(filter).toHaveValue("code");
+  expect(filter).toHaveTextContent("代码");
   expect(ipc.hide).not.toHaveBeenCalled();
   fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
   expect(screen.getByText("second").closest("article")).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(ipc.hide).toHaveBeenCalledTimes(1);
 });
-it("releases the filter even when the native picker consumes Escape keydown", () => {
+it("releases the filter even when only Escape keyup reaches the trigger", () => {
   fireEvent.click(screen.getByText("second"));
   const filter = screen.getByLabelText("按类型筛选");
   filter.focus();
@@ -575,12 +836,13 @@ it("releases the filter even when the native picker consumes Escape keydown", ()
 it("leaves an empty type filter on Escape and does not refocus it on reopen", async () => {
   const filter = screen.getByLabelText("按类型筛选");
   ipc.query.mockResolvedValueOnce({ ...page, items: [], total_estimate: 0 });
-  filter.focus();
-  fireEvent.change(filter, { target: { value: "image" } });
+  fireEvent.click(filter);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "图片" }));
   await screen.findByText(/暂无记录/);
-  fireEvent.keyDown(filter, { key: "Escape" });
+  fireEvent.click(filter);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(filter).not.toHaveFocus();
-  expect(filter).toHaveValue("image");
+  expect(filter).toHaveTextContent("图片");
   expect(ipc.hide).not.toHaveBeenCalled();
   filter.focus();
   await act(async () => ipc.focus({ payload: false }));
@@ -590,9 +852,8 @@ it("leaves an empty type filter on Escape and does not refocus it on reopen", as
 });
 it("animates cards after reopening from an empty view", async () => {
   ipc.query.mockResolvedValueOnce({ ...page, items: [], total_estimate: 0 });
-  fireEvent.change(screen.getByRole("combobox", { name: "按类型筛选" }), {
-    target: { value: "image" },
-  });
+  fireEvent.click(screen.getByLabelText("按类型筛选"));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "图片" }));
   await waitFor(() => expect(screen.queryAllByRole("article")).toHaveLength(0));
   const animated: string[] = [];
   const old = Element.prototype.animate;
@@ -1318,6 +1579,33 @@ it("does not reveal an empty loading frame before the first page arrives", async
   await act(async () => finish(page));
   expect(await screen.findByText("first")).toBeVisible();
   expect(root).toHaveAttribute("data-open", "true");
+});
+
+it("defers history queries while the prewarmed panel is hidden", async () => {
+  cleanup();
+  ipc.query.mockClear();
+  ipc.focused.mockResolvedValueOnce(false);
+  await act(async () => {
+    render(<PanelApp />);
+  });
+  expect(ipc.query).not.toHaveBeenCalled();
+  await act(async () => ipc.focus({ payload: true }));
+  expect(await screen.findByText("first")).toBeVisible();
+  expect(ipc.query).toHaveBeenCalledTimes(1);
+});
+
+it("waits for the next wake to refresh history after leaving a group", async () => {
+  fireEvent.keyDown(window, { key: "3", code: "Digit3", metaKey: true });
+  await waitFor(() =>
+    expect(ipc.query.mock.lastCall?.[0].group).toBe("group:work")
+  );
+  ipc.query.mockClear();
+  await act(async () => ipc.focus({ payload: false }));
+  await act(async () => ipc.changed());
+  expect(ipc.query).not.toHaveBeenCalled();
+  await act(async () => ipc.focus({ payload: true }));
+  expect(ipc.query).toHaveBeenCalledTimes(1);
+  expect(ipc.query.mock.lastCall?.[0].group).toBe("history");
 });
 
 it("keeps stale cards parked and non-actionable until a warm wake refreshes", async () => {

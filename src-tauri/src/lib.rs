@@ -372,6 +372,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::show_pet_context_menu,
             // Clipboard history
             commands::clipboard_status,
+            commands::clipboard_set_enabled,
             commands::clipboard_settings_read,
             commands::clipboard_pick_application,
             commands::clipboard_ignored_app_icons,
@@ -382,6 +383,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::clipboard_storage_stats,
             commands::clipboard_open_settings,
             commands::clipboard_open_panel,
+            commands::clipboard_panel_state,
+            commands::clipboard_panel_diagnostics,
+            commands::clipboard_hide_panel,
             commands::clipboard_panel_chrome,
             commands::clipboard_sync_panel_geometry,
             commands::clipboard_history_preview,
@@ -509,6 +513,7 @@ mod specta_export_tests {
         for cmd in [
             "getPetSettings",
             "clipboardStatus",
+            "clipboardSetEnabled",
             "listProviders",
             "startGateway",
             "listRouteProfiles",
@@ -966,7 +971,7 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                #[cfg(feature = "clipboard-history")]
+                #[cfg(all(feature = "clipboard-history", not(target_os = "macos")))]
                 tauri::WindowEvent::Focused(false) if window.label() == "clipboard" => {
                     let _ = clipboard::window::hide_panel_if_not_pinned(window.app_handle());
                 }

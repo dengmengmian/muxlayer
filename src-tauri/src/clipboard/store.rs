@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -61,12 +62,19 @@ struct SearchMatches {
     skipped: u32,
 }
 
+struct PendingCleanup {
+    token: String,
+    revision: String,
+    ids: Vec<String>,
+}
+
 pub struct ClipboardStore {
     search: Mutex<Option<SearchMatches>>,
     conn: Mutex<Connection>,
     dir: PathBuf,
     undo: Mutex<Option<UndoBatch>>,
-    pending_cleanup: Mutex<Option<(String, String, Vec<String>)>>,
+    // One pending preview per allowed window (panel and settings).
+    pending_cleanup: Mutex<HashMap<String, PendingCleanup>>,
 }
 
 impl ClipboardStore {
@@ -91,7 +99,7 @@ impl ClipboardStore {
             search: Mutex::new(None),
             dir: dir.to_path_buf(),
             undo: Mutex::new(None),
-            pending_cleanup: Mutex::new(None),
+            pending_cleanup: Mutex::new(HashMap::new()),
         };
         store.migrate()?;
         Ok(store)
@@ -963,6 +971,7 @@ impl ClipboardStore {
 
     pub fn cleanup_preview(
         &self,
+        caller: &str,
         scope: CleanupScope,
         include_favorites: bool,
     ) -> Result<CleanupPreview, AppError> {
@@ -975,9 +984,14 @@ impl ClipboardStore {
         };
         let count = ids.len() as u64;
         let token = Uuid::new_v4().to_string();
-        if let Ok(mut slot) = self.pending_cleanup.lock() {
-            *slot = Some((token.clone(), revision, ids));
-        }
+        self.pending_cleanup.lock().map_err(lock_err)?.insert(
+            caller.to_owned(),
+            PendingCleanup {
+                token: token.clone(),
+                revision,
+                ids,
+            },
+        );
         Ok(CleanupPreview {
             token,
             affected_entries: count,
@@ -985,16 +999,16 @@ impl ClipboardStore {
         })
     }
 
-    pub fn cleanup_confirm(&self, token: &str) -> Result<MutateResult, AppError> {
+    pub fn cleanup_confirm(&self, caller: &str, token: &str) -> Result<MutateResult, AppError> {
         let ids = {
             let mut slot = self.pending_cleanup.lock().map_err(lock_err)?;
-            let Some((t, revision, ids)) = slot.take() else {
+            let Some(pending) = slot.remove(caller) else {
                 return Err(AppError::new("clipboard_cleanup", "无待确认的清理"));
             };
-            if t != token || revision != self.history_revision()? {
+            if pending.token != token || pending.revision != self.history_revision()? {
                 return Err(AppError::new("clipboard_cleanup", "确认 token 无效"));
             }
-            ids
+            pending.ids
         };
         let mut conn = self.conn.lock().map_err(lock_err)?;
         let tx = conn.transaction().map_err(db_err)?;
@@ -1031,6 +1045,15 @@ impl ClipboardStore {
             ),
             CleanupScope::OlderThan1h => format!(
                 "SELECT id FROM entries WHERE datetime(copied_at) < datetime('now', '-1 hour'){fav_clause}"
+            ),
+            CleanupScope::OlderThan3h => format!(
+                "SELECT id FROM entries WHERE datetime(copied_at) < datetime('now', '-3 hours'){fav_clause}"
+            ),
+            CleanupScope::OlderThan6h => format!(
+                "SELECT id FROM entries WHERE datetime(copied_at) < datetime('now', '-6 hours'){fav_clause}"
+            ),
+            CleanupScope::OlderThan1d => format!(
+                "SELECT id FROM entries WHERE datetime(copied_at) < datetime('now', '-1 day'){fav_clause}"
             ),
             CleanupScope::BeforeToday => format!(
                 "SELECT id FROM entries WHERE date(copied_at,'localtime') < date('now','localtime'){fav_clause}"
@@ -1481,10 +1504,15 @@ mod tests {
         })
         .unwrap();
         add(&s, "recent");
-        let preview = s.cleanup_preview(CleanupScope::Last10m, false).unwrap();
+        let preview = s
+            .cleanup_preview("clipboard-settings", CleanupScope::Last10m, false)
+            .unwrap();
         assert_eq!(preview.affected_entries, 1);
-        s.cleanup_confirm(&preview.token).unwrap();
-        assert!(s.cleanup_confirm(&preview.token).is_err());
+        s.cleanup_confirm("clipboard-settings", &preview.token)
+            .unwrap();
+        assert!(s
+            .cleanup_confirm("clipboard-settings", &preview.token)
+            .is_err());
         let page = s.page("", "history", 10, None).unwrap();
         assert_eq!(
             page.items.iter().map(|item| &item.id).collect::<Vec<_>>(),
@@ -1516,9 +1544,12 @@ mod tests {
                 .unwrap();
             let recent = add(&s, "recent");
             let scope = serde_json::from_value::<CleanupScope>(serde_json::json!(scope)).unwrap();
-            let preview = s.cleanup_preview(scope, false).unwrap();
+            let preview = s
+                .cleanup_preview("clipboard-settings", scope, false)
+                .unwrap();
             assert_eq!(preview.affected_entries, 1);
-            s.cleanup_confirm(&preview.token).unwrap();
+            s.cleanup_confirm("clipboard-settings", &preview.token)
+                .unwrap();
             let page = s.page("", "history", 10, None).unwrap();
             assert_eq!(
                 page.items.iter().map(|c| &c.id).collect::<Vec<_>>(),
@@ -1528,8 +1559,16 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_day_ranges_keep_recent_copies_and_old_favorites() {
-        for days in [5, 15, 30] {
+    fn cleanup_rolling_ranges_keep_recent_copies_and_old_favorites() {
+        for (scope, cutoff) in [
+            ("older_than_1h", "-1 hour"),
+            ("older_than_3h", "-3 hours"),
+            ("older_than_6h", "-6 hours"),
+            ("older_than_1d", "-1 day"),
+            ("older_than_5d", "-5 days"),
+            ("older_than_15d", "-15 days"),
+            ("older_than_30d", "-30 days"),
+        ] {
             let (_dir, s) = fixture();
             add(&s, "old");
             let favorite = add(&s, "favorite");
@@ -1540,15 +1579,15 @@ mod tests {
             .unwrap();
             s.conn.lock().unwrap().execute(
                 "UPDATE entries SET copied_at=datetime('now', ?1, CASE WHEN id=?2 THEN '+1 minute' ELSE '-1 minute' END)",
-                rusqlite::params![format!("-{days} days"), recent],
+                rusqlite::params![cutoff, recent],
             ).unwrap();
-            let scope = serde_json::from_value::<CleanupScope>(serde_json::json!(format!(
-                "older_than_{days}d"
-            )))
-            .unwrap();
-            let preview = s.cleanup_preview(scope, false).unwrap();
+            let scope = serde_json::from_value::<CleanupScope>(serde_json::json!(scope)).unwrap();
+            let preview = s
+                .cleanup_preview("clipboard-settings", scope, false)
+                .unwrap();
             assert_eq!(preview.affected_entries, 1);
-            s.cleanup_confirm(&preview.token).unwrap();
+            s.cleanup_confirm("clipboard-settings", &preview.token)
+                .unwrap();
             let page = s.page("", "history", 10, None).unwrap();
             assert_eq!(
                 page.items.iter().map(|item| &item.id).collect::<Vec<_>>(),
@@ -1558,24 +1597,44 @@ mod tests {
     }
 
     #[test]
+    fn previewing_quick_cleanup_does_not_cancel_a_settings_preview() {
+        let (_dir, s) = fixture();
+        add(&s, "recent");
+        let settings = s
+            .cleanup_preview("clipboard-settings", CleanupScope::All, false)
+            .unwrap();
+        let panel = s
+            .cleanup_preview("clipboard", CleanupScope::OlderThan1h, false)
+            .unwrap();
+        assert_eq!(panel.affected_entries, 0);
+        s.cleanup_confirm("clipboard-settings", &settings.token)
+            .unwrap();
+        assert!(s.cleanup_confirm("clipboard", &panel.token).is_err());
+    }
+
+    #[test]
     fn cleanup_rechecks_favorites_and_date() {
         let (_dir, s) = fixture();
         let id = add(&s, "entry");
-        let preview = s.cleanup_preview(CleanupScope::All, false).unwrap();
+        let preview = s
+            .cleanup_preview("clipboard-settings", CleanupScope::All, false)
+            .unwrap();
         s.mutate(MutateOp::ToggleFavorite {
             entry_ids: vec![id],
         })
         .unwrap();
-        assert!(s.cleanup_confirm(&preview.token).is_err());
+        assert!(s
+            .cleanup_confirm("clipboard-settings", &preview.token)
+            .is_err());
         assert_eq!(
-            s.cleanup_preview(CleanupScope::All, true)
+            s.cleanup_preview("clipboard-settings", CleanupScope::All, true)
                 .unwrap()
                 .affected_favorites,
             1
         );
         s.conn.lock().unwrap().execute("UPDATE entries SET copied_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now','-75 minutes')",[]).unwrap();
         assert_eq!(
-            s.cleanup_preview(CleanupScope::Last1h, true)
+            s.cleanup_preview("clipboard-settings", CleanupScope::Last1h, true)
                 .unwrap()
                 .affected_entries,
             0

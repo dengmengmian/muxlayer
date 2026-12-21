@@ -204,18 +204,46 @@ it("separates group and paste actions and presents a single editable global shor
     ).toHaveTextContent(keys);
   }
   expect(screen.queryByText(/Control\+Command/)).toBeNull();
+  expect(
+    screen.getAllByRole("button", { name: "更改唤起快捷键" })
+  ).toHaveLength(1);
+});
+
+it.each([
+  [{ key: "x", code: "KeyX", ctrlKey: true }, "Control+Command+X"],
+  [{ key: "√", code: "KeyV", altKey: true }, "Command+Alt+V"],
+] as const)(
+  "records %o after a mouse click in WebKit",
+  async (key, shortcut) => {
+    patch.mockClear();
+    render(<SettingsApp />);
+    fireEvent.click(await screen.findByText("键盘快捷键"));
+    const record = screen.getByRole("button", { name: "更改唤起快捷键" });
+    fireEvent.click(record);
+    expect(record).toHaveFocus();
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement!, { ...key, metaKey: true });
+    });
+    expect(patch).toHaveBeenCalledWith({
+      expected_revision: 1,
+      invoke_shortcut: shortcut,
+    });
+    expect(record).toHaveTextContent("更改唤起快捷键");
+  }
+);
+
+it("cancels shortcut recording with Escape or when focus moves away", async () => {
+  patch.mockClear();
+  render(<SettingsApp />);
+  fireEvent.click(await screen.findByText("键盘快捷键"));
   const record = screen.getByRole("button", { name: "更改唤起快捷键" });
   fireEvent.click(record);
-  fireEvent.keyDown(record, {
-    key: "x",
-    code: "KeyX",
-    ctrlKey: true,
-    metaKey: true,
-  });
-  expect(patch).toHaveBeenCalledWith({
-    expected_revision: 1,
-    invoke_shortcut: "Control+Command+X",
-  });
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(record).toHaveTextContent("更改唤起快捷键");
+  fireEvent.click(record);
+  act(() => screen.getByRole("button", { name: "规则" }).focus());
+  expect(record).toHaveTextContent("更改唤起快捷键");
+  expect(patch).not.toHaveBeenCalled();
 });
 
 it("picks an application without replacing manual rules, cancel makes no change", async () => {

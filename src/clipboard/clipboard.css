@@ -273,24 +273,11 @@ html.clipboard-panel-window #root {
   color: var(--color-text-primary);
 }
 .clipboard-filter {
-  display: flex;
-  position: relative;
-  align-items: center;
-  border-radius: 9px;
-}
-.clipboard-filter svg {
-  position: absolute;
-  left: 10px;
-  pointer-events: none;
-}
-.clipboard-filter svg:last-child {
-  left: auto;
-  right: 9px;
-}
-.clipboard-filter select {
-  appearance: none;
+  padding-inline: 10px;
   background: transparent;
-  padding: 0 28px 0 33px;
+}
+.clipboard-filter[aria-expanded="true"] {
+  background: var(--clip-hover);
 }
 .clipboard-grid-wrap {
   flex: 1 1 auto;
@@ -601,6 +588,85 @@ html.clipboard-panel-window #root {
   z-index: 40;
 }
 
+.clipboard-quick-overlay {
+  padding: 6px;
+  backdrop-filter: none;
+  background: #10192940;
+}
+.clipboard-quick-cleanup {
+  width: min(378px, 100%);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: var(--clip-border);
+  background: var(--color-card);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+}
+.clipboard-quick-cleanup h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.clipboard-quick-cleanup h2 + p {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.clipboard-quick-ranges {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 14px 0 10px;
+  padding: 3px;
+  background: var(--color-card-secondary);
+  border-radius: 10px;
+}
+.clipboard-quick-ranges span,
+.clipboard-quick-actions button {
+  display: block;
+  text-align: center;
+  font-weight: 500;
+  line-height: 30px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.clipboard-quick-ranges span:hover,
+.clipboard-quick-actions button:first-child:hover {
+  background: var(--clip-hover);
+}
+.clipboard-quick-ranges input:checked + span,
+.clipboard-quick-actions button:last-child {
+  background: var(--color-text-primary);
+  color: var(--color-card);
+}
+.clipboard-quick-ranges input:focus-visible + span,
+.clipboard-quick-actions button:focus-visible {
+  outline: 2px solid var(--clip-selection);
+  outline-offset: 2px;
+}
+.clipboard-quick-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.clipboard-quick-actions button {
+  padding-inline: 14px;
+}
+@media (max-height: 230px) {
+  .clipboard-quick-cleanup {
+    padding-block: 9px;
+  }
+  .clipboard-quick-ranges {
+    margin-block: 6px;
+  }
+  .clipboard-quick-actions {
+    margin-top: 6px;
+  }
+}
 .clipboard-preview-dialog {
   width: min(530px, calc(100vw - 48px));
   max-height: min(78vh, 640px);
@@ -831,6 +897,10 @@ html.clipboard-panel-window #root {
   overflow: auto;
   padding: 6px;
 }
+.clipboard-menu[data-filter-menu] {
+  width: 146px;
+  max-height: calc(100vh - 66px);
+}
 .clipboard-submenu {
   width: 188px;
   max-height: min(320px, calc(100vh - 16px));
@@ -895,7 +965,7 @@ html.clipboard-panel-window #root {
   outline: none;
 }
 @media (max-height: 380px) {
-  .clipboard-menu button[role="menuitem"] {
+  .clipboard-menu button:is([role="menuitem"], [role="menuitemradio"]) {
     min-height: 26px;
     padding-block: 3px;
   }
@@ -910,7 +980,7 @@ html.clipboard-panel-window #root {
   .clipboard-menu {
     padding-block: 4px;
   }
-  .clipboard-menu button[role="menuitem"] {
+  .clipboard-menu button:is([role="menuitem"], [role="menuitemradio"]) {
     min-height: 22px;
     padding-block: 1px;
   }
@@ -1048,11 +1118,11 @@ html.clipboard-panel-window #root {
   }
 }
 @media (max-width: 790px) {
-  .clipboard-filter select {
+  .clipboard-filter {
     width: 32px;
     padding: 0;
-    color: transparent;
   }
+  .clipboard-filter span,
   .clipboard-filter svg:last-child,
   .clipboard-toolbar-sep {
     display: none;

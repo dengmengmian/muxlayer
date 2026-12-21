@@ -400,7 +400,11 @@ function ShortcutEditor({
         className="clipboard-select"
         type="button"
         onBlur={() => setActive(false)}
-        onClick={() => setActive(true)}
+        onClick={(e) => {
+          // macOS WebKit doesn't focus buttons on mouse clicks.
+          e.currentTarget.focus({ preventScroll: true });
+          setActive(true);
+        }}
         onKeyDown={(e) => {
           if (!active) return;
           e.preventDefault();

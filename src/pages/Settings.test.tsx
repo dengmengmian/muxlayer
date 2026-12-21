@@ -9,7 +9,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { check } from "@tauri-apps/plugin-updater";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
-import { openClipboardSettings } from "@/clipboard/api";
+import { openClipboardSettings, setClipboardEnabled } from "@/clipboard/api";
 import { renderPage } from "@/components/test-utils";
 import type { GatewaySettings, WakeStatus } from "@/lib/bindings";
 import { useClients } from "@/store/clients";
@@ -24,8 +24,26 @@ import {
 import { SettingsHome } from "./SettingsHome";
 
 vi.mock("@/lib/api");
+const clipboard = vi.hoisted(() => ({
+  enabled: true,
+  refresh: () => {},
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, refresh: () => void) => {
+    if (name === "clipboard-preferences-changed") clipboard.refresh = refresh;
+    return () => {};
+  },
+}));
 vi.mock("@/clipboard/api", () => ({
   openClipboardSettings: vi.fn().mockResolvedValue(undefined),
+  fetchClipboardStatus: async () => ({
+    recording_enabled: clipboard.enabled,
+    capabilities: { supported: true },
+  }),
+  setClipboardEnabled: vi.fn(async (enabled: boolean) => {
+    clipboard.enabled = enabled;
+    return enabled;
+  }),
 }));
 vi.mock("@tauri-apps/plugin-autostart", () => ({
   isEnabled: vi.fn(),
@@ -66,6 +84,7 @@ const clickSwitch = async (name: string) =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  clipboard.enabled = true;
   localStorage.clear();
   __resetGlobalStoresForTest();
   stored = gatewaySettings();
@@ -96,10 +115,50 @@ beforeEach(() => {
 });
 
 describe("通用与外观", () => {
+  it.skipIf(!__CLIPBOARD_HISTORY_ENABLED__)(
+    "主设置能停用和重新启用剪贴板，并同步独立窗口的改动",
+    async () => {
+      open("clipboard");
+      const toggle = await screen.findByRole("switch", {
+        name: "启用剪贴板",
+      });
+      expect(toggle).toBeChecked();
+      fireEvent.click(toggle);
+      expect(setClipboardEnabled).toHaveBeenCalledWith(false);
+      await waitFor(() => expect(toggle).not.toBeChecked());
+      expect(screen.getByRole("button", { name: "剪贴板设置" })).toBeEnabled();
+      fireEvent.click(toggle);
+      expect(setClipboardEnabled).toHaveBeenCalledWith(true);
+      await waitFor(() => expect(toggle).toBeChecked());
+      clipboard.enabled = false;
+      await act(async () => clipboard.refresh());
+      expect(toggle).not.toBeChecked();
+    }
+  );
+
+  it.skipIf(!__CLIPBOARD_HISTORY_ENABLED__)(
+    "快捷键注册失败时总开关保持关闭并可重试",
+    async () => {
+      clipboard.enabled = false;
+      vi.mocked(setClipboardEnabled).mockRejectedValueOnce({
+        message: "快捷键冲突",
+      });
+      open("clipboard");
+      const toggle = await screen.findByRole("switch", {
+        name: "启用剪贴板",
+      });
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeEnabled());
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked());
+    }
+  );
+
   it("剪贴板历史从通用移到桌宠下方的剪贴板菜单", async () => {
     open("general");
     await screen.findByText(/正在阻止休眠，有 2 个请求/);
-    expect(screen.queryByText("剪贴板历史")).toBeNull();
+    expect(screen.queryByRole("button", { name: "剪贴板设置" })).toBeNull();
     const pet = screen.getByRole("link", { name: "桌宠" });
     const clipboard = screen.queryByRole("link", { name: "剪贴板" });
     if (!__CLIPBOARD_HISTORY_ENABLED__) {
@@ -109,10 +168,17 @@ describe("通用与外观", () => {
     expect(pet.nextElementSibling).toBe(clipboard);
     fireEvent.click(clipboard!);
     expect(
-      await screen.findByRole("heading", { name: "剪贴板历史" })
+      await screen.findByRole("switch", { name: "启用剪贴板" })
+    ).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "剪贴板历史" })).toBeNull();
+    expect(
+      screen.getByText("关闭后停止记录，释放运行资源，保留已有记录。")
+    ).toBeVisible();
+    expect(
+      screen.getByText("自定义快捷键、卡片外观、记录规则和存储策略。")
     ).toBeVisible();
     expect(clipboard).toHaveAttribute("aria-current", "page");
-    click("打开剪贴板设置");
+    click("剪贴板设置");
     expect(openClipboardSettings).toHaveBeenCalledTimes(1);
   });
 
