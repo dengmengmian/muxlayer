@@ -334,6 +334,26 @@ export interface PolicyQuotaView {
   exceeded: boolean;
 }
 
+export interface AppPolicyConnectionView {
+  id: number;
+  status: string;
+  protocol: string;
+  target_host: string;
+  target_port: number;
+  rule_label?: string | null;
+  outbound_label?: string | null;
+  outbound_kind?: string | null;
+  app_name?: string | null;
+  upload_bytes: number;
+  download_bytes: number;
+  started_at_ms: number;
+  ended_at_ms?: number | null;
+  duration_ms: number;
+  failure_category?: string | null;
+  failure_message?: string | null;
+  disconnectable: boolean;
+}
+
 export interface AppPolicyView {
   id: string;
   identity_key: string;
@@ -353,6 +373,8 @@ export interface AppPolicyView {
   launch_env?: string | null;
   rules: Rule[];
   route_after_rules_label?: string | null;
+  last_connection?: AppPolicyConnectionView | null;
+  last_success?: AppPolicyConnectionView | null;
   created_at_ms: number;
   updated_at_ms: number;
 }

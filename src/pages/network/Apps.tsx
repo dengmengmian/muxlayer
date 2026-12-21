@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Search } from "lucide-react";
 import { CopyAction } from "@/components/common/CopyAction";
 import {
@@ -18,8 +18,10 @@ import {
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import type {
   AppPolicy,
+  AppPolicyConnectionView,
   AppPolicyMode,
   AppPolicyView,
   InstalledApp,
@@ -32,6 +34,7 @@ import {
   configNodes,
   Empty,
   formatBytes,
+  formatTime,
   KeyValue,
   newId,
   RuleEditor,
@@ -137,11 +140,13 @@ const loadApps = () =>
     networkApi.getActiveProfile(),
     networkApi.overview(),
     networkApi.installedApps().catch(() => [] as InstalledApp[]),
-  ]).then(([view, profile, overview, installed]) => ({
+    networkApi.processesView(),
+  ]).then(([view, profile, overview, installed, processes]) => ({
     view,
     profile,
     overview,
     installed,
+    processes,
   }));
 
 interface CatalogEntry {
@@ -258,7 +263,7 @@ export function Apps() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { view, profile, overview } = res.data;
+  const { view, profile, overview, processes } = res.data;
   const nodes = configNodes(profile.nodes);
   const groups = configGroups(profile.groups);
   const refresh = () => void res.refreshSilent();
@@ -303,36 +308,227 @@ export function Apps() {
     ? (catalog.find((entry) => entry.identityKey === selectedKey) ?? null)
     : null;
 
-  const statusOf = (entry: CatalogEntry): { tone: Tone; text: string } => {
+  type PolicyStateKind =
+    | "none"
+    | "saved"
+    | "unsupported"
+    | "blocked"
+    | "verified"
+    | "failed"
+    | "waiting";
+
+  const connectionExit = (conn: AppPolicyConnectionView) => {
+    if (conn.outbound_label) return conn.outbound_label;
+    if (conn.outbound_kind === "direct") return t("net.rules.target_direct");
+    if (conn.outbound_kind === "reject") return t("net.rules.target_reject");
+    return conn.outbound_kind ?? t("net.unknown");
+  };
+
+  /// State comes from real gateway connections. A connection opened before
+  /// the policy was last saved verifies neither the new policy nor its exit.
+  const statusOf = (
+    entry: CatalogEntry
+  ): {
+    tone: Tone;
+    label: string;
+    kind: PolicyStateKind;
+    connection: AppPolicyConnectionView | null;
+    oldConnection: AppPolicyConnectionView | null;
+  } => {
     const policy = entry.policy;
     const policyView = entry.policyView;
     if (!policy || !policyView) {
-      return { tone: "neutral", text: t("net.apps.status.not_set") };
-    }
-    if (!policy.enabled) {
-      return { tone: "neutral", text: t("net.apps.status.disabled") };
-    }
-    if (policyView.quota.exceeded || policyView.status === "quota_exceeded") {
-      return { tone: "bad", text: t("net.apps.status.quota_exceeded") };
-    }
-    if (!running) {
-      return { tone: "neutral", text: t("net.apps.status.offline") };
-    }
-    if (policyView.status === "unavailable") {
-      return { tone: "bad", text: t("net.apps.status.unavailable") };
-    }
-    if (policy.mode === "block") {
-      return { tone: "wait", text: t("net.apps.status.blocking") };
-    }
-    if (policyView.status === "active" || policyView.active_connections > 0) {
       return {
-        tone: "live",
-        text: t("net.apps.status.controlled", {
-          n: policyView.active_connections,
-        }),
+        tone: "neutral",
+        label: t("net.apps.status.not_included"),
+        kind: "none",
+        connection: null,
+        oldConnection: null,
       };
     }
-    return { tone: "wait", text: t("net.apps.status.ready") };
+    if (!policy.enabled) {
+      return {
+        tone: "neutral",
+        label: t("net.apps.status.disabled"),
+        kind: "saved",
+        connection: null,
+        oldConnection: null,
+      };
+    }
+    if (policyView.quota.exceeded || policyView.status === "quota_exceeded") {
+      return {
+        tone: "bad",
+        label: t("net.apps.status.quota_exceeded"),
+        kind: "failed",
+        connection: null,
+        oldConnection: null,
+      };
+    }
+    if (policyView.status === "unavailable") {
+      return {
+        tone: "bad",
+        label: t("net.apps.status.unsupported"),
+        kind: "unsupported",
+        connection: null,
+        oldConnection: null,
+      };
+    }
+    const last = policyView.last_connection ?? null;
+    const success = policyView.last_success ?? null;
+    const savedAt = policy.updated_at_ms ?? policyView.updated_at_ms ?? 0;
+    const fresh = last && last.started_at_ms >= savedAt ? last : null;
+    const freshSuccess =
+      success && success.started_at_ms >= savedAt ? success : null;
+    const previous =
+      last &&
+      !fresh &&
+      (last.status === "active" ||
+        last.status === "closed" ||
+        last.status === "connecting")
+        ? last
+        : null;
+    if (policy.mode === "block") {
+      if (fresh && (fresh.status === "rejected" || fresh.status === "failed")) {
+        return {
+          tone: "live",
+          label: t("net.apps.status.block_verified"),
+          kind: "blocked",
+          connection: fresh,
+          oldConnection: null,
+        };
+      }
+      if (!running) {
+        return {
+          tone: "wait",
+          label: t("net.apps.status.saved"),
+          kind: "saved",
+          connection: null,
+          oldConnection: previous,
+        };
+      }
+      return {
+        tone: "wait",
+        label: t("net.apps.status.waiting"),
+        kind: "waiting",
+        connection: null,
+        oldConnection: previous,
+      };
+    }
+    // A later background failure (e.g. an unreachable telemetry host) must
+    // not erase the evidence of a request that really succeeded under this
+    // policy; only a policy without any successful connection is "failed".
+    if (freshSuccess) {
+      return {
+        tone: "live",
+        label: t("net.apps.status.verified", {
+          exit: connectionExit(freshSuccess),
+        }),
+        kind: "verified",
+        connection: freshSuccess,
+        oldConnection: null,
+      };
+    }
+    if (fresh && (fresh.status === "failed" || fresh.status === "rejected")) {
+      return {
+        tone: "bad",
+        label: t("net.apps.status.failed"),
+        kind: "failed",
+        connection: fresh,
+        oldConnection: null,
+      };
+    }
+    if (fresh && (fresh.status === "active" || fresh.status === "closed")) {
+      return {
+        tone: "live",
+        label: t("net.apps.status.verified", {
+          exit: connectionExit(fresh),
+        }),
+        kind: "verified",
+        connection: fresh,
+        oldConnection: null,
+      };
+    }
+    if (!running) {
+      return {
+        tone: "wait",
+        label: t("net.apps.status.saved"),
+        kind: "saved",
+        connection: null,
+        oldConnection: previous,
+      };
+    }
+    return {
+      tone: "wait",
+      label: t("net.apps.status.waiting"),
+      kind: "waiting",
+      connection: null,
+      oldConnection: previous,
+    };
+  };
+
+  const nextStepOf = (
+    entry: CatalogEntry,
+    state: ReturnType<typeof statusOf>
+  ): { hint: string; action?: string; onAction?: () => void } => {
+    const policyView = entry.policyView;
+    const listen = policyView?.listen ?? policyView?.planned_listen ?? "—";
+    const openInspector = () => setSelectedKey(entry.identityKey);
+    switch (state.kind) {
+      case "none":
+        return {
+          hint: t("net.apps.next.no_policy_hint"),
+          action: t("net.apps.next.view_settings"),
+          onAction: openInspector,
+        };
+      case "unsupported":
+        return {
+          hint: t("net.apps.status.unsupported"),
+          action: t("net.apps.next.edit_identity"),
+          onAction: entry.policy
+            ? () => openEdit(entry.policy!)
+            : openInspector,
+        };
+      case "blocked":
+        return { hint: t("net.apps.status.block_verified") };
+      case "verified":
+        return { hint: t("net.apps.next.done") };
+      case "failed":
+        return {
+          hint: localize(
+            state.connection?.failure_message ??
+              state.connection?.failure_category ??
+              t("net.apps.status.failed")
+          ),
+          action: t("net.apps.next.check_failure"),
+          onAction: openInspector,
+        };
+      default:
+        break;
+    }
+    const policy = entry.policy;
+    if (policy && !policy.enabled) {
+      return {
+        hint: t("net.apps.next.enable_policy"),
+        action: t("net.edit"),
+        onAction: () => openEdit(policy),
+      };
+    }
+    if (state.kind === "saved") {
+      return { hint: t("net.apps.next.connect_first") };
+    }
+    const pids = runningPidsOf(entry);
+    if (pids.length > 0) {
+      return {
+        hint: t("net.apps.next.running_restart"),
+        action: t("net.apps.next.view_settings"),
+        onAction: openInspector,
+      };
+    }
+    return {
+      hint: t("net.apps.next.launch_and_request", { port: listen }),
+      action: t("net.apps.next.view_launch"),
+      onAction: openInspector,
+    };
   };
 
   const exitOf = (entry: CatalogEntry): string => {
@@ -360,6 +556,37 @@ export function Apps() {
           : `${t("net.rules.global")} · ${count}`;
       }
     }
+  };
+
+  const selectedState = selected ? statusOf(selected) : null;
+  const globalPort =
+    overview.gateway.listen?.replace(/^.*:/, "") ||
+    String(profile.inbound.mixed_port || "auto");
+
+  /// Observed connections plus the live process inventory: an app can be
+  /// running without a current socket, and launching a second instance would
+  /// be wrong, so match installed executable/bundle paths as well.
+  const runningPidsOf = (entry: CatalogEntry): number[] => {
+    const pids = new Set<number>(entry.observed?.pids ?? []);
+    const exePath = entry.installed?.path;
+    const bundlePath = entry.installed?.bundle_path;
+    const pathIdentity = entry.identityKey.startsWith("path:")
+      ? entry.identityKey.slice("path:".length)
+      : null;
+    for (const proc of processes.inventory.processes) {
+      if (proc.pid <= 1) continue;
+      const executable = proc.executable;
+      if (exePath && executable === exePath) pids.add(proc.pid);
+      else if (
+        bundlePath &&
+        (executable === bundlePath || executable.startsWith(`${bundlePath}/`))
+      ) {
+        pids.add(proc.pid);
+      } else if (pathIdentity && executable === pathIdentity) {
+        pids.add(proc.pid);
+      }
+    }
+    return [...pids].sort((left, right) => left - right);
   };
 
   const openCreate = () => {
@@ -591,7 +818,7 @@ export function Apps() {
             <Empty>{t("net.apps.no_policies")}</Empty>
           ) : (
             <div className="surface-scroll min-h-0 flex-1 overflow-y-auto">
-              <table className="w-full min-w-[760px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[540px] border-collapse text-left text-[13px]">
                 <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                   <tr className="text-xs text-text-secondary">
                     <th className="px-4 py-2 font-medium">
@@ -601,26 +828,18 @@ export function Apps() {
                       {t("net.apps.select_policy")}
                     </th>
                     <th className="px-2 py-2 font-medium">
-                      {t("net.apps.exit_label")}
+                      {t("net.apps.col.state")}
                     </th>
                     <th className="px-2 py-2 font-medium">
-                      {t("net.proxy.status")}
-                    </th>
-                    <th className="px-2 py-2 text-right font-medium">
-                      {t("net.connections.bytes")}
+                      {t("net.apps.col.next")}
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {visible.map((entry) => {
                     const status = statusOf(entry);
-                    const ingress =
-                      entry.policyView?.listen ??
-                      entry.policyView?.planned_listen;
-                    const activeConns =
-                      entry.policyView?.active_connections ??
-                      entry.observed?.active_connections ??
-                      0;
+                    const next = nextStepOf(entry, status);
+                    const connectionsTo = `/network/connections?q=${encodeURIComponent(entry.identityKey)}`;
                     return (
                       <tr
                         key={entry.identityKey}
@@ -629,7 +848,7 @@ export function Apps() {
                         }`}
                         onClick={() => setSelectedKey(entry.identityKey)}
                       >
-                        <td className="max-w-[270px] px-4 py-2">
+                        <td className="max-w-[240px] px-3 py-2">
                           <div className="flex items-center gap-2.5">
                             <AppIcon
                               identityKey={entry.identityKey}
@@ -650,12 +869,12 @@ export function Apps() {
                           </div>
                         </td>
                         <td
-                          className="px-2 py-2"
+                          className="w-[136px] px-2 py-2"
                           onClick={(event) => event.stopPropagation()}
                         >
                           <select
                             aria-label={t("net.apps.select_policy")}
-                            className="form-input h-7 max-w-[150px] py-0.5 text-xs"
+                            className="form-input h-7 w-[128px] py-0.5 text-xs"
                             value={entry.policy?.mode ?? "default"}
                             disabled={submit.busy}
                             onChange={(event) =>
@@ -672,44 +891,47 @@ export function Apps() {
                             ))}
                           </select>
                         </td>
-                        <td className="max-w-[170px] truncate px-2 py-2 text-xs text-text-secondary">
-                          {exitOf(entry)}
-                          {ingress && entry.policy && (
-                            <div className="font-mono text-[11px] text-text-muted">
-                              {ingress}
+                        <td className="max-w-[190px] px-2 py-2">
+                          <Tag tone={status.tone}>{status.label}</Tag>
+                          {status.oldConnection && (
+                            <div
+                              className="mt-1 text-[11px] text-text-muted"
+                              title={t("net.apps.status.old_connection_hint")}
+                            >
+                              {t("net.apps.status.old_connection", {
+                                exit: connectionExit(status.oldConnection),
+                              })}
                             </div>
                           )}
                         </td>
-                        <td className="px-2 py-2">
-                          <Tag tone={status.tone}>{status.text}</Tag>
-                        </td>
-                        <td className="px-2 py-2 text-right text-xs text-text-secondary">
-                          {entry.observed ? (
-                            <>
-                              <div className="whitespace-nowrap">
-                                ↑ {formatBytes(entry.observed.upload_bytes)} · ↓{" "}
-                                {formatBytes(entry.observed.download_bytes)}
-                              </div>
-                              <div className="text-[11px] text-text-muted">
-                                {t("net.apps.conn_count", {
-                                  n: activeConns,
-                                })}
-                                {entry.policyView
-                                  ? ` · ${t("net.apps.accepted", {
-                                      n: entry.policyView.accepted,
-                                    })}`
-                                  : ""}
-                              </div>
-                            </>
-                          ) : (
-                            <span className="text-text-muted">
-                              {entry.policyView
-                                ? t("net.apps.accepted", {
-                                    n: entry.policyView.accepted,
-                                  })
-                                : "—"}
+                        <td
+                          className="min-w-[140px] px-2 py-2 text-xs"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={cn(
+                                "text-text-secondary [overflow-wrap:anywhere]",
+                                status.kind === "failed" && "text-error"
+                              )}
+                            >
+                              {next.hint}
                             </span>
-                          )}
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {next.action && next.onAction && (
+                                <Button kind="ghost" onClick={next.onAction}>
+                                  {next.action}
+                                </Button>
+                              )}
+                              <Link
+                                to={connectionsTo}
+                                className="link text-xs"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                {t("net.apps.next.connections")} →
+                              </Link>
+                            </div>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -759,11 +981,11 @@ export function Apps() {
                   {selected.identityKey}
                 </div>
               </div>
-              <Tag tone={statusOf(selected).tone}>
-                {statusOf(selected).text}
-              </Tag>
+              {selectedState && (
+                <Tag tone={selectedState.tone}>{selectedState.label}</Tag>
+              )}
             </div>
-            <KeyValue label={t("net.apps.exit_label")}>
+            <KeyValue label={t("net.apps.planned_title")}>
               {exitOf(selected)}
             </KeyValue>
             <KeyValue label={t("net.apps.ingress")} mono>
@@ -791,6 +1013,64 @@ export function Apps() {
                 : ""}
             </KeyValue>
           </InspectorSection>
+
+          {selectedState?.connection && (
+            <InspectorSection title={t("net.apps.verified_title")}>
+              <KeyValue label={t("net.apps.exit_label")}>
+                {connectionExit(selectedState.connection)}
+              </KeyValue>
+              <KeyValue label={t("net.connections.target")} mono>
+                {selectedState.connection.target_host}:
+                {selectedState.connection.target_port}
+              </KeyValue>
+              <KeyValue label={t("net.connections.rule")}>
+                {selectedState.connection.rule_label ?? "—"}
+              </KeyValue>
+              <KeyValue label={t("net.connections.state")}>
+                {t(
+                  `net.connections.status.${selectedState.connection.status}`,
+                  selectedState.connection.status
+                )}
+                {" · "}
+                {formatTime(selectedState.connection.started_at_ms)}
+              </KeyValue>
+              {selectedState.connection.failure_category && (
+                <Notice tone="bad">
+                  {localize(
+                    selectedState.connection.failure_message ??
+                      selectedState.connection.failure_category
+                  )}
+                </Notice>
+              )}
+              <Link
+                to={`/network/connections?q=${encodeURIComponent(selected.identityKey)}`}
+                className="link text-xs"
+              >
+                {t("net.apps.next.connections")} →
+              </Link>
+            </InspectorSection>
+          )}
+
+          {selectedState?.oldConnection && (
+            <InspectorSection title={t("net.apps.verified_title")}>
+              <KeyValue label={t("net.apps.exit_label")}>
+                {connectionExit(selectedState.oldConnection)}
+              </KeyValue>
+              <KeyValue label={t("net.connections.target")} mono>
+                {selectedState.oldConnection.target_host}:
+                {selectedState.oldConnection.target_port}
+              </KeyValue>
+              <Notice tone="neutral">
+                {t("net.apps.connection_before_policy")}
+              </Notice>
+              <Link
+                to={`/network/connections?q=${encodeURIComponent(selected.identityKey)}`}
+                className="link text-xs"
+              >
+                {t("net.apps.next.connections")} →
+              </Link>
+            </InspectorSection>
+          )}
 
           {selected.policy && selected.policyView ? (
             <>
@@ -876,7 +1156,7 @@ export function Apps() {
               </InspectorSection>
 
               <InspectorSection title={t("net.apps.guide_title")}>
-                {selected.policyView.launch_env && (
+                {selected.policyView.launch_env ? (
                   <div className="flex items-start gap-2">
                     <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
                       {selected.policyView.launch_env}
@@ -887,14 +1167,39 @@ export function Apps() {
                       iconOnly
                     />
                   </div>
+                ) : (
+                  <Notice tone="neutral">
+                    {t("net.apps.guide_env_missing")}
+                  </Notice>
                 )}
+                {(() => {
+                  const pids = runningPidsOf(selected);
+                  const listen =
+                    selected.policyView?.listen ??
+                    selected.policyView?.planned_listen ??
+                    "—";
+                  const port = listen.replace(/^.*:/, "");
+                  return pids.length > 0 ? (
+                    <Notice tone="warn">
+                      {t("net.apps.guide_running", {
+                        pids: pids.join(", "),
+                        port,
+                      })}
+                    </Notice>
+                  ) : (
+                    <Notice tone="neutral">
+                      {t("net.apps.guide_not_running", { port })}
+                    </Notice>
+                  );
+                })()}
                 <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
                   <li>
                     {t("net.apps.guide_step1", {
-                      port:
+                      port: (
                         selected.policyView.listen ??
                         selected.policyView.planned_listen ??
-                        "—",
+                        "—"
+                      ).replace(/^.*:/, ""),
                     })}
                   </li>
                   <li>{t("net.apps.guide_step2")}</li>
@@ -903,9 +1208,9 @@ export function Apps() {
               </InspectorSection>
             </>
           ) : (
-            <InspectorSection title={t("net.apps.select_policy")}>
+            <InspectorSection title={t("net.apps.no_policy_title")}>
               <p className="text-xs text-text-secondary">
-                {t("net.apps.status.not_set")}
+                {t("net.apps.no_policy_body", { port: globalPort })}
               </p>
               <Button
                 kind="primary"
@@ -1097,6 +1402,7 @@ export function Apps() {
                       nodes={nodes}
                       groups={groups}
                       allowReject={form.mode === "custom"}
+                      placeholder={t("net.apps.target_placeholder")}
                       onChange={(target) => setForm({ ...form, target })}
                     />
                   </div>

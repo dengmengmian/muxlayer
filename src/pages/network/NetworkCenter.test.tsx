@@ -432,6 +432,159 @@ describe("Proxy workspace", () => {
       expect(api.importClashConfirm).toHaveBeenCalledWith("clash_1")
     );
   });
+
+  it("lists the nodes, groups, rules and default exit that will take effect in the import preview", async () => {
+    const prof = profile();
+    const previewProfile = {
+      ...prof,
+      id: "profile_import",
+      name: "导入预览",
+      nodes: [
+        {
+          ...prof.nodes[0],
+          id: "n1",
+          label: "节点 A",
+          protocol: "http",
+          host: "127.0.0.1",
+          port: 18080,
+          secret_ref: null,
+          tls_sni: null,
+        },
+        {
+          ...prof.nodes[1],
+          id: "n2",
+          label: "节点 B",
+          protocol: "http",
+          host: "127.0.0.1",
+          port: 18081,
+          secret_ref: null,
+        },
+      ],
+      groups: [
+        {
+          ...prof.groups[0],
+          id: "g1",
+          name: "自动选择",
+          group_type: "select" as const,
+          members: ["n1", "n2"],
+          selected: "n1",
+        },
+      ],
+      rules: [
+        {
+          id: "r1",
+          kind: "domain_suffix",
+          value: "baidu.com",
+          target: { kind: "direct" as const },
+          enabled: true,
+        },
+        {
+          id: "r2",
+          kind: "rule_set",
+          value: "builtin_cn_domains",
+          target: { kind: "direct" as const },
+          enabled: true,
+        },
+        {
+          id: "r3",
+          kind: "rule_set",
+          value: "builtin_cn_cidr",
+          target: { kind: "direct" as const },
+          enabled: true,
+        },
+      ],
+      runtime: {
+        ...prof.runtime,
+        mode: "rule" as const,
+        default_target: { kind: "outbound" as const, id: "n2" },
+      },
+    };
+    api.importClashPreview.mockResolvedValue({
+      preview_id: "clash_1",
+      can_confirm: true,
+      secret_count: 0,
+      profile: previewProfile,
+      report: {
+        source: "clash",
+        issues: [
+          {
+            severity: "info",
+            code: "proxy_behavior_difference",
+            field: "proxies[0].type",
+            message:
+              "节点 节点 A：Clash http 映射为 HTTP CONNECT 隧道（不支持 absolute-form 明文转发）",
+          },
+          {
+            severity: "info",
+            code: "proxy_behavior_difference",
+            field: "proxies[1].type",
+            message:
+              "节点 节点 B：Clash http 映射为 HTTP CONNECT 隧道（不支持 absolute-form 明文转发）",
+          },
+          {
+            severity: "warning",
+            code: "proxy_unsupported_protocol",
+            field: "proxies[2].type",
+            message: "节点 不支持的 VMess：协议 vmess 在 M1 不支持，未导入",
+          },
+          {
+            severity: "warning",
+            code: "proxy_provider_ignored",
+            field: "proxy-providers",
+            message:
+              "已识别 proxy-providers，但 M1 不会自动拉取或执行外部提供者；其节点未导入",
+          },
+          {
+            severity: "info",
+            code: "metadata_only",
+            field: "allow-lan",
+            message: "allow-lan 已转换：LAN 代理默认关闭，不随导入启用",
+          },
+        ],
+        converted_nodes: 2,
+        converted_groups: 1,
+        converted_rules: 3,
+        unsupported_nodes: ["不支持的 VMess"],
+        unsupported_sections: ["proxy-providers:sub1"],
+      },
+      blocking_issues: [],
+    });
+    await open("proxy");
+    await screen.findAllByText("Tokyo");
+    fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
+    const dialog = screen.getByRole("dialog", { name: "导入 Clash 配置" });
+    fireEvent.change(within(dialog).getByLabelText("Clash YAML"), {
+      target: { value: "proxies:\n  - name: 节点 A" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "预览转换结果" })
+    );
+    expect(
+      await within(dialog).findByText("可生效的节点（2）")
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("节点 A")).toBeInTheDocument();
+    expect(within(dialog).getByText(/127\.0\.0\.1:18080/)).toBeInTheDocument();
+    expect(within(dialog).getByText("可生效的策略组（1）")).toBeInTheDocument();
+    expect(within(dialog).getByText(/自动选择/)).toBeInTheDocument();
+    expect(within(dialog).getByText("可生效的规则（3）")).toBeInTheDocument();
+    expect(within(dialog).getByText(/DOMAIN-SUFFIX/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/国内域名/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/默认出口（MATCH）.*节点 B/)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("需先处理的警告（2）")).toBeInTheDocument();
+    expect(
+      within(dialog).getAllByText(/不支持的 VMess/).length
+    ).toBeGreaterThan(0);
+    expect(within(dialog).getByText("未导入的配置段（1）")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("proxy-providers:sub1")
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("已转换但行为不同（2）")
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("仅保留元数据（1）")).toBeInTheDocument();
+  });
 });
 
 describe("Apps workspace", () => {
@@ -442,7 +595,7 @@ describe("Apps workspace", () => {
     expect(
       screen.getByText(/应用策略通过专用本地代理入口生效/)
     ).toBeInTheDocument();
-    expect(screen.getAllByText(/已接管 · 活跃 1/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("已验证走 Tokyo").length).toBeGreaterThan(0);
 
     // Change Safari's policy directly from the row select.
     const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
@@ -473,6 +626,9 @@ describe("Apps workspace", () => {
       within(inspector).getByText(/HTTP_PROXY=http:\/\/127\.0\.0\.1:40001/)
     ).toBeInTheDocument();
     expect(within(inspector).getByText(/让应用使用该入口/)).toBeInTheDocument();
+    expect(
+      within(inspector).queryByText(/127\.0\.0\.1:127\.0\.0\.1:/)
+    ).toBeNull();
 
     fireEvent.click(within(inspector).getByRole("button", { name: "编辑" }));
     const dialog = screen.getByRole("dialog", { name: "编辑" });
@@ -517,6 +673,208 @@ describe("Apps workspace", () => {
     expect(policy?.mode).toBe("block");
     expect(policy?.label).toBe("Notes");
   });
+  it("shows policy state from real connections and honest next steps per app", async () => {
+    const base = appsView();
+    const prof = profile();
+    const p0 = base.policies[0];
+    const policyView = (
+      id: string,
+      identity: string,
+      label: string,
+      mode: string,
+      over: Record<string, unknown> = {}
+    ) => ({
+      ...p0,
+      id,
+      identity_key: identity,
+      label,
+      mode,
+      status: "configured",
+      listen: "127.0.0.1:40100",
+      planned_listen: "127.0.0.1:40100",
+      accepted: 0,
+      active_connections: 0,
+      quota: {
+        quota_bytes: null,
+        period: null,
+        used_bytes: 0,
+        period_start_ms: 0,
+        exceeded: false,
+      },
+      launch_env: "export HTTP_PROXY=http://127.0.0.1:40100",
+      created_at_ms: 100,
+      updated_at_ms: 500,
+      last_connection: null,
+      ...over,
+    });
+    const connection = (over: Record<string, unknown> = {}) => ({
+      id: 21,
+      status: "closed",
+      protocol: "http_connect",
+      target_host: "example.com",
+      target_port: 443,
+      rule_label: "默认规则",
+      outbound_label: "Tokyo",
+      outbound_kind: "trojan",
+      app_name: "curl",
+      upload_bytes: 10,
+      download_bytes: 20,
+      started_at_ms: 600,
+      ended_at_ms: 650,
+      duration_ms: 50,
+      failure_category: null,
+      failure_message: null,
+      disconnectable: false,
+      ...over,
+    });
+    const policies = [
+      {
+        ...p0,
+        updated_at_ms: 100,
+        last_connection: connection({
+          id: 9,
+          status: "active",
+          target_host: "api.example.com",
+          started_at_ms: 200,
+          ended_at_ms: null,
+        }),
+      },
+      policyView("app_safari", "bundle:com.example.safari", "Safari", "smart", {
+        updated_at_ms: 500,
+        last_connection: connection({
+          id: 24,
+          status: "active",
+          app_name: "Safari",
+          started_at_ms: 450,
+          ended_at_ms: null,
+        }),
+      }),
+      policyView("app_notes", "bundle:com.example.notes", "Notes", "fixed", {
+        updated_at_ms: 500,
+        last_connection: connection({
+          id: 25,
+          status: "failed",
+          app_name: "Notes",
+          started_at_ms: 600,
+          ended_at_ms: 610,
+          failure_category: "proxy_unreachable",
+          failure_message: "节点不可达",
+        }),
+      }),
+      policyView("app_mixed", "bundle:com.example.mixed", "Mixed", "fixed", {
+        updated_at_ms: 500,
+        last_connection: connection({
+          id: 26,
+          status: "failed",
+          app_name: "Mixed",
+          started_at_ms: 700,
+          failure_category: "upstream_timeout",
+          failure_message: "proxy response timed out",
+        }),
+        last_success: connection({
+          id: 27,
+          status: "closed",
+          app_name: "Mixed",
+          started_at_ms: 600,
+        }),
+      }),
+      policyView("app_legacy", "name:legacy", "Legacy", "fixed", {
+        status: "unavailable",
+        updated_at_ms: 500,
+      }),
+    ];
+    prof.app_policies = policies.map((pv) => ({
+      ...prof.app_policies[0],
+      id: pv.id,
+      identity_key: pv.identity_key,
+      label: pv.label,
+      mode: pv.mode as ReturnType<
+        typeof profile
+      >["app_policies"][number]["mode"],
+      target:
+        pv.mode === "fixed"
+          ? ({ kind: "outbound", id: "node_tokyo" } as const)
+          : null,
+      created_at_ms: pv.created_at_ms,
+      updated_at_ms: pv.updated_at_ms,
+    }));
+    api.getActiveProfile.mockResolvedValue(prof);
+    api.appsView.mockResolvedValue({ ...base, policies });
+    api.installedApps.mockResolvedValue([
+      {
+        identity_key: "bundle:com.example.notes",
+        label: "Notes",
+        bundle_id: "com.example.notes",
+        path: "/Applications/Notes.app/Contents/MacOS/Notes",
+        bundle_path: "/Applications/Notes.app",
+      },
+      {
+        identity_key: "bundle:com.example.fresh",
+        label: "Fresh",
+        bundle_id: "com.example.fresh",
+        path: "/Applications/Fresh.app/Contents/MacOS/Fresh",
+        bundle_path: "/Applications/Fresh.app",
+      },
+    ]);
+
+    await open("apps");
+    const browserRow = (await screen.findByText("Browser")).closest(
+      "tr"
+    ) as HTMLElement;
+    expect(
+      screen.getByRole("columnheader", { name: "实际状态" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "下一步" })
+    ).toBeInTheDocument();
+    expect(within(browserRow).getByText("已验证走 Tokyo")).toBeInTheDocument();
+    const connectionLink = within(browserRow).getByRole("link", {
+      name: /连接记录/,
+    });
+    expect(
+      decodeURIComponent(connectionLink.getAttribute("href") ?? "")
+    ).toContain("q=bundle:com.example.browser");
+
+    const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
+    expect(within(safariRow).getByText("等待首个请求")).toBeInTheDocument();
+    expect(within(safariRow).getByText(/旧连接仍走 Tokyo/)).toBeInTheDocument();
+    expect(within(safariRow).getByText(/应用运行中/)).toBeInTheDocument();
+    expect(within(safariRow).queryByText("已验证走 Tokyo")).toBeNull();
+    const safariSelect = within(safariRow).getByLabelText(
+      "网络策略"
+    ) as HTMLSelectElement;
+    for (const label of ["直连", "固定出口", "智能分流", "阻止"]) {
+      expect(
+        within(safariSelect).getByRole("option", { name: label })
+      ).toBeInTheDocument();
+    }
+
+    const notesRow = screen.getByText("Notes").closest("tr") as HTMLElement;
+    expect(within(notesRow).getByText("连接失败")).toBeInTheDocument();
+    expect(within(notesRow).getByText(/查看失败原因/)).toBeInTheDocument();
+
+    // A later background failure must not erase an earlier verified request.
+    const mixedRow = screen.getByText("Mixed").closest("tr") as HTMLElement;
+    expect(within(mixedRow).getByText("已验证走 Tokyo")).toBeInTheDocument();
+
+    const legacyRow = screen.getByText("Legacy").closest("tr") as HTMLElement;
+    expect(
+      within(legacyRow).getAllByText("当前接入方式不支持").length
+    ).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部应用" }));
+    const freshRow = (await screen.findByText("Fresh")).closest(
+      "tr"
+    ) as HTMLElement;
+    expect(within(freshRow).getByText("未纳入代理")).toBeInTheDocument();
+    expect(
+      within(freshRow).getByRole("button", { name: "查看代理设置" })
+    ).toBeInTheDocument();
+    // Fresh has no dedicated ingress yet, so there is no fake "launch" action.
+    expect(
+      within(freshRow).queryByRole("button", { name: /通过 MuxLayer 启动/ })
+    ).toBeNull();
+  });
 });
 
 describe("Connections workspace", () => {
@@ -524,7 +882,8 @@ describe("Connections workspace", () => {
     await open("connections");
     expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
     expect(screen.getByText("93.184.216.34:443")).toBeInTheDocument();
-    expect(screen.getAllByText("未验证（仅观测）").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("未知").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("仅观测").length).toBeGreaterThan(0);
 
     const gatewayRow = screen
       .getByText("api.example.com:443")
@@ -585,6 +944,46 @@ describe("Connections workspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^历史连接/ }));
     expect(await screen.findByText("old.example.com:443")).toBeInTheDocument();
     expect(screen.getByText("down.example.com:443")).toBeInTheDocument();
+  });
+
+  it("filters an app's connections from a query including closed history and keeps rule details in the inspector", async () => {
+    const view = connectionsView();
+    view.gateway.connections.push({
+      ...view.gateway.connections[0],
+      id: 33,
+      status: "closed",
+      target_host: "old.example.com",
+      target_port: 443,
+      disconnectable: false,
+      rule_label: "DOMAIN-SUFFIX old.example.com",
+      started_at_ms: 10,
+      updated_at_ms: 11,
+      ended_at_ms: 12,
+    });
+    view.gateway.connections.push({
+      ...view.gateway.connections[0],
+      id: 34,
+      status: "closed",
+      app_policy_label: "Other",
+      app_key: "bundle:com.example.other",
+      ingress: "app:bundle:com.example.other",
+      target_host: "other.example.com",
+      disconnectable: false,
+    });
+    api.connectionsView.mockResolvedValue(view);
+    renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/connections?q=bundle%3Acom.example.browser",
+    });
+    expect(await screen.findByText("old.example.com:443")).toBeInTheDocument();
+    expect(screen.queryByText("other.example.com:443")).not.toBeInTheDocument();
+    // Technical rule details live in the inspector, not the list row.
+    expect(screen.queryByText("DOMAIN-SUFFIX old.example.com")).toBeNull();
+    fireEvent.click(screen.getByText("old.example.com:443"));
+    const inspector = await screen.findByRole("complementary", {
+      name: "连接详情",
+    });
+    expect(inspector).toHaveTextContent("DOMAIN-SUFFIX old.example.com");
   });
 });
 
@@ -658,6 +1057,17 @@ describe("Processes workspace", () => {
     expect(
       within(inspector).getByRole("button", { name: "查看该进程连接" })
     ).toBeInTheDocument();
+  });
+
+  it("marks processes without an app identity instead of inventing attribution", async () => {
+    api.processesView.mockResolvedValue(
+      processesView({ app_keys: {}, app_labels: {} })
+    );
+    await open("processes");
+    expect(await screen.findByText("Safari")).toBeInTheDocument();
+    expect(screen.getByText("归属未知")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "应用聚合" }));
+    expect(await screen.findAllByText(/归属未知/)).not.toHaveLength(0);
   });
 });
 

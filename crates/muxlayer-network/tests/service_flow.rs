@@ -580,6 +580,56 @@ async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
     assert!(connections.system.coverage.process_count > 0);
     assert!(!connections.system.coverage.limitations.is_empty());
 
+    // Apps view exposes the latest real connection per policy so the UI can
+    // verify the exit against the current policy saved time instead of
+    // presenting the planned target as an observed fact.
+    let live_apps = service.apps_view().await.unwrap();
+    let policy_a = live_apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_a")
+        .unwrap();
+    let evidence_a = policy_a
+        .last_connection
+        .as_ref()
+        .expect("app_a must carry its real connection evidence");
+    assert_eq!(evidence_a.outbound_label.as_deref(), Some("出口 A"));
+    assert_eq!(evidence_a.target_host, "127.0.0.1");
+    assert_eq!(evidence_a.target_port, echo.addr.port());
+    assert!(
+        matches!(
+            evidence_a.status.as_str(),
+            "active" | "closed" | "connecting"
+        ),
+        "unexpected status {}",
+        evidence_a.status
+    );
+    assert!(evidence_a.started_at_ms >= policy_a.updated_at_ms);
+    assert!(policy_a.updated_at_ms > 0);
+    let success_a = policy_a
+        .last_success
+        .as_ref()
+        .expect("app_a must keep its latest successful connection separately");
+    assert_eq!(success_a.outbound_label.as_deref(), Some("出口 A"));
+    assert!(matches!(success_a.status.as_str(), "active" | "closed"));
+
+    // Direct policy also gets evidence of its own real connection.
+    let policy_c = live_apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_c")
+        .unwrap();
+    let evidence_c = policy_c.last_connection.as_ref().unwrap();
+    assert_eq!(evidence_c.outbound_kind.as_deref(), Some("direct"));
+    // Blocked policy records the rejection attempt.
+    let policy_d = live_apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_d")
+        .unwrap();
+    let evidence_d = policy_d.last_connection.as_ref().unwrap();
+    assert_eq!(evidence_d.status, "rejected");
+
     // System proxy was never enabled in this test (profile intent false).
     assert!(!fake.snapshot().web.enabled);
 
@@ -1945,4 +1995,49 @@ async fn system_proxy_follows_listen_port_change_while_owned() {
     );
     service.set_connected(false, false).await.unwrap();
     assert!(!fake.snapshot().web.enabled);
+}
+
+#[tokio::test]
+async fn save_profile_stamps_app_policy_change_times_and_preserves_unchanged() {
+    let dir = temp_dir("policy-times");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let profile = Profile {
+        app_policies: vec![app_policy("app_a", "应用 A", AppPolicyMode::Direct, None)],
+        ..Profile::default()
+    };
+    let saved = service.save_profile(profile).await.unwrap();
+    let first = &saved.profiles[0].app_policies[0];
+    assert!(
+        first.created_at_ms > 0 && first.updated_at_ms >= first.created_at_ms,
+        "a saved policy must carry server-stamped times: {first:?}"
+    );
+    let created = first.created_at_ms;
+    let updated = first.updated_at_ms;
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut unchanged = saved.profiles[0].clone();
+    let saved = service.save_profile(unchanged.clone()).await.unwrap();
+    let same = &saved.profiles[0].app_policies[0];
+    assert_eq!(same.created_at_ms, created);
+    assert_eq!(
+        same.updated_at_ms, updated,
+        "saving unrelated fields must not pretend the app policy changed"
+    );
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    unchanged.revision = saved.profiles[0].revision;
+    unchanged.app_policies[0].mode = AppPolicyMode::Block;
+    unchanged.app_policies[0].updated_at_ms = 0;
+    let saved = service.save_profile(unchanged).await.unwrap();
+    let changed = &saved.profiles[0].app_policies[0];
+    assert_eq!(
+        changed.created_at_ms, created,
+        "changing a policy keeps its creation time"
+    );
+    assert!(
+        changed.updated_at_ms > updated,
+        "changing a policy must bump updated_at_ms so old connections no longer verify it"
+    );
 }

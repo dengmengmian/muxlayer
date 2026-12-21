@@ -261,6 +261,7 @@ export function GatewayStateText({
 }
 
 export function IssueList({ issues }: { issues: ConfigIssue[] }) {
+  const { locale } = useI18n();
   if (issues.length === 0) return null;
   return (
     <div className="flex flex-col gap-1.5">
@@ -275,7 +276,7 @@ export function IssueList({ issues }: { issues: ConfigIssue[] }) {
                 : "neutral"
           }
         >
-          <span>{issue.message}</span>
+          <span>{localizeIssue(issue, locale)}</span>
           <span className="ml-2 font-mono text-[11px] opacity-70">
             {issue.code} · {issue.field}
           </span>
@@ -316,6 +317,7 @@ export function TargetSelect({
   groups,
   allowReject = true,
   label,
+  placeholder,
 }: {
   value: Target | null | undefined;
   onChange: (target: Target) => void;
@@ -323,15 +325,22 @@ export function TargetSelect({
   groups: { id: string; name: string }[];
   allowReject?: boolean;
   label: string;
+  /// Optional empty option shown when no target is selected yet, so a
+  /// not-yet-chosen exit is never displayed as DIRECT by accident.
+  placeholder?: string;
 }) {
   const { t } = useI18n();
   return (
     <select
       aria-label={label}
       className="form-input h-8 py-1"
-      value={value ? targetKey(value) : "direct"}
-      onChange={(event) => onChange(targetFromKey(event.target.value))}
+      value={value ? targetKey(value) : placeholder ? "" : "direct"}
+      onChange={(event) => {
+        if (event.target.value === "") return;
+        onChange(targetFromKey(event.target.value));
+      }}
     >
+      {placeholder && !value && <option value="">{placeholder}</option>}
       <option value="direct">{t("net.rules.target_direct")}</option>
       {allowReject && (
         <option value="reject">{t("net.rules.target_reject")}</option>
@@ -626,6 +635,104 @@ export function localizeBackend(text: string, locale: string): string {
       .replace(/均未返回连接数据/g, "both returned no connection data");
   }
   return text;
+}
+
+const ISSUE_EN_EXACT: Record<string, string> = {
+  "allow-lan 已转换：LAN 代理默认关闭，不随导入启用":
+    "allow-lan converted: LAN proxy stays off and is not enabled by import",
+  "已忽略 allow-lan: true：外部配置不会自动开放 LAN 代理（原生默认关闭，需认证后手动开启）":
+    "Ignored allow-lan: true; imported configs never open a LAN proxy automatically (off by default, requires auth and manual opt-in)",
+  "已识别 proxy-providers，但 M1 不会自动拉取或执行外部提供者；其节点未导入":
+    "proxy-providers recognized, but M1 does not fetch or run external providers; its nodes were not imported",
+  "proxy-providers 不是映射，已忽略":
+    "proxy-providers is not a mapping and was ignored",
+  "未找到 MATCH/FINAL 规则；未匹配流量按 DIRECT 处理":
+    "No MATCH/FINAL rule found; unmatched traffic is handled as DIRECT",
+  "Clash 使用了不同的 port/socks-port；原生入口为单一 Mixed 端口（HTTP + SOCKS5），已按 mixed-port 生效":
+    "Clash uses a different port/socks-port; the native ingress is one mixed port (HTTP + SOCKS5), applied with mixed-port",
+  "Clash 的 HTTP 与 SOCKS 端口不同；原生入口为单一 Mixed 端口，已按 port 生效（SOCKS5 也在同一端口）":
+    "Clash HTTP and SOCKS ports differ; the native ingress is one mixed port, applied with port (SOCKS5 shares the same port)",
+  "端口已转换为原生 Mixed 入口端口":
+    "Port converted to the native mixed ingress port",
+  "tun.enable=false，仅保留元数据": "tun.enable=false is kept as metadata only",
+  "Clash TUN 配置不会自动启用；MuxLayer 的 TUN 需用户单独授权与验证，当前保持关闭":
+    "Clash TUN config is not enabled automatically; MuxLayer TUN needs separate authorization and validation and stays off",
+  "已识别外部控制端口配置，M1 不会开放任何 Clash 兼容控制端口":
+    "External controller config recognized; M1 opens no Clash-compatible controller port",
+  "已忽略 Clash API secret（不开放控制端口，不会写入日志）":
+    "Clash API secret ignored (no controller port is opened and nothing is written to logs)",
+  "配置包含 Clash 脚本，M1 不会执行外部 Clash 脚本，无法保证行为一致":
+    "Config contains Clash scripts; M1 never runs external Clash scripts, so behavior cannot be guaranteed",
+  "配置包含 Clash hosts 覆写，M1 未转换 hosts 覆写，可能导致解析走向不同":
+    "Config contains Clash hosts overrides; M1 did not convert them and DNS routing may differ",
+  "已识别 sniffer 配置；M1 不启用协议嗅探（行为差异已记录）":
+    "sniffer config recognized; M1 does not enable protocol sniffing (behavior difference recorded)",
+  "proxies 必须是列表": "proxies must be a list",
+  代理条目不是映射: "Proxy entry is not a mapping",
+  "代理条目缺少 name": "Proxy entry is missing name",
+  "rules 必须是列表": "rules must be a list",
+  规则条目不是字符串: "Rule entry is not a string",
+  "mixed-port 超出范围": "mixed-port is out of range",
+  端口超出范围: "Port is out of range",
+};
+
+/// Translate known Clash import issues for the English UI by stable code.
+/// Unknown messages pass through unchanged rather than being guessed.
+export function localizeIssue(
+  issue: Pick<ConfigIssue, "code" | "field" | "message">,
+  locale: string
+): string {
+  const text = issue.message;
+  if (locale !== "en") return text;
+  const exact = ISSUE_EN_EXACT[text];
+  if (exact) return exact;
+  let match = text.match(/^节点 (.+?)：协议 (\S+) 在 M1 不支持，未导入$/);
+  if (match) {
+    return `Node ${match[1]}: protocol ${match[2]} is unsupported in M1 and was skipped`;
+  }
+  match = text.match(/^协议 (\S+) 在 M1 不支持，已跳过$/);
+  if (match) {
+    return `Protocol ${match[1]} is unsupported in M1 and was skipped`;
+  }
+  match = text.match(
+    /^节点 (.+?)：Clash http 映射为 HTTP CONNECT 隧道（不支持 absolute-form 明文转发）$/
+  );
+  if (match) {
+    return `Node ${match[1]}: Clash http maps to an HTTP CONNECT tunnel (absolute-form plaintext forwarding is not supported)`;
+  }
+  match = text.match(
+    /^节点 (.+?)：Trojan UDP 转发在 M1 不支持（UDP 连接会明确失败）$/
+  );
+  if (match) {
+    return `Node ${match[1]}: Trojan UDP forwarding is unsupported in M1 (UDP connections fail explicitly)`;
+  }
+  match = text.match(/^字段 (.+) 仅保留元数据$/);
+  if (match) return `Field ${match[1]} is kept as metadata only`;
+  match = text.match(/^未识别的顶层字段 (.+) 已保留为元数据，未生效$/);
+  if (match) {
+    return `Unrecognized top-level field ${match[1]} is kept as metadata only and has no effect`;
+  }
+  match = text.match(
+    /^PROCESS-NAME (.+?) 已转换为应用策略（应用策略优先于全局规则，存在优先级差异）$/
+  );
+  if (match) {
+    return `PROCESS-NAME ${match[1]} converted to an app policy (app policies run before global rules; precedence differs)`;
+  }
+  match = text.match(/^订阅中的 (.+) 不会导入，仅使用其中的节点$/);
+  if (match) {
+    return `Sections ${match[1]} in the subscription are not imported; only its nodes are used`;
+  }
+  match = text.match(/^节点 (.+?) 的 Trojan (\S+) 传输选项在 M1 不支持$/);
+  if (match) {
+    return `Node ${match[1]}: Trojan ${match[2]} transport options are unsupported in M1`;
+  }
+  match = text.match(
+    /^节点 (.+?) 设置了 skip-cert-verify: true；M1 不允许关闭上游 TLS 证书校验，无法生效$/
+  );
+  if (match) {
+    return `Node ${match[1]} sets skip-cert-verify: true; M1 never disables upstream TLS verification, so it cannot take effect`;
+  }
+  return localizeBackend(text, locale);
 }
 
 export function useLocalize() {

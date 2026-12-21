@@ -209,6 +209,11 @@ export function Settings() {
           <IssueList issues={overview.blocking_issues} />
         </Panel>
       )}
+      {profile.import_issues.length > 0 && (
+        <Panel title={t("net.warnings")}>
+          <IssueList issues={profile.import_issues} />
+        </Panel>
+      )}
       {startupWarnings.length > 0 && (
         <Panel title={t("net.settings.diagnostics")}>
           <IssueList

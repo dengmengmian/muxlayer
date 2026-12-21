@@ -82,7 +82,6 @@ export const network: MessageTable = {
   "net.proxy.protocol": ["协议", "Protocol"],
   "net.proxy.endpoint": ["端点", "Endpoint"],
   "net.proxy.latency": ["延迟", "Latency"],
-  "net.proxy.status": ["状态", "Status"],
   "net.proxy.available": ["可用", "Available"],
   "net.proxy.unavailable": ["不可用", "Unavailable"],
   "net.proxy.not_probed": ["未测速", "Not probed"],
@@ -156,18 +155,18 @@ export const network: MessageTable = {
     "Bundle ID, executable path or launch context (never a PID)",
   ],
   "net.apps.mode": ["网络策略", "Policy"],
-  "net.apps.mode.default": ["默认策略", "Default"],
-  "net.apps.mode.smart": [
-    "智能分流（国内直连/国外代理）",
-    "Smart (domestic direct / foreign proxy)",
-  ],
-  "net.apps.mode.direct": ["始终直连", "Always direct"],
-  "net.apps.mode.fixed": ["指定出口", "Fixed exit"],
-  "net.apps.mode.custom": ["自定义分流", "Custom rules"],
-  "net.apps.mode.block": ["禁止联网", "Block network"],
+  "net.apps.mode.default": ["默认线路", "Default"],
+  "net.apps.mode.smart": ["智能分流", "Smart routing"],
+  "net.apps.mode.direct": ["直连", "Direct"],
+  "net.apps.mode.fixed": ["固定出口", "Fixed exit"],
+  "net.apps.mode.custom": ["自定义规则", "Custom rules"],
+  "net.apps.mode.block": ["阻止", "Block"],
   "net.apps.target": ["出口", "Exit"],
+  "net.apps.target_placeholder": [
+    "选择节点或策略组…",
+    "Choose a node or policy group…",
+  ],
   "net.apps.status.disabled": ["已停用", "Disabled"],
-  "net.apps.status.unavailable": ["不可用", "Unavailable"],
   "net.apps.status.quota_exceeded": ["配额已用尽", "Quota exceeded"],
   "net.apps.ingress": ["专用本地入口", "Dedicated local ingress"],
   "net.apps.upload_limit": ["上传限速 (KB/s)", "Upload limit (KB/s)"],
@@ -197,10 +196,6 @@ export const network: MessageTable = {
   "net.connections.source": ["来源", "Source"],
   "net.connections.pid": ["PID", "PID"],
   "net.connections.disconnect": ["断开", "Disconnect"],
-  "net.connections.exit_unverified": [
-    "未验证（仅观测）",
-    "Unverified (observed)",
-  ],
   "net.connections.empty_gateway": [
     "当前没有网关接管连接。",
     "No gateway-controlled connections.",
@@ -475,6 +470,10 @@ export const network: MessageTable = {
   "net.proxy.system_proxy_col": ["系统代理", "System proxy"],
   "net.proxy.mode_col": ["分流模式", "Routing mode"],
   "net.proxy.default_exit_col": ["默认出口", "Default exit"],
+  "net.proxy.import_issues_link": [
+    "导入提示 {n} 条 · 查看详情",
+    "{n} import notes · View details",
+  ],
   "net.proxy.tun_note": [
     "TUN 与透明拦截在当前版本未启用，不会修改系统路由。",
     "TUN and transparent interception are not enabled in this build and never modify system routes.",
@@ -518,20 +517,6 @@ export const network: MessageTable = {
     "选择策略后立即保存；指定出口与自定义规则会打开详细设置。",
     "Choosing a policy saves immediately; fixed exit and custom rules open detailed settings.",
   ],
-  "net.apps.status.not_set": ["跟随全局规则", "Follows global rules"],
-  "net.apps.status.offline": [
-    "未生效 · 代理未连接",
-    "Inactive · proxy stopped",
-  ],
-  "net.apps.status.ready": [
-    "入口就绪 · 等待应用使用",
-    "Ingress ready · waiting for app",
-  ],
-  "net.apps.status.controlled": [
-    "已接管 · 活跃 {n}",
-    "Controlled · {n} active",
-  ],
-  "net.apps.status.blocking": ["入口拒绝连接", "Ingress rejecting connections"],
   "net.apps.exit_label": ["实际出口", "Actual exit"],
   "net.apps.guide_title": ["让应用使用该入口", "Point the app at this ingress"],
   "net.apps.guide_step1": [
@@ -592,7 +577,11 @@ export const network: MessageTable = {
     "Sampled at {time}, refreshed about every 2s",
   ],
   "net.connections.source_col": ["来源", "Source"],
-  "net.connections.exit_unknown": ["出口未知", "Exit unknown"],
+  "net.connections.exit_unknown": ["未知", "Unknown"],
+  "net.connections.observed_exit_note": [
+    "仅观测：无法确认实际出口",
+    "Observed only: the actual exit cannot be confirmed",
+  ],
   "net.connections.domain_shared": [
     "共享 IP（多域名）",
     "Shared IP (multiple domains)",
@@ -831,5 +820,133 @@ export const network: MessageTable = {
   "net.apps.smart_exit": [
     "国内直连 · 其他 → {exit}",
     "CN direct · others → {exit}",
+  ],
+
+  "net.apps.col.state": ["实际状态", "Actual state"],
+  "net.apps.col.next": ["下一步", "Next step"],
+  "net.apps.status.not_included": ["未纳入代理", "Not proxied"],
+  "net.apps.status.saved": ["已保存策略", "Policy saved"],
+  "net.apps.status.waiting": ["等待首个请求", "Waiting for first request"],
+  "net.apps.status.verified": ["已验证走 {exit}", "Verified via {exit}"],
+  "net.apps.status.failed": ["连接失败", "Connection failed"],
+  "net.apps.status.block_verified": ["已验证阻止", "Blocking verified"],
+  "net.apps.status.unsupported": [
+    "当前接入方式不支持",
+    "Current onboarding method unsupported",
+  ],
+  "net.apps.status.old_connection": [
+    "旧连接仍走 {exit}",
+    "Earlier connection still via {exit}",
+  ],
+  "net.apps.status.old_connection_hint": [
+    "切换策略前建立，不验证当前策略",
+    "Opened before the policy change; does not verify the current policy",
+  ],
+  "net.apps.next.view_settings": ["查看代理设置", "View proxy settings"],
+  "net.apps.next.done": [
+    "无需操作 · 已由真实连接验证",
+    "No action needed · verified by a real connection",
+  ],
+  "net.apps.next.connect_first": [
+    "在顶部连接代理后生效",
+    "Connect the proxy at the top first",
+  ],
+  "net.apps.next.view_launch": ["查看启动方法", "View launch steps"],
+  "net.apps.next.running_restart": [
+    "应用运行中 · 需重启或改代理设置",
+    "App is running · restart or change proxy settings",
+  ],
+  "net.apps.next.launch_and_request": [
+    "启动应用并访问一次 · 入口 {port}",
+    "Launch the app and send a request · ingress {port}",
+  ],
+  "net.apps.next.check_failure": ["查看失败原因", "View failure reason"],
+  "net.apps.next.edit_identity": ["编辑应用身份", "Edit app identity"],
+  "net.apps.next.enable_policy": [
+    "启用策略后生效",
+    "Enable the policy to take effect",
+  ],
+  "net.apps.next.connections": ["连接记录", "Connections"],
+  "net.apps.next.no_policy_hint": [
+    "选择线路后按指引让应用接入",
+    "Choose a route, then onboard the app as guided",
+  ],
+  "net.apps.guide_running": [
+    "检测到该应用正在运行（PID {pids}）。请重启应用或把应用自身的代理设置为 127.0.0.1:{port}；不要启动第二份实例。",
+    "This app is running (PID {pids}). Restart it or set its own proxy to 127.0.0.1:{port}; do not launch a second instance.",
+  ],
+  "net.apps.guide_not_running": [
+    "未检测到该应用的活动连接。可把应用自身的代理设置为 127.0.0.1:{port}，或在终端用下方启动环境启动。",
+    "No active connections observed for this app. Set its own proxy to 127.0.0.1:{port}, or launch it from a terminal with the env below.",
+  ],
+  "net.apps.guide_env_missing": [
+    "代理连接后才可使用入口；连接后可复制启动环境。",
+    "The ingress becomes available after the proxy connects; the launch env can then be copied.",
+  ],
+  "net.apps.verified_title": ["最近真实连接", "Latest real connection"],
+  "net.apps.planned_title": ["线路策略（未验证）", "Route policy (unverified)"],
+  "net.apps.no_policy_title": ["尚未纳入代理", "Not proxied yet"],
+  "net.apps.no_policy_body": [
+    "此应用还没有应用策略。在列表的“线路策略”中选择直连、固定出口、智能分流或阻止；或先让应用显式使用顶部全局代理入口 127.0.0.1:{port}（仅对遵循代理设置的应用有效）。",
+    "This app has no app policy yet. Choose Direct, Fixed exit, Smart routing or Block in the Route policy column; or point the app at the global ingress 127.0.0.1:{port} explicitly (only works for apps that honour proxy settings).",
+  ],
+  "net.apps.connection_before_policy": [
+    "这条连接在切换策略前建立，仍走原出口；新策略需等待新的连接验证。",
+    "This connection was opened before the policy change and still uses its original exit; the new policy waits for a new connection to be verified.",
+  ],
+  "net.processes.unattributed": ["归属未知", "Attribution unknown"],
+  "net.proxy.import_effective_nodes": [
+    "可生效的节点（{n}）",
+    "Nodes taking effect ({n})",
+  ],
+  "net.proxy.import_effective_groups": [
+    "可生效的策略组（{n}）",
+    "Policy groups taking effect ({n})",
+  ],
+  "net.proxy.import_effective_rules": [
+    "可生效的规则（{n}）",
+    "Rules taking effect ({n})",
+  ],
+  "net.proxy.import_default_exit": [
+    "默认出口（MATCH）→ {exit}",
+    "Default exit (MATCH) → {exit}",
+  ],
+  "net.proxy.import_no_rules": [
+    "没有规则；未匹配流量走默认出口 {exit}",
+    "No rules; unmatched traffic uses the default exit {exit}",
+  ],
+  "net.proxy.import_warn_count": [
+    "需先处理的警告（{n}）",
+    "Warnings to resolve first ({n})",
+  ],
+  "net.proxy.import_blocking_count": [
+    "阻断问题（{n}）",
+    "Blocking issues ({n})",
+  ],
+  "net.proxy.import_behavior_notes": [
+    "已转换但行为不同（{n}）",
+    "Converted with different behavior ({n})",
+  ],
+  "net.proxy.import_metadata_notes": [
+    "仅保留元数据（{n}）",
+    "Metadata only ({n})",
+  ],
+  "net.proxy.import_unsupported_sections": [
+    "未导入的配置段（{n}）",
+    "Sections not imported ({n})",
+  ],
+  "net.proxy.import_group_members": ["成员：{members}", "Members: {members}"],
+  "net.proxy.import_group_selected": ["当前：{name}", "Selected: {name}"],
+  "net.proxy.builtin_set.builtin_cn_domains": [
+    "国内域名（内置）",
+    "CN domains (built-in)",
+  ],
+  "net.proxy.builtin_set.builtin_cn_cidr": [
+    "国内 IP（内置）",
+    "CN IPs (built-in)",
+  ],
+  "net.proxy.builtin_set.builtin_private_cidr": [
+    "局域网/本机（内置）",
+    "LAN / loopback (built-in)",
   ],
 };

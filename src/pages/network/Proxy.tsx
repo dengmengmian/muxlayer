@@ -30,6 +30,7 @@ import {
   IssueList,
   newId,
   Panel,
+  ruleKindLabel,
   TargetSelect,
   useLocalize,
   useNetworkChanged,
@@ -613,14 +614,16 @@ export function Proxy() {
             })}
           </Link>
           <span>{t("net.proxy.tun_note")}</span>
+          {center.import_issues.length > 0 && (
+            <Link to="/network/settings" className="link">
+              {t("net.proxy.import_issues_link", {
+                n: center.import_issues.length,
+              })}{" "}
+              →
+            </Link>
+          )}
         </div>
       </Panel>
-
-      {center.import_issues.length > 0 && (
-        <Panel title={t("net.warnings")}>
-          <IssueList issues={center.import_issues} />
-        </Panel>
-      )}
 
       <Panel
         title={`${t("net.proxy.nodes")} (${center.nodes.length})`}
@@ -1386,30 +1389,265 @@ export function Proxy() {
             setPreview(null);
           }}
         />
-        {preview && (
-          <div className="flex flex-col gap-2">
-            <div className="text-[13px]">
-              {t("net.proxy.import_converted", {
-                nodes: preview.report.converted_nodes,
-                groups: preview.report.converted_groups,
-                rules: preview.report.converted_rules,
-              })}
-              {" · "}
-              {t("net.proxy.node_secret")} {preview.secret_count}
-            </div>
-            {preview.report.unsupported_nodes.length > 0 && (
-              <Notice tone="warn">
-                {t("net.proxy.import_unsupported")}:{" "}
-                {preview.report.unsupported_nodes.join(", ")}
-              </Notice>
-            )}
-            {!preview.can_confirm && (
-              <Notice tone="bad">{t("net.proxy.import_cannot")}</Notice>
-            )}
-            <IssueList issues={preview.report.issues} />
-            <IssueList issues={preview.blocking_issues} />
-          </div>
-        )}
+        {preview &&
+          (() => {
+            const pvProfile = preview.profile;
+            const nodeLabel = (id?: string | null) =>
+              pvProfile.nodes.find((node) => node.id === id)?.label ??
+              id ??
+              "—";
+            const groupName = (id?: string | null) =>
+              pvProfile.groups.find((group) => group.id === id)?.name ??
+              id ??
+              "—";
+            const targetText = (target: Target | null | undefined) => {
+              if (!target) return "—";
+              if (target.kind === "direct") return t("net.rules.target_direct");
+              if (target.kind === "reject") return t("net.rules.target_reject");
+              return target.kind === "outbound"
+                ? nodeLabel(target.id)
+                : groupName(target.id);
+            };
+            const ruleSetText = (id: string) => {
+              if (id === "builtin_cn_domains") {
+                return t("net.proxy.builtin_set.builtin_cn_domains");
+              }
+              if (id === "builtin_cn_cidr") {
+                return t("net.proxy.builtin_set.builtin_cn_cidr");
+              }
+              if (id === "builtin_private_cidr") {
+                return t("net.proxy.builtin_set.builtin_private_cidr");
+              }
+              return (
+                pvProfile.rule_sets.find((set) => set.id === id)?.name ?? id
+              );
+            };
+            const issueKey = (issue: {
+              code: string;
+              field: string;
+              message: string;
+            }) => `${issue.code}:${issue.field}:${issue.message}`;
+            const seenIssues = new Set<string>();
+            const blockingIssues: typeof preview.report.issues = [];
+            for (const issue of [
+              ...preview.blocking_issues,
+              ...preview.report.issues,
+            ]) {
+              if (issue.severity !== "blocking") continue;
+              const key = issueKey(issue);
+              if (seenIssues.has(key)) continue;
+              seenIssues.add(key);
+              blockingIssues.push(issue);
+            }
+            const warnings = preview.report.issues.filter(
+              (issue) => issue.severity === "warning"
+            );
+            const behaviorNotes = preview.report.issues.filter(
+              (issue) =>
+                issue.severity === "info" && issue.code !== "metadata_only"
+            );
+            const metadataNotes = preview.report.issues.filter(
+              (issue) =>
+                issue.severity === "info" && issue.code === "metadata_only"
+            );
+            const unsupportedSections = preview.report.unsupported_sections;
+            return (
+              <div className="flex flex-col gap-2.5">
+                <div className="text-[13px]">
+                  {t("net.proxy.import_converted", {
+                    nodes: preview.report.converted_nodes,
+                    groups: preview.report.converted_groups,
+                    rules: preview.report.converted_rules,
+                  })}
+                  {" · "}
+                  {t("net.proxy.node_secret")} {preview.secret_count}
+                </div>
+                {preview.report.unsupported_nodes.length > 0 && (
+                  <Notice tone="warn">
+                    {t("net.proxy.import_unsupported")}:{" "}
+                    {preview.report.unsupported_nodes.join(", ")}
+                  </Notice>
+                )}
+                {!preview.can_confirm && (
+                  <Notice tone="bad">{t("net.proxy.import_cannot")}</Notice>
+                )}
+
+                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
+                  <div className="font-medium">
+                    {t("net.proxy.import_effective_nodes", {
+                      n: pvProfile.nodes.length,
+                    })}
+                  </div>
+                  {pvProfile.nodes.length === 0 ? (
+                    <span className="text-text-muted">—</span>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {pvProfile.nodes.map((node) => (
+                        <li
+                          key={node.id}
+                          className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                        >
+                          <span className="font-medium">{node.label}</span>
+                          <span className="font-mono text-[11px] text-text-secondary">
+                            {PROTOCOL_TEXT[node.protocol] ?? node.protocol} ·{" "}
+                            {node.host}:{node.port}
+                          </span>
+                          {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
+                  <div className="font-medium">
+                    {t("net.proxy.import_effective_groups", {
+                      n: pvProfile.groups.length,
+                    })}
+                  </div>
+                  {pvProfile.groups.length === 0 ? (
+                    <span className="text-text-muted">—</span>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {pvProfile.groups.map((group) => (
+                        <li key={group.id} className="flex flex-col gap-0.5">
+                          <span>
+                            <span className="font-medium">{group.name}</span>
+                            {" · "}
+                            {t(`net.proxy.group.${group.group_type}`)}
+                            {group.selected && (
+                              <span className="text-text-secondary">
+                                {" · "}
+                                {t("net.proxy.import_group_selected", {
+                                  name:
+                                    nodeLabel(group.selected) === group.selected
+                                      ? groupName(group.selected)
+                                      : nodeLabel(group.selected),
+                                })}
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-[11px] text-text-secondary">
+                            {t("net.proxy.import_group_members", {
+                              members: group.members
+                                .map((member) =>
+                                  pvProfile.nodes.some((n) => n.id === member)
+                                    ? nodeLabel(member)
+                                    : groupName(member)
+                                )
+                                .join(", "),
+                            })}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
+                  <div className="font-medium">
+                    {t("net.proxy.import_effective_rules", {
+                      n: pvProfile.rules.length,
+                    })}
+                  </div>
+                  {pvProfile.rules.length === 0 ? (
+                    <span className="text-text-muted">
+                      {t("net.proxy.import_no_rules", {
+                        exit: targetText(pvProfile.runtime.default_target),
+                      })}
+                    </span>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {pvProfile.rules.map((rule) => (
+                        <li
+                          key={rule.id}
+                          className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5"
+                        >
+                          <span className="font-mono text-[11px] text-text-secondary">
+                            {ruleKindLabel(rule.kind)}
+                          </span>
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {rule.kind === "rule_set"
+                              ? ruleSetText(rule.value)
+                              : rule.value}
+                          </span>
+                          <span className="text-text-muted">→</span>
+                          <span>{targetText(rule.target)}</span>
+                          {!rule.enabled && <Tag>{t("net.disabled")}</Tag>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="border-t border-border pt-1.5 text-text-secondary">
+                    {t("net.proxy.import_default_exit", {
+                      exit: targetText(pvProfile.runtime.default_target),
+                    })}
+                  </div>
+                </div>
+
+                {unsupportedSections.length > 0 && (
+                  <div className="flex flex-col gap-1 text-xs">
+                    <div className="font-medium">
+                      {t("net.proxy.import_unsupported_sections", {
+                        n: unsupportedSections.length,
+                      })}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {unsupportedSections.map((section) => (
+                        <code
+                          key={section}
+                          className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
+                        >
+                          {section}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {blockingIssues.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_blocking_count", {
+                        n: blockingIssues.length,
+                      })}
+                    </div>
+                    <IssueList issues={blockingIssues} />
+                  </div>
+                )}
+                {warnings.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_warn_count", {
+                        n: warnings.length,
+                      })}
+                    </div>
+                    <IssueList issues={warnings} />
+                  </div>
+                )}
+                {behaviorNotes.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_behavior_notes", {
+                        n: behaviorNotes.length,
+                      })}
+                    </div>
+                    <IssueList issues={behaviorNotes} />
+                  </div>
+                )}
+                {metadataNotes.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_metadata_notes", {
+                        n: metadataNotes.length,
+                      })}
+                    </div>
+                    <IssueList issues={metadataNotes} />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
       </Dialog>
 
       <Dialog

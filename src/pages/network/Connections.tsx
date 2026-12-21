@@ -84,6 +84,7 @@ export function Connections() {
     () => gatewayRows.filter((conn) => !isOpenGateway(conn)),
     [gatewayRows]
   );
+  const gatewayFailures = useMemo(() => data?.gateway.failures ?? [], [data]);
 
   const filteredGateway = (rows: GatewayConnection[]) => {
     const q = query.trim().toLowerCase();
@@ -98,6 +99,24 @@ export function Connections() {
         conn.rule_label,
         conn.outbound_label,
         conn.ingress,
+      ]
+        .filter((part) => part !== undefined && part !== null)
+        .some((part) => String(part).toLowerCase().includes(q))
+    );
+  };
+  const filteredFailures = (rows: typeof gatewayFailures) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((failure) =>
+      [
+        failure.target_host,
+        String(failure.target_port),
+        failure.app_name,
+        failure.rule_label,
+        failure.outbound_label,
+        failure.category,
+        failure.message,
+        failure.code,
       ]
         .filter((part) => part !== undefined && part !== null)
         .some((part) => String(part).toLowerCase().includes(q))
@@ -150,14 +169,23 @@ export function Connections() {
   ];
 
   const clearSelection = () => setSelectedKey(null);
+  const queryActive = query.trim().length > 0;
   const gatewayInView =
-    view === "all" || view === "controlled"
-      ? filteredGateway(openGateway)
-      : view === "history"
-        ? filteredGateway(historyGateway)
-        : [];
+    view === "all"
+      ? queryActive
+        ? [...filteredGateway(openGateway), ...filteredGateway(historyGateway)]
+        : filteredGateway(openGateway)
+      : view === "controlled"
+        ? filteredGateway(openGateway)
+        : view === "history"
+          ? filteredGateway(historyGateway)
+          : [];
   const systemInView =
     view === "all" || view === "observed" ? filteredSystem(systemRows) : [];
+  const failuresInView =
+    view === "all" || view === "history"
+      ? filteredFailures(gatewayFailures)
+      : [];
 
   const selectedGateway = selectedKey?.startsWith("g:")
     ? (gatewayRows.find((conn) => `g:${conn.id}` === selectedKey) ?? null)
@@ -174,7 +202,7 @@ export function Connections() {
       }`}
       onClick={() => setSelectedKey(`g:${conn.id}`)}
     >
-      <td className="max-w-[160px] px-3 py-1.5">
+      <td className="max-w-[150px] px-2 py-1.5">
         <span className="block truncate">
           {conn.app_policy_label ?? conn.app_name ?? t("net.unknown")}
         </span>
@@ -184,27 +212,18 @@ export function Connections() {
           </span>
         )}
       </td>
-      <td className="max-w-[220px] truncate px-3 py-1.5 font-mono text-xs">
+      <td className="max-w-[190px] truncate px-2 py-1.5 font-mono text-xs">
         {conn.target_host}:{conn.target_port}
       </td>
-      <td className="max-w-[150px] truncate px-3 py-1.5 text-xs">
+      <td className="max-w-[110px] truncate px-2 py-1.5 text-xs">
         {conn.outbound_label ?? t("net.connections.exit_unknown")}
-        {conn.rule_label && (
-          <span className="block truncate text-[11px] text-text-muted">
-            {conn.rule_label}
-          </span>
-        )}
       </td>
-      <td className="whitespace-nowrap px-3 py-1.5 text-xs text-text-secondary">
-        ↑ {formatBytes(conn.upload_bytes)} · ↓{" "}
-        {formatBytes(conn.download_bytes)}
-      </td>
-      <td className="px-3 py-1.5">
+      <td className="whitespace-nowrap px-2 py-1.5">
         <Tag tone={statusTone(conn.status)}>
           {t(`net.connections.status.${statusKey(conn.status)}`, conn.status)}
         </Tag>
       </td>
-      <td className="px-3 py-1.5 text-xs text-text-secondary">
+      <td className="whitespace-nowrap px-2 py-1.5 text-xs text-text-secondary">
         <Tag tone={history ? "neutral" : "live"}>
           {history
             ? t("net.connections.tab.history")
@@ -212,7 +231,7 @@ export function Connections() {
         </Tag>
       </td>
       <td
-        className="px-3 py-1.5 text-right whitespace-nowrap"
+        className="px-2 py-1.5 text-right whitespace-nowrap"
         onClick={(event) => event.stopPropagation()}
       >
         {conn.disconnectable ? (
@@ -243,7 +262,7 @@ export function Connections() {
       }`}
       onClick={() => setSelectedKey(`s:${conn.id}`)}
     >
-      <td className="max-w-[160px] px-3 py-1.5">
+      <td className="max-w-[150px] px-2 py-1.5">
         <span className="block truncate">
           {conn.app_label ?? conn.process_name ?? t("net.unknown")}
         </span>
@@ -251,7 +270,7 @@ export function Connections() {
           PID {conn.pid ?? "—"}
         </span>
       </td>
-      <td className="max-w-[210px] px-3 py-1.5">
+      <td className="max-w-[190px] px-2 py-1.5">
         <span className="block truncate font-mono text-xs">
           {conn.remote_addr}:{conn.remote_port}
         </span>
@@ -263,32 +282,50 @@ export function Connections() {
               : t("net.connections.domain_unknown")}
         </span>
       </td>
-      <td className="max-w-[150px] px-3 py-1.5 text-xs">
+      <td
+        className="max-w-[110px] truncate px-2 py-1.5 text-xs"
+        title={t("net.connections.observed_exit_note")}
+      >
         <span className="block truncate">
           {conn.exit_label
             ? localize(conn.exit_label)
             : t("net.connections.exit_unknown")}
         </span>
-        {!conn.exit_label && (
-          <span className="block text-[11px] text-text-muted">
-            {t("net.connections.exit_unverified")}
-          </span>
-        )}
       </td>
-      <td className="whitespace-nowrap px-3 py-1.5 text-xs text-text-secondary">
-        ↑ {formatBytes(conn.upload_bytes)} · ↓{" "}
-        {formatBytes(conn.download_bytes)}
-      </td>
-      <td className="px-3 py-1.5 text-xs">
+      <td className="whitespace-nowrap px-2 py-1.5 text-xs">
         <span className="block">{conn.transport.toUpperCase()}</span>
         <span className="block text-[11px] text-text-muted">{conn.state}</span>
       </td>
-      <td className="px-3 py-1.5 text-xs text-text-secondary">
+      <td className="whitespace-nowrap px-2 py-1.5 text-xs text-text-secondary">
         <Tag>{t("net.connections.system_origin")}</Tag>
       </td>
-      <td className="px-3 py-1.5" />
+      <td className="px-2 py-1.5" />
     </tr>
   );
+
+  const renderFailures = () =>
+    failuresInView.length === 0 ? null : (
+      <div className="flex flex-col gap-1.5 border-t border-border p-3">
+        <h3 className="text-xs font-medium text-text-secondary">
+          {t("net.connections.failed")}
+        </h3>
+        {failuresInView.map((failure) => (
+          <div
+            key={failure.id}
+            className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5 text-xs"
+          >
+            <Tag tone="bad">{failure.category}</Tag>
+            <span className="font-mono">
+              {failure.target_host}:{failure.target_port}
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {localize(failure.message ?? failure.code ?? "")}
+            </span>
+            <span className="text-text-muted">{formatTime(failure.at_ms)}</span>
+          </div>
+        ))}
+      </div>
+    );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -350,42 +387,47 @@ export function Connections() {
             <div className="surface-panel flex min-h-0 flex-1 flex-col">
               {view === "all" && (
                 <>
-                  {gatewayInView.length === 0 && systemInView.length === 0 ? (
+                  {gatewayInView.length === 0 &&
+                  systemInView.length === 0 &&
+                  failuresInView.length === 0 ? (
                     <Empty>{t("net.connections.empty_all")}</Empty>
                   ) : (
-                    <div className="surface-scroll min-h-0 flex-1 overflow-auto">
-                      <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
-                        <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
-                          <tr className="text-xs text-text-secondary">
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.app")}
-                            </th>
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.target")}
-                            </th>
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.outbound")}
-                            </th>
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.bytes")}
-                            </th>
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.state")}
-                            </th>
-                            <th className="px-3 py-2 font-medium">
-                              {t("net.connections.source_col")}
-                            </th>
-                            <th className="px-3 py-2" />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {gatewayInView.map((conn) =>
-                            renderGatewayRow(conn, false)
-                          )}
-                          {systemInView.map(renderObservedRow)}
-                        </tbody>
-                      </table>
-                    </div>
+                    <>
+                      {(gatewayInView.length > 0 ||
+                        systemInView.length > 0) && (
+                        <div className="surface-scroll min-h-0 flex-1 overflow-auto">
+                          <table className="w-full min-w-[580px] border-collapse text-left text-[13px]">
+                            <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+                              <tr className="text-xs text-text-secondary">
+                                <th className="px-2 py-2 font-medium">
+                                  {t("net.connections.app")}
+                                </th>
+                                <th className="px-2 py-2 font-medium">
+                                  {t("net.connections.target")}
+                                </th>
+                                <th className="px-2 py-2 font-medium">
+                                  {t("net.connections.outbound")}
+                                </th>
+                                <th className="px-2 py-2 font-medium">
+                                  {t("net.connections.state")}
+                                </th>
+                                <th className="px-2 py-2 font-medium">
+                                  {t("net.connections.source_col")}
+                                </th>
+                                <th className="px-3 py-2" />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {gatewayInView.map((conn) =>
+                                renderGatewayRow(conn, !isOpenGateway(conn))
+                              )}
+                              {systemInView.map(renderObservedRow)}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      {renderFailures()}
+                    </>
                   )}
                 </>
               )}
@@ -394,25 +436,22 @@ export function Connections() {
                   {gatewayInView.length === 0 ? (
                     <Empty>{t("net.connections.empty_gateway")}</Empty>
                   ) : (
-                    <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+                    <table className="w-full min-w-[580px] border-collapse text-left text-[13px]">
                       <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                         <tr className="text-xs text-text-secondary">
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.app")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.target")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.outbound")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
-                            {t("net.connections.bytes")}
-                          </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.state")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.source_col")}
                           </th>
                           <th className="px-3 py-2" />
@@ -432,25 +471,22 @@ export function Connections() {
                   {systemInView.length === 0 ? (
                     <Empty>{t("net.connections.empty_system")}</Empty>
                   ) : (
-                    <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
+                    <table className="w-full min-w-[580px] border-collapse text-left text-[13px]">
                       <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                         <tr className="text-xs text-text-secondary">
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.app")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.target")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.outbound")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
-                            {t("net.connections.bytes")}
-                          </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.state")}
                           </th>
-                          <th className="px-3 py-2 font-medium">
+                          <th className="px-2 py-2 font-medium">
                             {t("net.connections.source_col")}
                           </th>
                           <th className="px-3 py-2" />
@@ -463,31 +499,27 @@ export function Connections() {
               )}
               {view === "history" && (
                 <div className="surface-scroll min-h-0 flex-1 overflow-auto">
-                  {gatewayInView.length === 0 &&
-                  data.gateway.failures.length === 0 ? (
+                  {gatewayInView.length === 0 && failuresInView.length === 0 ? (
                     <Empty>{t("net.connections.empty_history")}</Empty>
                   ) : (
                     <>
                       {gatewayInView.length > 0 && (
-                        <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+                        <table className="w-full min-w-[580px] border-collapse text-left text-[13px]">
                           <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                             <tr className="text-xs text-text-secondary">
-                              <th className="px-3 py-2 font-medium">
+                              <th className="px-2 py-2 font-medium">
                                 {t("net.connections.app")}
                               </th>
-                              <th className="px-3 py-2 font-medium">
+                              <th className="px-2 py-2 font-medium">
                                 {t("net.connections.target")}
                               </th>
-                              <th className="px-3 py-2 font-medium">
+                              <th className="px-2 py-2 font-medium">
                                 {t("net.connections.outbound")}
                               </th>
-                              <th className="px-3 py-2 font-medium">
-                                {t("net.connections.bytes")}
-                              </th>
-                              <th className="px-3 py-2 font-medium">
+                              <th className="px-2 py-2 font-medium">
                                 {t("net.connections.state")}
                               </th>
-                              <th className="px-3 py-2 font-medium">
+                              <th className="px-2 py-2 font-medium">
                                 {t("net.connections.source_col")}
                               </th>
                               <th className="px-3 py-2" />
@@ -500,32 +532,7 @@ export function Connections() {
                           </tbody>
                         </table>
                       )}
-                      {data.gateway.failures.length > 0 && (
-                        <div className="flex flex-col gap-1.5 border-t border-border p-3">
-                          <h3 className="text-xs font-medium text-text-secondary">
-                            {t("net.connections.failed")}
-                          </h3>
-                          {data.gateway.failures.map((failure) => (
-                            <div
-                              key={failure.id}
-                              className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5 text-xs"
-                            >
-                              <Tag tone="bad">{failure.category}</Tag>
-                              <span className="font-mono">
-                                {failure.target_host}:{failure.target_port}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate">
-                                {localize(
-                                  failure.message ?? failure.code ?? ""
-                                )}
-                              </span>
-                              <span className="text-text-muted">
-                                {formatTime(failure.at_ms)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      {renderFailures()}
                     </>
                   )}
                 </div>
@@ -741,7 +748,7 @@ export function Connections() {
                     : t("net.connections.exit_unknown")}
                 </KeyValue>
                 <span className="text-[11px] text-text-muted">
-                  {t("net.connections.exit_unverified")}
+                  {t("net.connections.observed_exit_note")}
                 </span>
               </InspectorSection>
               <InspectorSection title={t("net.connections.bytes")}>

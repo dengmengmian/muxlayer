@@ -217,7 +217,14 @@ export function Processes() {
     for (const row of filtered) {
       const identityKey = row.appKey ?? `name:${row.proc.name}`;
       const existing = map.get(identityKey);
-      const label = appDisplayLabel(row.appKey, row.appLabel, row.proc.name);
+      const baseLabel = appDisplayLabel(
+        row.appKey,
+        row.appLabel,
+        row.proc.name
+      );
+      const label = row.appKey
+        ? baseLabel
+        : `${baseLabel} · ${t("net.processes.unattributed")}`;
       if (existing) {
         existing.count += 1;
         existing.cpu += row.proc.cpu_percent;
@@ -251,7 +258,7 @@ export function Processes() {
         right.cpu * 10 + right.rateUp + right.rateDown + right.conns;
       return rightScore - leftScore;
     });
-  }, [filtered]);
+  }, [filtered, t]);
 
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
@@ -390,6 +397,9 @@ export function Processes() {
                     <Tag>{t("net.processes.protected_short")}</Tag>
                   )}
                   {proc.is_self && <Tag>{t("net.processes.self")}</Tag>}
+                  {!row.appKey && row.conns > 0 && (
+                    <Tag>{t("net.processes.unattributed")}</Tag>
+                  )}
                 </div>
               </td>
               <td className="px-2 py-1 font-mono text-[11px] text-text-secondary">

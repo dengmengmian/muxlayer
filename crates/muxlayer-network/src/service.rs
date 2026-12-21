@@ -302,6 +302,29 @@ pub struct PolicyQuotaView {
     pub exceeded: bool,
 }
 
+/// Latest real gateway connection observed for an app policy. Used by the UI
+/// to verify that the current policy actually carried a request.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppPolicyConnectionView {
+    pub id: u64,
+    pub status: String,
+    pub protocol: String,
+    pub target_host: String,
+    pub target_port: u16,
+    pub rule_label: Option<String>,
+    pub outbound_label: Option<String>,
+    pub outbound_kind: Option<String>,
+    pub app_name: Option<String>,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub duration_ms: u64,
+    pub failure_category: Option<String>,
+    pub failure_message: Option<String>,
+    pub disconnectable: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AppPolicyView {
     pub id: String,
@@ -322,6 +345,8 @@ pub struct AppPolicyView {
     pub launch_env: Option<String>,
     pub rules: Vec<crate::config::Rule>,
     pub route_after_rules_label: Option<String>,
+    pub last_connection: Option<AppPolicyConnectionView>,
+    pub last_success: Option<AppPolicyConnectionView>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -520,6 +545,36 @@ pub struct NetworkService {
     ai_shim_addr: StdMutex<Option<std::net::SocketAddr>>,
     ai_pending: StdMutex<BTreeMap<String, AiPendingRequest>>,
     ai_correlations: StdMutex<std::collections::VecDeque<AiCorrelation>>,
+}
+
+fn app_policy_connection_view(
+    conn: &meshvia_gateway::connections::ConnectionView,
+) -> AppPolicyConnectionView {
+    AppPolicyConnectionView {
+        id: conn.id,
+        status: conn.status.as_str().to_owned(),
+        protocol: conn.protocol.as_str().to_owned(),
+        target_host: conn.target_host.clone(),
+        target_port: conn.target_port,
+        rule_label: conn.rule_label.clone(),
+        outbound_label: conn.outbound_label.clone(),
+        outbound_kind: conn.outbound_kind.clone(),
+        app_name: conn.app_name.clone(),
+        upload_bytes: conn.upload_bytes,
+        download_bytes: conn.download_bytes,
+        started_at_ms: conn.started_at_ms,
+        ended_at_ms: conn.ended_at_ms,
+        duration_ms: conn.duration_ms,
+        failure_category: conn
+            .failure
+            .as_ref()
+            .map(|failure| failure.category.as_str().to_owned()),
+        failure_message: conn
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.message.clone()),
+        disconnectable: conn.disconnectable,
+    }
 }
 
 impl NetworkService {
@@ -1051,6 +1106,42 @@ impl NetworkService {
                 next.updated_at_ms = now;
                 if next.revision == 0 {
                     next.revision = 1;
+                }
+            }
+        }
+        // Stamp per-policy change times so the UI can tell whether a real
+        // connection was made under the current policy or an older one.
+        for policy in next.app_policies.iter_mut() {
+            let previous = old.and_then(|profile| {
+                profile
+                    .app_policies
+                    .iter()
+                    .find(|existing| existing.id == policy.id)
+            });
+            match previous {
+                Some(previous) => {
+                    let created = if previous.created_at_ms == 0 {
+                        now
+                    } else {
+                        previous.created_at_ms
+                    };
+                    let mut left = previous.clone();
+                    let mut right = policy.clone();
+                    left.created_at_ms = 0;
+                    left.updated_at_ms = 0;
+                    right.created_at_ms = 0;
+                    right.updated_at_ms = 0;
+                    let changed = left != right;
+                    policy.created_at_ms = created;
+                    policy.updated_at_ms = if changed || previous.updated_at_ms == 0 {
+                        now
+                    } else {
+                        previous.updated_at_ms
+                    };
+                }
+                None => {
+                    policy.created_at_ms = now;
+                    policy.updated_at_ms = now;
                 }
             }
         }
@@ -2567,6 +2658,12 @@ impl NetworkService {
                 period_start_ms: quota_entry.map(|entry| entry.period_start_ms).unwrap_or(0),
                 exceeded: quota_entry.map(|entry| entry.blocked).unwrap_or(false),
             };
+            let policy_connections: Vec<&meshvia_gateway::connections::ConnectionView> =
+                gateway_connections
+                    .connections
+                    .iter()
+                    .filter(|conn| conn.app_policy_id.as_deref() == Some(policy.id.as_str()))
+                    .collect();
             policies.push(AppPolicyView {
                 id: policy.id.clone(),
                 identity_key: policy.identity_key.clone(),
@@ -2589,6 +2686,17 @@ impl NetworkService {
                     .route_after_rules
                     .as_ref()
                     .map(|target| target.label(&profile)),
+                last_connection: policy_connections
+                    .iter()
+                    .copied()
+                    .max_by_key(|conn| (conn.started_at_ms, conn.id))
+                    .map(app_policy_connection_view),
+                last_success: policy_connections
+                    .iter()
+                    .copied()
+                    .filter(|conn| matches!(conn.status.as_str(), "active" | "closed"))
+                    .max_by_key(|conn| (conn.started_at_ms, conn.id))
+                    .map(app_policy_connection_view),
                 created_at_ms: policy.created_at_ms,
                 updated_at_ms: policy.updated_at_ms,
             });
