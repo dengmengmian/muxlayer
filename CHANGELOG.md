@@ -1,5 +1,23 @@
 # Changelog / 更新日志
 
+## [2.0.15] - 2026-12-21
+
+### Added / 新增
+
+- **剪贴板总开关 / Clipboard master switch** —— Added a master switch under **Settings → Clipboard**. Turning it off stops recording, unregisters the summon shortcut and releases the panel while keeping existing history. 在「设置 → 剪贴板」新增总开关：关闭后停止记录、注销唤起快捷键并释放面板，已有记录保留。
+- **快速清理 / Quick cleanup** —— Keep clips from the last 1 hour, 3 hours, 6 hours or 1 day; the last choice is remembered, and a preview shows how many clips across all groups will be deleted before confirming. Favorites are always kept. 新增快速清理：可只保留最近 1 小时、3 小时、6 小时或 1 天的记录，记住上次选择；删除前预览跨分组的记录数并确认，收藏始终保留。
+
+### Changed / 变更
+
+- **剪贴板唤起与多屏定位 / Panel summon and multi-display placement** —— On macOS, the panel now opens on the display holding the active app's frontmost normal window; with a single display the window list is skipped. The panel uses its own entry and a native NSPanel, keeping slide-in / collapse animations and improving how it appears and takes focus in full-screen apps. Re-summoning refocuses a visible but unfocused panel. 在 macOS 上，剪贴板面板按前台应用最靠前的普通窗口所在屏幕打开，单屏时跳过窗口列表查询。面板改用独立入口和原生 NSPanel，保留滑入、收起动画，并改善全屏应用中的显示与焦点管理；面板可见但失焦时，再次按快捷键会重新聚焦。
+- **闲置重载 / Idle reload** —— After the macOS panel stays hidden for 60 seconds, the hidden page reloads once while keeping the window and WebKit; history is not queried while hidden and is read fresh on the next summon. Capture interval stays at 800 ms. macOS 面板隐藏满 60 秒后重载一次隐藏页，保留窗口和 WebKit；隐藏期间不查询历史，重新唤起时读取最新记录。采集间隔仍为 800 ms。
+
+### Fixed / 修复
+
+- **复制后立即唤起误粘贴 / Wrong clip on immediate summon** —— Fixed an issue where summoning the panel right after copying selected the second card and pasted the previous clip. The first query now waits for the current capture, the newest record is selected by default, and a manual selection is kept. Pressing `Enter` or `Shift + Enter` before the first screen is ready runs only once, and cancel or blur no longer pastes. 修复复制后立即唤起面板时选中第二张卡片、误粘贴上一条内容的问题：首次查询等待本次采集完成，默认选中最新记录，手动选择后保持所选卡片；首屏就绪前按 `Enter` 或 `Shift + Enter` 只执行一次，取消或失焦后不再粘贴。
+- **快捷键设置 / Shortcut settings** —— Fixed being unable to record key combinations after clicking Change Shortcut on macOS, and focus is released when the type filter menu closes. 修复 macOS 点击更改快捷键后无法录入组合键的问题，并在关闭类型筛选菜单时释放焦点。
+- **隐藏窗口状态 / Hidden window state** —— Fixed a case where AppKit had hidden the window while the page remained open. Native diagnostics for the last 100 transitions are kept in memory only and record no clipboard content or window titles. 修复 AppKit 已隐藏窗口但页面仍保持打开状态的问题；最近 100 次切换的原生诊断信息仅保存在内存中，不记录剪贴板内容或窗口标题。
+
 ## [2.0.14] - 2026-12-20
 
 ### Added / 新增
