@@ -65,6 +65,7 @@ openspec/
 
 # 本地开发笔记，不提交
 lessons.md
+docs/dev/
 
 src-tauri/binaries/
 
