@@ -238,22 +238,75 @@ enum IPCFrame {
 final class UnixSocket {
     private let fd: Int32
     let queue: DispatchQueue
+    private let queueKey = DispatchSpecificKey<UInt8>()
     private var readSource: DispatchSourceRead?
     private var writeSource: DispatchSourceWrite?
     private var pendingChunks: [Data] = []
     private var pendingOffset = 0
     private(set) var pendingBytes = 0
     private let pauseLock = NSLock()
+    private let handlerLock = NSLock()
+    private var dataHandler: ((Data) -> Void)?
+    private var closedHandler: ((String) -> Void)?
+    private var readEOFHandler: (() -> Void)?
+    private var drainHandler: (() -> Void)?
     private var reading = false
     private var readPaused = false
     private var readHalfClosed = false
     private var writeResumed = false
     private var closed = false
 
-    var onData: ((Data) -> Void)?
-    var onClosed: ((String) -> Void)?
-    var onReadEOF: (() -> Void)?
-    var onDrain: (() -> Void)?
+    var onData: ((Data) -> Void)? {
+        get {
+            handlerLock.lock()
+            defer { handlerLock.unlock() }
+            return dataHandler
+        }
+        set {
+            handlerLock.lock()
+            dataHandler = newValue
+            handlerLock.unlock()
+        }
+    }
+
+    var onClosed: ((String) -> Void)? {
+        get {
+            handlerLock.lock()
+            defer { handlerLock.unlock() }
+            return closedHandler
+        }
+        set {
+            handlerLock.lock()
+            closedHandler = newValue
+            handlerLock.unlock()
+        }
+    }
+
+    var onReadEOF: (() -> Void)? {
+        get {
+            handlerLock.lock()
+            defer { handlerLock.unlock() }
+            return readEOFHandler
+        }
+        set {
+            handlerLock.lock()
+            readEOFHandler = newValue
+            handlerLock.unlock()
+        }
+    }
+
+    var onDrain: (() -> Void)? {
+        get {
+            handlerLock.lock()
+            defer { handlerLock.unlock() }
+            return drainHandler
+        }
+        set {
+            handlerLock.lock()
+            drainHandler = newValue
+            handlerLock.unlock()
+        }
+    }
 
     init?(path: String) {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -288,7 +341,13 @@ final class UnixSocket {
         let flags = fcntl(descriptor, F_GETFL, 0)
         _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
         self.fd = descriptor
-        self.queue = DispatchQueue(label: "com.muxlayer.transparent.ipc.\(descriptor)")
+        let queue = DispatchQueue(label: "com.muxlayer.transparent.ipc.\(descriptor)")
+        self.queue = queue
+        queue.setSpecific(key: self.queueKey, value: 1)
+    }
+
+    private var onOwnQueue: Bool {
+        DispatchQueue.getSpecific(key: queueKey) != nil
     }
 
     deinit {
@@ -340,7 +399,8 @@ final class UnixSocket {
     }
 
     func queuedBytes() -> Int {
-        queue.sync { pendingBytes }
+        if onOwnQueue { return pendingBytes }
+        return queue.sync { pendingBytes }
     }
 
     private func readAvailable() {
@@ -442,8 +502,12 @@ final class UnixSocket {
     }
 
     func close() {
-        queue.sync {
+        if onOwnQueue {
             closeSocket()
+        } else {
+            queue.sync {
+                closeSocket()
+            }
         }
     }
 
@@ -529,16 +593,25 @@ final class GatewayFlowConnection {
     private let lineAccumulator = LineAccumulator()
     private var rawMode = false
     private var closed = false
+    private var pendingRaw = Data()
+    private let maxPendingRaw = 1024 * 1024
 
-    var onRawData: ((Data) -> Void)?
+    var onRawData: ((Data) -> Void)? {
+        didSet {
+            // Handlers are installed and raw bytes delivered on the socket
+            // queue inside the `then` completion; flush anything buffered
+            // from the same read that carried the flow reply.
+            guard let handler = onRawData, !pendingRaw.isEmpty else { return }
+            let data = pendingRaw
+            pendingRaw = Data()
+            handler(data)
+        }
+    }
     var onHalfClose: (() -> Void)?
     var onClosed: ((String) -> Void)?
 
     init(socket: UnixSocket) {
         self.socket = socket
-        socket.onReadEOF = { [weak self] in
-            self?.onHalfClose?()
-        }
     }
 
     /// Performs the hello + flow request handshake and returns the bridge's
@@ -560,6 +633,16 @@ final class GatewayFlowConnection {
         var stage = 0
         var finished = false
         connection.socket.onData = { data in
+            if connection.rawMode {
+                if let handler = connection.onRawData {
+                    handler(data)
+                } else if connection.pendingRaw.count + data.count <= connection.maxPendingRaw {
+                    connection.pendingRaw.append(data)
+                } else {
+                    connection.close()
+                }
+                return
+            }
             let lines = accumulator.append(data)
             for line in lines {
                 if stage == 0 {
@@ -586,9 +669,16 @@ final class GatewayFlowConnection {
                         connection.rawMode = true
                         let remainder = accumulator.takeRemainder()
                         if !remainder.isEmpty {
-                            connection.onRawData?(remainder)
+                            connection.pendingRaw = remainder
                         }
                         then(.success((connection, reply)))
+                        // `then` installs onRawData synchronously on this
+                        // queue; flush bytes that arrived with the reply.
+                        if let handler = connection.onRawData, !connection.pendingRaw.isEmpty {
+                            let buffered = connection.pendingRaw
+                            connection.pendingRaw = Data()
+                            handler(buffered)
+                        }
                     } catch {
                         finished = true
                         connection.close()
@@ -605,6 +695,18 @@ final class GatewayFlowConnection {
                 then(.failure(IPCError.ioFailed(reason)))
             }
             connection.onClosed?(reason)
+        }
+        connection.socket.onReadEOF = { [weak connection] in
+            guard let connection else { return }
+            if !connection.rawMode {
+                if !finished {
+                    finished = true
+                    connection.close()
+                    then(.failure(IPCError.ioFailed("bridge closed before flow reply")))
+                }
+            } else {
+                connection.onHalfClose?()
+            }
         }
         connection.socket.startReading()
         do {
@@ -686,8 +788,10 @@ final class IdentityResolver {
             &code
         )
         guard copyStatus == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        let staticStatus = SecCodeCopyStaticCode(code, SecCSFlags(rawValue: 0), &staticCode)
+        guard staticStatus == errSecSuccess, let staticCode else { return nil }
         var url: CFURL?
-        let staticCode = unsafeBitCast(code, to: SecStaticCode.self)
         let pathStatus = SecCodeCopyPath(staticCode, SecCSFlags(rawValue: 0), &url)
         guard pathStatus == errSecSuccess, let url else { return nil }
         return (url as URL).path
@@ -727,6 +831,7 @@ final class IdentityResolver {
             accumulated += "/" + component
             if component.hasSuffix(".app") {
                 outermost = accumulated
+                break
             }
         }
         return outermost

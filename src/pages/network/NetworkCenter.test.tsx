@@ -1041,6 +1041,7 @@ describe("Connections workspace", () => {
       protocol: "https",
       target_host: "down.example.com",
       target_port: 443,
+      ingress: "transparent",
       category: "proxy_unreachable",
       message: "节点不可达",
     });
@@ -1466,5 +1467,36 @@ describe("M1-R9 transparent app proxy UI", () => {
       screen.queryByText("legacy.example.com:443")
     ).not.toBeInTheDocument();
     expect(screen.getAllByText("Transparent Proxy").length).toBeGreaterThan(0);
+  });
+
+  it("labels the shared mixed listener without claiming it is the system proxy", async () => {
+    const view = connectionsView();
+    const base = view.gateway.connections[0];
+    view.gateway.connections = [
+      {
+        ...base,
+        id: 103,
+        protocol: "http_connect",
+        ingress: "mixed",
+        target_host: "mixed.example.com",
+        target_port: 443,
+      },
+    ];
+    api.connectionsView.mockResolvedValue(view);
+    await open("connections");
+    expect(
+      await screen.findByText("mixed.example.com:443")
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("来源筛选"), {
+      target: { value: "system_proxy" },
+    });
+    expect(screen.queryByText("mixed.example.com:443")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("来源筛选"), {
+      target: { value: "mixed" },
+    });
+    expect(screen.getByText("mixed.example.com:443")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("混合入口（显式/系统代理）").length
+    ).toBeGreaterThan(0);
   });
 });

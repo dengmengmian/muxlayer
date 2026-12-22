@@ -95,11 +95,31 @@ static BOOL mux_host_has_network_extension_entitlement(void) {
         for (CFIndex index = 0; index < count; index++) {
             CFTypeRef entry = CFArrayGetValueAtIndex(array, index);
             if (CFGetTypeID(entry) == CFStringGetTypeID() &&
-                CFStringCompare((CFStringRef)entry, CFSTR("app-proxy-provider"), 0) == kCFCompareEqualTo) {
+                (CFStringCompare((CFStringRef)entry, CFSTR("app-proxy-provider-systemextension"), 0) == kCFCompareEqualTo ||
+                 CFStringCompare((CFStringRef)entry, CFSTR("app-proxy-provider"), 0) == kCFCompareEqualTo)) {
                 present = YES;
                 break;
             }
         }
+    }
+    CFRelease(value);
+    return present;
+}
+
+static BOOL mux_host_has_system_extension_install_entitlement(void) {
+    SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
+    if (!task) {
+        return NO;
+    }
+    CFTypeRef value = SecTaskCopyValueForEntitlement(
+        task, CFSTR("com.apple.developer.system-extension.install"), NULL);
+    CFRelease(task);
+    if (!value) {
+        return NO;
+    }
+    BOOL present = NO;
+    if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+        present = CFBooleanGetValue((CFBooleanRef)value) ? YES : NO;
     }
     CFRelease(value);
     return present;
@@ -281,6 +301,7 @@ void mux_transparent_host_status(const char *extension_id,
             @"extension_bundle_id": extensionId,
             @"embedded": @(embedded),
             @"host_entitlement": @(entitlement),
+            @"system_extension_install_entitlement": @(mux_host_has_system_extension_install_entitlement()),
             @"activation_state": gActivationState ?: kMuxActivationStateUnknown,
             @"configured": @(manager != nil),
             @"enabled": @(manager != nil && manager.isEnabled),
@@ -308,6 +329,16 @@ void mux_transparent_host_activate(const char *extension_id,
             @"state": @"extension_not_embedded",
             @"error": @"extension_not_embedded",
             @"extension_bundle_id": extensionId,
+        });
+        return;
+    }
+    if (!mux_host_has_system_extension_install_entitlement()) {
+        gActivationState = @"missing_entitlement";
+        gLastError = @"missing_system_extension_entitlement";
+        mux_reply(callback, context, @{
+            @"ok": @NO,
+            @"state": @"missing_entitlement",
+            @"error": @"missing_system_extension_entitlement",
         });
         return;
     }

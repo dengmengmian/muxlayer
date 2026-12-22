@@ -290,6 +290,8 @@ pub fn resolve_flow_identity(
                 app_keys: keys,
                 process_names,
                 app_label: label,
+                process_pid: evidence.pid.filter(|pid| *pid != 0),
+                executable_path: Some(path.clone()),
             }
             .sanitized(),
             trust,
@@ -325,6 +327,8 @@ pub fn resolve_flow_identity(
                 app_keys: keys,
                 process_names,
                 app_label: label,
+                process_pid: evidence.pid.filter(|pid| *pid != 0),
+                executable_path: None,
             }
             .sanitized(),
             trust: IdentityEvidenceTrust::ExtensionSnapshot,
@@ -339,6 +343,8 @@ pub fn resolve_flow_identity(
             app_label: evidence.process_name.clone().filter(|name| {
                 !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
             }),
+            process_pid: evidence.pid.filter(|pid| *pid != 0),
+            executable_path: None,
         }
         .sanitized(),
         trust: IdentityEvidenceTrust::Unidentified,
@@ -436,6 +442,14 @@ async fn reject_auth(stream: &mut UnixStream, error: &str) -> Result<(), MeshErr
     Ok(())
 }
 
+/// A peer is trusted when it runs as the bridge's own user (protected by the
+/// 0700 directory and 0600 token), or when it is the root system extension
+/// and has passed the configured code-signature requirement. A root peer
+/// without a verified requirement is never accepted.
+fn peer_uid_authorized(peer_uid: u32, own_uid: u32, requirement_verified: bool) -> bool {
+    peer_uid == own_uid || (peer_uid == 0 && requirement_verified)
+}
+
 fn invalid_flow_reply(error: &str) -> TransparentFlowReply {
     TransparentFlowReply {
         ok: false,
@@ -458,10 +472,14 @@ async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
     };
 
     // Same-user check first: a different UID cannot even read the token.
+    // macOS system extensions run as root in a global context, so the root
+    // peer is allowed only when it proves the configured Developer ID
+    // signature requirement below; other UIDs are rejected outright.
     let Ok(cred) = stream.peer_cred() else {
         return;
     };
-    if cred.uid() != context.own_uid {
+    let peer_uid = cred.uid();
+    if peer_uid != context.own_uid && peer_uid != 0 {
         return;
     }
 
@@ -497,15 +515,21 @@ async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
         let _ = reject_auth(&mut stream, "auth_failed").await;
         return;
     }
-    if let Some(requirement) = context.peer_requirement.as_deref() {
-        let Some(pid) = cred.pid() else {
-            let _ = reject_auth(&mut stream, "peer_signature_rejected").await;
-            return;
-        };
-        if verify_peer_signature(pid, requirement).is_err() {
-            let _ = reject_auth(&mut stream, "peer_signature_rejected").await;
-            return;
+    let requirement_verified = if let Some(requirement) = context.peer_requirement.as_deref() {
+        match cred.pid() {
+            Some(pid) => verify_peer_signature(pid, requirement).is_ok(),
+            None => false,
         }
+    } else {
+        false
+    };
+    if context.peer_requirement.is_some() && !requirement_verified {
+        let _ = reject_auth(&mut stream, "peer_signature_rejected").await;
+        return;
+    }
+    if !peer_uid_authorized(peer_uid, context.own_uid, requirement_verified) {
+        let _ = reject_auth(&mut stream, "peer_uid_rejected").await;
+        return;
     }
 
     let status = context.runtime.status().await;
@@ -874,6 +898,16 @@ mod tests {
         assert!(sanitized_path("/usr/bin/../etc/passwd").is_none());
         assert!(sanitized_path("relative/path").is_none());
         assert!(sanitized_path("").is_none());
+    }
+
+    #[test]
+    fn peer_authorization_accepts_root_only_with_verified_signature() {
+        assert!(peer_uid_authorized(501, 501, false));
+        assert!(peer_uid_authorized(501, 501, true));
+        assert!(peer_uid_authorized(0, 501, true));
+        assert!(!peer_uid_authorized(0, 501, false));
+        assert!(!peer_uid_authorized(502, 501, true));
+        assert!(!peer_uid_authorized(501, 0, false));
     }
 
     #[test]

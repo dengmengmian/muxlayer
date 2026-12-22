@@ -489,6 +489,11 @@ fn identity_aggregates_nested_helpers_to_outermost_bundle_and_never_trusts_displ
         resolved.identity.process_names.first().map(String::as_str),
         Some("Spot")
     );
+    assert_eq!(resolved.identity.process_pid, Some(4242));
+    assert_eq!(
+        resolved.identity.executable_path.as_deref(),
+        Some(helper_path.as_str())
+    );
     // No policy key is ever derived from the display/process name or PID.
     assert!(resolved
         .identity
@@ -1305,8 +1310,12 @@ fn transparent_identity_sanitizer_is_shared_by_bridge() {
         app_keys: vec!["bundle:com.example.app_a".to_owned(), "bad\nkey".to_owned()],
         process_names: vec!["Spot".to_owned()],
         app_label: Some("Example".to_owned()),
+        process_pid: Some(0),
+        executable_path: Some("/usr/bin/../bad".to_owned()),
     }
     .sanitized();
     assert_eq!(identity.app_keys, vec!["bundle:com.example.app_a"]);
     assert_eq!(identity.process_names, vec!["Spot"]);
+    assert!(identity.process_pid.is_none());
+    assert!(identity.executable_path.is_none());
 }

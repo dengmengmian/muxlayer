@@ -193,6 +193,8 @@ export const network: MessageTable = {
   "net.connections.failed": ["失败记录", "Failures"],
   "net.connections.target": ["目标", "Target"],
   "net.connections.app": ["应用", "App"],
+  "net.connections.process": ["进程", "Process"],
+  "net.connections.executable": ["可执行路径", "Executable path"],
   "net.connections.ingress": ["接入方式", "Ingress"],
   "net.connections.rule": ["命中规则", "Rule"],
   "net.connections.outbound": ["实际出口", "Outbound"],
@@ -1053,6 +1055,39 @@ export const network: MessageTable = {
     "可选 TUN 数据面：需要独立特权网络组件与路由/DNS 授权，当前版本未启用。",
     "Optional TUN data plane: requires a separate privileged network component and route/DNS authorization; not enabled in this build.",
   ],
+  "net.connections.failure.rule_rejected": ["规则拒绝", "Blocked by rule"],
+  "net.connections.failure.dns_failure": ["DNS 失败", "DNS failure"],
+  "net.connections.failure.proxy_authentication": [
+    "代理认证失败",
+    "Proxy authentication failed",
+  ],
+  "net.connections.failure.proxy_rejected": [
+    "代理拒绝连接",
+    "Proxy rejected connection",
+  ],
+  "net.connections.failure.proxy_unreachable": [
+    "代理节点不可达",
+    "Proxy unreachable",
+  ],
+  "net.connections.failure.target_unreachable": [
+    "目标不可达",
+    "Target unreachable",
+  ],
+  "net.connections.failure.upstream_timeout": ["上游超时", "Upstream timeout"],
+  "net.connections.failure.outbound_unavailable": [
+    "出口不可用",
+    "Outbound unavailable",
+  ],
+  "net.connections.failure.unsupported": [
+    "出口不支持该协议",
+    "Unsupported by outbound",
+  ],
+  "net.connections.failure.handshake_failed": [
+    "协议握手失败",
+    "Protocol handshake failed",
+  ],
+  "net.connections.failure.io_error": ["网络 I/O 错误", "I/O error"],
+  "net.connections.failure.internal": ["内部错误", "Internal error"],
   "net.connections.source_filter": ["来源筛选", "Source filter"],
   "net.connections.source_filter.all": ["全部", "All"],
   "net.connections.source_filter.controlled": ["已接管", "Controlled"],
@@ -1062,6 +1097,10 @@ export const network: MessageTable = {
     "Transparent Proxy",
   ],
   "net.connections.source_filter.tun": ["TUN", "TUN"],
+  "net.connections.source_filter.mixed": [
+    "混合入口（显式/系统代理）",
+    "Mixed ingress (explicit/system proxy)",
+  ],
   "net.connections.source_filter.system_proxy": ["系统代理", "System proxy"],
   "net.connections.source_filter.explicit": ["显式代理", "Explicit proxy"],
   "net.connections.ingress.transparent": [
@@ -1069,6 +1108,10 @@ export const network: MessageTable = {
     "Transparent Proxy",
   ],
   "net.connections.ingress.tun": ["TUN", "TUN"],
+  "net.connections.ingress.mixed": [
+    "混合入口（显式/系统代理）",
+    "Mixed ingress (explicit/system proxy)",
+  ],
   "net.connections.ingress.system_proxy": ["系统代理", "System proxy"],
   "net.connections.ingress.explicit": ["显式代理", "Explicit proxy"],
   "net.apps.scope_short_transparent": [

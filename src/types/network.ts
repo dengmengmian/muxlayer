@@ -427,6 +427,9 @@ export interface GatewayConnection {
   source_ip: string;
   source_port: number;
   app_name?: string | null;
+  process_name?: string | null;
+  process_pid?: number | null;
+  executable_path?: string | null;
   ingress: string;
   app_policy_id?: string | null;
   app_policy_label?: string | null;
@@ -514,6 +517,7 @@ export interface UnifiedConnectionsView {
       target_host: string;
       target_port: number;
       app_name?: string | null;
+      ingress: string;
       rule_label?: string | null;
       outbound_label?: string | null;
       category: string;

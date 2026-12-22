@@ -246,6 +246,8 @@ fn identity(keys: &[&str]) -> TransparentIdentity {
         app_keys: keys.iter().map(|key| (*key).to_owned()).collect(),
         process_names: vec!["Example".to_owned()],
         app_label: Some("Example".to_owned()),
+        process_pid: Some(4242),
+        executable_path: Some("/usr/bin/Example".to_owned()),
     }
 }
 
@@ -498,9 +500,11 @@ async fn evaluate_uses_application_policy_before_global_rules_and_never_falls_ba
     // Unmanaged application: direct result is passed back to the system stack
     // instead of being tunnelled through the gateway.
     let unlisted = TransparentIdentity {
-        app_keys: vec!["bundle:com.example.not-listed".to_owned()],
+        app_keys: vec!["bundle:com.example.unlisted".to_owned()],
         process_names: Vec::new(),
-        app_label: Some("Unlisted".to_owned()),
+        app_label: None,
+        process_pid: None,
+        executable_path: None,
     };
     let unmanaged = rt
         .evaluate_transparent_flow(
@@ -606,6 +610,9 @@ async fn transparent_tcp_relays_bytes_counts_once_and_records_application_identi
     assert_eq!(record.app_key.as_deref(), Some("bundle:com.example.app_a"));
     assert_eq!(record.app_policy_label.as_deref(), Some("应用 A"));
     assert_eq!(record.app_name.as_deref(), Some("Example"));
+    assert_eq!(record.process_name.as_deref(), Some("Example"));
+    assert_eq!(record.process_pid, Some(4242));
+    assert_eq!(record.executable_path.as_deref(), Some("/usr/bin/Example"));
     assert_eq!(record.protocol.as_str(), "transparent_tcp");
     assert_eq!(record.network, "tcp");
     assert_eq!(record.outbound_label.as_deref(), Some("出口 A"));
@@ -1051,6 +1058,82 @@ async fn transparent_udp_relays_datagrams_and_fails_closed_when_udp_is_unsupport
     assert_eq!(reply.decision, TransparentDecisionKind::FailClosed);
     task.await.unwrap().unwrap();
     assert_eq!(udp_hits.load(Ordering::SeqCst), before);
+
+    udp_cancel.cancel();
+    rt.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn transparent_udp_connections_become_active_count_once_and_disconnect() {
+    let h = harness().await;
+    let (udp_addr, udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let rt = runtime();
+    rt.apply(h.config.clone()).await.unwrap();
+    let udp_target = target(udp_addr);
+
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let runtime = rt.clone();
+    let initial_target = udp_target.clone();
+    let task = tokio::spawn(async move {
+        runtime
+            .serve_transparent_udp(
+                server,
+                initial_target,
+                identity(&["bundle:com.example.app_c"]),
+            )
+            .await
+    });
+    let reply = read_reply(&mut client).await;
+    assert!(reply.ok);
+    assert_eq!(reply.decision, TransparentDecisionKind::Tunnel);
+    let connection_id = reply.connection_id.unwrap();
+
+    // An accepted UDP flow is an active, user-disconnectable connection, and
+    // it is counted exactly once for its application policy.
+    let record = rt
+        .connections()
+        .connections
+        .into_iter()
+        .find(|conn| conn.id == connection_id)
+        .expect("udp connection record");
+    assert_eq!(record.status, ConnectionStatus::Active);
+    assert!(record.disconnectable);
+    let ingress = rt
+        .app_ingress_status()
+        .into_iter()
+        .find(|item| item.id == "app_c")
+        .expect("app_c ingress status");
+    assert_eq!(ingress.transparent_accepted, 1);
+    assert_eq!(ingress.transparent_active, 1);
+
+    let frame = encode_datagram_frame(&udp_target, b"active-udp").unwrap();
+    client.write_all(&frame).await.unwrap();
+    let (source, payload) = read_datagram(&mut client).await;
+    assert_eq!(source, udp_target);
+    assert_eq!(payload, b"active-udp");
+    assert_eq!(udp_hits.load(Ordering::SeqCst), 1);
+
+    // Disconnecting the tracked connection terminates the live UDP flow.
+    assert!(rt.disconnect_connection(connection_id));
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .expect("user disconnect closes the udp flow")
+        .unwrap()
+        .unwrap();
+    let record = rt
+        .connections()
+        .connections
+        .into_iter()
+        .find(|conn| conn.id == connection_id)
+        .unwrap();
+    assert_eq!(record.status, ConnectionStatus::Closed);
+    assert_eq!(record.detail.as_deref(), Some("已由用户断开"));
+    let ingress = rt
+        .app_ingress_status()
+        .into_iter()
+        .find(|item| item.id == "app_c")
+        .expect("app_c ingress status");
+    assert_eq!(ingress.transparent_active, 0);
 
     udp_cancel.cancel();
     rt.stop().await.unwrap();

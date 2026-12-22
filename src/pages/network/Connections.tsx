@@ -36,6 +36,7 @@ type SourceFilter =
   | "observed"
   | "transparent"
   | "tun"
+  | "mixed"
   | "system_proxy"
   | "explicit";
 
@@ -43,8 +44,11 @@ function ingressKey(ingress: string): string {
   if (ingress === "transparent" || ingress.startsWith("transparent"))
     return "transparent";
   if (ingress === "tun" || ingress.startsWith("tun")) return "tun";
-  if (ingress === "mixed" || ingress === "system_proxy" || ingress === "system")
-    return "system_proxy";
+  // The main mixed listener carries both explicit env-proxy and system-proxy
+  // traffic; per-connection origin cannot be distinguished there, so label it
+  // honestly instead of claiming "system proxy" for explicit clients.
+  if (ingress === "mixed") return "mixed";
+  if (ingress === "system_proxy" || ingress === "system") return "system_proxy";
   if (ingress === "app" || ingress.startsWith("app:") || ingress === "explicit")
     return "explicit";
   return ingress;
@@ -61,6 +65,8 @@ function matchesSourceFilter(ingress: string, filter: SourceFilter): boolean {
       return ingressKey(ingress) === "transparent";
     case "tun":
       return ingressKey(ingress) === "tun";
+    case "mixed":
+      return ingressKey(ingress) === "mixed";
     case "system_proxy":
       return ingressKey(ingress) === "system_proxy" && ingress !== "system";
     case "explicit":
@@ -155,14 +161,17 @@ export function Connections() {
     [sourceGatewayRows]
   );
   const gatewayFailures = useMemo(() => {
+    const rows = data?.gateway.failures ?? [];
     if (
       sourceFilter === "all" ||
       sourceFilter === "controlled" ||
       sourceFilter === "observed"
     ) {
-      return data?.gateway.failures ?? [];
+      return rows;
     }
-    return [];
+    return rows.filter((failure) =>
+      matchesSourceFilter(failure.ingress, sourceFilter)
+    );
   }, [data, sourceFilter]);
 
   const filteredGateway = (rows: GatewayConnection[]) => {
@@ -173,6 +182,8 @@ export function Connections() {
         conn.target_host,
         conn.target_port,
         conn.app_name,
+        conn.process_name,
+        conn.executable_path,
         conn.app_policy_label,
         conn.app_key,
         conn.rule_label,
@@ -191,6 +202,7 @@ export function Connections() {
         failure.target_host,
         String(failure.target_port),
         failure.app_name,
+        failure.ingress,
         failure.rule_label,
         failure.outbound_label,
         failure.category,
@@ -399,10 +411,26 @@ export function Connections() {
             key={failure.id}
             className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5 text-xs"
           >
-            <Tag tone="bad">{failure.category}</Tag>
+            <Tag tone="bad">
+              {t(
+                `net.connections.failure.${failure.category}`,
+                failure.category
+              )}
+            </Tag>
+            <Tag>
+              {t(`net.connections.ingress.${ingressKey(failure.ingress)}`)}
+            </Tag>
             <span className="font-mono">
               {failure.target_host}:{failure.target_port}
             </span>
+            {failure.app_name && (
+              <span className="text-text-muted">{failure.app_name}</span>
+            )}
+            {failure.outbound_label && (
+              <span className="text-text-muted">
+                → {failure.outbound_label}
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate">
               {localize(failure.message ?? failure.code ?? "")}
             </span>
@@ -448,6 +476,9 @@ export function Connections() {
             </option>
             <option value="tun">
               {t("net.connections.source_filter.tun")}
+            </option>
+            <option value="mixed">
+              {t("net.connections.source_filter.mixed")}
             </option>
             <option value="system_proxy">
               {t("net.connections.source_filter.system_proxy")}
@@ -711,6 +742,25 @@ export function Connections() {
                     selectedGateway.app_name ??
                     t("net.unknown")}
                 </KeyValue>
+                {selectedGateway.process_name && (
+                  <KeyValue label={t("net.connections.process")}>
+                    {selectedGateway.process_name}
+                    {selectedGateway.process_pid != null
+                      ? ` · PID ${selectedGateway.process_pid}`
+                      : ""}
+                  </KeyValue>
+                )}
+                {!selectedGateway.process_name &&
+                  selectedGateway.process_pid != null && (
+                    <KeyValue label={t("net.connections.process")} mono>
+                      PID {selectedGateway.process_pid}
+                    </KeyValue>
+                  )}
+                {selectedGateway.executable_path && (
+                  <KeyValue label={t("net.connections.executable")} mono>
+                    {selectedGateway.executable_path}
+                  </KeyValue>
+                )}
                 <KeyValue label={t("net.connections.ingress")} mono>
                   {t(
                     `net.connections.ingress.${ingressKey(selectedGateway.ingress)}`,
@@ -765,7 +815,10 @@ export function Connections() {
                   )}
                   {selectedGateway.failure && (
                     <Notice tone="bad">
-                      {selectedGateway.failure.category}
+                      {t(
+                        `net.connections.failure.${selectedGateway.failure.category}`,
+                        selectedGateway.failure.category
+                      )}
                       {selectedGateway.failure.message
                         ? `: ${localize(selectedGateway.failure.message)}`
                         : ""}

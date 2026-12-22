@@ -375,6 +375,9 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
         "missing_entitlement" => {
             "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）"
         }
+        "missing_system_extension_entitlement" => {
+            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install），请使用包含该能力的 Developer ID provisioning profile 重新签名"
+        }
         "signing_invalid" | "validation_failed" => "系统扩展签名或 provisioning profile 无效",
         "unsupported_bundle_location" => "请先把 MuxLayer 安装到 /Applications，再启用系统扩展",
         "forbidden_by_system_policy" => "系统策略禁止加载该网络扩展",
@@ -456,6 +459,16 @@ pub async fn network_set_transparent_enabled(
         return Err(transparent_host_error(
             "transparent_entitlement_missing",
             &serde_json::json!({"error": "missing_entitlement"}),
+        ));
+    }
+    if host
+        .get("system_extension_install_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Err(transparent_host_error(
+            "transparent_entitlement_missing",
+            &serde_json::json!({"error": "missing_system_extension_entitlement"}),
         ));
     }
     let activated = crate::app::transparent_host::activate("").await;

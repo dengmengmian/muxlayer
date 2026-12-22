@@ -215,6 +215,12 @@ pub struct TransparentIdentity {
     pub process_names: Vec<String>,
     /// Display label of the owning application.
     pub app_label: Option<String>,
+    /// Kernel-reported process id of the flow source (display only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_pid: Option<u32>,
+    /// Kernel-attested executable path of the flow source (display only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
 }
 
 impl TransparentIdentity {
@@ -231,6 +237,16 @@ impl TransparentIdentity {
             !label.is_empty()
                 && label.chars().count() <= 128
                 && !label.chars().any(char::is_control)
+        });
+        self.process_pid = self.process_pid.filter(|pid| *pid != 0);
+        self.executable_path = self.executable_path.filter(|path| {
+            !path.is_empty()
+                && path.len() <= MAX_IDENTITY_TEXT
+                && path.starts_with('/')
+                && !path.contains("..")
+                && !path
+                    .chars()
+                    .any(|character| character.is_control() || character == '\0')
         });
         self
     }
@@ -647,6 +663,17 @@ fn display_name(identity: &TransparentIdentity) -> Option<&str> {
         .or_else(|| identity.app_keys.first().map(String::as_str))
 }
 
+fn apply_identity_to_handle(handle: &ConnectionHandle, identity: &TransparentIdentity) {
+    if let Some(name) = display_name(identity) {
+        handle.set_app_name(name);
+    }
+    handle.set_process_identity(
+        identity.process_names.first().map(String::as_str),
+        identity.process_pid,
+        identity.executable_path.as_deref(),
+    );
+}
+
 fn fail_reply(
     decision: TransparentDecisionKind,
     selection: Option<&TransparentSelection>,
@@ -728,9 +755,7 @@ where
     let _connection_guard = TcpConnectionGuard {
         handle: handle.clone(),
     };
-    if let Some(name) = display_name(&identity) {
-        handle.set_app_name(name);
-    }
+    apply_identity_to_handle(&handle, &identity);
 
     let cancel = handle.cancel_token();
     let routed = tokio::select! {
@@ -886,6 +911,17 @@ fn target_key(target: &ProxyTarget) -> String {
     )
 }
 
+fn watch_flow_cancel(
+    handle: &ConnectionHandle,
+    session: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let cancel = handle.cancel_token();
+    tokio::spawn(async move {
+        cancel.cancelled().await;
+        session.cancel();
+    })
+}
+
 pub(crate) async fn serve_udp<S>(
     stream: S,
     target: ProxyTarget,
@@ -909,9 +945,6 @@ where
         let _ = write_json_line(&mut *writer.lock().await, &reply).await;
         return Ok(());
     };
-    if let Some(accepted) = selection.accepted_counter.as_ref() {
-        accepted.fetch_add(1, Ordering::SeqCst);
-    }
     if let Some(accepted) = selection.accepted_counter.as_ref() {
         accepted.fetch_add(1, Ordering::SeqCst);
     }
@@ -939,12 +972,10 @@ where
         },
         ingress_tag(&selection),
     );
-    if let Some(name) = display_name(&identity) {
-        initial_handle.set_app_name(name);
-    }
-    let cancel = CancellationToken::new();
+    apply_identity_to_handle(&initial_handle, &identity);
+    let routed_cancel = initial_handle.cancel_token();
     let routed = tokio::select! {
-        _ = cancel.cancelled() => None,
+        _ = routed_cancel.cancelled() => None,
         routed = selection.router.route_with_identity(&target, &identity.process_names) => Some(routed),
     };
     let decision = match routed {
@@ -1082,7 +1113,21 @@ where
         error: None,
         detail: None,
     };
-    write_json_line(&mut *writer.lock().await, &reply).await?;
+    if let Err(error) = write_json_line(&mut *writer.lock().await, &reply).await {
+        initial_handle.finish_failed(
+            ConnectionStatus::Failed,
+            ConnectionFailure::new(
+                FailureCategory::IoError,
+                Some(error.code.name().to_owned()),
+                error.context.clone(),
+            ),
+        );
+        return Ok(());
+    }
+    initial_handle.mark_active();
+    let session_cancel = CancellationToken::new();
+    let mut cancel_watchers: Vec<tokio::task::JoinHandle<()>> =
+        vec![watch_flow_cancel(&initial_handle, session_cancel.clone())];
 
     // One receiver task per outbound UDP transport forwards replies back to
     // the extension as framed datagrams.
@@ -1092,7 +1137,7 @@ where
         initial_transport,
         writer.clone(),
         flows.clone(),
-        cancel.clone(),
+        session_cancel.clone(),
         selection.rate.clone(),
     ));
 
@@ -1104,7 +1149,7 @@ where
         }
         let mut length = [0u8; 4];
         let read = tokio::select! {
-            _ = cancel.cancelled() => break Ok(()),
+            _ = session_cancel.cancelled() => break Ok(()),
             read = tokio::time::timeout(remaining, read_half.read_exact(&mut length)) => read,
         };
         match read {
@@ -1212,9 +1257,7 @@ where
             },
             ingress_tag(&selection),
         );
-        if let Some(name) = display_name(&identity) {
-            handle.set_app_name(name);
-        }
+        apply_identity_to_handle(&handle, &identity);
         let routed = selection
             .router
             .route_with_identity(&datagram_target, &identity.process_names)
@@ -1302,7 +1345,7 @@ where
                             transport.clone(),
                             writer.clone(),
                             flows.clone(),
-                            cancel.clone(),
+                            session_cancel.clone(),
                             selection.rate.clone(),
                         ));
                         transport
@@ -1351,6 +1394,8 @@ where
                     failed: false,
                 },
             );
+        handle.mark_active();
+        cancel_watchers.push(watch_flow_cancel(&handle, session_cancel.clone()));
         if let Some(rate) = selection.rate.as_deref() {
             rate.acquire(true, payload.len()).await;
         }
@@ -1380,9 +1425,12 @@ where
         }
     };
 
-    cancel.cancel();
+    session_cancel.cancel();
     for receiver in &receivers {
         receiver.abort();
+    }
+    for watcher in &cancel_watchers {
+        watcher.abort();
     }
     let finish_detail = |detail: &str| {
         let flows = flows
@@ -1390,7 +1438,12 @@ where
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for flow in flows.values() {
             if !flow.failed {
-                flow.handle.finish_closed(Some(detail.to_owned()));
+                let reason = if flow.handle.cancelled_by_user() {
+                    "已由用户断开"
+                } else {
+                    detail
+                };
+                flow.handle.finish_closed(Some(reason.to_owned()));
             }
         }
     };
@@ -1561,11 +1614,15 @@ mod tests {
                 .collect(),
             process_names: vec!["ok".to_owned(), "bad\nname".to_owned()],
             app_label: Some("bad\nlabel".to_owned()),
+            process_pid: Some(0),
+            executable_path: Some("/usr/bin/../bad".to_owned()),
         }
         .sanitized();
         assert_eq!(identity.app_keys.len(), 8);
         assert_eq!(identity.process_names, vec!["ok".to_owned()]);
         assert!(identity.app_label.is_none());
+        assert!(identity.process_pid.is_none());
+        assert!(identity.executable_path.is_none());
     }
 
     #[test]
