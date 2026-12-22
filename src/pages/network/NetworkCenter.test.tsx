@@ -370,7 +370,7 @@ describe("Proxy workspace", () => {
     expect(secret).toBeNull();
   });
 
-  it("sets the default exit from a node row and enables smart routing preset", async () => {
+  it("sets the default exit from a node row without offering a destructive preset when rules exist", async () => {
     await open("proxy");
     await screen.findAllByText("Tokyo");
     const localRow = screen
@@ -381,37 +381,19 @@ describe("Proxy workspace", () => {
       within(localRow).getByRole("button", { name: "设为默认出口" })
     );
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
-    let saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+    const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
     expect(saved.runtime.default_target).toEqual({
       kind: "outbound",
       id: "node_local",
     });
-
-    fireEvent.click(screen.getByRole("button", { name: "启用智能分流" }));
-    const dialog = screen.getByRole("dialog", { name: "启用智能分流" });
-    fireEvent.change(within(dialog).getByLabelText("其他流量出口"), {
-      target: { value: "outbound:node_tokyo" },
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "启用智能分流" })
-    );
-    await waitFor(() => expect(api.saveProfile.mock.calls.length).toBe(2));
-    saved = last(api.saveProfile.mock.calls)[0] as ReturnType<typeof profile>;
-    expect(saved.runtime.mode).toBe("rule");
-    expect(saved.runtime.default_target).toEqual({
-      kind: "outbound",
-      id: "node_tokyo",
-    });
-    expect(saved.rules.map((item) => item.value)).toEqual([
-      "builtin_private_cidr",
-      "builtin_cn_domains",
-      "builtin_cn_cidr",
-    ]);
-    expect(saved.rules.every((item) => item.target.kind === "direct")).toBe(
-      true
-    );
+    // Imported/user rules already drive rule-based routing; the legacy
+    // "enable smart routing" preset card must not replace them from the
+    // default proxy page.
+    expect(
+      screen.queryByRole("button", { name: "启用智能分流" })
+    ).not.toBeInTheDocument();
   });
 
   it("previews Clash import, shows compatibility issues, and asks before confirming", async () => {

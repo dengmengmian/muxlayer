@@ -142,32 +142,6 @@ function formToNode(form: NodeForm, existing?: ProxyNode): ProxyNode {
   };
 }
 
-function smartRules() {
-  return [
-    {
-      id: "smart_private",
-      kind: "rule_set",
-      value: "builtin_private_cidr",
-      target: { kind: "direct" as const },
-      enabled: true,
-    },
-    {
-      id: "smart_cn_domains",
-      kind: "rule_set",
-      value: "builtin_cn_domains",
-      target: { kind: "direct" as const },
-      enabled: true,
-    },
-    {
-      id: "smart_cn_cidr",
-      kind: "rule_set",
-      value: "builtin_cn_cidr",
-      target: { kind: "direct" as const },
-      enabled: true,
-    },
-  ];
-}
-
 export function Proxy() {
   const { t } = useI18n();
   const localize = useLocalize();
@@ -189,8 +163,6 @@ export function Proxy() {
   const [subName, setSubName] = useState("");
   const [plan, setPlan] = useState<SubscriptionPlanView | null>(null);
   const [showAllPlanIssues, setShowAllPlanIssues] = useState(false);
-  const [smartOpen, setSmartOpen] = useState(false);
-  const [smartExit, setSmartExit] = useState<Target>({ kind: "direct" });
   const [pendingDelete, setPendingDelete] = useState<{
     kind: "sub";
     id: string;
@@ -282,17 +254,6 @@ export function Proxy() {
     .filter((group) => group.enabled)
     .map((group) => ({ id: group.id, name: group.name }));
   const running = center.gateway.state === "running";
-  const smartActive =
-    profile.runtime.mode === "rule" &&
-    profile.runtime.default_target.kind !== "direct" &&
-    profile.rules.some(
-      (rule) =>
-        rule.kind === "rule_set" &&
-        rule.value === "builtin_cn_domains" &&
-        rule.target.kind === "direct" &&
-        rule.enabled
-    );
-
   const mutateProfile = async (next: Profile, success?: string) => {
     const ok = await submit.run(() => networkApi.saveProfile(next), success);
     if (ok) refresh();
@@ -542,42 +503,6 @@ export function Proxy() {
     }
   };
 
-  const openSmartDialog = () => {
-    const current = profile.runtime.default_target;
-    setSmartExit(
-      current.kind === "outbound" || current.kind === "group"
-        ? current
-        : nodes[0]
-          ? { kind: "outbound", id: nodes[0].id }
-          : groups[0]
-            ? { kind: "group", id: groups[0].id }
-            : { kind: "direct" }
-    );
-    setSmartOpen(true);
-  };
-
-  const applySmartPreset = async () => {
-    if (smartExit.kind !== "outbound" && smartExit.kind !== "group") {
-      void submit.run(() =>
-        Promise.reject(new Error(t("net.proxy.smart_need_exit")))
-      );
-      return;
-    }
-    const ok = await mutateProfile(
-      {
-        ...profile,
-        rules: smartRules(),
-        runtime: {
-          ...profile.runtime,
-          mode: "rule",
-          default_target: smartExit,
-        },
-      },
-      t("net.save")
-    );
-    if (ok) setSmartOpen(false);
-  };
-
   const filteredNodes = center.nodes.filter((node) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -626,22 +551,6 @@ export function Proxy() {
           </Button>
           <Button kind="primary" onClick={() => setImportOpen(true)}>
             {t("net.proxy.import")}
-          </Button>
-        </section>
-      )}
-
-      {!profileMissing && !smartActive && (
-        <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold">
-              {t("net.proxy.smart_preset")}
-            </h2>
-            <p className="text-xs text-text-secondary">
-              {t("net.proxy.smart_hint")}
-            </p>
-          </div>
-          <Button onClick={openSmartDialog}>
-            {t("net.proxy.smart_apply")}
           </Button>
         </section>
       )}
@@ -737,14 +646,6 @@ export function Proxy() {
             )}
           </div>
         </div>
-        {smartActive && (
-          <div className="flex items-center gap-2 text-xs text-text-secondary">
-            <Tag tone="live">{t("net.proxy.smart_configured")}</Tag>
-            <Link to="/network/rules" className="link">
-              {t("net.tab.rules")} →
-            </Link>
-          </div>
-        )}
         {center.system_proxy.state !== "active" &&
           center.system_proxy.state !== "disabled" && (
             <Notice
@@ -1258,50 +1159,6 @@ export function Proxy() {
               />
             )}
           </Field>
-        )}
-      </Dialog>
-
-      <Dialog
-        open={smartOpen}
-        title={t("net.rules.smart_dialog_title")}
-        onClose={() => setSmartOpen(false)}
-        locked={submit.busy}
-        footer={
-          <>
-            <Button onClick={() => setSmartOpen(false)}>
-              {t("net.cancel")}
-            </Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={
-                smartExit.kind !== "outbound" && smartExit.kind !== "group"
-              }
-              onClick={() => void applySmartPreset()}
-            >
-              {t("net.proxy.smart_apply")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs text-text-secondary">
-          {t("net.rules.smart_replace_rules")}
-        </p>
-        <Field label={t("net.proxy.smart_choose_exit")}>
-          {() => (
-            <div className="min-w-0 flex-1">
-              <TargetSelect
-                label={t("net.proxy.smart_choose_exit")}
-                value={smartExit}
-                nodes={nodes}
-                groups={groups}
-                onChange={setSmartExit}
-              />
-            </div>
-          )}
-        </Field>
-        {smartExit.kind === "direct" && (
-          <Notice tone="warn">{t("net.proxy.smart_need_exit")}</Notice>
         )}
       </Dialog>
 
