@@ -1175,7 +1175,7 @@ fn valid_ai_routing(
 /// tested auto group plus a select group whose default is that auto group.
 /// Existing groups/rules are never overwritten so user routing stays intact.
 pub fn ensure_default_groups(profile: &mut Profile) {
-    if profile.nodes.is_empty() || !profile.groups.is_empty() || !profile.rules.is_empty() {
+    if profile.nodes.is_empty() || !profile.groups.is_empty() {
         return;
     }
     let auto_group_id = crate::util::generate_id("group");

@@ -198,7 +198,7 @@ pub(crate) fn managed_default_groups(
     profile: &Profile,
     subscription_id: &str,
 ) -> Option<(String, String)> {
-    if !profile.rules.is_empty() || profile.groups.len() != 2 {
+    if profile.groups.len() != 2 {
         return None;
     }
     let node_ids: BTreeSet<&str> = profile
@@ -354,12 +354,20 @@ pub fn plan_subscription_update(
         .map(|node| (node.natural_key(), node.clone()))
         .collect();
 
+    // On a fresh subscription profile with no user rules/groups, import the
+    // provider's actual rule/DNS configuration too. On refresh and on profiles
+    // with existing user rules/groups only nodes are replaced so user routing
+    // is never overwritten.
+    let adopt_bundle_config = existing_subscription.is_none()
+        && profile.rules.is_empty()
+        && profile.rule_sets.is_empty()
+        && profile.groups.is_empty();
     let options = ImportOptions {
         profile_id: Some(profile.id.clone()),
         profile_name: profile.name.clone(),
         existing_nodes: existing_nodes.clone(),
         subscription_id: Some(id.clone()),
-        nodes_only: true,
+        nodes_only: !adopt_bundle_config,
     };
     let bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
 
@@ -522,6 +530,97 @@ pub fn plan_subscription_update(
     candidate.nodes.extend(bundle.profile.nodes.iter().cloned());
     if matches!(candidate.runtime.default_target, Target::Direct) {
         crate::config::ensure_default_groups(&mut candidate);
+    }
+    if let Some((old_auto, old_select)) = &managed_default {
+        // The managed groups were rebuilt with new ids; keep the imported
+        // rules pointing at the replacement groups.
+        let new_auto = candidate
+            .groups
+            .iter()
+            .find(|group| group.group_type == crate::config::GroupType::UrlTest)
+            .map(|group| group.id.clone());
+        let new_select = candidate
+            .groups
+            .iter()
+            .find(|group| group.group_type == crate::config::GroupType::Select)
+            .map(|group| group.id.clone());
+        for rule in &mut candidate.rules {
+            if let Target::Group { id } = &mut rule.target {
+                if id == old_auto {
+                    if let Some(mapped) = &new_auto {
+                        *id = mapped.clone();
+                    }
+                } else if id == old_select {
+                    if let Some(mapped) = &new_select {
+                        *id = mapped.clone();
+                    }
+                }
+            }
+        }
+    }
+    if adopt_bundle_config && !bundle.profile.rules.is_empty() {
+        let auto_id = candidate
+            .groups
+            .iter()
+            .find(|group| group.group_type == crate::config::GroupType::UrlTest)
+            .map(|group| group.id.clone());
+        let select_id = candidate
+            .groups
+            .iter()
+            .find(|group| group.group_type == crate::config::GroupType::Select)
+            .map(|group| group.id.clone());
+        // Map the provider's own group ids onto the two managed default
+        // groups. Rules keep their original order and target mapping; a rule
+        // referencing an unsupported extra group is skipped with a warning.
+        let mut group_map = BTreeMap::new();
+        let mut mapped_auto = false;
+        let mut mapped_select = false;
+        for group in &bundle.profile.groups {
+            match group.group_type {
+                crate::config::GroupType::UrlTest => {
+                    if !mapped_auto {
+                        if let Some(id) = &auto_id {
+                            group_map.insert(group.id.clone(), id.clone());
+                            mapped_auto = true;
+                        }
+                    }
+                }
+                crate::config::GroupType::Select => {
+                    if !mapped_select {
+                        if let Some(id) = &select_id {
+                            group_map.insert(group.id.clone(), id.clone());
+                            mapped_select = true;
+                        }
+                    }
+                }
+                crate::config::GroupType::Fallback | crate::config::GroupType::LoadBalance => {}
+            }
+        }
+        let mut skipped_groups = 0usize;
+        let mut mapped_rules = Vec::with_capacity(bundle.profile.rules.len());
+        for mut rule in bundle.profile.rules.iter().cloned() {
+            if let Target::Group { id } = &rule.target {
+                if let Some(mapped) = group_map.get(id) {
+                    rule.target = Target::Group { id: mapped.clone() };
+                } else {
+                    skipped_groups += 1;
+                    continue;
+                }
+            }
+            mapped_rules.push(rule);
+        }
+        candidate.rules = mapped_rules;
+        candidate.rule_sets = bundle.profile.rule_sets.clone();
+        candidate.dns = bundle.profile.dns.clone();
+        if skipped_groups > 0 {
+            candidate.import_issues.push(ConfigIssue::warning(
+                "subscription_rules_group_unmapped",
+                "rules",
+                format!(
+                    "订阅中有 {skipped_groups} 条规则引用了未纳入默认策略组的自定义组，已跳过；其余规则与 DNS 已导入"
+                ),
+            ));
+        }
     }
     let removed_secret_refs: Vec<String> = old_by_id
         .values()
@@ -723,6 +822,132 @@ mod tests {
             100
         );
         assert_eq!(plan.pending_secrets.len(), 0);
+    }
+
+    #[test]
+    fn first_subscription_import_adopts_rules_dns_and_refresh_keeps_them() {
+        let yaml = r#"
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1101
+  - name: B
+    type: socks5
+    server: 127.0.0.1
+    port: 1102
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [自动选择, A, B]
+  - name: 自动选择
+    type: url-test
+    proxies: [A, B]
+hosts:
+  cdn.example.test: 10.5.6.7
+rules:
+  - DOMAIN-SUFFIX,doubao.com,DIRECT
+  - DOMAIN-SUFFIX,openai.com,节点选择
+  - PROCESS-NAME,curl,REJECT
+  - MATCH,节点选择
+"#;
+        let profile = Profile::default();
+        let plan = plan_subscription_update(
+            &profile,
+            None,
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            yaml,
+            None,
+        )
+        .unwrap();
+        assert!(!plan.summary.blocking, "issues: {:?}", plan.blocking_issues);
+        assert_eq!(plan.summary.added, 2);
+        assert_eq!(plan.profile.rules.len(), 3);
+        let select_id = plan
+            .profile
+            .groups
+            .iter()
+            .find(|group| group.group_type == GroupType::Select)
+            .unwrap()
+            .id
+            .clone();
+        match &plan.profile.rules[1].target {
+            Target::Group { id } => assert_eq!(id, &select_id),
+            other => panic!("unexpected target {other:?}"),
+        }
+        assert_eq!(plan.profile.rules[2].kind, RuleKind::ProcessName);
+        assert!(matches!(plan.profile.rules[2].target, Target::Reject));
+        assert_eq!(
+            plan.profile.dns.hosts.get("cdn.example.test"),
+            Some(&vec!["10.5.6.7".to_owned()])
+        );
+        let sub_id = plan.summary.subscription_id.clone().unwrap();
+        let profile = plan.profile;
+
+        // Refresh adds C; existing groups are rebuilt without blocking and
+        // the imported rules/DNS stay in place.
+        let yaml2 = yaml
+            .replace(
+                "    port: 1102
+",
+                "    port: 1102
+  - name: C
+    type: socks5
+    server: 127.0.0.1
+    port: 1103
+",
+            )
+            .replace("proxies: [自动选择, A, B]", "proxies: [自动选择, A, B, C]")
+            .replace("proxies: [A, B]", "proxies: [A, B, C]");
+        let refresh = plan_subscription_update(
+            &profile,
+            Some(&sub_id),
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            &yaml2,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !refresh.summary.blocking,
+            "issues: {:?}",
+            refresh.blocking_issues
+        );
+        assert_eq!(refresh.summary.added, 1);
+        assert_eq!(refresh.profile.nodes.len(), 3);
+        assert_eq!(refresh.profile.rules.len(), 3);
+        assert!(refresh.profile.dns.hosts.contains_key("cdn.example.test"));
+
+        // Refresh removing nodes also rebuilds the managed groups while the
+        // imported rules keep pointing at the replacement group ids.
+        let yaml3 = yaml
+            .replace(
+                "  - name: B\n    type: socks5\n    server: 127.0.0.1\n    port: 1102\n",
+                "",
+            )
+            .replace("proxies: [自动选择, A, B]", "proxies: [自动选择, A]")
+            .replace("proxies: [A, B]", "proxies: [A]");
+        let removal = plan_subscription_update(
+            &refresh.profile,
+            Some(&sub_id),
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            &yaml3,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !removal.summary.blocking,
+            "issues: {:?}",
+            removal.blocking_issues
+        );
+        assert_eq!(removal.profile.nodes.len(), 1);
+        assert_eq!(removal.summary.removed, 2);
+        assert_eq!(removal.profile.rules.len(), 3);
     }
 
     #[test]
