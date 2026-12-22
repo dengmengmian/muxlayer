@@ -1874,6 +1874,22 @@ async showPetContextMenu() : Promise<Result<null, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async screenshotSettings(update: ScreenshotSettings | null) : Promise<Result<ScreenshotStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_settings", { update }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_action", { action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_status") };
@@ -3852,6 +3868,9 @@ uptime_seconds: number; gateway_running: boolean; gateway_port: number;
 total_requests: number; total_tokens: number; total_cost: number; success_rate_lifetime: number }
 export type RuntimeProbe = { socket: string; workspace: string; online: boolean; runtime_id: string; pid: number; version: string; config_fingerprint: string; accepting_work: boolean; active_turns: number; error: string }
 export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
+export type ScreenshotAction = "start" | "permission" | "folder"
+export type ScreenshotSettings = { enabled: boolean; shortcut: string; smart_window: boolean; magnifier: boolean; dimensions: boolean; cursor: boolean; remember_style: boolean; copy_on_save: boolean; directory: string; format: string }
+export type ScreenshotStatus = { settings: ScreenshotSettings; platform: string; authorized: boolean | null; shortcut_supported: boolean; error: string | null }
 export type SessionAttention = { agent: string; native_session_id: string; namespace: string; reasons: AttentionReason[] }
 export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; 
 /**

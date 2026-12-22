@@ -10,7 +10,18 @@ autobins = false
 [features]
 # desktop = 完整 Tauri 桌面 app(默认)。cli = headless agentgate-serve,
 # 用 `--no-default-features --features cli` 构建,不链接 tauri / webkit。
-default = ["desktop", "clipboard-history"]
+default = ["desktop", "clipboard-history", "screenshot"]
+screenshot = [
+    "desktop",
+    "dep:tauri-plugin-global-shortcut",
+    "dep:arboard",
+    "dep:image",
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_System_LibraryLoader",
+    "windows-sys/Win32_System_Com",
+    "windows-sys/Win32_UI_Shell_Common",
+    "windows-sys/Win32_UI_HiDpi",
+]
 cli = []
 clipboard-history = [
     "desktop",
@@ -127,6 +138,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep", "NSWindow", "NSPanel"] }
 
 [target.'cfg(windows)'.dependencies]
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
 arboard = { version = "3.6", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

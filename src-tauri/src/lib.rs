@@ -12,6 +12,8 @@ mod app;
 #[cfg(feature = "desktop")]
 pub mod clipboard;
 pub mod compat;
+#[cfg(feature = "desktop")]
+mod screenshot;
 // diagnostics 里 speedtest / test_failure 被网关和模型层使用(cli 也需要);
 // 自检 / 诊断包 / 后台探测只服务桌面命令,在 diagnostics/mod.rs 内按 desktop 门控。
 mod diagnostics;
@@ -370,6 +372,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_pet_click_through,
             commands::set_pet_click_through,
             commands::show_pet_context_menu,
+            screenshot::screenshot_settings,
+            screenshot::screenshot_action,
             // Clipboard history
             commands::clipboard_status,
             commands::clipboard_set_enabled,
@@ -561,7 +565,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(|app| app::quit::app_menu(app, is_chinese_locale()));
-    #[cfg(feature = "clipboard-history")]
+    #[cfg(any(feature = "clipboard-history", feature = "screenshot"))]
     let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     builder
         // 宠物原生右键菜单(show_pet_context_menu)的事件走全局 handler。
@@ -730,6 +734,9 @@ pub fn run() {
                     }
                 }
             }
+
+            #[cfg(feature = "screenshot")]
+            screenshot::setup(app.handle(), app_data_dir.join("screenshot.json"));
 
             let pool = match storage::db::init_database(&app_data_dir) {
                 Ok(pool) => pool,
@@ -1197,6 +1204,8 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "toggle_wake_enabled" | "toggle_wake_request_control" | "toggle_wake_display" => {
                     app::tray::handle_wake_toggle(app, &id);
                 }
+                #[cfg(feature = "screenshot")]
+                "screenshot" => screenshot::trigger(app),
                 #[cfg(feature = "clipboard-history")]
                 "clipboard_panel" => {
                     if let Some(runtime) =

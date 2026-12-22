@@ -429,6 +429,14 @@ fn build_menu(
             .item(&clipboard_settings)
             .separator()
     };
+    #[cfg(feature = "screenshot")]
+    let menu = if crate::screenshot::enabled(app) {
+        let shot = MenuItemBuilder::with_id("screenshot", if zh { "截图" } else { "Screenshot" })
+            .build(app)?;
+        menu.item(&shot).separator()
+    } else {
+        menu
+    };
     let menu = menu.item(&quit).build()?;
     Ok(menu)
 }

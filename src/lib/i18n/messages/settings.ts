@@ -1,6 +1,55 @@
 import type { MessageTable } from "../define";
 
 export const settings = {
+  "shot.enabled": ["启用截图", "Enable screenshots"],
+  "shot.hint": [
+    "使用快捷键或托盘菜单截图。关闭后释放快捷键并关闭贴图。",
+    "Use the shortcut or tray menu. Turning this off releases the shortcut and closes pins.",
+  ],
+  "shot.portal": [
+    "使用系统截图工具选择区域，结果复制到剪贴板。",
+    "Select an area with the system screenshot tool and copy it to the clipboard.",
+  ],
+  "shot.shortcut": ["截图快捷键", "Screenshot shortcut"],
+  "shot.change": ["更改快捷键", "Change shortcut"],
+  "shot.listen": ["按下组合键，Esc 取消", "Press a shortcut, Esc to cancel"],
+  "shot.shared": [
+    "若同时唤起其他应用，请更换快捷键。",
+    "If this also opens another app, change the shortcut.",
+  ],
+  "shot.intercepted": [
+    "按键无反应时，可能已被其他应用或系统拦截。请换一个组合键。",
+    "If nothing happens, another app or the system may have intercepted the keys. Try another combination.",
+  ],
+  "shot.reset": ["恢复默认", "Reset"],
+  "shot.access": ["屏幕录制权限", "Screen recording permission"],
+  "shot.granted": [
+    "已允许。仅在截图时读取当前屏幕。",
+    "Allowed. Reads the current screen only on demand.",
+  ],
+  "shot.needed": [
+    "截图需要允许读取屏幕，不录制音频。",
+    "Allow screen capture to take screenshots. Audio is never recorded.",
+  ],
+  "shot.allow": ["前往系统设置", "System Settings"],
+  "shot.try": ["试用截图", "Try it"],
+  "shot.keys": [
+    "拖动框选，双击或回车复制，Esc 取消。",
+    "Drag to select, double-click or press Enter to copy, Esc to cancel.",
+  ],
+  "shot.start": ["立即截图", "Capture now"],
+  "shot.selection": ["选区与标注", "Selection and markup"],
+  "shot.smart_window": ["自动识别窗口", "Detect windows"],
+  "shot.magnifier": ["显示放大镜", "Show magnifier"],
+  "shot.dimensions": ["显示选区尺寸", "Show selection size"],
+  "shot.cursor": ["截入鼠标指针", "Include pointer"],
+  "shot.remember_style": ["记住标注样式", "Remember markup style"],
+  "shot.save": ["保存", "Saving"],
+  "shot.location": ["默认保存位置", "Default save location"],
+  "shot.pictures": ["系统图片目录", "Pictures"],
+  "shot.folder": ["选择文件夹", "Choose folder"],
+  "shot.format": ["图片格式", "Image format"],
+  "shot.copy_on_save": ["保存时同时复制", "Copy when saving"],
   "settings.saved": ["已保存", "Saved"],
   "settings.save": ["保存", "Save"],
   "settings.load_failed": ["读不到设置", "Could not read settings"],
