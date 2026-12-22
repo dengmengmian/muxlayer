@@ -660,7 +660,7 @@ pub fn plan_subscription_update(
         !(issue.field.starts_with("subscriptions") || issue.field.starts_with("uri"))
     });
     for issue in bundle.profile.import_issues.iter() {
-        if issue.severity != IssueSeverity::Blocking {
+        if issue.severity != IssueSeverity::Blocking && !candidate.import_issues.contains(issue) {
             candidate.import_issues.push(issue.clone());
         }
     }
@@ -920,6 +920,23 @@ rules:
         assert_eq!(refresh.profile.nodes.len(), 3);
         assert_eq!(refresh.profile.rules.len(), 3);
         assert!(refresh.profile.dns.hosts.contains_key("cdn.example.test"));
+        let issue_count = refresh.profile.import_issues.len();
+        let repeated = plan_subscription_update(
+            &refresh.profile,
+            Some(&sub_id),
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            &yaml2,
+            None,
+        )
+        .unwrap();
+        assert!(!repeated.summary.blocking);
+        assert_eq!(
+            repeated.profile.import_issues.len(),
+            issue_count,
+            "repeated refresh must not duplicate importer warnings"
+        );
 
         // Refresh removing nodes also rebuilds the managed groups while the
         // imported rules keep pointing at the replacement group ids.
