@@ -369,7 +369,21 @@ pub fn plan_subscription_update(
         subscription_id: Some(id.clone()),
         nodes_only: !adopt_bundle_config,
     };
-    let bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
+    let mut bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
+    if adopt_bundle_config && bundle.report.has_blocking() {
+        // The provider config as a whole is not fully convertible. Keep the
+        // subscription usable as a node source instead of rejecting it,
+        // preserving the previous nodes-only behaviour and surfacing the
+        // ignored sections as warnings.
+        let fallback = ImportOptions {
+            profile_id: Some(profile.id.clone()),
+            profile_name: profile.name.clone(),
+            existing_nodes: existing_nodes.clone(),
+            subscription_id: Some(id.clone()),
+            nodes_only: true,
+        };
+        bundle = import_subscription_payload(payload, &fallback)?;
+    }
 
     // Diff against the previous node set.
     let new_ids: BTreeSet<String> = bundle.profile.nodes.iter().map(|n| n.id.clone()).collect();
@@ -965,6 +979,42 @@ rules:
         assert_eq!(removal.profile.nodes.len(), 1);
         assert_eq!(removal.summary.removed, 2);
         assert_eq!(removal.profile.rules.len(), 3);
+    }
+
+    #[test]
+    fn new_subscription_with_unconvertible_rules_still_imports_nodes() {
+        let yaml = r#"
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1201
+proxy-groups:
+  - name: auto
+    type: select
+    proxies: [A]
+rules:
+  - GEOIP,US,DIRECT
+  - MATCH,auto
+"#;
+        let plan = plan_subscription_update(
+            &Profile::default(),
+            None,
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            yaml,
+            None,
+        )
+        .unwrap();
+        assert!(!plan.summary.blocking, "issues: {:?}", plan.blocking_issues);
+        assert_eq!(plan.profile.nodes.len(), 1);
+        assert!(plan.profile.rules.is_empty());
+        assert!(plan
+            .profile
+            .import_issues
+            .iter()
+            .any(|issue| issue.code == "subscription_extra_sections_ignored"));
     }
 
     #[test]
