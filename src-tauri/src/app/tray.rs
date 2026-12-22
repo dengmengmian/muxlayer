@@ -236,7 +236,7 @@ async fn collect_network_state(app: &AppHandle) -> NetworkTrayState {
         target: view.default_target.clone(),
         system_proxy_supported: view.system_proxy.supported,
         system_proxy_owned: view.system_proxy.owned,
-        system_proxy_conflict: serde_json::to_value(&view.system_proxy.state)
+        system_proxy_conflict: serde_json::to_value(view.system_proxy.state)
             .ok()
             .and_then(|value| value.as_str().map(|state| state == "occupied"))
             .unwrap_or(false),
