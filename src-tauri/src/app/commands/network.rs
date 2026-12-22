@@ -365,29 +365,41 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
         .get("message")
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let message = match raw_code {
-        "user_approval_required" | "needs_user_approval" => {
-            "需要在系统设置中批准 MuxLayer 的网络扩展，然后重试"
+    let (message, mapped) = match raw_code {
+        "user_approval_required" | "needs_user_approval" => (
+            "需要在系统设置中批准 MuxLayer 的网络扩展，然后重试",
+            true,
+        ),
+        "extension_not_embedded" => (
+            "当前应用包未内置透明代理系统扩展（需要 Developer ID 签名与 Network Extension provisioning profile）",
+            true,
+        ),
+        "missing_entitlement" => (
+            "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）",
+            true,
+        ),
+        "missing_system_extension_entitlement" => (
+            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install），请使用包含该能力的 Developer ID provisioning profile 重新签名",
+            true,
+        ),
+        "signing_invalid" | "validation_failed" => ("系统扩展签名或 provisioning profile 无效", true),
+        "unsupported_bundle_location" => {
+            ("请先把 MuxLayer 安装到 /Applications，再启用系统扩展", true)
         }
-        "extension_not_embedded" => {
-            "当前应用包未内置透明代理系统扩展（需要 Developer ID 签名与 Network Extension provisioning profile）"
-        }
-        "missing_entitlement" => {
-            "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）"
-        }
-        "missing_system_extension_entitlement" => {
-            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install），请使用包含该能力的 Developer ID provisioning profile 重新签名"
-        }
-        "signing_invalid" | "validation_failed" => "系统扩展签名或 provisioning profile 无效",
-        "unsupported_bundle_location" => "请先把 MuxLayer 安装到 /Applications，再启用系统扩展",
-        "forbidden_by_system_policy" => "系统策略禁止加载该网络扩展",
-        "preferences_save_failed" | "tunnel_start_failed" | "provider_message_failed" => {
-            "macOS 未授权 MuxLayer 配置网络扩展（请检查系统设置中的网络扩展权限）"
-        }
-        _ if raw_message.is_empty() => "透明代理系统扩展操作失败",
-        _ => raw_message,
+        "forbidden_by_system_policy" => ("系统策略禁止加载该网络扩展", true),
+        "preferences_save_failed" | "tunnel_start_failed" | "provider_message_failed" => (
+            "macOS 未授权 MuxLayer 配置网络扩展（请检查系统设置中的网络扩展权限）",
+            true,
+        ),
+        _ if raw_message.is_empty() => ("透明代理系统扩展操作失败", false),
+        _ => (raw_message, false),
     };
-    AppError::new(code, message).with_detail(format!("{raw_code}: {raw_message}"))
+    let error = AppError::new(code, message);
+    if mapped || raw_message.trim().is_empty() {
+        error
+    } else {
+        error.with_detail(format!("{raw_code}: {raw_message}"))
+    }
 }
 
 fn transparent_view(
@@ -406,7 +418,10 @@ pub async fn network_transparent_status(
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
     let service_instance = service(&state)?;
-    let service_status = service_instance.transparent_status().await.map_err(to_app)?;
+    let service_status = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
     let host = crate::app::transparent_host::status("").await;
     transparent_view(service_status, host)
 }
@@ -435,7 +450,10 @@ pub async fn network_set_transparent_enabled(
         return transparent_view(service_status, host);
     }
 
-    let current = service_instance.transparent_status().await.map_err(to_app)?;
+    let current = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
     if !current.platform_supported {
         return Err(AppError::new(
             "platform_unsupported",
@@ -455,7 +473,11 @@ pub async fn network_set_transparent_enabled(
             &serde_json::json!({"error": "extension_not_embedded"}),
         ));
     }
-    if host.get("host_entitlement").and_then(|value| value.as_bool()) != Some(true) {
+    if host
+        .get("host_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
         return Err(transparent_host_error(
             "transparent_entitlement_missing",
             &serde_json::json!({"error": "missing_entitlement"}),
@@ -483,7 +505,10 @@ pub async fn network_set_transparent_enabled(
         ));
     }
     if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        return Err(transparent_host_error("transparent_activation_failed", &activated));
+        return Err(transparent_host_error(
+            "transparent_activation_failed",
+            &activated,
+        ));
     }
 
     let service_status = service_instance
@@ -519,7 +544,10 @@ pub async fn network_set_transparent_enabled(
         let _ = service_instance.set_transparent_enabled(false).await;
         return Err(transparent_host_error("transparent_start_failed", &started));
     }
-    let service_status = service_instance.transparent_status().await.map_err(to_app)?;
+    let service_status = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
     let host = crate::app::transparent_host::status("").await;
     transparent_view(service_status, host)
 }
