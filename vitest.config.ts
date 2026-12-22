@@ -3,6 +3,7 @@ import path from "path";
 
 export default defineConfig({
   define: {
+    __SCREENSHOT_ENABLED__: JSON.stringify(process.env.VITE_SCREENSHOT !== "0"),
     __CLIPBOARD_HISTORY_ENABLED__: JSON.stringify(
       process.env.VITE_CLIPBOARD_HISTORY !== "0",
     ),
