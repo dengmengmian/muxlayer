@@ -5,6 +5,17 @@ fn main() {
             .file("native/process_owner.c")
             .warnings(true)
             .compile("agentgate_process_owner");
+        println!("cargo:rerun-if-changed=native/transparent_host.m");
+        cc::Build::new()
+            .file("native/transparent_host.m")
+            .flag("-fobjc-arc")
+            .flag("-Wno-deprecated-declarations")
+            .warnings(true)
+            .compile("muxlayer_transparent_host");
+        println!("cargo:rustc-link-lib=framework=NetworkExtension");
+        println!("cargo:rustc-link-lib=framework=SystemExtensions");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
         if std::env::var_os("CARGO_FEATURE_CLIPBOARD_HISTORY").is_some() {
             println!("cargo:rerun-if-changed=src/clipboard/window/launch.m");
             println!("cargo:rustc-link-lib=framework=QuartzCore");

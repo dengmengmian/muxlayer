@@ -13,6 +13,7 @@ import type {
   Profile,
   ProxyCenterView,
   SystemProxyStatus,
+  TransparentCenterView,
   UnifiedConnectionsView,
 } from "@/types/network";
 
@@ -130,6 +131,7 @@ export function profile(over: Partial<Profile> = {}): Profile {
       system_proxy: false,
       auto_connect: false,
       tun_enabled: false,
+      transparent_enabled: false,
     },
     capture: {
       mitm_enabled: false,
@@ -696,5 +698,38 @@ export function aiView(
     ],
     limitations: ["仅基于目标域名与时间窗关联"],
     ...over,
+  };
+}
+
+export function transparentCenter(
+  over: Partial<TransparentCenterView> = {}
+): TransparentCenterView {
+  return {
+    service: {
+      platform_supported: true,
+      enabled: false,
+      bridge_running: false,
+      gateway_ready: false,
+      socket_path: null,
+      protocol_version: 1,
+      peer_requirement_configured: true,
+      connected_clients: 0,
+      detail: null,
+      bridge: null,
+      ...(over.service ?? {}),
+    },
+    host: {
+      ok: true,
+      embedded: false,
+      host_entitlement: false,
+      activation_state: "unknown",
+      configured: false,
+      enabled: false,
+      connection_state: "unconfigured",
+      ...(over.host ?? {}),
+    },
+    ...(over.stop_warning !== undefined
+      ? { stop_warning: over.stop_warning }
+      : {}),
   };
 }

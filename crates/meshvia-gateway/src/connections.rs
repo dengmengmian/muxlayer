@@ -28,6 +28,10 @@ pub enum ConnectionProtocol {
     Http,
     Socks5,
     Socks5Udp,
+    /// A TCP flow delivered by the platform transparent proxy ingress.
+    TransparentTcp,
+    /// A UDP flow delivered by the platform transparent proxy ingress.
+    TransparentUdp,
 }
 
 impl ConnectionProtocol {
@@ -37,12 +41,14 @@ impl ConnectionProtocol {
             Self::Http => "http",
             Self::Socks5 => "socks5",
             Self::Socks5Udp => "socks5_udp",
+            Self::TransparentTcp => "transparent_tcp",
+            Self::TransparentUdp => "transparent_udp",
         }
     }
 
     pub const fn network(self) -> &'static str {
         match self {
-            Self::Socks5Udp => "udp",
+            Self::Socks5Udp | Self::TransparentUdp => "udp",
             _ => "tcp",
         }
     }
@@ -196,6 +202,21 @@ impl IngressTag {
             app_policy_id: Some(policy_id.to_owned()),
             app_key: Some(app_key.to_owned()),
             app_label: Some(label.to_owned()),
+        }
+    }
+
+    /// Transparent proxy ingress. The policy fields are present only when the
+    /// flow matched an explicit application policy.
+    pub fn transparent(
+        policy_id: Option<&str>,
+        app_key: Option<&str>,
+        label: Option<&str>,
+    ) -> Self {
+        Self {
+            ingress: "transparent".to_owned(),
+            app_policy_id: policy_id.map(str::to_owned),
+            app_key: app_key.map(str::to_owned),
+            app_label: label.map(str::to_owned),
         }
     }
 }

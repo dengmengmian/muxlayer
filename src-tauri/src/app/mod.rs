@@ -9,3 +9,4 @@ pub mod pet_gate;
 pub mod quit;
 pub mod state;
 pub mod tray;
+pub mod transparent_host;

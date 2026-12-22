@@ -22,6 +22,7 @@ pub mod secret;
 pub mod service;
 pub mod store;
 pub mod subscription;
+pub mod transparent;
 pub mod util;
 
 pub use config::*;

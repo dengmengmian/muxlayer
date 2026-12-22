@@ -19,6 +19,7 @@ import {
   profile,
   proxyCenter,
   systemProxy,
+  transparentCenter,
 } from "./testFixtures";
 
 vi.mock("@/lib/networkApi", () => ({
@@ -52,6 +53,9 @@ vi.mock("@/lib/networkApi", () => ({
     setConnected: vi.fn(),
     systemProxyStatus: vi.fn(),
     setSystemProxy: vi.fn(),
+    transparentStatus: vi.fn(),
+    setTransparentEnabled: vi.fn(),
+    transparentUninstall: vi.fn(),
     probeNode: vi.fn(),
     probeAll: vi.fn(),
     terminateProcess: vi.fn(),
@@ -108,6 +112,13 @@ beforeEach(() => {
   const cfg = config(prof);
   api.overview.mockResolvedValue(overview());
   api.proxyCenter.mockResolvedValue(proxyCenter(prof));
+  api.transparentStatus.mockResolvedValue(transparentCenter());
+  api.setTransparentEnabled.mockResolvedValue(transparentCenter());
+  api.transparentUninstall.mockResolvedValue({
+    removed: { ok: true },
+    deactivated: { ok: true },
+    host: transparentCenter().host,
+  });
   api.getActiveProfile.mockResolvedValue(prof);
   api.getConfig.mockResolvedValue(cfg);
   api.appsView.mockResolvedValue(appsView());
@@ -1355,5 +1366,105 @@ describe("Secondary workspaces", () => {
     });
     fireEvent.click(within(createDialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith("Work"));
+  });
+});
+
+describe("M1-R9 transparent app proxy UI", () => {
+  it("shows truthful extension guidance and enables transparent routing through the backend", async () => {
+    api.transparentStatus.mockResolvedValue(
+      transparentCenter({
+        service: {
+          platform_supported: true,
+          enabled: false,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          protocol_version: 1,
+          peer_requirement_configured: true,
+          connected_clients: 0,
+          detail: null,
+          bridge: null,
+        },
+      })
+    );
+    api.setTransparentEnabled.mockResolvedValue(
+      transparentCenter({
+        service: {
+          platform_supported: true,
+          enabled: true,
+          bridge_running: true,
+          gateway_ready: true,
+          socket_path: "/tmp/bridge.sock",
+          protocol_version: 1,
+          peer_requirement_configured: true,
+          connected_clients: 1,
+          detail: "active",
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          embedded: true,
+          host_entitlement: true,
+          activation_state: "activated",
+          configured: true,
+          enabled: true,
+          connection_state: "connected",
+        },
+      })
+    );
+    await open("proxy");
+    expect((await screen.findAllByText("透明应用代理")).length).toBeGreaterThan(
+      0
+    );
+    expect(screen.getByText(/已签名的透明代理系统扩展/)).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "透明应用代理开关" });
+    expect(toggle).not.toBeDisabled();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.setTransparentEnabled).toHaveBeenCalledWith(true)
+    );
+  });
+
+  it("filters connections by Transparent Proxy source and labels the ingress", async () => {
+    const view = connectionsView();
+    const base = view.gateway.connections[0];
+    view.gateway.connections = [
+      {
+        ...base,
+        id: 101,
+        protocol: "transparent_tcp",
+        ingress: "transparent",
+        target_host: "api.openai.com",
+        target_port: 443,
+        app_name: "ChatGPT",
+        app_policy_id: "app_1",
+        app_policy_label: "ChatGPT",
+        app_key: "bundle:com.openai.chat",
+      },
+      {
+        ...base,
+        id: 102,
+        protocol: "http_connect",
+        ingress: "mixed",
+        target_host: "legacy.example.com",
+        target_port: 443,
+        app_name: "curl",
+        app_policy_id: null,
+        app_policy_label: null,
+        app_key: null,
+      },
+    ];
+    api.connectionsView.mockResolvedValue(view);
+    await open("connections");
+    expect(await screen.findByText("api.openai.com:443")).toBeInTheDocument();
+    expect(screen.getByText("legacy.example.com:443")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("来源筛选"), {
+      target: { value: "transparent" },
+    });
+    expect(screen.getByText("api.openai.com:443")).toBeInTheDocument();
+    expect(
+      screen.queryByText("legacy.example.com:443")
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByText("Transparent Proxy").length).toBeGreaterThan(0);
   });
 });

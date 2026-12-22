@@ -3867,6 +3867,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "getrandom 0.4.4",
  "hex",
  "meshvia-desktop",
  "meshvia-gateway",

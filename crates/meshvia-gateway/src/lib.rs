@@ -37,6 +37,7 @@ pub mod shadowsocks;
 pub mod snapshot;
 pub mod subscription;
 pub mod trace;
+pub mod transparent;
 
 pub use outbound::{
     Outbound, OutboundAuthorization, OutboundCapabilities, OutboundEvent, OutboundId, OutboundKind,

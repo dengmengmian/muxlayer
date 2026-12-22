@@ -141,12 +141,14 @@ const loadApps = () =>
     networkApi.overview(),
     networkApi.installedApps().catch(() => [] as InstalledApp[]),
     networkApi.processesView(),
-  ]).then(([view, profile, overview, installed, processes]) => ({
+    networkApi.transparentStatus(),
+  ]).then(([view, profile, overview, installed, processes, transparent]) => ({
     view,
     profile,
     overview,
     installed,
     processes,
+    transparent,
   }));
 
 interface CatalogEntry {
@@ -176,6 +178,12 @@ export function Apps() {
     null
   );
   useNetworkChanged(() => void res.refreshSilent());
+  const transparentActive = Boolean(
+    res.data &&
+    res.data.transparent.service.enabled &&
+    res.data.transparent.service.bridge_running &&
+    res.data.transparent.host.connection_state === "connected"
+  );
 
   const catalog = useMemo<CatalogEntry[]>(() => {
     if (!res.data) return [];
@@ -791,15 +799,26 @@ export function Apps() {
     <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 gap-0">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {res.error && <Notice tone="warn">{res.error}</Notice>}
-        <details className="rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-[13px]">
+        <details
+          className="rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-[13px]"
+          open={transparentActive}
+        >
           <summary className="cursor-pointer select-none text-text-secondary">
-            {t("net.apps.scope_short")}
+            {transparentActive
+              ? t("net.apps.scope_short_transparent")
+              : t("net.apps.scope_short")}
           </summary>
           <div className="mt-2 flex flex-col gap-1.5 text-xs text-text-secondary">
             <p className="font-medium text-text-primary">
-              {t("net.apps.why_not_all")}
+              {transparentActive
+                ? t("net.apps.why_transparent_title")
+                : t("net.apps.why_not_all")}
             </p>
-            <p>{t("net.apps.why_detail")}</p>
+            <p>
+              {transparentActive
+                ? t("net.apps.why_detail_transparent")
+                : t("net.apps.why_detail")}
+            </p>
           </div>
         </details>
 
@@ -1195,8 +1214,27 @@ export function Apps() {
                 )}
               </InspectorSection>
 
-              <InspectorSection title={t("net.apps.guide_title")}>
-                {selected.policyView.launch_env ? (
+              <InspectorSection
+                title={
+                  transparentActive
+                    ? t("net.apps.guide_title_transparent")
+                    : t("net.apps.guide_title")
+                }
+              >
+                {transparentActive ? (
+                  <>
+                    <p className="text-xs text-text-secondary">
+                      {t("net.apps.guide_body_transparent", {
+                        mode: t(
+                          `net.apps.mode.${selected.policy?.mode ?? "default"}`
+                        ),
+                      })}
+                    </p>
+                    <Notice tone="neutral">
+                      {t("net.apps.guide_limit_transparent")}
+                    </Notice>
+                  </>
+                ) : selected.policyView.launch_env ? (
                   <div className="flex items-start gap-2">
                     <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
                       {selected.policyView.launch_env}
@@ -1212,39 +1250,43 @@ export function Apps() {
                     {t("net.apps.guide_env_missing")}
                   </Notice>
                 )}
-                {(() => {
-                  const pids = runningPidsOf(selected);
-                  const listen =
-                    selected.policyView?.listen ??
-                    selected.policyView?.planned_listen ??
-                    "—";
-                  const port = listen.replace(/^.*:/, "");
-                  return pids.length > 0 ? (
-                    <Notice tone="warn">
-                      {t("net.apps.guide_running", {
-                        pids: pids.join(", "),
-                        port,
-                      })}
-                    </Notice>
-                  ) : (
-                    <Notice tone="neutral">
-                      {t("net.apps.guide_not_running", { port })}
-                    </Notice>
-                  );
-                })()}
-                <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
-                  <li>
-                    {t("net.apps.guide_step1", {
-                      port: (
-                        selected.policyView.listen ??
-                        selected.policyView.planned_listen ??
-                        "—"
-                      ).replace(/^.*:/, ""),
-                    })}
-                  </li>
-                  <li>{t("net.apps.guide_step2")}</li>
-                </ol>
-                <Notice tone="warn">{t("net.apps.guide_limit")}</Notice>
+                {!transparentActive && (
+                  <>
+                    {(() => {
+                      const pids = runningPidsOf(selected);
+                      const listen =
+                        selected.policyView?.listen ??
+                        selected.policyView?.planned_listen ??
+                        "—";
+                      const port = listen.replace(/^.*:/, "");
+                      return pids.length > 0 ? (
+                        <Notice tone="warn">
+                          {t("net.apps.guide_running", {
+                            pids: pids.join(", "),
+                            port,
+                          })}
+                        </Notice>
+                      ) : (
+                        <Notice tone="neutral">
+                          {t("net.apps.guide_not_running", { port })}
+                        </Notice>
+                      );
+                    })()}
+                    <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
+                      <li>
+                        {t("net.apps.guide_step1", {
+                          port: (
+                            selected.policyView.listen ??
+                            selected.policyView.planned_listen ??
+                            "—"
+                          ).replace(/^.*:/, ""),
+                        })}
+                      </li>
+                      <li>{t("net.apps.guide_step2")}</li>
+                    </ol>
+                    <Notice tone="warn">{t("net.apps.guide_limit")}</Notice>
+                  </>
+                )}
               </InspectorSection>
             </>
           ) : (

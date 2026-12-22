@@ -506,8 +506,8 @@ export const network: MessageTable = {
     "{n} import notes · View details",
   ],
   "net.proxy.tun_note": [
-    "TUN 与透明拦截在当前版本未启用，不会修改系统路由。",
-    "TUN and transparent interception are not enabled in this build and never modify system routes.",
+    "TUN 为独立可选能力，当前未启用，也不会修改系统路由。",
+    "TUN is a separate optional capability; it is not enabled in this build and never modifies system routes.",
   ],
   "net.proxy.status_connected_hint": [
     "连接后本机代理监听 {listen}",
@@ -526,8 +526,8 @@ export const network: MessageTable = {
   ],
   "net.apps.why_not_all": ["为什么不是所有流量？", "Why not all traffic?"],
   "net.apps.why_detail": [
-    "系统级透明接管需要 Apple 网络扩展授权（Network Extension），当前构建未签名该能力，也没有启用 TUN。因此只有使用专用入口的应用流量会被策略约束；系统观测到的其他连接在连接页会标记为“仅观测”。",
-    "System-wide transparent interception needs an Apple Network Extension authorization that this build is not signed for, and TUN is not enabled. Only traffic sent through the dedicated ingress follows the policy; other observed connections are marked “Observed only” on the Connections page.",
+    "透明应用代理尚未启用（需在代理页开启并完成 macOS 网络扩展授权），当前只有指向专用入口的应用流量会被策略约束；系统观测到的其他连接在连接页会标记为“仅观测”。",
+    "Transparent app proxy is not enabled yet (enable it on the Proxy page and complete the macOS Network Extension authorization). Only traffic pointed at the dedicated ingress follows the policy; other observed connections are marked “Observed only” on the Connections page.",
   ],
   "net.apps.filter_active": ["已观测与策略", "Active & policies"],
   "net.apps.filter_running": ["运行中", "Running"],
@@ -561,8 +561,8 @@ export const network: MessageTable = {
     "Once the app connects through the ingress, status shows Controlled with live traffic.",
   ],
   "net.apps.guide_limit": [
-    "不读取系统或应用代理设置的应用不会被接管；透明接管需要系统扩展授权，当前版本未启用。",
-    "Apps that do not read proxy settings are not intercepted; transparent interception needs a system extension authorization and is not enabled in this build.",
+    "不读取系统或应用代理设置的应用不会被接管；透明应用代理需在代理页开启并完成系统扩展授权。",
+    "Apps that do not read proxy settings are not intercepted; transparent app proxy must be enabled on the Proxy page with a system extension authorization.",
   ],
   "net.apps.accepted": ["已接受 {n}", "{n} accepted"],
   "net.apps.details": ["应用网络详情", "App network details"],
@@ -993,5 +993,106 @@ export const network: MessageTable = {
   "net.proxy.builtin_set.builtin_private_cidr": [
     "局域网/本机（内置）",
     "LAN / loopback (built-in)",
+  ],
+
+  // ── M1-R9 transparent proxy ───────────────────────────────────
+  "net.transparent.title": ["透明应用代理", "Transparent app proxy"],
+  "net.transparent.switch": [
+    "透明应用代理开关",
+    "Transparent app proxy switch",
+  ],
+  "net.transparent.uninstall": [
+    "停用并清理扩展",
+    "Disable & clean up extension",
+  ],
+  "net.transparent.uninstalled": [
+    "已请求停用系统扩展",
+    "Extension deactivation requested",
+  ],
+  "net.transparent.enabled_toast": [
+    "透明应用代理已开启",
+    "Transparent app proxy enabled",
+  ],
+  "net.transparent.disabled_toast": [
+    "透明应用代理已关闭",
+    "Transparent app proxy disabled",
+  ],
+  "net.transparent.status.active": ["已接管", "Controlled"],
+  "net.transparent.status.pending": ["等待系统扩展", "Waiting for extension"],
+  "net.transparent.status.off": ["未启用", "Off"],
+  "net.transparent.summary": [
+    "按应用策略接管不读取代理设置的软件；无需系统代理或 TUN。",
+    "Applies per-app policy to apps that ignore proxy settings, without the system proxy or TUN.",
+  ],
+  "net.transparent.summary_active": [
+    "内核流量正按应用策略接管（当前 IPC 客户端 {clients}）。",
+    "App flows are being routed by policy (IPC clients: {clients}).",
+  ],
+  "net.transparent.hint": [
+    "启用应用分流需要 macOS 网络权限。完成授权后，你可以为不同软件选择不同网络线路；应用正常打开即可生效。",
+    "Enabling app routing needs macOS network permission. Once approved, each app uses its selected route when opened normally.",
+  ],
+  "net.transparent.need_gateway": [
+    "请先在代理页连接本地代理，再开启透明应用代理。",
+    "Connect the local proxy first, then enable the transparent app proxy.",
+  ],
+  "net.transparent.permission": [
+    "当前构建缺少已签名的透明代理系统扩展或 Network Extension 授权（entitlement / provisioning profile）。需要 Developer ID 签名与 macOS 系统批准后才能启用；在此之前不会伪造接管状态。",
+    "This build is missing the signed transparent proxy system extension or the Network Extension authorization (entitlement / provisioning profile). A Developer ID signature and macOS approval are required before it can be enabled; no takeover state is faked meanwhile.",
+  ],
+  "net.transparent.waiting_host": [
+    "已保存启用意图，但系统扩展尚未连接（激活：{activation}，连接：{connection}）。",
+    "Enablement is saved but the system extension is not connected (activation: {activation}, connection: {connection}).",
+  ],
+  "net.transparent.active_hint": [
+    "透明接管已生效：应用正常启动即可按策略运行；关闭窗口不会中断代理。",
+    "Transparent routing is active: apps follow their policy when launched normally; closing the window does not stop the proxy.",
+  ],
+  "net.transparent.tun_switch": ["可选 TUN 开关", "Optional TUN switch"],
+  "net.transparent.tun_hint": [
+    "可选 TUN 数据面：需要独立特权网络组件与路由/DNS 授权，当前版本未启用。",
+    "Optional TUN data plane: requires a separate privileged network component and route/DNS authorization; not enabled in this build.",
+  ],
+  "net.connections.source_filter": ["来源筛选", "Source filter"],
+  "net.connections.source_filter.all": ["全部", "All"],
+  "net.connections.source_filter.controlled": ["已接管", "Controlled"],
+  "net.connections.source_filter.observed": ["仅观测", "Observed"],
+  "net.connections.source_filter.transparent": [
+    "Transparent Proxy",
+    "Transparent Proxy",
+  ],
+  "net.connections.source_filter.tun": ["TUN", "TUN"],
+  "net.connections.source_filter.system_proxy": ["系统代理", "System proxy"],
+  "net.connections.source_filter.explicit": ["显式代理", "Explicit proxy"],
+  "net.connections.ingress.transparent": [
+    "Transparent Proxy",
+    "Transparent Proxy",
+  ],
+  "net.connections.ingress.tun": ["TUN", "TUN"],
+  "net.connections.ingress.system_proxy": ["系统代理", "System proxy"],
+  "net.connections.ingress.explicit": ["显式代理", "Explicit proxy"],
+  "net.apps.scope_short_transparent": [
+    "透明应用代理已启用：按应用策略接管已授权软件的流量，无需环境变量或应用内代理设置。",
+    "Transparent app proxy is active: authorised apps follow their policy without env vars or in-app proxy settings.",
+  ],
+  "net.apps.why_transparent_title": [
+    "为什么需要系统扩展？",
+    "Why does this need a system extension?",
+  ],
+  "net.apps.why_detail_transparent": [
+    "透明接管由已签名的 macOS 系统扩展在内核层交付每个应用的真实连接与进程身份，统一网关据此按应用策略选择出口；不再需要专用入口。",
+    "Transparent routing uses a signed macOS system extension to deliver each real app flow and process identity to the unified gateway, which selects the exit by app policy; dedicated ingress ports are no longer required.",
+  ],
+  "net.apps.guide_title_transparent": [
+    "无需为应用配置代理",
+    "No proxy configuration needed",
+  ],
+  "net.apps.guide_body_transparent": [
+    "当前策略：{mode}。正常打开应用即可按策略运行；保存新策略后新连接立即生效，旧连接保持原出口。",
+    "Current policy: {mode}. Launch the app normally and it follows the policy; saving a new policy applies to new connections while existing connections keep their original exit.",
+  ],
+  "net.apps.guide_limit_transparent": [
+    "普通 DNS 仍由系统解析（受系统 DNS 与 DoH/DoT 设置影响）；应用阻止策略会同时拒绝其连接与 DNS 查询。",
+    "Ordinary DNS is still resolved by the system (subject to system DNS and DoH/DoT settings); a block policy rejects both connections and DNS queries from that app.",
   ],
 };

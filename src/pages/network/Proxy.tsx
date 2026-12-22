@@ -76,7 +76,13 @@ const loadProxy = () =>
     networkApi.proxyCenter(),
     networkApi.getActiveProfile(),
     networkApi.overview(),
-  ]).then(([center, profile, overview]) => ({ center, profile, overview }));
+    networkApi.transparentStatus(),
+  ]).then(([center, profile, overview, transparent]) => ({
+    center,
+    profile,
+    overview,
+    transparent,
+  }));
 
 interface NodeForm {
   id: string;
@@ -256,7 +262,15 @@ export function Proxy() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile, overview } = res.data;
+  const { center, profile, overview, transparent } = res.data;
+  const transparentService = transparent.service;
+  const transparentHost = transparent.host;
+  const transparentLive =
+    transparentService.enabled &&
+    transparentService.bridge_running &&
+    transparentHost.connection_state === "connected";
+  const transparentPermissionMissing =
+    !transparentHost.embedded || !transparentHost.host_entitlement;
   const nodes = profile.nodes
     .filter((node) => node.enabled)
     .map((node) => ({ id: node.id, label: node.label }));
@@ -705,6 +719,103 @@ export function Proxy() {
               →
             </Link>
           )}
+        </div>
+      </Panel>
+
+      <Panel title={t("net.transparent.title")}>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Switch
+              label={t("net.transparent.switch")}
+              checked={transparentService.enabled}
+              disabled={
+                (!transparentService.gateway_ready &&
+                  !transparentService.enabled) ||
+                submit.busy
+              }
+              onChange={(checked) =>
+                void submit
+                  .run(
+                    () => networkApi.setTransparentEnabled(checked),
+                    checked
+                      ? t("net.transparent.enabled_toast")
+                      : t("net.transparent.disabled_toast")
+                  )
+                  .then((ok) => {
+                    if (ok) refresh();
+                  })
+              }
+            />
+            <Tag
+              tone={
+                transparentLive
+                  ? "live"
+                  : transparentService.enabled
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {transparentLive
+                ? t("net.transparent.status.active")
+                : transparentService.enabled
+                  ? t("net.transparent.status.pending")
+                  : t("net.transparent.status.off")}
+            </Tag>
+            <span className="min-w-0 flex-1 text-xs text-text-secondary">
+              {transparentLive
+                ? t("net.transparent.summary_active", {
+                    clients: transparentService.connected_clients,
+                  })
+                : t("net.transparent.summary")}
+            </span>
+            {transparentService.enabled && (
+              <Button
+                kind="ghost"
+                busy={submit.busy}
+                onClick={() =>
+                  void submit
+                    .run(
+                      () => networkApi.transparentUninstall(),
+                      t("net.transparent.uninstalled")
+                    )
+                    .then(() => refresh())
+                }
+              >
+                {t("net.transparent.uninstall")}
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-text-secondary">
+            {t("net.transparent.hint")}
+          </p>
+          {!transparentService.gateway_ready && !transparentService.enabled && (
+            <Notice tone="neutral">{t("net.transparent.need_gateway")}</Notice>
+          )}
+          {transparentPermissionMissing && (
+            <Notice tone="warn">{t("net.transparent.permission")}</Notice>
+          )}
+          {transparentService.enabled && !transparentLive && (
+            <Notice tone="warn">
+              {t("net.transparent.waiting_host", {
+                activation: transparentHost.activation_state,
+                connection: transparentHost.connection_state,
+              })}
+            </Notice>
+          )}
+          {transparentLive && (
+            <Notice tone="neutral">{t("net.transparent.active_hint")}</Notice>
+          )}
+          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <Switch
+              label={t("net.transparent.tun_switch")}
+              checked={false}
+              disabled
+              onChange={() => {}}
+            />
+            <span className="text-xs text-text-secondary">
+              {t("net.transparent.tun_hint")}
+            </span>
+          </div>
         </div>
       </Panel>
 

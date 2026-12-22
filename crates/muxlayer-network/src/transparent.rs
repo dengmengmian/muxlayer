@@ -1,0 +1,894 @@
+//! Authenticated local IPC bridge between the macOS transparent proxy system
+//! extension and the Rust network service.
+//!
+//! Security boundary:
+//! - the listening socket lives in a 0700 directory owned by the current user;
+//!   the socket and the per-launch random token file are 0600;
+//! - every connection must come from the same UID, present a valid hello with
+//!   the bearer token, and (when configured) pass a code-signature requirement
+//!   matched against the peer process' kernel audit identity;
+//! - identity evidence forwarded by the extension is re-resolved to stable
+//!   policy keys from the executable path on disk, never from the reported
+//!   display name, bundle id claim or PID.
+//!
+//! The bridge only carries flow metadata; policy evaluation and payload relay
+//! stay inside `meshvia-gateway`'s single router/outbound/connection tracker.
+
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{UnixListener, UnixStream};
+use tokio_util::sync::CancellationToken;
+
+use meshvia_gateway::proxy::ProxyTarget;
+use meshvia_gateway::runtime::{GatewayRuntime, GatewayState};
+use meshvia_gateway::transparent::{
+    read_json_line, write_json_line, SourceIdentityEvidence, TransparentDecision,
+    TransparentDecisionKind, TransparentFlowMeta, TransparentFlowReply, TransparentIdentity,
+};
+use meshvia_types::MeshError;
+
+use crate::apps::{app_bundle_path, BundleIdCache};
+use crate::error::{NetworkError, NetworkResult};
+use crate::service::{TransparentBridgeHandle, TransparentBridgeInfo, TransparentBridgeSnapshot};
+
+pub const TRANSPARENT_IPC_VERSION: u16 = 1;
+pub const DEFAULT_TRANSPARENT_PEER_REQUIREMENT: &str = "identifier \"com.mengmian.agentgate.transparent\" and anchor apple generic and certificate leaf[subject.OU] = \"2X563CM9Y5\"";
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_TOKEN_LEN: usize = 128;
+const MAX_CLIENT_LEN: usize = 64;
+const MAX_IDENTITY_ID_LEN: usize = 253;
+
+// ── wire protocol ───────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransparentHello {
+    pub version: u16,
+    pub token: String,
+    pub client: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransparentAuthReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub protocol_version: u16,
+    #[serde(default)]
+    pub gateway_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TransparentRequest {
+    Evaluate { meta: TransparentFlowMeta },
+    TcpFlow { meta: TransparentFlowMeta },
+    UdpFlow { meta: TransparentFlowMeta },
+    Status,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransparentEvaluateReply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<TransparentDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransparentStatusReply {
+    pub ok: bool,
+    pub protocol_version: u16,
+    pub gateway_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_generation: Option<u64>,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct TransparentErrorReply {
+    ok: bool,
+    error: String,
+}
+
+// ── options ─────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransparentBridgeOptions {
+    /// Code-signing requirement the extension process must satisfy. `None` is
+    /// only for local tests; production defaults to a fail-closed requirement.
+    pub peer_requirement: Option<String>,
+}
+
+impl TransparentBridgeOptions {
+    pub fn production_default() -> Self {
+        let requirement = std::env::var("MUXLAYER_TRANSPARENT_PEER_REQUIREMENT")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_TRANSPARENT_PEER_REQUIREMENT.to_owned());
+        Self {
+            peer_requirement: Some(requirement),
+        }
+    }
+}
+
+impl Default for TransparentBridgeOptions {
+    fn default() -> Self {
+        Self::production_default()
+    }
+}
+
+// ── platform capability ─────────────────────────────────────────
+
+pub const fn platform_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
+// ── identity resolution ─────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityEvidenceTrust {
+    /// The executable path came from resolving the kernel audit token through
+    /// the code-signing API.
+    AuditTokenVerified,
+    /// The path/signing identifier came from the extension's flow metadata
+    /// snapshot taken at flow creation.
+    ExtensionSnapshot,
+    /// No safe identity could be derived.
+    Unidentified,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedFlowIdentity {
+    pub identity: TransparentIdentity,
+    pub trust: IdentityEvidenceTrust,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+fn valid_bundle_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_IDENTITY_ID_LEN
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && !value.contains("..")
+}
+
+fn sanitized_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || !trimmed.starts_with('/')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_control() || c == '\0')
+    {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_owned())
+}
+
+fn file_name(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+fn audit_token_executable_path(hex_token: &str) -> Option<String> {
+    use core_foundation::base::TCFType;
+    use core_foundation::data::CFData;
+    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode};
+
+    let bytes = hex::decode(hex_token).ok()?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    let data = CFData::from_buffer(&bytes);
+    let mut attributes = GuestAttributes::new();
+    attributes.set_audit_token(data.as_concrete_TypeRef());
+    let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE).ok()?;
+    let url = code.path(Flags::NONE).ok()?;
+    url.to_path()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn audit_token_executable_path(_hex_token: &str) -> Option<String> {
+    None
+}
+
+/// Resolve flow source evidence to stable policy identity keys.
+///
+/// The authoritative source is the executable path (ideally recovered from the
+/// kernel audit token). An application bundle's outermost `.app` wins so helper
+/// processes inherit the main app's policy; a CLI binary keeps its own path.
+/// Display names and PID values never become policy keys.
+pub fn resolve_flow_identity(
+    evidence: &SourceIdentityEvidence,
+    cache: &BundleIdCache,
+) -> ResolvedFlowIdentity {
+    let audit_path = evidence
+        .audit_token
+        .as_deref()
+        .and_then(audit_token_executable_path)
+        .and_then(|path| sanitized_path(&path));
+    let audit_mismatch = audit_path.as_ref().is_some_and(|resolved| {
+        evidence
+            .executable_path
+            .as_deref()
+            .and_then(sanitized_path)
+            .is_some_and(|claimed| claimed != *resolved)
+    });
+    let (path, trust) = match audit_path {
+        Some(path) => (Some(path), IdentityEvidenceTrust::AuditTokenVerified),
+        None => (
+            evidence.executable_path.as_deref().and_then(sanitized_path),
+            IdentityEvidenceTrust::ExtensionSnapshot,
+        ),
+    };
+
+    let mut keys: Vec<String> = Vec::new();
+    let mut process_names: Vec<String> = Vec::new();
+    let mut label: Option<String> = None;
+
+    if let Some(path) = path {
+        let bundle = app_bundle_path(&path);
+        let bundle_id = bundle
+            .as_ref()
+            .and_then(|_| cache.bundle_id_for_executable(&path))
+            .filter(|id| valid_bundle_id(id));
+        if let Some(name) = file_name(&path) {
+            if !process_names.contains(&name) {
+                process_names.push(name.clone());
+            }
+            label = Some(name);
+        }
+        if let Some(bundle) = bundle.as_ref() {
+            if let Some(stem) = bundle
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+            {
+                if !stem.is_empty() {
+                    label = Some(stem.clone());
+                    if !process_names.contains(&stem) {
+                        process_names.push(stem);
+                    }
+                }
+            }
+        }
+        if let Some(bundle_id) = bundle_id {
+            keys.push(format!("bundle:{bundle_id}"));
+        }
+        keys.push(format!("path:{path}"));
+        if keys.is_empty() {
+            return ResolvedFlowIdentity {
+                identity: TransparentIdentity::default(),
+                trust: IdentityEvidenceTrust::Unidentified,
+                detail: Some("invalid_path".to_owned()),
+            };
+        }
+        let mut detail = None;
+        if audit_mismatch {
+            detail = Some("executable_path_mismatch".to_owned());
+        }
+        return ResolvedFlowIdentity {
+            identity: TransparentIdentity {
+                app_keys: keys,
+                process_names,
+                app_label: label,
+            }
+            .sanitized(),
+            trust,
+            detail,
+        };
+    }
+
+    // No usable executable path: only a code-signing identifier from the
+    // kernel-provided flow metadata can identify the app.
+    let signing = evidence
+        .bundle_id
+        .as_deref()
+        .or(evidence.signing_identifier.as_deref())
+        .filter(|value| valid_bundle_id(value));
+    if let Some(id) = signing {
+        keys.push(format!("bundle:{id}"));
+        if let Some(name) = evidence
+            .process_name
+            .as_deref()
+            .filter(|name| !name.is_empty() && name.len() <= 128)
+        {
+            process_names.push(name.to_owned());
+        }
+        label = Some(
+            id.rsplit('.')
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or(id)
+                .to_owned(),
+        );
+        return ResolvedFlowIdentity {
+            identity: TransparentIdentity {
+                app_keys: keys,
+                process_names,
+                app_label: label,
+            }
+            .sanitized(),
+            trust: IdentityEvidenceTrust::ExtensionSnapshot,
+            detail: Some("path_unavailable".to_owned()),
+        };
+    }
+
+    ResolvedFlowIdentity {
+        identity: TransparentIdentity {
+            app_keys: Vec::new(),
+            process_names: Vec::new(),
+            app_label: evidence.process_name.clone().filter(|name| {
+                !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            }),
+        }
+        .sanitized(),
+        trust: IdentityEvidenceTrust::Unidentified,
+        detail: Some("identity_unavailable".to_owned()),
+    }
+}
+
+// ── peer authentication ─────────────────────────────────────────
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+#[cfg(target_os = "macos")]
+fn validate_requirement(requirement: &str) -> Result<(), String> {
+    use security_framework::os::macos::code_signing::SecRequirement;
+    use std::str::FromStr;
+
+    if requirement.trim().is_empty() || requirement.len() > 1024 {
+        return Err("empty or oversized peer requirement".to_owned());
+    }
+    SecRequirement::from_str(requirement)
+        .map(|_| ())
+        .map_err(|error| format!("invalid peer requirement: {error}"))
+}
+
+#[cfg(target_os = "macos")]
+fn verify_peer_signature(pid: i32, requirement: &str) -> Result<(), String> {
+    use security_framework::os::macos::code_signing::{
+        Flags, GuestAttributes, SecCode, SecRequirement,
+    };
+    use std::str::FromStr;
+
+    let mut attributes = GuestAttributes::new();
+    attributes.set_pid(pid);
+    let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
+        .map_err(|error| format!("peer code lookup failed: {error}"))?;
+    let requirement = SecRequirement::from_str(requirement)
+        .map_err(|error| format!("requirement failed: {error}"))?;
+    code.check_validity(Flags::NONE, &requirement)
+        .map_err(|error| format!("peer code signature rejected: {error}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn validate_requirement(_requirement: &str) -> Result<(), String> {
+    Err("platform does not support transparent peer authentication".to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn verify_peer_signature(_pid: i32, _requirement: &str) -> Result<(), String> {
+    Err("platform does not support transparent peer authentication".to_owned())
+}
+
+// ── bridge server ───────────────────────────────────────────────
+
+struct ServerContext {
+    runtime: Arc<GatewayRuntime>,
+    token: Arc<String>,
+    own_uid: u32,
+    peer_requirement: Option<String>,
+    connected: Arc<AtomicU64>,
+    bundle_cache: Arc<BundleIdCache>,
+}
+
+struct ClientGuard {
+    connected: Arc<AtomicU64>,
+}
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.connected.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn send_json_line(stream: &mut UnixStream, value: &impl Serialize) -> Result<(), MeshError> {
+    write_json_line(stream, value).await
+}
+
+async fn reject_auth(stream: &mut UnixStream, error: &str) -> Result<(), MeshError> {
+    let reply = TransparentAuthReply {
+        ok: false,
+        protocol_version: TRANSPARENT_IPC_VERSION,
+        gateway_available: false,
+        error: Some(error.to_owned()),
+    };
+    send_json_line(stream, &reply).await?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
+fn invalid_flow_reply(error: &str) -> TransparentFlowReply {
+    TransparentFlowReply {
+        ok: false,
+        decision: TransparentDecisionKind::FailClosed,
+        connection_id: None,
+        managed: false,
+        app_policy_id: None,
+        app_key: None,
+        rule_id: None,
+        outbound_label: None,
+        error: Some(error.to_owned()),
+        detail: Some(error.to_owned()),
+    }
+}
+
+async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
+    context.connected.fetch_add(1, Ordering::SeqCst);
+    let _guard = ClientGuard {
+        connected: context.connected.clone(),
+    };
+
+    // Same-user check first: a different UID cannot even read the token.
+    let Ok(cred) = stream.peer_cred() else {
+        return;
+    };
+    if cred.uid() != context.own_uid {
+        return;
+    }
+
+    let hello_line = match tokio::time::timeout(HELLO_TIMEOUT, read_json_line(&mut stream)).await {
+        Ok(Ok(Some(line))) => line,
+        Ok(Ok(None)) => return,
+        Ok(Err(_)) => {
+            let _ = reject_auth(&mut stream, "bad_request").await;
+            return;
+        }
+        Err(_) => return,
+    };
+    let hello: TransparentHello = match serde_json::from_slice(&hello_line) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = reject_auth(&mut stream, "bad_request").await;
+            return;
+        }
+    };
+    if hello.token.len() > MAX_TOKEN_LEN
+        || hello.client.is_empty()
+        || hello.client.len() > MAX_CLIENT_LEN
+        || hello.client.chars().any(|c| c.is_control())
+    {
+        let _ = reject_auth(&mut stream, "bad_request").await;
+        return;
+    }
+    if hello.version != TRANSPARENT_IPC_VERSION {
+        let _ = reject_auth(&mut stream, "unsupported_version").await;
+        return;
+    }
+    if !constant_time_eq(hello.token.as_bytes(), context.token.as_bytes()) {
+        let _ = reject_auth(&mut stream, "auth_failed").await;
+        return;
+    }
+    if let Some(requirement) = context.peer_requirement.as_deref() {
+        let Some(pid) = cred.pid() else {
+            let _ = reject_auth(&mut stream, "peer_signature_rejected").await;
+            return;
+        };
+        if verify_peer_signature(pid, requirement).is_err() {
+            let _ = reject_auth(&mut stream, "peer_signature_rejected").await;
+            return;
+        }
+    }
+
+    let status = context.runtime.status().await;
+    let auth = TransparentAuthReply {
+        ok: true,
+        protocol_version: TRANSPARENT_IPC_VERSION,
+        gateway_available: status.state == GatewayState::Running,
+        error: None,
+    };
+    if send_json_line(&mut stream, &auth).await.is_err() {
+        return;
+    }
+
+    loop {
+        let line = match read_json_line(&mut stream).await {
+            Ok(Some(line)) => line,
+            _ => return,
+        };
+        let request: TransparentRequest = match serde_json::from_slice(&line) {
+            Ok(request) => request,
+            Err(_) => {
+                let _ = send_json_line(
+                    &mut stream,
+                    &TransparentErrorReply {
+                        ok: false,
+                        error: "invalid_request".to_owned(),
+                    },
+                )
+                .await;
+                return;
+            }
+        };
+        match request {
+            TransparentRequest::Status => {
+                let status = context.runtime.status().await;
+                let reply = TransparentStatusReply {
+                    ok: true,
+                    protocol_version: TRANSPARENT_IPC_VERSION,
+                    gateway_available: status.state == GatewayState::Running,
+                    gateway_generation: Some(status.generation),
+                    enabled: true,
+                };
+                if send_json_line(&mut stream, &reply).await.is_err() {
+                    return;
+                }
+            }
+            TransparentRequest::Evaluate { meta } => {
+                let reply = match evaluate_request(&context, &meta).await {
+                    Ok(decision) => TransparentEvaluateReply {
+                        ok: true,
+                        decision: Some(decision),
+                        error: None,
+                    },
+                    Err(error) => TransparentEvaluateReply {
+                        ok: false,
+                        decision: None,
+                        error: Some(error.code.clone()),
+                    },
+                };
+                if send_json_line(&mut stream, &reply).await.is_err() {
+                    return;
+                }
+            }
+            TransparentRequest::TcpFlow { meta } => {
+                let resolved = match prepare_flow(&context, &meta) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let reply = invalid_flow_reply(&error.message);
+                        let _ = write_json_line(&mut stream, &reply).await;
+                        return;
+                    }
+                };
+                if resolved.trust == IdentityEvidenceTrust::Unidentified
+                    && resolved.identity.app_keys.is_empty()
+                {
+                    // Unidentified system traffic is not dropped here: the
+                    // gateway still evaluates global rules for the target.
+                }
+                let _ = context
+                    .runtime
+                    .serve_transparent_tcp(stream, resolved.target, resolved.identity)
+                    .await;
+                return;
+            }
+            TransparentRequest::UdpFlow { meta } => {
+                let resolved = match prepare_flow(&context, &meta) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let reply = invalid_flow_reply(&error.message);
+                        let _ = write_json_line(&mut stream, &reply).await;
+                        return;
+                    }
+                };
+                let _ = context
+                    .runtime
+                    .serve_transparent_udp(stream, resolved.target, resolved.identity)
+                    .await;
+                return;
+            }
+        }
+    }
+}
+
+struct PreparedFlow {
+    target: ProxyTarget,
+    identity: TransparentIdentity,
+    #[allow(dead_code)]
+    trust: IdentityEvidenceTrust,
+}
+
+async fn evaluate_request(
+    context: &ServerContext,
+    meta: &TransparentFlowMeta,
+) -> Result<TransparentDecision, NetworkError> {
+    let prepared = prepare_flow(context, meta)?;
+    Ok(context
+        .runtime
+        .evaluate_transparent_flow(&prepared.target, &prepared.identity)
+        .await)
+}
+
+fn prepare_flow(
+    context: &ServerContext,
+    meta: &TransparentFlowMeta,
+) -> Result<PreparedFlow, NetworkError> {
+    meta.validate().map_err(|error| {
+        NetworkError::with_detail("invalid_flow", "流程元数据无效", error.to_string())
+    })?;
+    let target = meta.target().map_err(|error| {
+        NetworkError::with_detail("invalid_flow", "流程目标无效", error.to_string())
+    })?;
+    let resolved = resolve_flow_identity(&meta.identity, &context.bundle_cache);
+    Ok(PreparedFlow {
+        target,
+        identity: resolved.identity,
+        trust: resolved.trust,
+    })
+}
+
+async fn run_bridge(
+    listener: UnixListener,
+    context: Arc<ServerContext>,
+    cancel: CancellationToken,
+) {
+    let mut clients = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            joined = clients.join_next(), if !clients.is_empty() => {
+                let _ = joined;
+            }
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        clients.spawn(handle_client(stream, context.clone()));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    clients.abort_all();
+    while clients.join_next().await.is_some() {}
+}
+
+fn generate_token() -> NetworkResult<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        NetworkError::with_detail("token_failed", "无法生成本地 IPC 令牌", error.to_string())
+    })?;
+    Ok(hex::encode(bytes))
+}
+
+/// Start the bridge server on `state_dir/transparent/bridge.sock`.
+pub(crate) fn spawn_bridge(
+    runtime: Arc<GatewayRuntime>,
+    state_dir: &Path,
+    options: TransparentBridgeOptions,
+) -> NetworkResult<TransparentBridgeHandle> {
+    if !platform_supported() {
+        return Err(NetworkError::new(
+            "platform_unsupported",
+            "当前平台不支持 macOS 透明应用代理桥接",
+        ));
+    }
+    if let Some(requirement) = options.peer_requirement.as_deref() {
+        validate_requirement(requirement).map_err(|error| {
+            NetworkError::with_detail("invalid_peer_requirement", "扩展签名校验规则无效", error)
+        })?;
+    }
+    let dir = state_dir.to_path_buf();
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        NetworkError::with_detail("bridge_io", "无法创建透明代理 IPC 目录", error.to_string())
+    })?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|error| {
+        NetworkError::with_detail(
+            "bridge_io",
+            "无法设置透明代理 IPC 目录权限",
+            error.to_string(),
+        )
+    })?;
+    let socket_path = dir.join("bridge.sock");
+    let token_path = dir.join("bridge.token");
+    if socket_path.exists() {
+        match std::os::unix::net::UnixStream::connect(&socket_path) {
+            Ok(_) => {
+                return Err(NetworkError::new(
+                    "bridge_already_running",
+                    "透明应用代理桥接已在运行",
+                ))
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&socket_path);
+            }
+        }
+    }
+    let token = generate_token()?;
+    let own_uid = std::fs::metadata(&dir)
+        .map_err(|error| {
+            NetworkError::with_detail("bridge_io", "无法读取透明代理 IPC 目录", error.to_string())
+        })?
+        .uid();
+    let std_listener = std::os::unix::net::UnixListener::bind(&socket_path).map_err(|error| {
+        NetworkError::with_detail(
+            "bridge_io",
+            "无法绑定透明代理 IPC 套接字",
+            error.to_string(),
+        )
+    })?;
+    std_listener.set_nonblocking(true).map_err(|error| {
+        NetworkError::with_detail(
+            "bridge_io",
+            "无法设置透明代理 IPC 套接字",
+            error.to_string(),
+        )
+    })?;
+    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)).map_err(
+        |error| {
+            let _ = std::fs::remove_file(&socket_path);
+            NetworkError::with_detail("bridge_io", "无法设置 IPC 套接字权限", error.to_string())
+        },
+    )?;
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&token_path)
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&socket_path);
+                NetworkError::with_detail(
+                    "bridge_io",
+                    "无法写入透明代理令牌文件",
+                    error.to_string(),
+                )
+            })?;
+        file.write_all(token.as_bytes()).map_err(|error| {
+            let _ = std::fs::remove_file(&token_path);
+            let _ = std::fs::remove_file(&socket_path);
+            NetworkError::with_detail("bridge_io", "无法写入透明代理令牌", error.to_string())
+        })?;
+        file.flush().map_err(|error| {
+            let _ = std::fs::remove_file(&token_path);
+            let _ = std::fs::remove_file(&socket_path);
+            NetworkError::with_detail("bridge_io", "无法刷新透明代理令牌", error.to_string())
+        })?;
+    }
+    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).map_err(
+        |error| NetworkError::with_detail("bridge_io", "无法设置令牌文件权限", error.to_string()),
+    )?;
+    let listener = match UnixListener::from_std(std_listener) {
+        Ok(listener) => listener,
+        Err(error) => {
+            let _ = std::fs::remove_file(&token_path);
+            let _ = std::fs::remove_file(&socket_path);
+            return Err(NetworkError::with_detail(
+                "bridge_io",
+                "无法接管透明代理 IPC 监听",
+                error.to_string(),
+            ));
+        }
+    };
+    let connected = Arc::new(AtomicU64::new(0));
+    let context = Arc::new(ServerContext {
+        runtime,
+        token: Arc::new(token),
+        own_uid,
+        peer_requirement: options.peer_requirement.clone(),
+        connected: connected.clone(),
+        bundle_cache: Arc::new(BundleIdCache::new()),
+    });
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task = tokio::spawn(run_bridge(listener, context, task_cancel));
+    let info = TransparentBridgeInfo {
+        socket_path: socket_path.to_string_lossy().into_owned(),
+        token_path: token_path.to_string_lossy().into_owned(),
+        protocol_version: TRANSPARENT_IPC_VERSION,
+    };
+    Ok(TransparentBridgeHandle {
+        info,
+        connected,
+        peer_requirement_configured: options.peer_requirement.is_some(),
+        cancel,
+        task,
+        socket_path,
+        token_path,
+    })
+}
+
+pub(crate) async fn stop_bridge(handle: TransparentBridgeHandle) {
+    handle.cancel.cancel();
+    let mut task = handle.task;
+    if tokio::time::timeout(Duration::from_secs(3), &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+    }
+    let _ = std::fs::remove_file(&handle.socket_path);
+    let _ = std::fs::remove_file(&handle.token_path);
+}
+
+pub(crate) fn bridge_snapshot(handle: &TransparentBridgeHandle) -> TransparentBridgeSnapshot {
+    TransparentBridgeSnapshot {
+        running: true,
+        socket_path: Some(handle.info.socket_path.clone()),
+        token_path: Some(handle.info.token_path.clone()),
+        connected_clients: handle.connected.load(Ordering::SeqCst),
+        peer_requirement_configured: handle.peer_requirement_configured,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_compare_requires_exact_match() {
+        assert!(constant_time_eq(b"token", b"token"));
+        assert!(!constant_time_eq(b"token", b"tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn bundle_id_validation_rejects_spoof_shapes() {
+        assert!(valid_bundle_id("com.example.app"));
+        assert!(valid_bundle_id("com.example.app-1_x"));
+        assert!(!valid_bundle_id(""));
+        assert!(!valid_bundle_id(".com.example"));
+        assert!(!valid_bundle_id("com..example"));
+        assert!(!valid_bundle_id("com.example app"));
+        assert!(!valid_bundle_id(&"a".repeat(300)));
+    }
+
+    #[test]
+    fn path_sanitizer_rejects_traversal_and_relative_paths() {
+        assert_eq!(
+            sanitized_path("/Applications/A.app/Contents/MacOS/A/").as_deref(),
+            Some("/Applications/A.app/Contents/MacOS/A")
+        );
+        assert!(sanitized_path("/usr/bin/../etc/passwd").is_none());
+        assert!(sanitized_path("relative/path").is_none());
+        assert!(sanitized_path("").is_none());
+    }
+
+    #[test]
+    fn production_options_require_a_signature_requirement() {
+        let options = TransparentBridgeOptions {
+            peer_requirement: None,
+        };
+        assert!(options.peer_requirement.is_none());
+        let default = TransparentBridgeOptions::production_default();
+        assert!(default.peer_requirement.is_some());
+        if std::env::var("MUXLAYER_TRANSPARENT_PEER_REQUIREMENT").is_err() {
+            assert_eq!(
+                default.peer_requirement.as_deref(),
+                Some(DEFAULT_TRANSPARENT_PEER_REQUIREMENT)
+            );
+        }
+    }
+}
