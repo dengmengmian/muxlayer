@@ -129,6 +129,29 @@ impl DnsRuntime {
                 duration_ms: started.elapsed().as_millis() as u64,
             });
         }
+        // Local hosts overrides are authoritative and never consult cache or
+        // upstream servers. Family policy still applies so an IPv6-only host
+        // can fail explicitly when IPv6 is disabled.
+        if let Some(raw) = config.hosts.get(&normalized) {
+            let parsed: Vec<IpAddr> = raw
+                .iter()
+                .filter_map(|value| value.parse::<IpAddr>().ok())
+                .collect();
+            let filtered = filter_families(&parsed, &config);
+            if filtered.is_empty() {
+                return Err(NetworkError::new(
+                    "dns_no_addresses",
+                    format!("hosts 覆写 {normalized} 没有符合 IPv4/IPv6 策略的地址"),
+                ));
+            }
+            return Ok(DnsLookupResult {
+                host: normalized,
+                addresses: filtered.iter().map(ToString::to_string).collect(),
+                source: "hosts".to_owned(),
+                cached: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+        }
         if let Some(entry) = self.cache_get(&normalized, &config) {
             let addresses = filter_families(&entry.addresses, &config);
             if !addresses.is_empty() {
@@ -1053,6 +1076,7 @@ mod tests {
             ipv6: true,
             leak_policy: DnsLeakPolicy::FailClosed,
             fake_ip: false,
+            hosts: Default::default(),
         };
         let runtime = DnsRuntime::new(config.clone());
         let first = runtime.lookup("www.example.test").await.unwrap();
@@ -1163,5 +1187,31 @@ mod tests {
         let runtime = DnsRuntime::new(via_config);
         let error = runtime.lookup("example.test").await.unwrap_err();
         assert_eq!(error.code, "dns_via_outbound_unsupported");
+    }
+
+    #[tokio::test]
+    async fn hosts_overrides_resolve_locally_and_respect_family_policy() {
+        let mut config = DnsConfig {
+            default_route: DnsRoute::Direct,
+            ..DnsConfig::default()
+        };
+        config.hosts.insert(
+            "cdn.local.test".to_owned(),
+            vec!["10.20.30.40".to_owned(), "2001:db8::40".to_owned()],
+        );
+        let runtime = DnsRuntime::new(config.clone());
+        let result = runtime.lookup("CDN.local.test").await.unwrap();
+        assert_eq!(result.source, "hosts");
+        assert!(!result.cached);
+        assert_eq!(
+            result.addresses,
+            vec!["10.20.30.40".to_owned(), "2001:db8::40".to_owned()]
+        );
+        // No upstream server is configured, so success proves no DNS query.
+        assert_eq!(runtime.stats.queries.load(Ordering::Relaxed), 0);
+        config.ipv6 = false;
+        let runtime_v4 = DnsRuntime::new(config);
+        let result = runtime_v4.lookup("cdn.local.test").await.unwrap();
+        assert_eq!(result.addresses, vec!["10.20.30.40".to_owned()]);
     }
 }

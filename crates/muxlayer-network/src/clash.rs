@@ -986,17 +986,69 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
         );
     }
     if let Some(hosts) = root.get("hosts") {
-        let non_empty = match hosts {
-            Value::Object(map) => !map.is_empty(),
-            Value::Array(items) => !items.is_empty(),
-            _ => false,
-        };
-        if non_empty {
-            ctx.warning(
-                "hosts_unsupported",
-                "hosts",
-                "配置包含 Clash hosts 覆写（域名别名/虚拟域名映射），M1 未转换 hosts 覆写，解析走向可能与 Clash 不同",
-            );
+        if let Value::Object(map) = hosts {
+            let mut converted = std::collections::BTreeMap::new();
+            let mut alias_count = 0usize;
+            let mut invalid_count = 0usize;
+            for (domain, value) in map {
+                let normalized = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+                if normalized.is_empty()
+                    || normalized.len() > 253
+                    || normalized.parse::<std::net::IpAddr>().is_ok()
+                    || normalized
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace())
+                {
+                    invalid_count += 1;
+                    continue;
+                }
+                let candidates: Vec<String> = match value {
+                    Value::String(text) => vec![text.clone()],
+                    Value::Array(items) => items.iter().filter_map(yaml_string).collect(),
+                    _ => Vec::new(),
+                };
+                let mut addresses = Vec::new();
+                let mut saw_alias = false;
+                for candidate in candidates {
+                    let candidate = candidate.trim().to_owned();
+                    if candidate.parse::<std::net::IpAddr>().is_ok() {
+                        addresses.push(candidate);
+                    } else if !candidate.is_empty() {
+                        saw_alias = true;
+                    }
+                }
+                if !addresses.is_empty() {
+                    addresses.truncate(32);
+                    converted.insert(normalized, addresses);
+                } else if saw_alias {
+                    // Domain-to-domain aliases change which name is resolved
+                    // upstream and cannot be represented as local IP answers.
+                    alias_count += 1;
+                } else {
+                    invalid_count += 1;
+                }
+            }
+            if !converted.is_empty() {
+                profile.dns.hosts = converted;
+            }
+            if alias_count > 0 {
+                ctx.warning(
+                    "hosts_alias_unsupported",
+                    "hosts",
+                    format!(
+                        "hosts 中有 {alias_count} 条域名→域名别名映射未转换（仅 IP 覆写生效），解析走向可能与 Clash 不同"
+                    ),
+                );
+            }
+            if invalid_count > 0 {
+                ctx.warning(
+                    "hosts_invalid_ignored",
+                    "hosts",
+                    format!("hosts 中有 {invalid_count} 条无效条目已忽略（仅支持域名→IP）"),
+                );
+            }
+        } else if !matches!(hosts, Value::Null) {
+            ctx.warning("hosts_invalid_ignored", "hosts", "hosts 不是映射，已忽略");
         }
     }
     if root.get("sniffer").is_some() {
@@ -3045,5 +3097,38 @@ rules:
             existing[0].secret_ref.clone().unwrap(),
             "existing node secret keeps its reference"
         );
+    }
+
+    #[test]
+    fn hosts_ip_overrides_convert_and_domain_aliases_warn() {
+        let yaml = r#"
+mixed-port: 7890
+proxies: []
+proxy-groups: []
+rules:
+  - MATCH,DIRECT
+hosts:
+  CDN.Example.Test.:
+    - 10.0.0.8
+    - 2001:db8::8
+  alias.example.test: other.example.test
+  broken.example.test: not-an-ip
+"#;
+        let bundle = import_clash_yaml(yaml, &opts("hosts")).unwrap();
+        assert_eq!(
+            bundle.profile.dns.hosts.get("cdn.example.test"),
+            Some(&vec!["10.0.0.8".to_owned(), "2001:db8::8".to_owned()])
+        );
+        assert!(!bundle.profile.dns.hosts.contains_key("alias.example.test"));
+        assert!(bundle
+            .profile
+            .import_issues
+            .iter()
+            .any(|issue| issue.code == "hosts_alias_unsupported"));
+        assert!(!bundle
+            .profile
+            .import_issues
+            .iter()
+            .any(|issue| issue.code == "hosts_unsupported"));
     }
 }
