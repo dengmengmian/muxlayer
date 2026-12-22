@@ -116,11 +116,61 @@ fn try_refresh(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 /// `refresh_tray` 含同步 SQLite 查询 + `defaults read` 子进程(locale 探测),
 /// 放到 blocking 线程执行,不阻塞 async runtime 的 worker。
+fn default_route_interface() -> Option<String> {
+    let output = std::process::Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("interface:")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn network_path_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 pub async fn refresh_tray_blocking(app: &AppHandle) {
     let network = collect_network_state(app).await;
+    let current_interface =
+        tokio::task::spawn_blocking(default_route_interface).await.ok().flatten();
+    let path_change = {
+        let mut slot = network_path_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match (slot.clone(), current_interface.clone()) {
+            (Some(previous), Some(current)) if previous != current => {
+                *slot = Some(current.clone());
+                Some((previous, current))
+            }
+            (None, Some(current)) => {
+                *slot = Some(current);
+                None
+            }
+            _ => None,
+        }
+    };
     *network_state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(network);
+    if let Some((previous, current)) = path_change {
+        let zh = crate::is_chinese_locale_pub();
+        let message = if zh {
+            format!("默认网络已从 {previous} 切换到 {current}；请确认代理与系统代理状态。")
+        } else {
+            format!("Default network changed from {previous} to {current}; check proxy and system proxy status.")
+        };
+        notify_network(app, &message);
+    }
     let app = app.clone();
     if let Err(e) = tauri::async_runtime::spawn_blocking(move || refresh_tray(&app)).await {
         eprintln!("[tray] refresh task failed: {e}");
