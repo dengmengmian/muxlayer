@@ -160,6 +160,7 @@ pub struct SubscriptionPreviewSummary {
     pub updated: usize,
     pub removed: usize,
     pub unchanged: usize,
+    pub unsupported_nodes: usize,
     pub added_nodes: Vec<SubscriptionNodeSummary>,
     pub updated_nodes: Vec<SubscriptionNodeSummary>,
     pub removed_nodes: Vec<SubscriptionNodeSummary>,
@@ -187,6 +188,51 @@ fn summarize(node: &ProxyNode) -> SubscriptionNodeSummary {
         host: node.host.clone(),
         port: node.port,
     }
+}
+
+/// Identify the auto-generated default routing groups created by
+/// `ensure_default_groups` for a node-only subscription profile. They are
+/// rebuilt on refresh instead of being treated as user bindings that block
+/// node removal.
+pub(crate) fn managed_default_groups(
+    profile: &Profile,
+    subscription_id: &str,
+) -> Option<(String, String)> {
+    if !profile.rules.is_empty() || profile.groups.len() != 2 {
+        return None;
+    }
+    let node_ids: BTreeSet<&str> = profile
+        .nodes
+        .iter()
+        .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
+        .map(|node| node.id.as_str())
+        .collect();
+    if node_ids.is_empty() {
+        return None;
+    }
+    let auto = profile.groups.iter().find(|group| {
+        group.name == "自动选择"
+            && group.group_type == crate::config::GroupType::UrlTest
+            && group.members.len() == node_ids.len()
+            && group
+                .members
+                .iter()
+                .all(|member| node_ids.contains(member.as_str()))
+    })?;
+    let select = profile.groups.iter().find(|group| {
+        group.name == "节点选择"
+            && group.group_type == crate::config::GroupType::Select
+            && group.selected.as_deref() == Some(auto.id.as_str())
+            && group.members.len() == node_ids.len() + 1
+            && group.members.first() == Some(&auto.id)
+            && group.members[1..]
+                .iter()
+                .all(|member| node_ids.contains(member.as_str()))
+    })?;
+    if !matches!(&profile.runtime.default_target, Target::Group { id } if *id == select.id) {
+        return None;
+    }
+    Some((auto.id.clone(), select.id.clone()))
 }
 
 fn find_referenced_nodes(profile: &Profile, removed: &BTreeSet<String>) -> Vec<ConfigIssue> {
@@ -298,6 +344,7 @@ pub fn plan_subscription_update(
         .filter(|node| node.subscription_id.as_deref() == Some(id.as_str()))
         .cloned()
         .collect();
+    let managed_default = managed_default_groups(profile, &id);
     let old_by_id: BTreeMap<String, ProxyNode> = existing_nodes
         .iter()
         .map(|node| (node.id.clone(), node.clone()))
@@ -401,8 +448,15 @@ pub fn plan_subscription_update(
         }
     }
     // References to removed nodes from user-owned objects are blocking.
+    // Auto-generated default groups are rebuilt instead of blocking refresh.
     if !removed_ids.is_empty() {
-        blocking_issues.extend(find_referenced_nodes(profile, &removed_ids));
+        let mut reference_profile = profile.clone();
+        if let Some((auto_id, select_id)) = &managed_default {
+            reference_profile
+                .groups
+                .retain(|group| group.id != *auto_id && group.id != *select_id);
+        }
+        blocking_issues.extend(find_referenced_nodes(&reference_profile, &removed_ids));
     }
     // Additional message for removed nodes (even unreferenced) kept visible.
     if !removed_nodes.is_empty() {
@@ -424,6 +478,7 @@ pub fn plan_subscription_update(
         }
     }
 
+    let unsupported_nodes = bundle.report.unsupported_nodes.len();
     let preview = SubscriptionPreviewSummary {
         subscription_id: Some(id.clone()),
         name: trimmed_name.to_owned(),
@@ -432,6 +487,7 @@ pub fn plan_subscription_update(
         updated: updated_nodes.len(),
         removed: removed_nodes.len(),
         unchanged,
+        unsupported_nodes,
         added_nodes,
         updated_nodes,
         removed_nodes,
@@ -452,10 +508,21 @@ pub fn plan_subscription_update(
 
     // Build the candidate profile.
     let mut candidate = profile.clone();
+    if let Some((auto_id, select_id)) = &managed_default {
+        candidate
+            .groups
+            .retain(|group| group.id != *auto_id && group.id != *select_id);
+        if matches!(&candidate.runtime.default_target, Target::Group { id } if id == select_id) {
+            candidate.runtime.default_target = Target::Direct;
+        }
+    }
     candidate
         .nodes
         .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
     candidate.nodes.extend(bundle.profile.nodes.iter().cloned());
+    if matches!(candidate.runtime.default_target, Target::Direct) {
+        crate::config::ensure_default_groups(&mut candidate);
+    }
     let removed_secret_refs: Vec<String> = old_by_id
         .values()
         .filter(|node| removed_ids.contains(&node.id))
@@ -467,6 +534,10 @@ pub fn plan_subscription_update(
         name: trimmed_name.to_owned(),
         url_ref: url_ref.to_owned(),
         source_label: source_label.to_owned(),
+        enabled: existing_subscription
+            .as_ref()
+            .map(|sub| sub.enabled)
+            .unwrap_or(true),
         auto_refresh: existing_subscription
             .as_ref()
             .map(|sub| sub.auto_refresh)
@@ -478,6 +549,7 @@ pub fn plan_subscription_update(
         updated_at_ms: now,
         last_error: None,
         usage,
+        unsupported_nodes,
     };
     if let Some(slot) = candidate.subscriptions.iter_mut().find(|sub| sub.id == id) {
         *slot = new_subscription;
@@ -576,11 +648,13 @@ mod tests {
             name: "旧订阅".to_owned(),
             url_ref: subscription_url_ref(id),
             source_label: "https://example.com".to_owned(),
+            enabled: true,
             auto_refresh: true,
             refresh_interval_hours: 6,
             updated_at_ms: 1,
             last_error: None,
             usage: None,
+            unsupported_nodes: 0,
         });
         bundle.profile.nodes
     }

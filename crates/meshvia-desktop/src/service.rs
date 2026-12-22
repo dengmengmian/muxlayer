@@ -589,6 +589,7 @@ fn prepare_parsed_node(
         enabled,
         subscription_id,
         server_name: None,
+        tls_insecure: false,
     };
     let id = base.derived_id()?.to_string();
     let secret = match kind {
@@ -632,6 +633,12 @@ fn prepare_parsed_node(
         GatewayOutboundKind::Trojan => {
             let password = node.password().ok_or_else(|| {
                 MeshError::with_context(ErrorCode::InvalidConfiguration, "Trojan 节点缺少密码")
+            })?;
+            Some((format!("gateway/{id}"), Zeroizing::new(password.to_owned())))
+        }
+        GatewayOutboundKind::AnyTls => {
+            let password = node.password().ok_or_else(|| {
+                MeshError::with_context(ErrorCode::InvalidConfiguration, "AnyTLS 节点缺少密码")
             })?;
             Some((format!("gateway/{id}"), Zeroizing::new(password.to_owned())))
         }
@@ -3059,6 +3066,7 @@ impl DesktopService {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id()?.to_string();
         let gateway = self.config.lock().await.gateway.clone();
@@ -3122,6 +3130,7 @@ impl DesktopService {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id()?.to_string();
         let label = if base.label.is_empty() {
@@ -3203,6 +3212,7 @@ impl DesktopService {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id()?.to_string();
         let reference = format!("gateway/{id}");
@@ -3926,6 +3936,7 @@ impl DesktopService {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id()?.to_string();
         let mut gateway = self.config.lock().await.gateway.clone();

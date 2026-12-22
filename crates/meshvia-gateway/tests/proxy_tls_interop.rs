@@ -308,6 +308,7 @@ fn config(
         endpoint: endpoint(addr),
         secret_reference: None,
         server_name: server_name.map(str::to_owned),
+        tls_insecure: false,
     }
 }
 
@@ -377,6 +378,7 @@ async fn https_proxy_tunnel_round_trips_and_verifies_tls() {
     let probe = probe_https_proxy(
         &endpoint(proxy.addr),
         Some("proxy.test.local"),
+        false,
         None,
         &target,
         Duration::from_secs(3),
@@ -416,6 +418,7 @@ async fn trojan_tunnel_round_trips_and_rejects_wrong_password() {
     let available = probe_trojan(
         &endpoint(server.addr),
         Some("trojan.test.local"),
+        false,
         "correct-password",
         &http_target,
         Duration::from_secs(3),
@@ -428,6 +431,7 @@ async fn trojan_tunnel_round_trips_and_rejects_wrong_password() {
     let failed = probe_trojan(
         &endpoint(server.addr),
         Some("trojan.test.local"),
+        false,
         "wrong-password",
         &http_target,
         Duration::from_secs(3),
@@ -470,6 +474,7 @@ async fn gateway_runtime_routes_through_trojan_outbound() {
         method: None,
         secret_reference: Some("test/trojan".to_owned()),
         server_name: Some("trojan.test.local".to_owned()),
+        tls_insecure: false,
         enabled: true,
         subscription_id: None,
     };

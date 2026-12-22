@@ -3671,6 +3671,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "hex",
+ "md-5",
  "meshvia-connect",
  "meshvia-core",
  "meshvia-types",

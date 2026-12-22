@@ -16,7 +16,7 @@ use crate::proxy::ProxyTarget;
 
 pub const DEFAULT_RULE_ID: &str = "__default__";
 pub const MODE_RULE_ID: &str = "__mode__";
-pub const MAX_RULES: usize = 1024;
+pub const MAX_RULES: usize = 8192;
 pub const MAX_RULE_SETS: usize = 64;
 pub const MAX_RULE_SET_ENTRIES: usize = 50_000;
 pub const MAX_GROUPS: usize = 64;
@@ -723,7 +723,7 @@ impl CompiledPolicy {
     ) -> Result<Self, MeshError> {
         let ids: BTreeSet<String> = outbounds.iter().map(|item| item.id.clone()).collect();
         if rules.len() > MAX_RULES {
-            return Err(invalid("最多只能配置 1024 条规则"));
+            return Err(invalid(format!("最多只能配置 {MAX_RULES} 条规则")));
         }
         let compiled_sets = compile_rule_sets(rule_sets)?;
         let compiled_groups = compile_groups(groups, outbounds)?;

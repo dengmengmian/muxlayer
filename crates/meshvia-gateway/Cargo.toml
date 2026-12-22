@@ -15,6 +15,7 @@ async-trait.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
+md-5.workspace = true
 rcgen.workspace = true
 rquickjs.workspace = true
 rustls.workspace = true

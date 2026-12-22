@@ -24,6 +24,7 @@ export interface ProxyNode {
   method?: string | null;
   secret_ref?: string | null;
   tls_sni?: string | null;
+  tls_insecure?: boolean;
   credential_fingerprint?: string | null;
   enabled: boolean;
   favorite: boolean;
@@ -113,11 +114,13 @@ export interface Subscription {
   name: string;
   url_ref: string;
   source_label: string;
+  enabled: boolean;
   auto_refresh: boolean;
   refresh_interval_hours: number;
   updated_at_ms: number;
   last_error?: string | null;
   usage?: SubscriptionUsage | null;
+  unsupported_nodes?: number;
 }
 
 export interface SubscriptionUsage {
@@ -298,12 +301,15 @@ export interface SubscriptionView {
   id: string;
   name: string;
   source_label: string;
+  enabled: boolean;
   auto_refresh: boolean;
   refresh_interval_hours: number;
   updated_at_ms: number;
   last_error?: string | null;
   usage?: SubscriptionUsage | null;
   node_count: number;
+  available_count: number;
+  unsupported_nodes: number;
 }
 
 export interface ProxyCenterView {
@@ -578,6 +584,7 @@ export interface ImportPreviewView {
     unsupported_sections: string[];
   };
   blocking_issues: ConfigIssue[];
+  detected_format?: string | null;
 }
 
 export interface SubscriptionPlanView {
@@ -591,6 +598,7 @@ export interface SubscriptionPlanView {
     updated: number;
     removed: number;
     unchanged: number;
+    unsupported_nodes?: number;
     added_nodes: {
       id: string;
       label: string;

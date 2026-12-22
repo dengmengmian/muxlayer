@@ -463,6 +463,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_import_config,
             commands::network_import_clash_preview,
             commands::network_import_clash_confirm,
+            commands::network_resolve_import_input,
+            commands::network_take_pending_deeplink,
             commands::network_subscription_preview_new,
             commands::network_subscription_preview_refresh,
             commands::network_subscription_confirm,
@@ -751,6 +753,21 @@ pub fn run() {
             let app_data_dir = match app.path().app_data_dir() {
                 Ok(dir) => dir,
                 Err(e) => fatal_startup_error(app, "resolve app data directory", &e.to_string()),
+            };
+            // Optional build-time isolation for standalone acceptance
+            // candidates; normal builds leave this unset and keep Tauri's
+            // default app data directory.
+            let app_data_dir = match option_env!("MUXLAYER_DATA_DIR_ID") {
+                Some(id) if !id.trim().is_empty() => app
+                    .path()
+                    .home_dir()
+                    .map(|home| {
+                        home.join("Library")
+                            .join("Application Support")
+                            .join(id.trim())
+                    })
+                    .unwrap_or(app_data_dir),
+                _ => app_data_dir,
             };
 
             #[cfg(feature = "clipboard-history")]
@@ -1056,6 +1073,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            // Deep links (`muxlayer://install-config?url=...`) are delivered
+            // through the macOS open-URL event; queue them so cold starts do
+            // not lose the link and emit for an already-open UI.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                if let Some(network) = _app.try_state::<app::network::NetworkManager>() {
+                    for url in urls {
+                        if url.scheme() == "muxlayer" {
+                            let raw = url.as_str().to_owned();
+                            network.queue_deeplink(raw.clone());
+                            use tauri::Emitter;
+                            let _ = _app.emit("network://deeplink", raw);
+                        }
+                    }
+                }
+            }
             // Every quit path (menu, Cmd+Q, Dock, AppleScript quit) passes
             // through these events; restoring the system proxy and stopping
             // the network listener is idempotent.

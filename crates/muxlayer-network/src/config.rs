@@ -15,7 +15,7 @@ use crate::util::now_ms;
 pub const CONFIG_VERSION: u32 = 1;
 pub const MAX_NODES: usize = 256;
 pub const MAX_GROUPS: usize = 64;
-pub const MAX_RULES: usize = 1024;
+pub const MAX_RULES: usize = 8192;
 pub const MAX_RULE_SETS: usize = 64;
 pub const MAX_RULE_SET_ENTRIES: usize = 50_000;
 pub const MAX_APP_POLICIES: usize = 256;
@@ -1180,6 +1180,48 @@ fn valid_ai_routing(
     }
 }
 
+/// Give a node-only profile a usable default routing structure: a latency
+/// tested auto group plus a select group whose default is that auto group.
+/// Existing groups/rules are never overwritten so user routing stays intact.
+pub fn ensure_default_groups(profile: &mut Profile) {
+    if profile.nodes.is_empty() || !profile.groups.is_empty() || !profile.rules.is_empty() {
+        return;
+    }
+    let auto_group_id = crate::util::generate_id("group");
+    let select_group_id = crate::util::generate_id("group");
+    let node_ids: Vec<String> = profile.nodes.iter().map(|node| node.id.clone()).collect();
+    profile.groups.push(ProxyGroup {
+        id: auto_group_id.clone(),
+        name: "自动选择".to_owned(),
+        group_type: GroupType::UrlTest,
+        members: node_ids.clone(),
+        selected: None,
+        interval_seconds: 300,
+        timeout_ms: 5000,
+        tolerance_ms: 50,
+        cooldown_seconds: 30,
+        enabled: true,
+    });
+    let mut select_members = vec![auto_group_id.clone()];
+    select_members.extend(node_ids);
+    profile.groups.push(ProxyGroup {
+        id: select_group_id.clone(),
+        name: "节点选择".to_owned(),
+        group_type: GroupType::Select,
+        members: select_members,
+        selected: Some(auto_group_id),
+        interval_seconds: 300,
+        timeout_ms: 5000,
+        tolerance_ms: 50,
+        cooldown_seconds: 30,
+        enabled: true,
+    });
+    profile.runtime.mode = RuntimeMode::Rule;
+    profile.runtime.default_target = Target::Group {
+        id: select_group_id,
+    };
+}
+
 pub fn valid_identity_key(key: &str) -> bool {
     let Some((prefix, rest)) = key.split_once(':') else {
         return false;
@@ -1204,6 +1246,8 @@ pub enum ProxyProtocol {
     Socks5,
     Shadowsocks,
     Trojan,
+    /// AnyTLS over TLS with multiplexed streams (TCP only).
+    AnyTls,
 }
 
 impl ProxyProtocol {
@@ -1214,6 +1258,7 @@ impl ProxyProtocol {
             Self::Socks5 => "socks5",
             Self::Shadowsocks => "shadowsocks",
             Self::Trojan => "trojan",
+            Self::AnyTls => "anytls",
         }
     }
 
@@ -1224,6 +1269,7 @@ impl ProxyProtocol {
             "socks5" => Some(Self::Socks5),
             "shadowsocks" | "ss" => Some(Self::Shadowsocks),
             "trojan" => Some(Self::Trojan),
+            "anytls" => Some(Self::AnyTls),
             _ => None,
         }
     }
@@ -1231,12 +1277,12 @@ impl ProxyProtocol {
     pub const fn requires_secret(self) -> bool {
         match self {
             Self::HttpConnect | Self::HttpsProxy | Self::Socks5 => false,
-            Self::Shadowsocks | Self::Trojan => true,
+            Self::Shadowsocks | Self::Trojan | Self::AnyTls => true,
         }
     }
 
     pub const fn uses_tls(self) -> bool {
-        matches!(self, Self::HttpsProxy | Self::Trojan)
+        matches!(self, Self::HttpsProxy | Self::Trojan | Self::AnyTls)
     }
 }
 
@@ -1254,6 +1300,10 @@ pub struct ProxyNode {
     pub secret_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_sni: Option<String>,
+    /// Mirrors Clash's `skip-cert-verify: true` for this node only. Off unless
+    /// the user explicitly imported a config that disabled verification.
+    #[serde(default)]
+    pub tls_insecure: bool,
     /// Non-secret fingerprint of the node credential used for subscription
     /// refresh matching. The credential itself stays in the secret store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1545,9 +1595,7 @@ pub fn normalize_rule_value(kind: RuleKind, value: &str) -> Result<String, Strin
             let name = value.trim();
             if name.is_empty()
                 || name.chars().count() > 255
-                || name
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || c == '/')
+                || name.chars().any(|c| c.is_control() || c == '/')
             {
                 return Err("进程名称无效".to_owned());
             }
@@ -2115,6 +2163,8 @@ pub struct Subscription {
     /// Sanitized display source, e.g. `https://example.com`.
     #[serde(default)]
     pub source_label: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub auto_refresh: bool,
     #[serde(default = "default_refresh_hours")]
@@ -2125,6 +2175,11 @@ pub struct Subscription {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SubscriptionUsage>,
+    /// Nodes present in the last fetched subscription that the native engine
+    /// cannot run (for example unsupported protocols). Shown separately from
+    /// imported nodes; never fabricated when unknown.
+    #[serde(default)]
+    pub unsupported_nodes: usize,
 }
 
 fn default_refresh_hours() -> u32 {
@@ -2174,6 +2229,7 @@ mod tests {
             method: None,
             secret_ref: None,
             tls_sni: None,
+            tls_insecure: false,
             credential_fingerprint: None,
             enabled: true,
             favorite: false,

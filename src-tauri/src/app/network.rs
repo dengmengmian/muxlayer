@@ -14,6 +14,7 @@ use crate::errors::AppError;
 pub struct NetworkManager {
     service: Mutex<Option<Arc<NetworkService>>>,
     open_error: Mutex<Option<String>>,
+    pending_deeplink: Mutex<Option<String>>,
 }
 
 impl NetworkManager {
@@ -22,12 +23,34 @@ impl NetworkManager {
             Ok(service) => Self {
                 service: Mutex::new(Some(service)),
                 open_error: Mutex::new(None),
+                pending_deeplink: Mutex::new(None),
             },
             Err(error) => Self {
                 service: Mutex::new(None),
                 open_error: Mutex::new(Some(format!("{}: {}", error.code, error.message))),
+                pending_deeplink: Mutex::new(None),
             },
         }
+    }
+
+    /// Store a `muxlayer://install-config` URL received from the OS. The
+    /// frontend consumes it through `network_take_pending_deeplink`, so cold
+    /// starts (event before the webview is listening) are not lost.
+    pub fn queue_deeplink(&self, raw: String) {
+        if raw.len() > 4096 {
+            return;
+        }
+        *self
+            .pending_deeplink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(raw);
+    }
+
+    pub fn take_deeplink(&self) -> Option<String> {
+        self.pending_deeplink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     pub fn service(&self) -> Result<Arc<NetworkService>, AppError> {

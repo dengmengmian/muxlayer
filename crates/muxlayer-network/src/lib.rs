@@ -14,6 +14,7 @@ pub mod compile;
 pub mod config;
 pub mod dns;
 pub mod error;
+pub mod import;
 pub mod observer;
 pub mod processes;
 pub mod secret;

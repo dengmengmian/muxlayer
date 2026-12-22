@@ -160,6 +160,7 @@ fn http_outbound(label: &str, addr: SocketAddr) -> GatewayOutboundConfig {
         method: None,
         secret_reference: None,
         server_name: None,
+        tls_insecure: false,
         enabled: true,
         subscription_id: None,
     };

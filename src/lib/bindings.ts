@@ -2635,6 +2635,30 @@ async networkImportClashConfirm(previewId: string) : Promise<Result<string, AppE
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Classify a pasted/Opend import input (subscription URL, import link, node
+ * link, URI list, Base64, Clash YAML) without touching the network. Returns
+ * JSON `{kind: "subscription", url} | {kind: "config_text", format, text}`.
+ */
+async networkResolveImportInput(input: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_resolve_import_input", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Take a deep link received before the UI was ready (cold start).
+ */
+async networkTakePendingDeeplink() : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_take_pending_deeplink") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkSubscriptionPreviewNew(url: string, name: string | null) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_subscription_preview_new", { url, name }) };

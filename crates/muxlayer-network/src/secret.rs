@@ -258,13 +258,42 @@ impl SecretStore for KeychainSecretStore {
 }
 
 /// Open the production secret store for the current platform.
+///
+/// `MUXLAYER_SECRET_STORE=file` stores secrets in the state directory with
+/// 0600 permissions instead of the macOS Keychain, and
+/// `MUXLAYER_KEYCHAIN_SERVICE` selects a separate Keychain service. Both are
+/// opt-in hooks for isolated test candidates so they never write into a user's
+/// production Keychain entries; normal launches keep the Keychain default.
 pub fn open_default_secret_store(
     state_dir: &Path,
 ) -> NetworkResult<std::sync::Arc<dyn SecretStore>> {
+    if std::env::var("MUXLAYER_SECRET_STORE")
+        .map(|value| value.eq_ignore_ascii_case("file"))
+        .unwrap_or(false)
+    {
+        return Ok(std::sync::Arc::new(FileSecretStore::open(
+            state_dir.join("secrets"),
+        )?));
+    }
     #[cfg(target_os = "macos")]
     {
+        let build_service = option_env!("MUXLAYER_KEYCHAIN_SERVICE_ID")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(KEYCHAIN_SERVICE);
+        let service = std::env::var("MUXLAYER_KEYCHAIN_SERVICE")
+            .ok()
+            .filter(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= 128
+                    && value.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+                    })
+            })
+            .unwrap_or_else(|| build_service.to_owned());
         let _ = state_dir;
-        Ok(std::sync::Arc::new(KeychainSecretStore::new()))
+        Ok(std::sync::Arc::new(KeychainSecretStore::with_service(
+            service,
+        )))
     }
     #[cfg(not(target_os = "macos"))]
     {

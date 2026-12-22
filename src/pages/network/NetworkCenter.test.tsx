@@ -42,6 +42,8 @@ vi.mock("@/lib/networkApi", () => ({
     importConfig: vi.fn(),
     importClashPreview: vi.fn(),
     importClashConfirm: vi.fn(),
+    resolveImportInput: vi.fn(),
+    takePendingDeeplink: vi.fn(),
     subscriptionPreviewNew: vi.fn(),
     subscriptionPreviewRefresh: vi.fn(),
     subscriptionConfirm: vi.fn(),
@@ -95,6 +97,12 @@ function last<T>(items: T[]): T {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  api.takePendingDeeplink.mockResolvedValue(null);
+  api.resolveImportInput.mockImplementation(async (input: string) => ({
+    kind: "config_text" as const,
+    format: "clash_yaml",
+    text: input,
+  }));
   const prof = profile();
   const cfg = config(prof);
   api.overview.mockResolvedValue(overview());
@@ -410,13 +418,16 @@ describe("Proxy workspace", () => {
     await open("proxy");
     await screen.findAllByText("Tokyo");
     fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
-    const dialog = screen.getByRole("dialog", { name: "导入 Clash 配置" });
-    fireEvent.change(within(dialog).getByLabelText("Clash YAML"), {
-      target: { value: "proxies:\n  - name: A\n    type: vmess" },
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "预览转换结果" })
+    const dialog = screen.getByRole("dialog", { name: "导入订阅或配置" });
+    fireEvent.change(
+      within(dialog).getAllByLabelText(
+        "订阅 URL、导入链接、节点链接或 Clash YAML"
+      )[0],
+      {
+        target: { value: "proxies:\n  - name: A\n    type: vmess" },
+      }
     );
+    fireEvent.click(within(dialog).getByRole("button", { name: "解析并预览" }));
     await waitFor(() =>
       expect(api.importClashPreview).toHaveBeenCalledWith(
         "proxies:\n  - name: A\n    type: vmess",
@@ -552,13 +563,16 @@ describe("Proxy workspace", () => {
     await open("proxy");
     await screen.findAllByText("Tokyo");
     fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
-    const dialog = screen.getByRole("dialog", { name: "导入 Clash 配置" });
-    fireEvent.change(within(dialog).getByLabelText("Clash YAML"), {
-      target: { value: "proxies:\n  - name: 节点 A" },
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "预览转换结果" })
+    const dialog = screen.getByRole("dialog", { name: "导入订阅或配置" });
+    fireEvent.change(
+      within(dialog).getAllByLabelText(
+        "订阅 URL、导入链接、节点链接或 Clash YAML"
+      )[0],
+      {
+        target: { value: "proxies:\n  - name: 节点 A" },
+      }
     );
+    fireEvent.click(within(dialog).getByRole("button", { name: "解析并预览" }));
     expect(
       await within(dialog).findByText("可生效的节点（2）")
     ).toBeInTheDocument();

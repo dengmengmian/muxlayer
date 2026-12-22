@@ -73,6 +73,7 @@ async fn main() {
                 },
                 secret_reference: None,
                 server_name: None,
+                tls_insecure: false,
             };
             Arc::new(
                 NativeProxyOutbound::new(id, config, Duration::from_secs(10))

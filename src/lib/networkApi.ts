@@ -112,6 +112,13 @@ export const networkApi = {
     ),
   importClashConfirm: (previewId: string) =>
     unwrapJson<NativeConfig>(commands.networkImportClashConfirm(previewId)),
+  resolveImportInput: (input: string) =>
+    unwrapJson<
+      | { kind: "subscription"; url: string; name?: string | null }
+      | { kind: "config_text"; format: string; text: string }
+    >(commands.networkResolveImportInput(input)),
+  takePendingDeeplink: () =>
+    unwrapValue<string | null>(commands.networkTakePendingDeeplink()),
   subscriptionPreviewNew: (url: string, name?: string) =>
     unwrapJson<SubscriptionPlanView>(
       commands.networkSubscriptionPreviewNew(url, name ?? null)

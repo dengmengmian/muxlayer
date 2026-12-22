@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import jsQR from "jsqr";
 import { Plus, Search } from "lucide-react";
 import {
   LoadFailed,
@@ -19,6 +20,7 @@ import type {
   Profile,
   ProxyGroup,
   ProxyNode,
+  Subscription,
   SubscriptionPlanView,
   Target,
 } from "@/types/network";
@@ -44,6 +46,7 @@ const PROTOCOLS = [
   "socks5",
   "shadowsocks",
   "trojan",
+  "any_tls",
 ] as const;
 
 const PROTOCOL_TEXT: Record<string, string> = {
@@ -52,7 +55,17 @@ const PROTOCOL_TEXT: Record<string, string> = {
   socks5: "SOCKS5",
   shadowsocks: "Shadowsocks",
   trojan: "Trojan",
+  any_tls: "AnyTLS",
 };
+
+const FORMAT_TEXT: Record<string, string> = {
+  clash_yaml: "Clash YAML",
+  uri_list: "节点链接订阅",
+  base64_uri_list: "Base64 节点订阅",
+  subscription_url: "订阅链接",
+};
+
+const TLS_PROTOCOLS = new Set(["https_proxy", "trojan", "any_tls"]);
 
 const loadProxy = () =>
   Promise.all([
@@ -69,6 +82,7 @@ interface NodeForm {
   port: string;
   method: string;
   tls_sni: string;
+  tls_insecure: boolean;
   secret: string;
   enabled: boolean;
   favorite: boolean;
@@ -83,6 +97,7 @@ function emptyNode(): NodeForm {
     port: "1080",
     method: "",
     tls_sni: "",
+    tls_insecure: false,
     secret: "",
     enabled: true,
     favorite: false,
@@ -98,6 +113,7 @@ function nodeToForm(node: ProxyNode): NodeForm {
     port: String(node.port),
     method: node.method ?? "",
     tls_sni: node.tls_sni ?? "",
+    tls_insecure: Boolean(node.tls_insecure),
     secret: "",
     enabled: node.enabled,
     favorite: node.favorite,
@@ -114,6 +130,7 @@ function formToNode(form: NodeForm, existing?: ProxyNode): ProxyNode {
     method: form.method.trim() ? form.method.trim() : null,
     secret_ref: existing?.secret_ref ?? null,
     tls_sni: form.tls_sni.trim() ? form.tls_sni.trim() : null,
+    tls_insecure: TLS_PROTOCOLS.has(form.protocol) ? form.tls_insecure : false,
     credential_fingerprint: existing?.credential_fingerprint ?? null,
     enabled: form.enabled,
     favorite: form.favorite,
@@ -171,6 +188,7 @@ export function Proxy() {
   const [subUrl, setSubUrl] = useState("");
   const [subName, setSubName] = useState("");
   const [plan, setPlan] = useState<SubscriptionPlanView | null>(null);
+  const [showAllPlanIssues, setShowAllPlanIssues] = useState(false);
   const [smartOpen, setSmartOpen] = useState(false);
   const [smartExit, setSmartExit] = useState<Target>({ kind: "direct" });
   const [pendingDelete, setPendingDelete] = useState<{
@@ -178,7 +196,71 @@ export function Proxy() {
     id: string;
     name: string;
   } | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [subRename, setSubRename] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const qrRef = useRef<HTMLInputElement>(null);
+
+  // Deep links can arrive before or after the webview loads; the backend
+  // queues them and emits `network://deeplink`, which the shell forwards here.
+  useEffect(() => {
+    let cancelled = false;
+    const openRaw = async (raw: string) => {
+      try {
+        const resolved = await networkApi.resolveImportInput(raw);
+        if (cancelled) return;
+        if (resolved.kind === "subscription") {
+          setSubUrl(resolved.url);
+          if (resolved.name) setSubName(resolved.name);
+          const result = await networkApi.subscriptionPreviewNew(
+            resolved.url,
+            resolved.name || undefined
+          );
+          if (!cancelled) setPlan(result);
+        } else {
+          setYaml(resolved.text);
+          setPreview(null);
+          setImportOpen(true);
+          const result = await networkApi.importClashPreview(resolved.text);
+          if (!cancelled) setPreview(result);
+        }
+      } catch (reason) {
+        if (!cancelled) void submit.run(() => Promise.reject(reason));
+      }
+    };
+    const onWindowEvent = (event: Event) => {
+      const raw = (event as CustomEvent<string>).detail;
+      if (typeof raw === "string" && raw.trim()) void openRaw(raw);
+    };
+    window.addEventListener("muxlayer-deeplink", onWindowEvent);
+    const stored = sessionStorage.getItem("muxlayer.pendingDeeplink");
+    const globalPending = (
+      window as unknown as { __muxlayerPendingDeeplink?: string }
+    ).__muxlayerPendingDeeplink;
+    if (stored) {
+      sessionStorage.removeItem("muxlayer.pendingDeeplink");
+      void openRaw(stored);
+    } else if (globalPending) {
+      (
+        window as unknown as { __muxlayerPendingDeeplink?: string }
+      ).__muxlayerPendingDeeplink = undefined;
+      void openRaw(globalPending);
+    }
+    void networkApi
+      .takePendingDeeplink()
+      .then((raw) => {
+        if (raw) void openRaw(raw);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("muxlayer-deeplink", onWindowEvent);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const refresh = () => void res.refreshSilent();
   useNetworkChanged(() => void res.refreshSilent());
@@ -298,6 +380,7 @@ export function Proxy() {
 
   const doPreviewClash = async () => {
     setPreview(null);
+    setQrError(null);
     if (!yaml.trim()) {
       setNodeError(null);
       void submit.run(() =>
@@ -306,13 +389,65 @@ export function Proxy() {
       return;
     }
     try {
+      const resolved = await networkApi.resolveImportInput(yaml);
+      if (resolved.kind === "subscription") {
+        setSubUrl(resolved.url);
+        const name = resolved.name || importName || undefined;
+        if (name) setSubName(name);
+        const result = await networkApi.subscriptionPreviewNew(
+          resolved.url,
+          name
+        );
+        setImportOpen(false);
+        setPlan(result);
+        return;
+      }
       const result = await networkApi.importClashPreview(
-        yaml,
+        resolved.text,
         importName || undefined
       );
       setPreview(result);
     } catch (reason) {
       void submit.run(() => Promise.reject(reason));
+    }
+  };
+
+  const handleQrFile = async (file: File) => {
+    setQrError(null);
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () =>
+          reject(new Error(t("net.proxy.import_qr_failed")));
+        image.src = objectUrl;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error(t("net.proxy.import_qr_failed"));
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const code = jsQR(pixels.data, pixels.width, pixels.height);
+      if (!code?.data?.trim()) {
+        throw new Error(t("net.proxy.import_qr_failed"));
+      }
+      setYaml(code.data);
+      setPreview(null);
+      setImportLoaded(file.name);
+      if (!importName) {
+        setImportName(file.name.replace(/\.[^.]+$/, ""));
+      }
+    } catch (reason) {
+      setQrError(
+        reason instanceof Error
+          ? reason.message
+          : t("net.proxy.import_qr_failed")
+      );
+    } finally {
+      URL.revokeObjectURL(objectUrl);
     }
   };
 
@@ -361,10 +496,38 @@ export function Proxy() {
     if (ok) {
       setPlan(null);
       setSubOpen(false);
+      setImportOpen(false);
       setSubUrl("");
       setSubName("");
+      setPreview(null);
+      setYaml("");
+      setImportName("");
+      setImportLoaded(null);
       refresh();
     }
+  };
+
+  const updateSubscription = (
+    id: string,
+    patch: Partial<Subscription>,
+    success?: string
+  ) =>
+    mutateProfile(
+      {
+        ...profile,
+        subscriptions: profile.subscriptions.map((sub) =>
+          sub.id === id ? { ...sub, ...patch } : sub
+        ),
+      },
+      success ?? t("net.save")
+    );
+
+  const saveSubscriptionRename = async () => {
+    if (!subRename) return;
+    const name = subRename.name.trim();
+    if (!name) return;
+    const ok = await updateSubscription(subRename.id, { name });
+    if (ok) setSubRename(null);
   };
 
   const confirmDelete = async () => {
@@ -946,9 +1109,21 @@ export function Proxy() {
                 className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{sub.name}</div>
+                  <div className="flex items-center gap-2 font-medium">
+                    <span className="truncate">{sub.name}</span>
+                    {!sub.enabled && <Tag>{t("net.disabled")}</Tag>}
+                  </div>
                   <div className="text-xs text-text-secondary">
                     {sub.source_label} · {sub.node_count} {t("net.proxy.nodes")}{" "}
+                    ·{" "}
+                    {t("net.proxy.subscription_available", {
+                      n: sub.available_count,
+                    })}
+                    {sub.unsupported_nodes > 0
+                      ? ` · ${t("net.proxy.subscription_unsupported", {
+                          n: sub.unsupported_nodes,
+                        })}`
+                      : ""}{" "}
                     · {formatTime(sub.updated_at_ms)}
                   </div>
                   {sub.usage && (
@@ -972,7 +1147,59 @@ export function Proxy() {
                       {localize(sub.last_error)}
                     </div>
                   )}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-secondary">
+                    <label className="flex items-center gap-1.5">
+                      <Switch
+                        label={t("net.proxy.subscription_enabled")}
+                        checked={sub.enabled}
+                        disabled={submit.busy}
+                        onChange={(checked) =>
+                          void updateSubscription(sub.id, { enabled: checked })
+                        }
+                      />
+                      {t("net.proxy.subscription_enabled")}
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <Switch
+                        label={t("net.proxy.subscription_auto_refresh")}
+                        checked={sub.auto_refresh}
+                        disabled={submit.busy}
+                        onChange={(checked) =>
+                          void updateSubscription(sub.id, {
+                            auto_refresh: checked,
+                          })
+                        }
+                      />
+                      {t("net.proxy.subscription_auto_refresh")}
+                    </label>
+                    <select
+                      aria-label={t("net.proxy.subscription_interval")}
+                      className="rounded border border-border bg-card px-1 py-0.5 text-[11px]"
+                      value={sub.refresh_interval_hours}
+                      disabled={submit.busy}
+                      onChange={(e) =>
+                        void updateSubscription(sub.id, {
+                          refresh_interval_hours: Number(e.target.value),
+                        })
+                      }
+                    >
+                      {[6, 12, 24, 48, 72].map((hours) => (
+                        <option key={hours} value={hours}>
+                          {t("net.proxy.subscription_interval_value", {
+                            hours,
+                          })}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+                <Button
+                  kind="ghost"
+                  disabled={submit.busy}
+                  onClick={() => setSubRename({ id: sub.id, name: sub.name })}
+                >
+                  {t("net.rename")}
+                </Button>
                 <Button
                   busy={submit.busy}
                   onClick={() => void previewSubscription("refresh", sub.id)}
@@ -996,6 +1223,43 @@ export function Proxy() {
           </div>
         )}
       </Panel>
+
+      <Dialog
+        open={subRename !== null}
+        title={t("net.proxy.rename_subscription")}
+        onClose={() => !submit.busy && setSubRename(null)}
+        locked={submit.busy}
+        footer={
+          <>
+            <Button onClick={() => setSubRename(null)}>
+              {t("net.cancel")}
+            </Button>
+            <Button
+              kind="primary"
+              busy={submit.busy}
+              disabled={!subRename?.name.trim()}
+              onClick={() => void saveSubscriptionRename()}
+            >
+              {t("net.save")}
+            </Button>
+          </>
+        }
+      >
+        {subRename && (
+          <Field label={t("net.proxy.subscription_name")}>
+            {({ id }) => (
+              <input
+                id={id}
+                className="form-input"
+                value={subRename.name}
+                onChange={(e) =>
+                  setSubRename({ ...subRename, name: e.target.value })
+                }
+              />
+            )}
+          </Field>
+        )}
+      </Dialog>
 
       <Dialog
         open={smartOpen}
@@ -1132,19 +1396,32 @@ export function Proxy() {
               </Field>
             )}
             {(nodeForm.protocol === "https_proxy" ||
-              nodeForm.protocol === "trojan") && (
-              <Field label={t("net.proxy.node_sni")}>
-                {({ id }) => (
-                  <input
-                    id={id}
-                    className="form-input"
-                    value={nodeForm.tls_sni}
-                    onChange={(e) =>
-                      setNodeForm({ ...nodeForm, tls_sni: e.target.value })
+              nodeForm.protocol === "trojan" ||
+              nodeForm.protocol === "any_tls") && (
+              <>
+                <Field label={t("net.proxy.node_sni")}>
+                  {({ id }) => (
+                    <input
+                      id={id}
+                      className="form-input"
+                      value={nodeForm.tls_sni}
+                      onChange={(e) =>
+                        setNodeForm({ ...nodeForm, tls_sni: e.target.value })
+                      }
+                    />
+                  )}
+                </Field>
+                <label className="flex items-center gap-2 text-xs">
+                  <Switch
+                    label={t("net.proxy.node_skip_verify")}
+                    checked={nodeForm.tls_insecure}
+                    onChange={(checked) =>
+                      setNodeForm({ ...nodeForm, tls_insecure: checked })
                     }
                   />
-                )}
-              </Field>
+                  {t("net.proxy.node_skip_verify")}
+                </label>
+              </>
             )}
             <Field
               label={t("net.proxy.node_secret")}
@@ -1353,7 +1630,7 @@ export function Proxy() {
           <input
             ref={fileRef}
             type="file"
-            accept=".yaml,.yml,.txt"
+            accept=".yaml,.yml,.json,.txt,.conf,.list"
             className="hidden"
             onChange={async (event) => {
               const file = event.target.files?.[0];
@@ -1363,32 +1640,60 @@ export function Proxy() {
               setPreview(null);
               setImportLoaded(file.name);
               if (!importName) {
-                setImportName(file.name.replace(/\.(ya?ml|txt)$/i, ""));
+                setImportName(file.name.replace(/\.[^.]+$/, ""));
               }
+              event.target.value = "";
+            }}
+          />
+          <input
+            ref={qrRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void handleQrFile(file);
               event.target.value = "";
             }}
           />
           <Button onClick={() => fileRef.current?.click()}>
             {t("net.proxy.import_file")}
           </Button>
+          <Button onClick={() => qrRef.current?.click()}>
+            {t("net.proxy.import_qr")}
+          </Button>
+          <Button onClick={() => setYaml("")}>
+            {t("net.proxy.import_clear")}
+          </Button>
           {importLoaded && (
             <Tag tone="live">
               {t("net.proxy.import_loaded", { name: importLoaded })}
             </Tag>
           )}
-          <span className="text-xs text-text-secondary">
-            {t("net.proxy.import_paste")}
-          </span>
         </div>
         <textarea
-          aria-label="Clash YAML"
-          className="form-input min-h-[180px] font-mono text-xs"
+          aria-label={t("net.proxy.import_input_label")}
+          className="form-input min-h-[150px] font-mono text-xs"
+          placeholder={t("net.proxy.import_placeholder")}
           value={yaml}
           onChange={(e) => {
             setYaml(e.target.value);
             setPreview(null);
           }}
         />
+        {qrError && <Notice tone="bad">{qrError}</Notice>}
+        {preview && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Tag tone="live">
+              {t("net.proxy.import_detected", {
+                format:
+                  FORMAT_TEXT[preview.detected_format ?? ""] ??
+                  preview.detected_format ??
+                  preview.report.source,
+              })}
+            </Tag>
+          </div>
+        )}
         {preview &&
           (() => {
             const pvProfile = preview.profile;
@@ -1727,7 +2032,28 @@ export function Proxy() {
             {plan.blocking_issues.length > 0 && (
               <Notice tone="bad">{t("net.proxy.import_cannot")}</Notice>
             )}
-            <IssueList issues={plan.summary.issues} />
+            {(() => {
+              const notes = plan.summary.issues.filter(
+                (issue) => issue.severity !== "blocking"
+              );
+              const visible = showAllPlanIssues ? notes : notes.slice(0, 3);
+              const hidden = notes.length - visible.length;
+              return (
+                <>
+                  <IssueList issues={visible} />
+                  {hidden > 0 && (
+                    <Button onClick={() => setShowAllPlanIssues(true)}>
+                      {t("net.proxy.show_all_issues", { n: notes.length })}
+                    </Button>
+                  )}
+                  {showAllPlanIssues && notes.length > 3 && (
+                    <Button onClick={() => setShowAllPlanIssues(false)}>
+                      {t("net.proxy.hide_issues")}
+                    </Button>
+                  )}
+                </>
+              );
+            })()}
             <IssueList issues={plan.blocking_issues} />
           </>
         )}

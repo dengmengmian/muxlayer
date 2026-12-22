@@ -95,6 +95,7 @@ struct ImportContext {
     pending_secrets: Vec<PendingSecret>,
     unsupported_nodes: Vec<String>,
     unsupported_sections: Vec<String>,
+    no_resolve_count: usize,
     existing_by_key: std::collections::BTreeMap<String, ProxyNode>,
     subscription_id: Option<String>,
 }
@@ -153,6 +154,7 @@ impl ImportContext {
         port: u16,
         method: Option<String>,
         tls_sni: Option<String>,
+        tls_insecure: bool,
         secret_value: Option<String>,
         source: &str,
     ) -> ProxyNode {
@@ -168,6 +170,7 @@ impl ImportContext {
             method: method.clone(),
             secret_ref: secret_value.as_ref().map(|_| String::new()),
             tls_sni: tls_sni.clone(),
+            tls_insecure,
             credential_fingerprint: fingerprint.clone(),
             enabled: true,
             favorite: false,
@@ -185,6 +188,7 @@ impl ImportContext {
                 node.subscription_id = self.subscription_id.clone();
             }
             node.source = source.to_owned();
+            node.tls_insecure = tls_insecure;
             node.updated_at_ms = now_ms();
             if let Some(value) = secret_value {
                 // Rewrite the secret under the existing reference: a rotated
@@ -871,6 +875,16 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
         );
         default_target = Some(Target::Direct);
     }
+    if ctx.no_resolve_count > 0 {
+        ctx.warning(
+            "no_resolve_ignored",
+            "rules",
+            format!(
+                "共有 {} 条 IP 规则带 no-resolve 参数：原生引擎命中 IP 规则时会按需解析域名（行为差异）",
+                ctx.no_resolve_count
+            ),
+        );
+    }
     profile.runtime.default_target = default_target.unwrap_or(Target::Direct);
 
     // Convert PROCESS-NAME rules to application policies (documented
@@ -889,23 +903,21 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
             ctx.blocking("too_many_app_policies", "rules", "应用策略数量超过上限");
             break;
         }
-        let converted: Vec<Rule> = rules
+        // Every PROCESS-NAME rule in this group targets the same process name, so
+        // the first rule already matches all of that process's connections; the
+        // native equivalent is a fixed-exit application policy.
+        let fixed_target = rules
             .into_iter()
-            .map(|(kind, value, target)| Rule {
-                id: generate_id("rule"),
-                kind,
-                value,
-                target,
-                enabled: true,
-            })
-            .collect();
+            .next()
+            .map(|(_, _, target)| target)
+            .unwrap_or(Target::Direct);
         profile.app_policies.push(AppPolicy {
             id: generate_id("app"),
             identity_key,
             label: name.clone(),
-            mode: AppPolicyMode::Custom,
-            target: None,
-            rules: converted,
+            mode: AppPolicyMode::Fixed,
+            target: Some(fixed_target),
+            rules: Vec::new(),
             route_after_rules: None,
             upload_limit_kbps: None,
             download_limit_kbps: None,
@@ -1038,10 +1050,10 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
             _ => false,
         };
         if non_empty {
-            ctx.blocking(
+            ctx.warning(
                 "hosts_unsupported",
                 "hosts",
-                "配置包含 Clash hosts 覆写，M1 未转换 hosts 覆写，可能导致解析走向不同",
+                "配置包含 Clash hosts 覆写（域名别名/虚拟域名映射），M1 未转换 hosts 覆写，解析走向可能与 Clash 不同",
             );
         }
     }
@@ -1165,7 +1177,10 @@ fn convert_proxy(
     let kind = yaml_str(map, "type")
         .ok_or_else(|| "缺少 type".to_owned())?
         .to_ascii_lowercase();
-    let supported = matches!(kind.as_str(), "http" | "https" | "socks5" | "ss" | "trojan");
+    let supported = matches!(
+        kind.as_str(),
+        "http" | "https" | "socks5" | "ss" | "trojan" | "anytls"
+    );
     if !supported {
         let reason = format!("协议 {kind} 在 M1 不支持");
         ctx.issue(
@@ -1189,10 +1204,10 @@ fn convert_proxy(
 
     let skip_cert = yaml_bool(map, "skip-cert-verify").unwrap_or(false);
     if skip_cert {
-        ctx.blocking(
-            "tls_verification_disable_unsupported",
+        ctx.warning(
+            "tls_verification_disabled",
             format!("{field}.skip-cert-verify"),
-            format!("节点 {name} 设置了 skip-cert-verify: true；M1 不允许关闭上游 TLS 证书校验，无法生效"),
+            format!("节点 {name} 设置了 skip-cert-verify: true：该节点出站不校验上游 TLS 证书（与 Clash 行为一致，存在中间人风险）"),
         );
     }
     let username = yaml_string_any(map, "username");
@@ -1201,7 +1216,10 @@ fn convert_proxy(
         .or_else(|| yaml_string_any(map, "servername"))
         .or_else(|| {
             yaml_str(map, "type").map(|kind| {
-                if kind.eq_ignore_ascii_case("https") || kind.eq_ignore_ascii_case("trojan") {
+                if kind.eq_ignore_ascii_case("https")
+                    || kind.eq_ignore_ascii_case("trojan")
+                    || kind.eq_ignore_ascii_case("anytls")
+                {
                     host.clone()
                 } else {
                     String::new()
@@ -1209,6 +1227,7 @@ fn convert_proxy(
             })
         })
         .filter(|value| !value.trim().is_empty());
+    let tls_insecure = skip_cert;
 
     let mut node = match kind.as_str() {
         "http" => {
@@ -1231,6 +1250,7 @@ fn convert_proxy(
                 port,
                 None,
                 None,
+                false,
                 secret,
                 "clash",
             )
@@ -1250,6 +1270,7 @@ fn convert_proxy(
                 port,
                 None,
                 sni,
+                tls_insecure,
                 secret,
                 "clash",
             )
@@ -1276,6 +1297,7 @@ fn convert_proxy(
                 port,
                 None,
                 None,
+                false,
                 secret,
                 "clash",
             )
@@ -1316,6 +1338,7 @@ fn convert_proxy(
                 port,
                 Some(method),
                 None,
+                false,
                 Some(pass),
                 "clash",
             )
@@ -1362,6 +1385,68 @@ fn convert_proxy(
                 port,
                 None,
                 sni,
+                tls_insecure,
+                Some(pass),
+                "clash",
+            )
+        }
+        "anytls" => {
+            let pass = password.clone().ok_or_else(|| "缺少 password".to_owned())?;
+            for transport_key in [
+                "network",
+                "ws-opts",
+                "grpc-opts",
+                "reality-opts",
+                "flow",
+                "plugin",
+            ] {
+                let present = match map.get(transport_key) {
+                    Some(Value::String(text)) => {
+                        !text.trim().is_empty()
+                            && (transport_key != "network" || !text.eq_ignore_ascii_case("tcp"))
+                    }
+                    Some(Value::Object(m)) => !m.is_empty(),
+                    Some(Value::Bool(true)) => true,
+                    _ => false,
+                };
+                if present {
+                    ctx.blocking(
+                        "unsupported_transport",
+                        format!("{field}.{transport_key}"),
+                        format!("节点 {name} 的 AnyTLS {transport_key} 传输选项在 M1 不支持"),
+                    );
+                }
+            }
+            if yaml_bool(map, "udp").unwrap_or(false) {
+                ctx.warning(
+                    "proxy_behavior_difference",
+                    format!("{field}.udp"),
+                    format!("节点 {name}：AnyTLS UDP 转发在 M1 不支持（UDP 连接会明确失败）"),
+                );
+            }
+            if map.get("client-fingerprint").is_some() {
+                ctx.info(
+                    "proxy_behavior_difference",
+                    format!("{field}.client-fingerprint"),
+                    format!("节点 {name}：client-fingerprint 的 TLS 指纹模拟未复刻（使用标准 TLS 握手）"),
+                );
+            }
+            if map.get("alpn").is_some() {
+                ctx.info(
+                    "metadata_only",
+                    format!("{field}.alpn"),
+                    format!("节点 {name} 的 alpn 列表已记录；原生 AnyTLS 客户端使用默认 TLS ALPN"),
+                );
+            }
+            ctx.build_node(
+                field,
+                ProxyProtocol::AnyTls,
+                name.to_owned(),
+                host,
+                port,
+                None,
+                sni,
+                tls_insecure,
                 Some(pass),
                 "clash",
             )
@@ -1569,6 +1654,10 @@ fn convert_rule_line(
         "DOMAIN-KEYWORD" => Some(RuleKind::DomainKeyword),
         "IP-CIDR" | "IP-CIDR6" => Some(RuleKind::IpCidr),
         "PROCESS-NAME" => Some(RuleKind::ProcessName),
+        "DST-PORT" => {
+            mapped_rule_set = None;
+            Some(RuleKind::Port)
+        }
         "GEOIP" | "GEOIP6" => {
             let category = value.to_ascii_lowercase();
             let builtin = match category.as_str() {
@@ -1610,8 +1699,8 @@ fn convert_rule_line(
                 }
             }
         }
-        "AND" | "OR" | "NOT" | "SRC-IP-CIDR" | "SRC-PORT" | "DST-PORT" | "IN-PORT" | "IN-TYPE"
-        | "IN-USER" | "IN-NAME" | "UID" | "SUB-RULE" | "COMPLEX" => {
+        "AND" | "OR" | "NOT" | "SRC-IP-CIDR" | "SRC-PORT" | "IN-PORT" | "IN-TYPE" | "IN-USER"
+        | "IN-NAME" | "UID" | "SUB-RULE" | "COMPLEX" => {
             ctx.blocking(
                 "rule_type_unsupported",
                 field,
@@ -1633,11 +1722,7 @@ fn convert_rule_line(
             continue;
         }
         if param.eq_ignore_ascii_case("no-resolve") {
-            ctx.warning(
-                "no_resolve_ignored",
-                field,
-                "已忽略 no-resolve 参数：原生引擎在 CIDR 匹配时可能解析域名（行为差异）",
-            );
+            ctx.no_resolve_count += 1;
         } else {
             ctx.blocking(
                 "rule_param_unsupported",
@@ -2010,17 +2095,32 @@ pub fn import_subscription_payload(
     import_uri_list(decoded_trimmed, options)
 }
 
-fn looks_like_clash_yaml(text: &str) -> bool {
-    let head: String = text.lines().take(40).collect::<Vec<_>>().join("\n");
-    head.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with("proxies:")
-            || trimmed.starts_with("proxy-groups:")
-            || trimmed.starts_with("rules:")
-    }) || head.trim_start().starts_with("proxies:")
+pub(crate) fn looks_like_clash_yaml(text: &str) -> bool {
+    // Real subscriptions often start with a long `dns:`/`hosts:` block before
+    // `proxies:`, so detect top-level Clash keys anywhere near the start
+    // instead of only the first few lines.
+    text.lines().take(600).any(|line| {
+        if line.starts_with([' ', '\t', '#']) {
+            return false;
+        }
+        let trimmed = line.trim_end();
+        [
+            "proxies:",
+            "proxy-groups:",
+            "proxy-providers:",
+            "rules:",
+            "rule-providers:",
+            "mixed-port:",
+            "socks-port:",
+            "dns:",
+            "hosts:",
+        ]
+        .iter()
+        .any(|key| trimmed == *key || trimmed.starts_with(&format!("{key} ")))
+    })
 }
 
-fn decode_base64_subscription(text: &str) -> Option<String> {
+pub(crate) fn decode_base64_subscription(text: &str) -> Option<String> {
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.is_empty() || compact.len() > MAX_IMPORT_BYTES * 2 {
         return None;
@@ -2116,13 +2216,29 @@ fn import_uri_list(text: &str, options: &ImportOptions) -> NetworkResult<Importe
         };
         if !matches!(
             scheme.as_str(),
-            "ss" | "trojan" | "socks5" | "socks" | "http" | "https"
+            "ss" | "trojan" | "anytls" | "socks5" | "socks" | "http" | "https"
         ) {
+            let known_unsupported = matches!(
+                scheme.as_str(),
+                "vmess"
+                    | "vless"
+                    | "ssr"
+                    | "hysteria"
+                    | "hysteria2"
+                    | "hy2"
+                    | "tuic"
+                    | "wireguard"
+                    | "wg"
+            );
             ctx.issue(
                 IssueSeverity::Warning,
                 "proxy_unsupported_protocol",
                 &field,
-                format!("协议 {scheme} 在 M1 不支持，已跳过"),
+                if known_unsupported {
+                    format!("协议 {scheme} 已识别但自研内核 M1 未实现运行时，未导入（不可用）")
+                } else {
+                    format!("协议 {scheme} 在 M1 不支持，已跳过")
+                },
             );
             if let Some(name) = uri_display_name(&scheme, rest) {
                 ctx.unsupported_nodes.push(name);
@@ -2157,9 +2273,10 @@ fn import_uri_list(text: &str, options: &ImportOptions) -> NetworkResult<Importe
         ctx.blocking(
             "subscription_no_supported_nodes",
             "nodes",
-            "订阅中没有受支持的节点（当前支持 HTTP / SOCKS5 / Shadowsocks / Trojan）",
+            "订阅中没有受支持的节点（当前支持 HTTP / HTTPS / SOCKS5 / Shadowsocks / Trojan / AnyTLS）",
         );
     }
+    crate::config::ensure_default_groups(&mut profile);
     profile.import_issues.clear();
     profile.import_issues.extend(ctx.issues.iter().cloned());
     let report = ImportReport {
@@ -2260,6 +2377,7 @@ fn convert_uri(
                 port,
                 Some(method),
                 None,
+                false,
                 Some(password),
                 "subscription",
             );
@@ -2273,15 +2391,15 @@ fn convert_uri(
             let decoded_hostport = percent_decode(hostport);
             let (host, port, query) = split_host_port_with_query(&decoded_hostport)?;
             let params = parse_query(&query);
-            if params
+            let tls_insecure = params
                 .get("allowInsecure")
                 .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
-                || params.contains_key("insecure")
-            {
-                ctx.blocking(
-                    "tls_verification_disable_unsupported",
+                || params.contains_key("insecure");
+            if tls_insecure {
+                ctx.warning(
+                    "tls_verification_disabled",
                     field,
-                    format!("节点 {name} 设置 allowInsecure；M1 不允许关闭 TLS 校验"),
+                    format!("节点 {name} 设置 allowInsecure/insecure：该节点出站不校验上游 TLS 证书（存在中间人风险）"),
                 );
             }
             if let Some(transport) = params.get("type") {
@@ -2307,6 +2425,56 @@ fn convert_uri(
                 port,
                 None,
                 Some(sni),
+                tls_insecure,
+                Some(password),
+                "subscription",
+            );
+            nodes.push(node);
+        }
+        "anytls" => {
+            let (userinfo, hostport) = body
+                .split_once('@')
+                .ok_or_else(|| "AnyTLS URI 缺少密码@主机".to_owned())?;
+            let password = percent_decode(userinfo);
+            let decoded_hostport = percent_decode(hostport);
+            let (host, port, query) = split_host_port_with_query(&decoded_hostport)?;
+            let params = parse_query(&query);
+            let tls_insecure = params
+                .get("allowInsecure")
+                .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+                || params
+                    .get("insecure")
+                    .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "FALSE"));
+            if tls_insecure {
+                ctx.warning(
+                    "tls_verification_disabled",
+                    field,
+                    format!("节点 {name} 设置 insecure：该节点出站不校验上游 TLS 证书（存在中间人风险）"),
+                );
+            }
+            if let Some(transport) = params.get("type") {
+                if !transport.eq_ignore_ascii_case("tcp") && !transport.is_empty() {
+                    ctx.blocking(
+                        "unsupported_transport",
+                        field,
+                        format!("节点 {name} 使用 {transport} 传输，M1 不支持"),
+                    );
+                }
+            }
+            let sni = params
+                .get("sni")
+                .filter(|value| !value.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| host.clone());
+            let node = ctx.build_node(
+                field,
+                ProxyProtocol::AnyTls,
+                name.clone(),
+                host,
+                port,
+                None,
+                Some(sni),
+                tls_insecure,
                 Some(password),
                 "subscription",
             );
@@ -2341,6 +2509,7 @@ fn convert_uri(
                 port,
                 None,
                 sni,
+                false,
                 secret,
                 "subscription",
             );
@@ -2730,7 +2899,7 @@ rules:
     }
 
     #[test]
-    fn skip_cert_verify_and_remote_rule_provider_are_blocking() {
+    fn skip_cert_verify_is_recorded_per_node_and_remote_rule_provider_is_blocking() {
         let yaml = r#"
 proxies:
   - name: t
@@ -2739,6 +2908,15 @@ proxies:
     port: 443
     password: p
     skip-cert-verify: true
+  - name: a
+    type: anytls
+    server: b.example.com
+    port: 5751
+    password: secret
+    sni: b.example.com
+    skip-cert-verify: true
+    udp: true
+    client-fingerprint: chrome
 rule-providers:
   remote:
     type: http
@@ -2749,15 +2927,48 @@ rules:
   - MATCH,DIRECT
 "#;
         let bundle = import_clash_yaml(yaml, &opts("x")).unwrap();
-        let codes: Vec<&str> = bundle
+        let blocking: Vec<&str> = bundle
             .report
             .issues
             .iter()
             .filter(|issue| issue.is_blocking())
             .map(|issue| issue.code.as_str())
             .collect();
-        assert!(codes.contains(&"tls_verification_disable_unsupported"));
-        assert!(codes.contains(&"rule_provider_remote_unsupported"));
+        assert!(!blocking.contains(&"tls_verification_disable_unsupported"));
+        assert!(blocking.contains(&"rule_provider_remote_unsupported"));
+        let warnings: Vec<&str> = bundle
+            .report
+            .issues
+            .iter()
+            .filter(|issue| !issue.is_blocking())
+            .map(|issue| issue.code.as_str())
+            .collect();
+        assert!(warnings.contains(&"tls_verification_disabled"));
+        let node = bundle
+            .profile
+            .nodes
+            .iter()
+            .find(|node| node.label == "a")
+            .expect("AnyTLS node imported");
+        assert_eq!(node.protocol, ProxyProtocol::AnyTls);
+        assert!(node.tls_insecure);
+        assert_eq!(node.tls_sni.as_deref(), Some("b.example.com"));
+    }
+
+    #[test]
+    fn anytls_uri_list_creates_default_groups_and_routes_through_them() {
+        let uri_list = "anytls://pw@node.example.com:5751?sni=node.example.com&insecure=1#AnyTLS%E8%8A%82%E7%82%B9\n";
+        let bundle = import_subscription_payload(uri_list, &opts("订阅")).unwrap();
+        assert_eq!(bundle.profile.nodes.len(), 1);
+        let node = &bundle.profile.nodes[0];
+        assert_eq!(node.protocol, ProxyProtocol::AnyTls);
+        assert!(node.tls_insecure);
+        assert_eq!(bundle.profile.groups.len(), 2);
+        assert!(matches!(
+            bundle.profile.runtime.default_target,
+            Target::Group { .. }
+        ));
+        assert!(crate::compile::compile_profile(&bundle.profile).is_ok());
     }
 
     #[test]

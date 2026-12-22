@@ -379,6 +379,7 @@ pub async fn trace(
                 endpoint: endpoint.clone(),
                 secret_reference: None,
                 server_name: None,
+                tls_insecure: false,
             };
             let result = proxy::connect(&config, &target, timeout)
                 .await
@@ -396,6 +397,7 @@ pub async fn trace(
                 endpoint: endpoint.clone(),
                 secret_reference: None,
                 server_name: None,
+                tls_insecure: false,
             };
             let result = proxy::connect(&config, &target, timeout)
                 .await

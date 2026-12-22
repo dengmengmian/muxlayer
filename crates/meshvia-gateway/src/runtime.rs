@@ -23,9 +23,9 @@ use zeroize::Zeroizing;
 
 use crate::connections::{ConnectionTracker, IngressTag, OutboundRef, RuleRef};
 use crate::inbound::{
-    DirectOutbound, HostResolver, InboundCounters, InboundLimits, InboundOutbound, InboundServer,
-    InboundStatus, IngressRouter, NativeProxyOutbound, RateController, RouteDecision, RouteFailure,
-    RouteFailureKind, RouterSlot, SystemHostResolver, TrojanOutbound,
+    AnyTlsOutbound, DirectOutbound, HostResolver, InboundCounters, InboundLimits, InboundOutbound,
+    InboundServer, InboundStatus, IngressRouter, NativeProxyOutbound, RateController,
+    RouteDecision, RouteFailure, RouteFailureKind, RouterSlot, SystemHostResolver, TrojanOutbound,
 };
 use crate::outbound::{
     OutboundAuthorization, OutboundCapabilities, OutboundHealth, OutboundId, OutboundKind,
@@ -61,6 +61,7 @@ pub enum GatewayOutboundKind {
     Socks5,
     Shadowsocks,
     Trojan,
+    AnyTls,
 }
 
 impl GatewayOutboundKind {
@@ -71,11 +72,12 @@ impl GatewayOutboundKind {
             Self::Socks5 => "socks5",
             Self::Shadowsocks => "shadowsocks",
             Self::Trojan => "trojan",
+            Self::AnyTls => "anytls",
         }
     }
 
     pub const fn uses_tls(self) -> bool {
-        matches!(self, Self::HttpsProxy | Self::Trojan)
+        matches!(self, Self::HttpsProxy | Self::Trojan | Self::AnyTls)
     }
 
     fn outbound_kind(self) -> OutboundKind {
@@ -85,12 +87,15 @@ impl GatewayOutboundKind {
             Self::Socks5 => OutboundKind::Socks5Proxy,
             Self::Shadowsocks => OutboundKind::Shadowsocks,
             Self::Trojan => OutboundKind::Trojan,
+            Self::AnyTls => OutboundKind::AnyTls,
         }
     }
 
     fn provider_id(self) -> &'static str {
         match self {
-            Self::HttpConnect | Self::HttpsProxy | Self::Socks5 | Self::Trojan => "native",
+            Self::HttpConnect | Self::HttpsProxy | Self::Socks5 | Self::Trojan | Self::AnyTls => {
+                "native"
+            }
             Self::Shadowsocks => "outline",
         }
     }
@@ -132,9 +137,9 @@ impl GatewayOutboundKind {
                 subnet_forwarding: false,
                 remote_sharing: false,
             },
-            Self::Trojan => OutboundCapabilities {
+            Self::Trojan | Self::AnyTls => OutboundCapabilities {
                 tcp: true,
-                // Trojan UDP framing is not implemented in M1.
+                // Trojan/AnyTLS UDP framing is not implemented in M1.
                 udp: false,
                 ipv4: true,
                 ipv6: true,
@@ -174,9 +179,13 @@ pub struct GatewayOutboundConfig {
     pub method: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_reference: Option<String>,
-    /// Optional TLS SNI override for HTTPS proxy / Trojan nodes.
+    /// Optional TLS SNI override for HTTPS proxy / Trojan / AnyTLS nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_name: Option<String>,
+    /// Per-node opt-out of upstream certificate verification, mirrored from an
+    /// imported `skip-cert-verify: true`. Off by default.
+    #[serde(default)]
+    pub tls_insecure: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,7 +215,9 @@ impl GatewayOutboundConfig {
             GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5 => {
                 format!("{}:{}", self.kind.as_str(), self.endpoint.label())
             }
-            GatewayOutboundKind::HttpsProxy | GatewayOutboundKind::Trojan => format!(
+            GatewayOutboundKind::HttpsProxy
+            | GatewayOutboundKind::Trojan
+            | GatewayOutboundKind::AnyTls => format!(
                 "{}:{}:{}",
                 self.kind.as_str(),
                 self.endpoint.label(),
@@ -406,16 +417,18 @@ impl GatewayConfig {
                     ));
                 }
             }
-            if outbound.kind == GatewayOutboundKind::Trojan
-                && outbound
-                    .secret_reference
-                    .as_deref()
-                    .unwrap_or_default()
-                    .is_empty()
+            if matches!(
+                outbound.kind,
+                GatewayOutboundKind::Trojan | GatewayOutboundKind::AnyTls
+            ) && outbound
+                .secret_reference
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
             {
                 return Err(MeshError::with_context(
                     ErrorCode::InvalidConfiguration,
-                    "a Trojan outbound needs a password secret reference",
+                    "a Trojan/AnyTLS outbound needs a password secret reference",
                 ));
             }
             if outbound.kind.uses_tls() {
@@ -2224,6 +2237,7 @@ impl GatewayRuntime {
                 let probe = proxy::probe_https_proxy(
                     &outbound.endpoint,
                     outbound.server_name.as_deref(),
+                    outbound.tls_insecure,
                     credentials.as_ref(),
                     target,
                     self.options.probe_timeout,
@@ -2242,6 +2256,26 @@ impl GatewayRuntime {
                 let probe = proxy::probe_trojan(
                     &outbound.endpoint,
                     outbound.server_name.as_deref(),
+                    outbound.tls_insecure,
+                    &secret,
+                    target,
+                    self.options.probe_timeout,
+                )
+                .await;
+                Ok(proxy_probe_to_gateway(Some(&outbound.id), &probe))
+            }
+            GatewayOutboundKind::AnyTls => {
+                let reference = outbound.secret_reference.as_deref().ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidConfiguration,
+                        "an AnyTLS outbound needs a password secret reference",
+                    )
+                })?;
+                let secret = self.secrets.resolve(reference).await?;
+                let probe = crate::anytls::probe(
+                    &outbound.endpoint,
+                    outbound.server_name.as_deref(),
+                    outbound.tls_insecure,
                     &secret,
                     target,
                     self.options.probe_timeout,
@@ -2367,6 +2401,7 @@ impl GatewayRuntime {
                     endpoint: outbound.endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
                     server_name: outbound.server_name.clone(),
+                    tls_insecure: outbound.tls_insecure,
                 };
                 let credentials = self.resolve_credentials(outbound).await?;
                 Ok(Arc::new(NativeProxyOutbound::new_with_credentials(
@@ -2389,8 +2424,31 @@ impl GatewayRuntime {
                     endpoint: outbound.endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
                     server_name: outbound.server_name.clone(),
+                    tls_insecure: outbound.tls_insecure,
                 };
                 Ok(Arc::new(TrojanOutbound::new(
+                    id,
+                    config,
+                    secret.as_str(),
+                    self.options.probe_timeout,
+                )?))
+            }
+            GatewayOutboundKind::AnyTls => {
+                let reference = outbound.secret_reference.as_deref().ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidConfiguration,
+                        "an AnyTLS outbound needs a password secret reference",
+                    )
+                })?;
+                let secret = self.secrets.resolve(reference).await?;
+                let config = NativeProxyConfig {
+                    protocol: ProxyProtocol::AnyTls,
+                    endpoint: outbound.endpoint.clone(),
+                    secret_reference: outbound.secret_reference.clone(),
+                    server_name: outbound.server_name.clone(),
+                    tls_insecure: outbound.tls_insecure,
+                };
+                Ok(Arc::new(AnyTlsOutbound::new(
                     id,
                     config,
                     secret.as_str(),
@@ -2503,7 +2561,7 @@ impl GatewayRuntime {
         failure_tx: watch::Sender<Option<MeshError>>,
     ) -> Result<ActiveExtra, MeshError> {
         let config = &built.config;
-        let max_connections = config.max_connections.unwrap_or(64).clamp(1, 1024) as usize;
+        let max_connections = config.max_connections.unwrap_or(512).clamp(1, 1024) as usize;
         let limits = InboundLimits {
             max_connections,
             ..InboundLimits::default()
@@ -2624,7 +2682,7 @@ impl GatewayRuntime {
                     accepted: snapshot.accepted,
                     rejected: snapshot.rejected,
                     active: snapshot.active,
-                    max_connections: extra.request.max_connections.unwrap_or(64) as usize,
+                    max_connections: extra.request.max_connections.unwrap_or(512) as usize,
                     upload_limit_bps: extra.request.upload_limit_bps,
                     download_limit_bps: extra.request.download_limit_bps,
                 }
@@ -3118,6 +3176,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id().unwrap().to_string();
         let outbound = GatewayOutboundConfig {
@@ -3147,6 +3206,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id().unwrap().to_string();
         config.outbounds.push(GatewayOutboundConfig {
@@ -3516,6 +3576,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id().unwrap().to_string();
         let error = runtime
@@ -3574,6 +3635,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id().unwrap().to_string();
         runtime
@@ -3751,6 +3813,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
             server_name: None,
+            tls_insecure: false,
         };
         let id = base.derived_id().unwrap().to_string();
         let config = GatewayConfig {

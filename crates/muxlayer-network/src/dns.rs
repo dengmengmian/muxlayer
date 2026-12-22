@@ -164,9 +164,12 @@ impl DnsRuntime {
                 (filtered, 60, "system".to_owned())
             }
             DnsRoute::Direct => {
-                let server = match server {
-                    Some(server) => server,
-                    None => {
+                // Split rules pin one server; the default direct route tries
+                // every configured server in order so one unreachable DoH
+                // provider does not fail every uncached lookup.
+                let candidates: Vec<&DnsServer> = match server {
+                    Some(server) => vec![server],
+                    None if config.servers.is_empty() => {
                         if config.leak_policy == DnsLeakPolicy::AllowLocalFallback {
                             let addresses = system_resolve(&normalized).await?;
                             let filtered = filter_families(&addresses, &config);
@@ -189,22 +192,39 @@ impl DnsRuntime {
                             "DNS 策略为直连解析但未配置 DNS 服务器",
                         ));
                     }
+                    None => config.servers.iter().collect(),
                 };
-                if server.via.is_some() {
-                    return Err(NetworkError::new(
-                        "dns_via_outbound_unsupported",
-                        "M1 不支持经代理出口访问 DNS 服务器",
-                    ));
+                let mut resolved_server = None;
+                let mut last_error = None;
+                for candidate in candidates {
+                    if candidate.via.is_some() {
+                        last_error = Some(NetworkError::new(
+                            "dns_via_outbound_unsupported",
+                            "M1 不支持经代理出口访问 DNS 服务器",
+                        ));
+                        continue;
+                    }
+                    match query_server(candidate, &normalized, &config, &self.query_id).await {
+                        Ok(addresses) => {
+                            let filtered = filter_families(&addresses.0, &config);
+                            if filtered.is_empty() {
+                                last_error = Some(NetworkError::new(
+                                    "dns_no_addresses",
+                                    format!("{normalized} 没有符合 IPv4/IPv6 策略的地址"),
+                                ));
+                                continue;
+                            }
+                            resolved_server = Some((filtered, addresses.1, candidate.name.clone()));
+                            break;
+                        }
+                        Err(error) => last_error = Some(error),
+                    }
                 }
-                let addresses = query_server(server, &normalized, &config, &self.query_id).await?;
-                let filtered = filter_families(&addresses.0, &config);
-                if filtered.is_empty() {
-                    return Err(NetworkError::new(
-                        "dns_no_addresses",
-                        format!("{normalized} 没有符合 IPv4/IPv6 策略的地址"),
-                    ));
-                }
-                (filtered, addresses.1, format!("dns:{}", server.name))
+                let Some((filtered, ttl, server_name)) = resolved_server else {
+                    return Err(last_error
+                        .unwrap_or_else(|| NetworkError::new("dns_no_server", "DNS 解析失败")));
+                };
+                (filtered, ttl, format!("dns:{server_name}"))
             }
             DnsRoute::Outbound { .. } => {
                 return Err(NetworkError::new(
@@ -273,7 +293,7 @@ impl DnsRuntime {
         }
         match &config.default_route {
             DnsRoute::System => Ok((DnsRoute::System, None)),
-            DnsRoute::Direct => Ok((DnsRoute::Direct, config.servers.first())),
+            DnsRoute::Direct => Ok((DnsRoute::Direct, None)),
             DnsRoute::Outbound { .. } => Ok((DnsRoute::Outbound { id: String::new() }, None)),
         }
     }

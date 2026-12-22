@@ -345,6 +345,7 @@ mod tests {
             method: None,
             secret_ref: None,
             tls_sni: None,
+            tls_insecure: false,
             credential_fingerprint: None,
             enabled: true,
             favorite: false,

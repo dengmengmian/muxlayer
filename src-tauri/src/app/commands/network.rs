@@ -324,6 +324,25 @@ pub async fn network_set_system_proxy(
     json(&status)
 }
 
+/// Classify a pasted/Opend import input (subscription URL, import link, node
+/// link, URI list, Base64, Clash YAML) without touching the network. Returns
+/// JSON `{kind: "subscription", url} | {kind: "config_text", format, text}`.
+#[tauri::command]
+#[specta::specta]
+pub fn network_resolve_import_input(input: String) -> Result<String, AppError> {
+    let resolved = muxlayer_network::import::resolve_import_input(&input).map_err(to_app)?;
+    json(&resolved)
+}
+
+/// Take a deep link received before the UI was ready (cold start).
+#[tauri::command]
+#[specta::specta]
+pub fn network_take_pending_deeplink(
+    state: State<'_, NetworkManager>,
+) -> Result<Option<String>, AppError> {
+    Ok(state.take_deeplink())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn network_probe_node(

@@ -29,7 +29,9 @@ use crate::outbound::OutboundId;
 use crate::proxy::{self, NativeProxyConfig, ProxyCredentials, ProxyTarget};
 
 const MAX_HTTP_HEADER: usize = 16 * 1024;
-const DEFAULT_MAX_CONNECTIONS: usize = 64;
+// System-wide proxy usage keeps many browser keep-alive tunnels open at once;
+// 64 saturated with a few tabs and made the ingress drop new connections.
+const DEFAULT_MAX_CONNECTIONS: usize = 512;
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A UDP association lives only as long as its TCP control connection and is
 /// additionally bounded by inactivity. It never outlives both.
@@ -352,6 +354,41 @@ impl InboundOutbound for TrojanOutbound {
             self.timeout,
         )
         .await
+    }
+
+    fn udp_supported(&self) -> bool {
+        false
+    }
+}
+
+/// AnyTLS outbound. TCP over TLS with password authentication and multiplexed
+/// streams; sessions are reused across connections. UDP is unsupported.
+pub struct AnyTlsOutbound {
+    id: OutboundId,
+    client: Arc<crate::anytls::AnyTlsClient>,
+}
+
+impl AnyTlsOutbound {
+    pub fn new(
+        id: OutboundId,
+        config: proxy::NativeProxyConfig,
+        password: &str,
+        timeout: Duration,
+    ) -> Result<Self, MeshError> {
+        let client = crate::anytls::AnyTlsClient::new(&config, password, timeout)?;
+        Ok(Self { id, client })
+    }
+}
+
+#[async_trait]
+impl InboundOutbound for AnyTlsOutbound {
+    fn outbound_id(&self) -> &OutboundId {
+        &self.id
+    }
+
+    async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
+        let stream = self.client.connect(target).await?;
+        Ok(Box::pin(stream))
     }
 
     fn udp_supported(&self) -> bool {
@@ -2824,6 +2861,7 @@ mod tests {
             },
             secret_reference: None,
             server_name: None,
+            tls_insecure: false,
         };
         let outbound = Arc::new(
             NativeProxyOutbound::new(
@@ -3305,6 +3343,7 @@ mod tests {
             endpoint: crate::proxy::parse_proxy_endpoint(proxy_address),
             secret_reference: None,
             server_name: None,
+            tls_insecure: false,
         };
         let outbound = Arc::new(
             NativeProxyOutbound::new(

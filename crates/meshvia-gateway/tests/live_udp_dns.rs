@@ -192,6 +192,7 @@ async fn efanapp_socks5_udp_carries_a_real_dns_query() {
         enabled: true,
         subscription_id: None,
         server_name: None,
+        tls_insecure: false,
     };
     let id = base.derived_id().unwrap().to_string();
     let config = GatewayConfig {
@@ -255,6 +256,7 @@ async fn native_shadowsocks_udp_carries_a_real_dns_query() {
         enabled: true,
         subscription_id: None,
         server_name: None,
+        tls_insecure: false,
     };
     let id = base.derived_id().unwrap().to_string();
     let config = GatewayConfig {

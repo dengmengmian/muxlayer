@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::ai::{self, AiHooks};
-use crate::clash::{import_clash_yaml, ImportOptions, ImportedBundle, PendingSecret};
+use crate::clash::{import_subscription_payload, ImportOptions, ImportedBundle, PendingSecret};
 use crate::compile::compile_profile;
 use crate::config::{
     AppPolicyMode, ConfigIssue, DnsConfig, ImportReport, NativeConfig, Profile, ProxyGroup,
@@ -51,8 +51,8 @@ use crate::processes::{
 use crate::secret::{open_default_secret_store, SecretStore};
 use crate::store::{export_config, import_config, NetworkConfigStore};
 use crate::subscription::{
-    fetch_subscription, plan_subscription_update, validate_subscription_url,
-    SubscriptionPreviewSummary, SubscriptionUpdatePlan,
+    fetch_subscription, managed_default_groups, plan_subscription_update,
+    validate_subscription_url, SubscriptionPreviewSummary, SubscriptionUpdatePlan,
 };
 use crate::util::{
     generate_id, node_secret_reference, now_ms, secret_fingerprint, subscription_secret_reference,
@@ -98,7 +98,9 @@ impl GatewaySecretResolver {
                     ProxyProtocol::HttpConnect
                     | ProxyProtocol::HttpsProxy
                     | ProxyProtocol::Socks5 => SecretFormat::ProxyCredentials,
-                    ProxyProtocol::Shadowsocks | ProxyProtocol::Trojan => SecretFormat::Plain,
+                    ProxyProtocol::Shadowsocks | ProxyProtocol::Trojan | ProxyProtocol::AnyTls => {
+                        SecretFormat::Plain
+                    }
                 };
                 formats.insert(reference.clone(), format);
             }
@@ -172,7 +174,11 @@ impl HostResolver for DnsHostResolver {
                 "dns_timeout" => ErrorCode::PlatformTimeout,
                 _ => ErrorCode::DnsResolutionFailed,
             };
-            MeshError::with_context(code, error.message)
+            let context = match error.detail.filter(|detail| !detail.is_empty()) {
+                Some(detail) => format!("{}（{detail}）", error.message),
+                None => error.message,
+            };
+            MeshError::with_context(code, context)
         })
     }
 }
@@ -264,12 +270,15 @@ pub struct SubscriptionView {
     pub id: String,
     pub name: String,
     pub source_label: String,
+    pub enabled: bool,
     pub auto_refresh: bool,
     pub refresh_interval_hours: u32,
     pub updated_at_ms: u64,
     pub last_error: Option<String>,
     pub usage: Option<SubscriptionUsage>,
     pub node_count: usize,
+    pub available_count: usize,
+    pub unsupported_nodes: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -398,6 +407,8 @@ pub struct ImportPreviewView {
     pub profile: Profile,
     pub report: ImportReport,
     pub blocking_issues: Vec<ConfigIssue>,
+    /// Format recognised from the input (`clash_yaml`, `uri_list`, `base64_uri_list`).
+    pub detected_format: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -523,6 +534,9 @@ pub struct AiCorrelationView {
 
 pub struct NetworkService {
     state_dir: PathBuf,
+    /// True for the production service (`open`): arms the detached
+    /// system-proxy watchdog so SIGKILL/crash still restores the proxy.
+    spawn_watchdog: bool,
     store: NetworkConfigStore,
     secrets: Arc<dyn SecretStore>,
     resolver: Arc<GatewaySecretResolver>,
@@ -545,6 +559,82 @@ pub struct NetworkService {
     ai_shim_addr: StdMutex<Option<std::net::SocketAddr>>,
     ai_pending: StdMutex<BTreeMap<String, AiPendingRequest>>,
     ai_correlations: StdMutex<std::collections::VecDeque<AiCorrelation>>,
+}
+
+/// Spawn a detached same-user watchdog once per process. It waits for this
+/// process to exit (including SIGKILL, where no in-process cleanup can run)
+/// and then applies the journal-based transactional recovery: restore only if
+/// the system proxy still points at our target, never overwrite a third party.
+fn spawn_proxy_watchdog_process(state_dir: &std::path::Path) {
+    use std::sync::atomic::AtomicBool;
+    static SPAWNED: AtomicBool = AtomicBool::new(false);
+    if SPAWNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        SPAWNED.store(false, Ordering::SeqCst);
+        return;
+    };
+    let spawned = std::process::Command::new(exe)
+        .arg("--network-proxy-watchdog")
+        .arg(std::process::id().to_string())
+        .arg(state_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        SPAWNED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Entry used by the desktop binary before Tauri starts. Returns true when
+/// the process was a proxy watchdog and should exit.
+pub fn run_proxy_watchdog_if_requested() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--network-proxy-watchdog") {
+        return false;
+    }
+    let parent = args.get(2).and_then(|value| value.parse::<u32>().ok());
+    let state_dir = args.get(3).map(PathBuf::from);
+    let (Some(parent), Some(state_dir)) = (parent, state_dir) else {
+        return true;
+    };
+    while process_alive(parent) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let manager = SystemProxyManager::new(&state_dir);
+    manager.recover();
+    let note = manager
+        .recovery_note()
+        .unwrap_or_else(|| "no journal".to_owned());
+    let line = format!(
+        "{} watchdog_recovered={} {}\n",
+        now_ms(),
+        manager.recovery_note().is_some(),
+        note
+    );
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir.join("system-proxy-watchdog.log"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+    true
+}
+
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 fn app_policy_connection_view(
@@ -584,7 +674,7 @@ impl NetworkService {
         let state_dir = state_dir.into();
         let secrets = open_default_secret_store(&state_dir)?;
         let system_proxy = SystemProxyManager::new(&state_dir);
-        Self::open_with(state_dir, secrets, system_proxy)
+        Self::open_with_mode(state_dir, secrets, system_proxy, true)
     }
 
     /// Open with injected dependencies (used by tests and platform ports).
@@ -592,6 +682,15 @@ impl NetworkService {
         state_dir: impl Into<PathBuf>,
         secrets: Arc<dyn SecretStore>,
         system_proxy: Arc<SystemProxyManager>,
+    ) -> NetworkResult<Arc<Self>> {
+        Self::open_with_mode(state_dir, secrets, system_proxy, false)
+    }
+
+    fn open_with_mode(
+        state_dir: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        system_proxy: Arc<SystemProxyManager>,
+        spawn_watchdog: bool,
     ) -> NetworkResult<Arc<Self>> {
         let state_dir = state_dir.into();
         std::fs::create_dir_all(&state_dir)?;
@@ -639,6 +738,7 @@ impl NetworkService {
             .and_then(|listener| listener.local_addr().ok());
         let service = Arc::new(Self {
             state_dir,
+            spawn_watchdog,
             store,
             secrets,
             resolver,
@@ -1294,6 +1394,9 @@ impl NetworkService {
                             return Err(error);
                         }
                         retargeted = true;
+                        if self.spawn_watchdog {
+                            spawn_proxy_watchdog_process(&self.state_dir);
+                        }
                     }
                 }
             }
@@ -1657,7 +1760,16 @@ impl NetworkService {
             subscription_id: None,
             nodes_only: false,
         };
-        let bundle = import_clash_yaml(yaml, &options)?;
+        let bundle = import_subscription_payload(yaml, &options)?;
+        let detected_format = if bundle.report.source == "clash" {
+            if yaml.contains("proxies:") || yaml.contains("proxy-groups:") {
+                "clash_yaml".to_owned()
+            } else {
+                "base64_uri_list".to_owned()
+            }
+        } else {
+            "uri_list".to_owned()
+        };
         let blocking: Vec<ConfigIssue> = bundle
             .report
             .issues
@@ -1705,6 +1817,7 @@ impl NetworkService {
             profile: preview_profile,
             report,
             blocking_issues: blocking,
+            detected_format,
         })
     }
 
@@ -1951,8 +2064,15 @@ impl NetworkService {
             .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
             .map(|node| node.id.clone())
             .collect();
+        let managed = managed_default_groups(&active, subscription_id);
         let mut issues = Vec::new();
         for group in &active.groups {
+            if managed
+                .as_ref()
+                .is_some_and(|(auto_id, select_id)| group.id == *auto_id || group.id == *select_id)
+            {
+                continue;
+            }
             for member in &group.members {
                 let id = member.strip_prefix("node:").unwrap_or(member);
                 if node_ids.contains(id) {
@@ -2018,6 +2138,14 @@ impl NetworkService {
         profile
             .nodes
             .retain(|node| node.subscription_id.as_deref() != Some(subscription_id));
+        if let Some((auto_id, select_id)) = &managed {
+            profile
+                .groups
+                .retain(|group| group.id != *auto_id && group.id != *select_id);
+            if matches!(&profile.runtime.default_target, Target::Group { id } if id == select_id) {
+                profile.runtime.default_target = Target::Direct;
+            }
+        }
         // If a group lost all members, record a clear validation failure.
         let (candidate, old_profile, mut removed) = self.build_candidate_with_profile(profile)?;
         removed.extend(removed_refs);
@@ -2034,7 +2162,7 @@ impl NetworkService {
         };
         let now = now_ms();
         for subscription in profile.subscriptions.clone() {
-            if !subscription.auto_refresh {
+            if !subscription.enabled || !subscription.auto_refresh {
                 continue;
             }
             let interval_ms = u64::from(subscription.refresh_interval_hours.max(1)) * 3_600_000;
@@ -2132,6 +2260,8 @@ impl NetworkService {
                             "本地代理已启动，但系统代理未接管：{}",
                             mesh_error_text(&error)
                         ));
+                    } else if self.spawn_watchdog {
+                        spawn_proxy_watchdog_process(&self.state_dir);
                     }
                 }
             }
@@ -2214,6 +2344,9 @@ impl NetworkService {
                     )
                 })?;
             result.map_err(NetworkError::from)?;
+            if self.spawn_watchdog {
+                spawn_proxy_watchdog_process(&self.state_dir);
+            }
         } else {
             let manager = self.system_proxy.clone();
             let result = tokio::task::spawn_blocking(move || manager.disable(force))
@@ -2494,6 +2627,7 @@ impl NetworkService {
                 id: sub.id.clone(),
                 name: sub.name.clone(),
                 source_label: sub.source_label.clone(),
+                enabled: sub.enabled,
                 auto_refresh: sub.auto_refresh,
                 refresh_interval_hours: sub.refresh_interval_hours,
                 updated_at_ms: sub.updated_at_ms,
@@ -2504,6 +2638,14 @@ impl NetworkService {
                     .iter()
                     .filter(|node| node.subscription_id.as_deref() == Some(sub.id.as_str()))
                     .count(),
+                available_count: profile
+                    .nodes
+                    .iter()
+                    .filter(|node| {
+                        node.subscription_id.as_deref() == Some(sub.id.as_str()) && node.enabled
+                    })
+                    .count(),
+                unsupported_nodes: sub.unsupported_nodes,
             })
             .collect();
         let mut blocking_issues = profile.blocking_issues();

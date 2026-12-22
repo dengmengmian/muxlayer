@@ -321,13 +321,13 @@ impl SystemProxyManager {
                         (
                             SystemProxyState::Active,
                             true,
-                            "系统代理已指向 MeshVia 本地入口。".to_owned(),
+                            "系统代理已指向 MuxLayer 本地入口。".to_owned(),
                         )
                     } else {
                         (
                             SystemProxyState::Overridden,
                             true,
-                            "MeshVia 设置的系统代理已被其他应用修改；当前流量不会按 MeshVia 规则转发。"
+                            "MuxLayer 设置的系统代理已被其他应用修改；当前流量不会按 MuxLayer 规则转发。"
                                 .to_owned(),
                         )
                     }
@@ -407,7 +407,7 @@ impl SystemProxyManager {
         if target.host != "127.0.0.1" || target.port == 0 {
             return Err(MeshError::with_context(
                 ErrorCode::InvalidConfiguration,
-                "系统代理只能指向 MeshVia 的 127.0.0.1 本地入口",
+                "系统代理只能指向 MuxLayer 的 127.0.0.1 本地入口",
             ));
         }
         let mut state = self

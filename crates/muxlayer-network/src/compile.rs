@@ -40,6 +40,7 @@ fn map_protocol(protocol: ProxyProtocol) -> GwKind {
         ProxyProtocol::Socks5 => GwKind::Socks5,
         ProxyProtocol::Shadowsocks => GwKind::Shadowsocks,
         ProxyProtocol::Trojan => GwKind::Trojan,
+        ProxyProtocol::AnyTls => GwKind::AnyTls,
     }
 }
 
@@ -217,6 +218,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             method: node.method.clone(),
             secret_reference: node.secret_ref.clone(),
             server_name: node.tls_sni.clone(),
+            tls_insecure: node.tls_insecure,
             enabled: node.enabled,
             subscription_id: node.subscription_id.clone(),
         };
@@ -743,6 +745,7 @@ mod tests {
             method: None,
             secret_ref: None,
             tls_sni: None,
+            tls_insecure: false,
             credential_fingerprint: None,
             enabled: true,
             favorite: false,
@@ -761,6 +764,7 @@ mod tests {
             method: None,
             secret_ref: Some("node/node_b".to_owned()),
             tls_sni: Some("tr.example.com".to_owned()),
+            tls_insecure: false,
             credential_fingerprint: None,
             enabled: true,
             favorite: false,
@@ -927,11 +931,13 @@ mod tests {
             name: "测试订阅".to_owned(),
             url_ref: "url/sub_1".to_owned(),
             source_label: "https://sub.example".to_owned(),
+            enabled: true,
             auto_refresh: false,
             refresh_interval_hours: 24,
             updated_at_ms: 0,
             last_error: None,
             usage: None,
+            unsupported_nodes: 0,
         });
         let mut node = profile.nodes[0].clone();
         node.id = "node_sub".to_owned();

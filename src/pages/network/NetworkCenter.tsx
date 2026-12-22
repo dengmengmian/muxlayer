@@ -1,4 +1,12 @@
-import { Navigate, NavLink, useParams } from "react-router-dom";
+import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Navigate,
+  NavLink,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import { Button, Dot, Tag } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
@@ -27,6 +35,43 @@ export function NetworkCenter() {
   const params = useParams();
   const submit = useSubmit();
   const overview = useResource(loadOverview, 2000);
+  const navigate = useNavigate();
+  const location = useLocation();
+  // `muxlayer://install-config` deep links: forward to the Proxy page, which
+  // owns the import preview dialog (cold-start links are queued in the
+  // backend and picked up there).
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<string>("network://deeplink", (event) => {
+      if (typeof event.payload !== "string") return;
+      if (location.pathname.includes("/network/proxy")) {
+        window.dispatchEvent(
+          new CustomEvent("muxlayer-deeplink", { detail: event.payload })
+        );
+      } else {
+        try {
+          sessionStorage.setItem("muxlayer.pendingDeeplink", event.payload);
+        } catch {
+          // storage unavailable: the backend queue still holds nothing for a
+          // warm event, so dispatch after navigation via a global.
+          (
+            window as unknown as { __muxlayerPendingDeeplink?: string }
+          ).__muxlayerPendingDeeplink = event.payload;
+        }
+        navigate("/network/proxy?deeplink=1");
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [location.pathname, navigate]);
   const section = ALL.find((key) => key === params.section);
   if (!section || section === "overview") {
     return <Navigate replace to="/network/proxy" />;

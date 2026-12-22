@@ -39,6 +39,9 @@ pub enum ProxyProtocol {
     Shadowsocks,
     /// Trojan over TLS (TCP only; UDP is not supported in M1).
     Trojan,
+    /// AnyTLS over TLS with multiplexed streams (TCP only; UDP is not
+    /// supported in M1).
+    AnyTls,
 }
 
 /// Upstream proxy credentials. They are only built from the platform secure
@@ -163,6 +166,7 @@ impl ProxyProtocol {
             Self::Socks5 => "socks5",
             Self::Shadowsocks => "shadowsocks",
             Self::Trojan => "trojan",
+            Self::AnyTls => "anytls",
         }
     }
 }
@@ -243,6 +247,10 @@ pub struct NativeProxyConfig {
     /// Optional TLS SNI override for TLS-based proxy protocols.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_name: Option<String>,
+    /// Disable upstream certificate verification for nodes imported from
+    /// configs that explicitly set `skip-cert-verify: true`. Off by default.
+    #[serde(default)]
+    pub tls_insecure: bool,
 }
 
 impl NativeProxyConfig {
@@ -272,7 +280,7 @@ pub async fn probe_with_credentials(
         ProxyProtocol::HttpConnect => probe_http(endpoint, credentials, target, timeout).await,
         ProxyProtocol::Socks5 => probe_socks5(endpoint, credentials, target, timeout).await,
         ProxyProtocol::HttpsProxy => {
-            probe_https_proxy(endpoint, None, credentials, target, timeout).await
+            probe_https_proxy(endpoint, None, false, credentials, target, timeout).await
         }
         ProxyProtocol::Shadowsocks => ProxyProbe {
             protocol,
@@ -296,6 +304,18 @@ pub async fn probe_with_credentials(
             udp_supported: None,
             latency_ms: None,
             detail: "Trojan probe requires a stored password; use probe_trojan".to_owned(),
+            observed_at_ms: now_ms(),
+        },
+        ProxyProtocol::AnyTls => ProxyProbe {
+            protocol,
+            endpoint: endpoint.clone(),
+            target: target.clone(),
+            handshake: ProxyHandshake::Unsupported,
+            tcp_reachable: false,
+            tcp_connect_supported: false,
+            udp_supported: Some(false),
+            latency_ms: None,
+            detail: "AnyTLS probe requires a stored password; use anytls::probe".to_owned(),
             observed_at_ms: now_ms(),
         },
     };
@@ -365,7 +385,7 @@ pub async fn verify_endpoints(
     results
 }
 
-async fn connect_proxy(
+pub(crate) async fn connect_proxy(
     endpoint: &ProxyEndpoint,
     timeout: Duration,
 ) -> Result<TcpStream, MeshError> {
@@ -882,10 +902,12 @@ pub async fn connect_with_credentials(
             socks5_connect(&mut stream, target).await?;
             Ok(stream)
         }
-        ProxyProtocol::HttpsProxy | ProxyProtocol::Trojan => Err(MeshError::with_context(
-            ErrorCode::PlatformUnsupported,
-            "TLS proxy protocols need connect_tunnel_with_credentials",
-        )),
+        ProxyProtocol::HttpsProxy | ProxyProtocol::Trojan | ProxyProtocol::AnyTls => {
+            Err(MeshError::with_context(
+                ErrorCode::PlatformUnsupported,
+                "TLS proxy protocols need connect_tunnel_with_credentials",
+            ))
+        }
         ProxyProtocol::Shadowsocks => Err(MeshError::with_context(
             ErrorCode::PlatformUnsupported,
             "native Shadowsocks is not implemented; select an evaluated core before enabling it",
@@ -954,7 +976,8 @@ where
 
 /// TLS client configuration for proxy protocols. Uses the system trust store
 /// (honouring `SSL_CERT_FILE` on Unix); certificate verification is never
-/// disabled.
+/// disabled unless the node explicitly set `tls_insecure` from an imported
+/// `skip-cert-verify: true` field.
 fn proxy_tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
     CONFIG
@@ -976,6 +999,74 @@ fn proxy_tls_config() -> Arc<rustls::ClientConfig> {
         .clone()
 }
 
+/// Verifier used only when an imported node explicitly opted out of upstream
+/// certificate verification. Signature checks still run; only chain and name
+/// verification are skipped, matching Clash's `skip-cert-verify` behaviour.
+#[derive(Debug)]
+struct SkipCertificateVerification(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for SkipCertificateVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn proxy_tls_config_insecure() -> Arc<rustls::ClientConfig> {
+    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .expect("tls protocol versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(SkipCertificateVerification(provider)))
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Arc::new(config)
+        })
+        .clone()
+}
+
 fn tls_server_name(config: &NativeProxyConfig) -> String {
     config
         .server_name
@@ -984,9 +1075,10 @@ fn tls_server_name(config: &NativeProxyConfig) -> String {
         .unwrap_or_else(|| config.endpoint.host.clone())
 }
 
-async fn tls_connect(
+pub(crate) async fn tls_connect_mode(
     stream: TcpStream,
     server_name: &str,
+    insecure: bool,
     timeout: Duration,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MeshError> {
     let name = rustls::pki_types::ServerName::try_from(server_name.to_owned()).map_err(|_| {
@@ -995,7 +1087,12 @@ async fn tls_connect(
             "TLS server name is invalid",
         )
     })?;
-    let connector = tokio_rustls::TlsConnector::from(proxy_tls_config());
+    let tls_config = if insecure {
+        proxy_tls_config_insecure()
+    } else {
+        proxy_tls_config()
+    };
+    let connector = tokio_rustls::TlsConnector::from(tls_config);
     match tokio::time::timeout(timeout, connector.connect(name, stream)).await {
         Ok(Ok(tls)) => Ok(tls),
         Ok(Err(error)) => Err(MeshError::with_context(
@@ -1055,7 +1152,13 @@ async fn connect_trojan_inner(
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, MeshError> {
     let header = trojan_request_header(password, target)?;
     let stream = connect_proxy(&config.endpoint, timeout).await?;
-    let mut tls = tls_connect(stream, &tls_server_name(config), timeout).await?;
+    let mut tls = tls_connect_mode(
+        stream,
+        &tls_server_name(config),
+        config.tls_insecure,
+        timeout,
+    )
+    .await?;
     tls.write_all(&header).await.map_err(|error| {
         MeshError::with_context(
             ErrorCode::PlatformIo,
@@ -1083,7 +1186,13 @@ pub async fn connect_tunnel_with_credentials(
         }
         ProxyProtocol::HttpsProxy => {
             let stream = connect_proxy(&config.endpoint, timeout).await?;
-            let mut tls = tls_connect(stream, &tls_server_name(config), timeout).await?;
+            let mut tls = tls_connect_mode(
+                stream,
+                &tls_server_name(config),
+                config.tls_insecure,
+                timeout,
+            )
+            .await?;
             http_connect_over(&mut tls, credentials, target, timeout).await?;
             Ok(Box::pin(tls))
         }
@@ -1103,6 +1212,10 @@ pub async fn connect_tunnel_with_credentials(
             let tls = connect_trojan_inner(config, password, target, timeout).await?;
             Ok(Box::pin(tls))
         }
+        ProxyProtocol::AnyTls => Err(MeshError::with_context(
+            ErrorCode::PlatformUnsupported,
+            "AnyTLS needs its session-aware outbound",
+        )),
         ProxyProtocol::Shadowsocks => Err(MeshError::with_context(
             ErrorCode::PlatformUnsupported,
             "native Shadowsocks is not implemented; select an evaluated core before enabling it",
@@ -1153,6 +1266,7 @@ fn classify_http_connect_failure(
 pub async fn probe_https_proxy(
     endpoint: &ProxyEndpoint,
     server_name: Option<&str>,
+    tls_insecure: bool,
     credentials: Option<&ProxyCredentials>,
     target: &ProxyTarget,
     timeout: Duration,
@@ -1185,7 +1299,7 @@ pub async fn probe_https_proxy(
     let name = server_name
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(endpoint.host.as_str());
-    let mut tls = match tls_connect(stream, name, timeout).await {
+    let mut tls = match tls_connect_mode(stream, name, tls_insecure, timeout).await {
         Ok(tls) => tls,
         Err(error) => {
             probe.handshake = if error.code == ErrorCode::PlatformTimeout {
@@ -1223,6 +1337,7 @@ pub async fn probe_https_proxy(
 pub async fn probe_trojan(
     endpoint: &ProxyEndpoint,
     server_name: Option<&str>,
+    tls_insecure: bool,
     password: &str,
     target: &ProxyTarget,
     timeout: Duration,
@@ -1245,6 +1360,7 @@ pub async fn probe_trojan(
         endpoint: endpoint.clone(),
         secret_reference: None,
         server_name: server_name.map(str::to_owned),
+        tls_insecure,
     };
     let mut tls = match connect_trojan_inner(&config, password, target, timeout).await {
         Ok(tls) => {
@@ -2005,6 +2121,7 @@ mod tests {
             endpoint: parse_proxy_endpoint(address),
             secret_reference: None,
             server_name: None,
+            tls_insecure: false,
         }
     }
 
@@ -2207,6 +2324,7 @@ mod tests {
                 },
                 secret_reference: Some("secret://test".to_owned()),
                 server_name: None,
+                tls_insecure: false,
             },
             &target,
             Duration::from_secs(1),
