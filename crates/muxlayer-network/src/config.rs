@@ -1818,6 +1818,11 @@ pub struct DnsConfig {
     /// Optional Fake-IP capability; off by default in M1.
     #[serde(default)]
     pub fake_ip: bool,
+    /// Local host overrides (`hosts:`), normalized domain -> IP literals.
+    /// Overrides take precedence over route/system DNS and are never sent to
+    /// an upstream resolver.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hosts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 fn default_dns_route() -> DnsRoute {
@@ -1844,6 +1849,7 @@ impl Default for DnsConfig {
             ipv6: true,
             leak_policy: default_leak_policy(),
             fake_ip: false,
+            hosts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1851,6 +1857,46 @@ impl Default for DnsConfig {
 impl DnsConfig {
     pub fn validate(&self) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
+        if self.hosts.len() > 4096 {
+            issues.push(ConfigIssue::blocking(
+                "dns_hosts_too_many",
+                "dns.hosts",
+                "DNS hosts 覆写条目超过上限 4096",
+            ));
+        }
+        for (index, (domain, addresses)) in self.hosts.iter().enumerate() {
+            let field = format!("dns.hosts[{index}]");
+            let normalized = domain.trim().to_ascii_lowercase();
+            if normalized.is_empty()
+                || normalized.len() > 253
+                || normalized
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace())
+                || normalized.parse::<std::net::IpAddr>().is_ok()
+            {
+                issues.push(ConfigIssue::blocking(
+                    "dns_hosts_invalid_domain",
+                    &field,
+                    format!("hosts 域名无效：{domain}"),
+                ));
+            }
+            if addresses.is_empty() || addresses.len() > 32 {
+                issues.push(ConfigIssue::blocking(
+                    "dns_hosts_invalid_addresses",
+                    &field,
+                    format!("hosts 域名 {domain} 需要 1..=32 个 IP 地址"),
+                ));
+            }
+            for address in addresses {
+                if address.parse::<std::net::IpAddr>().is_err() {
+                    issues.push(ConfigIssue::blocking(
+                        "dns_hosts_invalid_ip",
+                        &field,
+                        format!("hosts 域名 {domain} 的地址不是 IP：{address}"),
+                    ));
+                }
+            }
+        }
         let mut server_ids = BTreeSet::new();
         for (index, server) in self.servers.iter().enumerate() {
             let field = format!("dns.servers[{index}]");
