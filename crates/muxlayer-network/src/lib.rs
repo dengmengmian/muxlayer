@@ -25,3 +25,4 @@ pub mod util;
 
 pub use config::*;
 pub use error::{NetworkError, NetworkResult};
+pub use meshvia_gateway::runtime::GatewayState;

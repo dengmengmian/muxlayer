@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 
 #[cfg(not(target_os = "macos"))]
 use crate::connections::NoProcessLookup;
-use crate::connections::ProcessLookup;
+use crate::connections::{LocalProcess, ProcessLookup};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_millis(900);
 const CACHE_TTL: Duration = Duration::from_secs(3);
@@ -40,7 +40,7 @@ pub struct MacProcessLookup {
 #[cfg(target_os = "macos")]
 struct CachedName {
     at: Instant,
-    name: Option<String>,
+    process: Option<LocalProcess>,
 }
 
 #[cfg(target_os = "macos")]
@@ -61,7 +61,7 @@ impl MacProcessLookup {
         }
     }
 
-    fn cached(&self, port: u16) -> Option<Option<String>> {
+    fn cached(&self, port: u16) -> Option<Option<LocalProcess>> {
         let cache = self
             .cache
             .lock()
@@ -69,10 +69,10 @@ impl MacProcessLookup {
         cache
             .get(&port)
             .filter(|entry| entry.at.elapsed() < CACHE_TTL)
-            .map(|entry| entry.name.clone())
+            .map(|entry| entry.process.clone())
     }
 
-    fn remember(&self, port: u16, name: Option<String>) {
+    fn remember(&self, port: u16, process: Option<LocalProcess>) {
         let mut cache = self
             .cache
             .lock()
@@ -87,7 +87,7 @@ impl MacProcessLookup {
             port,
             CachedName {
                 at: Instant::now(),
-                name,
+                process,
             },
         );
     }
@@ -96,7 +96,7 @@ impl MacProcessLookup {
 #[cfg(target_os = "macos")]
 #[async_trait]
 impl ProcessLookup for MacProcessLookup {
-    async fn lookup(&self, source: SocketAddr) -> Option<String> {
+    async fn lookup(&self, source: SocketAddr) -> Option<LocalProcess> {
         if !source.ip().is_loopback() || source.port() == 0 {
             return None;
         }
@@ -105,15 +105,15 @@ impl ProcessLookup for MacProcessLookup {
             return cached;
         }
         let permit = self.permits.clone().try_acquire_owned().ok()?;
-        let name = lookup_port(port, std::process::id()).await;
+        let process = lookup_port(port, std::process::id()).await;
         drop(permit);
-        self.remember(port, name.clone());
-        name
+        self.remember(port, process.clone());
+        process
     }
 }
 
 #[cfg(target_os = "macos")]
-async fn lookup_port(port: u16, self_pid: u32) -> Option<String> {
+async fn lookup_port(port: u16, self_pid: u32) -> Option<LocalProcess> {
     let output = tokio::time::timeout(
         LOOKUP_TIMEOUT,
         tokio::process::Command::new("lsof")
@@ -135,7 +135,13 @@ async fn lookup_port(port: u16, self_pid: u32) -> Option<String> {
     .ok()?
     .ok()?;
     let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    process_name(&path)
+    let name = process_name(&path)?;
+    let app_label = outer_app_label(&path);
+    Some(LocalProcess {
+        pid,
+        name,
+        app_label,
+    })
 }
 
 /// Parse `lsof -Fpc` records and return the first process that is not MeshVia.
@@ -161,11 +167,33 @@ fn process_name(path: &str) -> Option<String> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_owned());
-    let name = name.trim();
-    if name.is_empty() || name.chars().any(char::is_control) || name.chars().count() > 128 {
+    sanitize_label(&name)
+}
+
+/// Display label of the outermost `.app` bundle containing `path`. Nested
+/// helpers (`Foo.app/Contents/Resources/Helper.app/...`) belong to `Foo`.
+#[cfg(target_os = "macos")]
+fn outer_app_label(path: &str) -> Option<String> {
+    let mut outermost: Option<&std::path::Path> = None;
+    for ancestor in std::path::Path::new(path).ancestors() {
+        if ancestor
+            .extension()
+            .is_some_and(|extension| extension == "app")
+        {
+            outermost = Some(ancestor);
+        }
+    }
+    let stem = outermost?.file_stem()?.to_string_lossy();
+    sanitize_label(&stem)
+}
+
+#[cfg(target_os = "macos")]
+fn sanitize_label(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) || value.chars().count() > 128 {
         None
     } else {
-        Some(name.to_owned())
+        Some(value.to_owned())
     }
 }
 
@@ -189,5 +217,24 @@ mod tests {
             Some("Safari".to_owned())
         );
         assert_eq!(process_name(""), None);
+    }
+
+    #[test]
+    fn nested_helpers_belong_to_the_outer_application() {
+        assert_eq!(
+            outer_app_label(
+                "/Applications/ChatGPT.app/Contents/Resources/Spot.app/Contents/MacOS/Spot"
+            ),
+            Some("ChatGPT".to_owned())
+        );
+        assert_eq!(
+            outer_app_label("/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/1/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"),
+            Some("ChatGPT".to_owned())
+        );
+        assert_eq!(
+            outer_app_label("/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"),
+            Some("Google Chrome".to_owned())
+        );
+        assert_eq!(outer_app_label("/usr/bin/curl"), None);
     }
 }

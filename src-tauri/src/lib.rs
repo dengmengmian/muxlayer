@@ -1287,7 +1287,14 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 app::tray::handle_switch_active(app, &id);
                 return;
             }
+            if let Some(selection) = id.strip_prefix("network_target:") {
+                app::tray::handle_network_target(app, selection);
+                return;
+            }
             match id.as_str() {
+                "network_toggle_connected" | "network_toggle_system_proxy" => {
+                    app::tray::handle_network_action(app, &id);
+                }
                 "show" => {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.show();

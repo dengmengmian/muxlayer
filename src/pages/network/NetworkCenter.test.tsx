@@ -889,6 +889,48 @@ describe("Apps workspace", () => {
       within(freshRow).queryByRole("button", { name: /通过 MuxLayer 启动/ })
     ).toBeNull();
   });
+
+  it("attributes observed system-proxy apps to global rules instead of claiming they are not proxied", async () => {
+    const base = appsView();
+    api.appsView.mockResolvedValue({
+      ...base,
+      policies: [],
+      observed_apps: [
+        {
+          app_key: "bundle:com.openai.codex",
+          label: "ChatGPT",
+          active_connections: 3,
+          connections: 5,
+          upload_bytes: 1200,
+          download_bytes: 3400,
+          pids: [62146, 62206, 62842],
+          controllable: false,
+        },
+      ],
+    });
+    await open("apps");
+    const row = (await screen.findByText("ChatGPT")).closest(
+      "tr"
+    ) as HTMLElement;
+    expect(
+      within(row).getByText("跟随系统代理 · 全局规则")
+    ).toBeInTheDocument();
+    expect(within(row).queryByText("未纳入代理")).toBeNull();
+    const processLink = within(row).getByRole("link", { name: /进程/ });
+    expect(
+      decodeURIComponent(processLink.getAttribute("href") ?? "")
+    ).toContain("q=ChatGPT");
+    fireEvent.click(screen.getByRole("button", { name: "运行中" }));
+    expect(screen.getByText("ChatGPT")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "已配置策略" }));
+    expect(screen.queryByText("ChatGPT")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "已观测与策略" }));
+    fireEvent.click(screen.getByText("ChatGPT"));
+    const inspector = await screen.findByRole("complementary", {
+      name: "ChatGPT",
+    });
+    expect(within(inspector).getByText(/没有独立应用策略/)).toBeInTheDocument();
+  });
 });
 
 describe("Connections workspace", () => {

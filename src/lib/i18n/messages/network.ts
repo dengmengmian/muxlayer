@@ -533,6 +533,8 @@ export const network: MessageTable = {
     "System-wide transparent interception needs an Apple Network Extension authorization that this build is not signed for, and TUN is not enabled. Only traffic sent through the dedicated ingress follows the policy; other observed connections are marked “Observed only” on the Connections page.",
   ],
   "net.apps.filter_active": ["已观测与策略", "Active & policies"],
+  "net.apps.filter_running": ["运行中", "Running"],
+  "net.apps.filter_policies": ["已配置策略", "With policy"],
   "net.apps.filter_all": ["全部应用", "All apps"],
   "net.apps.search_app": [
     "搜索应用名称或标识…",
@@ -859,6 +861,18 @@ export const network: MessageTable = {
   "net.apps.col.state": ["实际状态", "Actual state"],
   "net.apps.col.next": ["下一步", "Next step"],
   "net.apps.status.not_included": ["未纳入代理", "Not proxied"],
+  "net.apps.status.system_route": [
+    "跟随系统代理 · 全局规则",
+    "Via system proxy · global rules",
+  ],
+  "net.apps.status.system_route_hint": [
+    "当前经系统代理命中全局规则；要独立分流，请在上方选择策略并使用专用入口。",
+    "Connections follow the system proxy and global rules; choose a policy above and use its dedicated ingress for per-app routing.",
+  ],
+  "net.apps.system_route_note": [
+    "该应用当前没有独立应用策略。它的连接经由系统代理并按全局规则/域名规则分流，不属于独立 App 入口策略。",
+    "This app has no dedicated policy. Its connections follow the system proxy and global/domain rules, not a per-app ingress policy.",
+  ],
   "net.apps.status.saved": ["已保存策略", "Policy saved"],
   "net.apps.status.waiting": ["等待首个请求", "Waiting for first request"],
   "net.apps.status.verified": ["已验证走 {exit}", "Verified via {exit}"],

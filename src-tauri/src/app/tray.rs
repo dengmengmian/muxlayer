@@ -17,8 +17,11 @@
 //! Borrowed from codex-switcher's tray popover design, simplified to the
 //! Tauri-native menu surface — interactive popover window is a future PR.
 
+use crate::app::network::NetworkManager;
 use crate::app::state::AppState;
 use crate::storage;
+use muxlayer_network::config::Target;
+use muxlayer_network::GatewayState;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconId;
 use tauri::{AppHandle, Manager};
@@ -114,6 +117,10 @@ fn try_refresh(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 /// `refresh_tray` 含同步 SQLite 查询 + `defaults read` 子进程(locale 探测),
 /// 放到 blocking 线程执行,不阻塞 async runtime 的 worker。
 pub async fn refresh_tray_blocking(app: &AppHandle) {
+    let network = collect_network_state(app).await;
+    *network_state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(network);
     let app = app.clone();
     if let Err(e) = tauri::async_runtime::spawn_blocking(move || refresh_tray(&app)).await {
         eprintln!("[tray] refresh task failed: {e}");
@@ -124,14 +131,78 @@ pub async fn refresh_tray_blocking(app: &AppHandle) {
 /// app setup; rides the app lifetime via the captured `AppHandle`.
 pub fn start_periodic_refresh(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // Paint the network section as soon as the background service opens.
+        refresh_tray_blocking(&app).await;
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
-        // First tick fires immediately — skip it; setup_tray already paints once.
         ticker.tick().await;
         loop {
             ticker.tick().await;
             refresh_tray_blocking(&app).await;
         }
     });
+}
+
+#[derive(Clone, Default)]
+struct NetworkTrayState {
+    available: bool,
+    connected: bool,
+    target_label: String,
+    target: Target,
+    system_proxy_supported: bool,
+    system_proxy_owned: bool,
+    system_proxy_conflict: bool,
+    nodes: Vec<(String, String)>,
+    groups: Vec<(String, String)>,
+}
+
+fn network_state_slot() -> &'static std::sync::Mutex<Option<NetworkTrayState>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<NetworkTrayState>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn cached_network_state() -> NetworkTrayState {
+    network_state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+async fn collect_network_state(app: &AppHandle) -> NetworkTrayState {
+    let Some(manager) = app.try_state::<NetworkManager>() else {
+        return NetworkTrayState::default();
+    };
+    let Ok(service) = manager.service() else {
+        return NetworkTrayState::default();
+    };
+    let Ok(view) = service.proxy_center().await else {
+        return NetworkTrayState::default();
+    };
+    NetworkTrayState {
+        available: true,
+        connected: view.gateway.state == GatewayState::Running,
+        target_label: view.default_target_label.clone(),
+        target: view.default_target.clone(),
+        system_proxy_supported: view.system_proxy.supported,
+        system_proxy_owned: view.system_proxy.owned,
+        system_proxy_conflict: serde_json::to_value(&view.system_proxy.state)
+            .ok()
+            .and_then(|value| value.as_str().map(|state| state == "occupied"))
+            .unwrap_or(false),
+        nodes: view
+            .nodes
+            .iter()
+            .filter(|node| node.enabled)
+            .map(|node| (node.id.clone(), node.label.clone()))
+            .collect(),
+        groups: view
+            .groups
+            .iter()
+            .filter(|group| group.enabled)
+            .map(|group| (group.id.clone(), group.name.clone()))
+            .collect(),
+    }
 }
 
 #[derive(Default)]
@@ -148,6 +219,7 @@ struct Snapshot {
     wake_request_control: bool,
     wake_keep_display_awake: bool,
     wake_has_error: bool,
+    network: NetworkTrayState,
 }
 
 fn read_snapshot(app: &AppHandle) -> Result<Snapshot, Box<dyn std::error::Error>> {
@@ -195,6 +267,7 @@ fn read_snapshot(app: &AppHandle) -> Result<Snapshot, Box<dyn std::error::Error>
         wake_request_control: wake_status.request_control,
         wake_keep_display_awake: wake_status.keep_display_awake,
         wake_has_error: wake_status.mode == crate::wake::WakeMode::Error,
+        network: cached_network_state(),
     })
 }
 
@@ -248,6 +321,107 @@ fn build_menu(
     let gateway_item = MenuItemBuilder::with_id("info_gateway", gateway_label)
         .enabled(false)
         .build(app)?;
+
+    // ── Network proxy status & quick controls ──
+    let net = &snap.network;
+    let network_label = if !net.available {
+        if zh {
+            "网络中心：未就绪".to_owned()
+        } else {
+            "Network: unavailable".to_owned()
+        }
+    } else if net.connected {
+        if zh {
+            format!("网络代理：已连接 · {}", net.target_label)
+        } else {
+            format!("Network proxy: connected · {}", net.target_label)
+        }
+    } else if zh {
+        "网络代理：未连接".to_owned()
+    } else {
+        "Network proxy: disconnected".to_owned()
+    };
+    let network_info = MenuItemBuilder::with_id("info_network", network_label)
+        .enabled(false)
+        .build(app)?;
+    let network_toggle = MenuItemBuilder::with_id(
+        "network_toggle_connected",
+        if !net.available {
+            if zh {
+                "网络服务不可用"
+            } else {
+                "Network service unavailable"
+            }
+        } else if net.connected {
+            if zh {
+                "断开网络代理"
+            } else {
+                "Disconnect network proxy"
+            }
+        } else if zh {
+            "连接网络代理"
+        } else {
+            "Connect network proxy"
+        },
+    )
+    .enabled(net.available)
+    .build(app)?;
+    let proxy_owned = net.system_proxy_owned;
+    let system_proxy_item = CheckMenuItemBuilder::with_id(
+        "network_toggle_system_proxy",
+        if !net.system_proxy_supported {
+            if zh {
+                "系统代理（当前平台不支持）"
+            } else {
+                "System proxy (unsupported)"
+            }
+        } else if net.system_proxy_conflict && !proxy_owned {
+            if zh {
+                "系统代理（被其他应用占用）"
+            } else {
+                "System proxy (occupied by another app)"
+            }
+        } else if zh {
+            "接管系统代理"
+        } else {
+            "Take over system proxy"
+        },
+    )
+    .checked(proxy_owned)
+    .enabled(net.available && net.connected && net.system_proxy_supported)
+    .build(app)?;
+    let mut target_builder = SubmenuBuilder::new(
+        app,
+        if zh {
+            "快速切换网络出口"
+        } else {
+            "Quick network exit"
+        },
+    );
+    let direct_item = CheckMenuItemBuilder::with_id("network_target:direct", "DIRECT")
+        .checked(net.target == Target::Direct)
+        .build(app)?;
+    target_builder = target_builder.item(&direct_item);
+    for (id, name) in &net.groups {
+        let checked = net.target == Target::Group { id: id.clone() };
+        let item = CheckMenuItemBuilder::with_id(format!("network_target:group:{id}"), name)
+            .checked(checked)
+            .build(app)?;
+        target_builder = target_builder.item(&item);
+    }
+    if !net.groups.is_empty() && !net.nodes.is_empty() {
+        target_builder = target_builder.separator();
+    }
+    for (id, label) in &net.nodes {
+        let checked = net.target == Target::Outbound { id: id.clone() };
+        let item = CheckMenuItemBuilder::with_id(format!("network_target:outbound:{id}"), label)
+            .checked(checked)
+            .build(app)?;
+        target_builder = target_builder.item(&item);
+    }
+    let target_submenu = target_builder
+        .enabled(net.available)
+        .build()?;
 
     // ── Switch active submenu ──
     let mut switch_builder = SubmenuBuilder::new(
@@ -394,6 +568,11 @@ fn build_menu(
         .separator()
         .item(&switch_submenu)
         .separator()
+        .item(&network_info)
+        .item(&network_toggle)
+        .item(&system_proxy_item)
+        .item(&target_submenu)
+        .separator()
         .item(&show)
         .separator()
         .item(&start_gw)
@@ -444,6 +623,13 @@ fn build_tooltip(snap: &Snapshot) -> String {
         } else {
             "Stopped".into()
         });
+    }
+    if snap.network.available {
+        if snap.network.connected {
+            parts.push(format!("网络 · {}", snap.network.target_label));
+        } else {
+            parts.push(if snap.zh { "网络未连接" } else { "Network off" }.to_owned());
+        }
     }
     if let Some(ref n) = snap.active_provider_name {
         parts.push(n.clone());
@@ -651,4 +837,107 @@ mod tests {
         );
         assert_eq!(wake_toggle_for_menu_id("show", true, false, false), None);
     }
+
 }
+
+fn notify_network(app: &AppHandle, message: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title("MuxLayer 网络中心")
+        .body(message)
+        .show()
+    {
+        eprintln!("[tray] network notification failed: {error}; message={message}");
+    }
+}
+
+/// Tray connect/disconnect and system-proxy toggle. Runs on the same
+/// NetworkService used by the UI, then rebuilds the tray from real state.
+pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
+    let app = app.clone();
+    let menu_id = menu_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let Some(manager) = app.try_state::<NetworkManager>() else {
+            return;
+        };
+        let Ok(service) = manager.service() else {
+            notify_network(&app, "网络服务未初始化");
+            return;
+        };
+        let result: Result<Option<String>, String> = async {
+            let view = service.proxy_center().await.map_err(|error| error.message)?;
+            let connected = view.gateway.state == GatewayState::Running;
+            if menu_id == "network_toggle_connected" {
+                if connected {
+                    service
+                        .set_connected(false, false)
+                        .await
+                        .map_err(|error| error.message)?;
+                    Ok(None)
+                } else {
+                    let outcome = service
+                        .set_connected(true, false)
+                        .await
+                        .map_err(|error| error.message)?;
+                    Ok(outcome.warnings.first().cloned())
+                }
+            } else if menu_id == "network_toggle_system_proxy" {
+                let enabled = !view.system_proxy.owned;
+                service
+                    .set_system_proxy(enabled, false)
+                    .await
+                    .map_err(|error| error.message)?;
+                Ok(None)
+            } else {
+                Err("未知的网络托盘操作".to_owned())
+            }
+        }
+        .await;
+        match result {
+            Ok(Some(warning)) => notify_network(&app, &warning),
+            Ok(None) => {}
+            Err(message) => notify_network(&app, &message),
+        }
+        refresh_tray_blocking(&app).await;
+    });
+}
+
+/// Quick switch the active profile's default exit to a node/group/direct.
+pub fn handle_network_target(app: &AppHandle, selection: &str) {
+    let target = if selection == "direct" {
+        Some(Target::Direct)
+    } else if let Some(id) = selection.strip_prefix("group:") {
+        (!id.is_empty()).then(|| Target::Group { id: id.to_owned() })
+    } else if let Some(id) = selection.strip_prefix("outbound:") {
+        (!id.is_empty()).then(|| Target::Outbound { id: id.to_owned() })
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(manager) = app.try_state::<NetworkManager>() else {
+            return;
+        };
+        let Ok(service) = manager.service() else {
+            return;
+        };
+        let result = match service.get_active_profile() {
+            Ok(mut profile) => {
+                profile.runtime.default_target = target;
+                profile.updated_at_ms = muxlayer_network::util::now_ms();
+                service.save_profile(profile).await.map(|_| ())
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            notify_network(&app, &format!("切换网络出口失败：{}", error.message));
+        }
+        refresh_tray_blocking(&app).await;
+    });
+}
+

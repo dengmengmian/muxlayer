@@ -165,7 +165,9 @@ export function Apps() {
   const submit = useSubmit();
   const [searchParams] = useSearchParams();
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
-  const [filter, setFilter] = useState<"active" | "all">("active");
+  const [filter, setFilter] = useState<
+    "active" | "running" | "policies" | "all"
+  >("active");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [form, setForm] = useState<PolicyForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -274,6 +276,12 @@ export function Apps() {
       if (filter === "active") {
         return Boolean(entry.policy || entry.observed);
       }
+      if (filter === "running") {
+        return runningPidsOf(entry).length > 0;
+      }
+      if (filter === "policies") {
+        return Boolean(entry.policy);
+      }
       return Boolean(entry.policy || entry.observed || entry.installed);
     })
     .filter((entry) => {
@@ -310,6 +318,7 @@ export function Apps() {
 
   type PolicyStateKind =
     | "none"
+    | "system"
     | "saved"
     | "unsupported"
     | "blocked"
@@ -338,6 +347,15 @@ export function Apps() {
     const policy = entry.policy;
     const policyView = entry.policyView;
     if (!policy || !policyView) {
+      if (entry.observed && entry.observed.connections > 0) {
+        return {
+          tone: "neutral",
+          label: t("net.apps.status.system_route"),
+          kind: "system",
+          connection: null,
+          oldConnection: null,
+        };
+      }
       return {
         tone: "neutral",
         label: t("net.apps.status.not_included"),
@@ -474,6 +492,12 @@ export function Apps() {
     const listen = policyView?.listen ?? policyView?.planned_listen ?? "—";
     const openInspector = () => setSelectedKey(entry.identityKey);
     switch (state.kind) {
+      case "system":
+        return {
+          hint: t("net.apps.status.system_route_hint"),
+          action: t("net.apps.next.view_settings"),
+          onAction: openInspector,
+        };
       case "none":
         return {
           hint: t("net.apps.next.no_policy_hint"),
@@ -566,7 +590,7 @@ export function Apps() {
   /// Observed connections plus the live process inventory: an app can be
   /// running without a current socket, and launching a second instance would
   /// be wrong, so match installed executable/bundle paths as well.
-  const runningPidsOf = (entry: CatalogEntry): number[] => {
+  function runningPidsOf(entry: CatalogEntry): number[] {
     const pids = new Set<number>(entry.observed?.pids ?? []);
     const exePath = entry.installed?.path;
     const bundlePath = entry.installed?.bundle_path;
@@ -587,7 +611,7 @@ export function Apps() {
       }
     }
     return [...pids].sort((left, right) => left - right);
-  };
+  }
 
   const openCreate = () => {
     setFormError(null);
@@ -785,6 +809,8 @@ export function Apps() {
             value={filter}
             options={[
               ["active", t("net.apps.filter_active")],
+              ["running", t("net.apps.filter_running")],
+              ["policies", t("net.apps.filter_policies")],
               ["all", t("net.apps.filter_all")],
             ]}
             onChange={setFilter}
@@ -930,6 +956,13 @@ export function Apps() {
                               >
                                 {t("net.apps.next.connections")} →
                               </Link>
+                              <Link
+                                to={`/network/processes?q=${encodeURIComponent(entry.label)}`}
+                                className="link text-xs"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                {t("net.tab.processes")} →
+                              </Link>
                             </div>
                           </div>
                         </td>
@@ -995,6 +1028,13 @@ export function Apps() {
                   "—")
                 : "—"}
             </KeyValue>
+            {!selected.policy &&
+              selected.observed &&
+              selected.observed.connections > 0 && (
+                <Notice tone="neutral">
+                  {t("net.apps.system_route_note")}
+                </Notice>
+              )}
             <KeyValue label={t("net.connections.bytes")}>
               ↑ {formatBytes(selected.observed?.upload_bytes ?? 0)} · ↓{" "}
               {formatBytes(selected.observed?.download_bytes ?? 0)}

@@ -279,18 +279,28 @@ pub struct ConnectionSnapshot {
     pub limitations: Vec<String>,
 }
 
+/// Best-effort attribution of the local socket peer that opened a proxied
+/// connection. `name` is the kernel/process name used by PROCESS-NAME rules;
+/// `app_label` is the owning top-level application label for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalProcess {
+    pub pid: u32,
+    pub name: String,
+    pub app_label: Option<String>,
+}
+
 #[async_trait]
 pub trait ProcessLookup: Send + Sync {
-    /// Best-effort process name for the local side of an ingress connection.
-    /// `None` is a normal result, not an error.
-    async fn lookup(&self, source: SocketAddr) -> Option<String>;
+    /// Best-effort process attribution for the local side of an ingress
+    /// connection. `None` is a normal result, not an error.
+    async fn lookup(&self, source: SocketAddr) -> Option<LocalProcess>;
 }
 
 pub struct NoProcessLookup;
 
 #[async_trait]
 impl ProcessLookup for NoProcessLookup {
-    async fn lookup(&self, _source: SocketAddr) -> Option<String> {
+    async fn lookup(&self, _source: SocketAddr) -> Option<LocalProcess> {
         None
     }
 }
@@ -420,8 +430,8 @@ impl ConnectionTracker {
         let lookup = self.process_lookup.clone();
         let async_handle = handle.clone();
         tokio::spawn(async move {
-            if let Some(name) = lookup.lookup(meta.source).await {
-                async_handle.set_app_name(&name);
+            if let Some(process) = lookup.lookup(meta.source).await {
+                async_handle.set_app_name(process.app_label.as_deref().unwrap_or(&process.name));
             }
         });
         handle
@@ -948,8 +958,12 @@ mod tests {
         struct StaticLookup;
         #[async_trait]
         impl ProcessLookup for StaticLookup {
-            async fn lookup(&self, _source: SocketAddr) -> Option<String> {
-                Some("Safari".to_owned())
+            async fn lookup(&self, _source: SocketAddr) -> Option<LocalProcess> {
+                Some(LocalProcess {
+                    pid: 501,
+                    name: "Safari".to_owned(),
+                    app_label: Some("Safari".to_owned()),
+                })
             }
         }
         let tracker = ConnectionTracker::new(Arc::new(StaticLookup));

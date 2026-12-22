@@ -513,6 +513,22 @@ impl ProcessTrafficTracker {
     }
 }
 
+/// True when the process inventory entry must be newer than the ps snapshot
+/// and therefore cannot describe the PID that netstat captured. `elapsed` is
+/// whole-second granularity, so a small slack is allowed.
+fn process_started_after_inventory(
+    started_at_ms: Option<u64>,
+    inventory_started_at: u64,
+    elapsed_seconds: u64,
+) -> bool {
+    if elapsed_seconds == 0 {
+        // Started within the last second; elapsed rounding could place it on
+        // either side of the inventory timestamp.
+        return false;
+    }
+    started_at_ms.is_some_and(|started| started > inventory_started_at.saturating_add(1_500))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DnsHint {
     pub domain: String,
@@ -541,6 +557,7 @@ impl SystemObserver {
     /// domain with evidence from the DNS runtime cache.
     pub fn sample(&mut self, dns_hints: &BTreeMap<IpAddr, DnsHint>) -> ObservationSnapshot {
         let sampled_at = now_ms();
+        let inventory_started_at = sampled_at;
         let mut limitations = Vec::new();
 
         let process_inventory = list_processes();
@@ -654,7 +671,21 @@ impl SystemObserver {
 
         let mut connections = Vec::with_capacity(netstat_rows.len());
         for row in &netstat_rows {
-            let process = row.pid.and_then(|pid| process_by_pid.get(&pid).copied());
+            // A PID captured by netstat can be reused between the earlier ps
+            // inventory and this row. A process that started after the
+            // inventory cannot be the one ps described; fall back to the name
+            // netstat reported instead of attributing the sockets to a stale
+            // executable/bundle.
+            let process = row
+                .pid
+                .and_then(|pid| process_by_pid.get(&pid).copied())
+                .filter(|process| {
+                    !process_started_after_inventory(
+                        process.started_at_ms,
+                        inventory_started_at,
+                        process.elapsed_seconds,
+                    )
+                });
             let identity = row
                 .pid
                 .map(|pid| {
@@ -1069,5 +1100,14 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
         assert_eq!(rows[1].local_port, 5353);
         assert_eq!(rows[1].remote_port, 5353);
         assert_eq!(rows[1].transport, Transport::Udp);
+    }
+
+    #[test]
+    fn pid_started_after_inventory_is_not_trusted() {
+        assert!(process_started_after_inventory(Some(3_000), 1_000, 5));
+        assert!(!process_started_after_inventory(Some(2_000), 1_000, 5));
+        assert!(!process_started_after_inventory(Some(500), 1_000, 5));
+        assert!(!process_started_after_inventory(None, 1_000, 5));
+        assert!(!process_started_after_inventory(Some(2_000), 1_000, 0));
     }
 }
