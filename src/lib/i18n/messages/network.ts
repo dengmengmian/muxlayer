@@ -437,14 +437,7 @@ export const network: MessageTable = {
   "net.header.profile": ["当前配置", "Profile"],
   "net.proxy.session": ["当前连接", "Current session"],
   "net.proxy.live_traffic": ["实时流量", "Live traffic"],
-  "net.proxy.smart_preset": ["开启智能分流", "Enable smart routing"],
-  "net.proxy.smart_hint": [
-    "国内域名与局域网直连，其他流量走所选出口。",
-    "Domestic domains and LAN connect directly; other traffic uses the selected exit.",
-  ],
-  "net.proxy.smart_choose_exit": ["其他流量出口", "Exit for other traffic"],
   "net.proxy.smart_apply": ["启用智能分流", "Enable smart routing"],
-  "net.proxy.smart_configured": ["智能分流已启用", "Smart routing enabled"],
   "net.proxy.smart_need_exit": [
     "请选择代理节点或策略组（不能是 DIRECT）",
     "Choose a proxy node or group (not DIRECT)",
