@@ -2667,6 +2667,14 @@ async networkSubscriptionPreviewNew(url: string, name: string | null) : Promise<
     else return { status: "error", error: e  as any };
 }
 },
+async networkOutlinePreviewNew(url: string, name: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_outline_preview_new", { url, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkSubscriptionPreviewRefresh(subscriptionId: string) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_subscription_preview_refresh", { subscriptionId }) };

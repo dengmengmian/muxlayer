@@ -45,6 +45,7 @@ vi.mock("@/lib/networkApi", () => ({
     resolveImportInput: vi.fn(),
     takePendingDeeplink: vi.fn(),
     subscriptionPreviewNew: vi.fn(),
+    outlinePreviewNew: vi.fn(),
     subscriptionPreviewRefresh: vi.fn(),
     subscriptionConfirm: vi.fn(),
     deleteSubscription: vi.fn(),
@@ -164,6 +165,26 @@ beforeEach(() => {
       updated: 0,
       removed: 1,
       unchanged: 3,
+      added_nodes: [],
+      updated_nodes: [],
+      removed_nodes: [],
+      issues: [],
+      blocking: false,
+      usage: null,
+    },
+    blocking_issues: [],
+  });
+  api.outlinePreviewNew.mockResolvedValue({
+    plan_id: "outline_plan_1",
+    can_confirm: true,
+    summary: {
+      subscription_id: "sub_outline",
+      name: "Outline 动态",
+      source_label: "Outline · keys.example.com",
+      added: 1,
+      updated: 0,
+      removed: 0,
+      unchanged: 0,
       added_nodes: [],
       updated_nodes: [],
       removed_nodes: [],
@@ -403,7 +424,7 @@ describe("Proxy workspace", () => {
     const dialog = screen.getByRole("dialog", { name: "导入订阅或配置" });
     fireEvent.change(
       within(dialog).getAllByLabelText(
-        "订阅 URL、导入链接、节点链接或 Clash YAML"
+        "订阅 URL、Outline Access Key、导入链接、节点链接或 Clash YAML"
       )[0],
       {
         target: { value: "proxies:\n  - name: A\n    type: vmess" },
@@ -424,6 +445,41 @@ describe("Proxy workspace", () => {
     await waitFor(() =>
       expect(api.importClashConfirm).toHaveBeenCalledWith("clash_1")
     );
+  });
+
+  it("previews a dynamic Outline Access Key via the dedicated Outline flow", async () => {
+    await open("proxy");
+    await screen.findAllByText("Tokyo");
+    api.resolveImportInput.mockResolvedValueOnce({
+      kind: "outline_dynamic",
+      url: "https://keys.example.com/config.json",
+      name: "Team Outline",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
+    const dialog = screen.getByRole("dialog", { name: "导入订阅或配置" });
+    fireEvent.change(
+      within(dialog).getAllByLabelText(
+        "订阅 URL、Outline Access Key、导入链接、节点链接或 Clash YAML"
+      )[0],
+      {
+        target: {
+          value: "ssconf://keys.example.com/config.json#Team%20Outline",
+        },
+      }
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "解析并预览" }));
+    await waitFor(() =>
+      expect(api.outlinePreviewNew).toHaveBeenCalledWith(
+        "https://keys.example.com/config.json",
+        "Team Outline"
+      )
+    );
+    const planDialog = await screen.findByRole("dialog", {
+      name: "确认应用订阅更新？",
+    });
+    expect(
+      within(planDialog).getByText("Outline · keys.example.com")
+    ).toBeInTheDocument();
   });
 
   it("lists the nodes, groups, rules and default exit that will take effect in the import preview", async () => {
@@ -548,7 +604,7 @@ describe("Proxy workspace", () => {
     const dialog = screen.getByRole("dialog", { name: "导入订阅或配置" });
     fireEvent.change(
       within(dialog).getAllByLabelText(
-        "订阅 URL、导入链接、节点链接或 Clash YAML"
+        "订阅 URL、Outline Access Key、导入链接、节点链接或 Clash YAML"
       )[0],
       {
         target: { value: "proxies:\n  - name: 节点 A" },

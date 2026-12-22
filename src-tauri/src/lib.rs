@@ -466,6 +466,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_resolve_import_input,
             commands::network_take_pending_deeplink,
             commands::network_subscription_preview_new,
+            commands::network_outline_preview_new,
             commands::network_subscription_preview_refresh,
             commands::network_subscription_confirm,
             commands::network_delete_subscription,

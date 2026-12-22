@@ -45,6 +45,14 @@ pub enum ResolvedImport {
         format: String,
         text: String,
     },
+    /// Dynamic Outline access key resolved to the HTTPS URL that must be
+    /// fetched. The URL is a credential: it is passed to the backend in
+    /// memory and only persisted through the secret store.
+    OutlineDynamic {
+        url: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 impl ResolvedImport {
@@ -52,6 +60,7 @@ impl ResolvedImport {
         match self {
             Self::Subscription { .. } => "subscription_url",
             Self::ConfigText { format, .. } => format.as_str(),
+            Self::OutlineDynamic { .. } => "outline_dynamic",
         }
     }
 }
@@ -281,6 +290,13 @@ fn classify_config_text(text: &str) -> NetworkResult<ResolvedImport> {
         });
     }
     let trimmed = text.trim();
+    if crate::outline::looks_like_outline_config(trimmed) {
+        crate::outline::analyze_payload(trimmed)?;
+        return Ok(ResolvedImport::ConfigText {
+            format: "outline_config".to_owned(),
+            text: trimmed.to_owned(),
+        });
+    }
     let has_surge_sections = trimmed.starts_with("[")
         && trimmed.contains("[Proxy]")
         && (trimmed.contains("[Proxy Group]") || trimmed.contains("[Rule]"));
@@ -369,6 +385,13 @@ pub fn resolve_import_input(raw: &str) -> NetworkResult<ResolvedImport> {
                 return Ok(ResolvedImport::Subscription {
                     url: validate_http_url(line)?,
                     name: None,
+                });
+            }
+            if scheme == "ssconf" {
+                let source = crate::outline::resolve_dynamic_url(line)?;
+                return Ok(ResolvedImport::OutlineDynamic {
+                    url: source.fetch_url,
+                    name: source.name,
                 });
             }
             if let Some(resolved) = parse_import_link(line)? {
@@ -500,5 +523,35 @@ mod tests {
                 .contains("Surge")
         );
         assert!(resolve_import_input("hello world").is_err());
+    }
+    #[test]
+    fn resolves_outline_dynamic_keys_and_configs() {
+        match resolve_import_input("ssconf://keys.example.com/a1b2c3#My%20Outline").unwrap() {
+            ResolvedImport::OutlineDynamic { url, name } => {
+                assert_eq!(url, "https://keys.example.com/a1b2c3");
+                assert_eq!(name.as_deref(), Some("My Outline"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(resolve_import_input("ssconf:///only-path").is_err());
+        assert!(resolve_import_input("ssconf://keys.example.com/path#%0Aname").is_err());
+
+        let json =
+            r#"{"server":"h.example","server_port":8388,"password":"pw","method":"aes-128-gcm"}"#;
+        match resolve_import_input(json).unwrap() {
+            ResolvedImport::ConfigText { format, .. } => assert_eq!(format, "outline_config"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let yaml = "transport:\n  $type: tcpudp\n  tcp:\n    $type: shadowsocks\n    endpoint: h.example:8388\n    cipher: aes-128-gcm\n    secret: pw\n";
+        match resolve_import_input(yaml).unwrap() {
+            ResolvedImport::ConfigText { format, .. } => assert_eq!(format, "outline_config"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let unsupported = "transport:\n  $type: tcpudp\n  tcp:\n    $type: shadowsocks\n    endpoint:\n      $type: websocket\n      url: wss://h.example/x\n    cipher: aes-128-gcm\n    secret: pw\n";
+        let error = resolve_import_input(unsupported).unwrap_err();
+        assert!(error.message.contains("websocket"), "{error:?}");
+        let service_error =
+            resolve_import_input(r#"{"error":{"message":"Quota exceeded"}}"#).unwrap_err();
+        assert!(service_error.message.contains("Quota exceeded"));
     }
 }

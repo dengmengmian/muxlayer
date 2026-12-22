@@ -2190,10 +2190,36 @@ pub struct SubscriptionUsage {
     pub expire_at: Option<i64>,
 }
 
+/// What an external source record fetches. A dynamic Outline access key is
+/// still modelled as a source record (URL reference in the secret store) plus
+/// its materialized node, never as a second rule engine.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionKind {
+    #[default]
+    Clash,
+    OutlineDynamic,
+}
+
+impl SubscriptionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clash => "clash",
+            Self::OutlineDynamic => "outline_dynamic",
+        }
+    }
+}
+
+fn default_subscription_kind() -> SubscriptionKind {
+    SubscriptionKind::Clash
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Subscription {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_subscription_kind")]
+    pub kind: SubscriptionKind,
     /// Keychain reference for the subscription URL. The URL (which usually
     /// contains a token) never lives in the profile JSON or logs.
     pub url_ref: String,

@@ -18,7 +18,11 @@ use crate::config::{
     MAX_SUBSCRIPTIONS,
 };
 use crate::error::{NetworkError, NetworkResult};
-use crate::util::{generate_id, now_ms, subscription_secret_reference};
+use crate::outline::{OutlineBundle, OutlineNodeConfig};
+use crate::util::{
+    generate_id, node_secret_reference, now_ms, rotated_node_secret_reference, secret_fingerprint,
+    subscription_secret_reference,
+};
 
 pub const MAX_SUBSCRIPTION_URL: usize = 2048;
 pub const MAX_SUBSCRIPTION_BYTES: usize = 3 * 1024 * 1024;
@@ -93,21 +97,37 @@ pub async fn fetch_subscription(url: &str) -> NetworkResult<FetchedSubscription>
     let client = reqwest::Client::builder()
         .timeout(SUBSCRIPTION_TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if attempt
+                .previous()
+                .first()
+                .is_some_and(|first| first.scheme() == "https")
+                && attempt.url().scheme() != "https"
+            {
+                attempt.error("redirect must stay on https")
+            } else {
+                attempt.follow()
+            }
+        }))
         .user_agent("MuxLayer-Network/2.0")
         .build()
         .map_err(|error| {
             NetworkError::with_detail(
                 "subscription_client_failed",
                 "无法初始化订阅请求",
-                error.to_string(),
+                error.without_url().to_string(),
             )
         })?;
     let response = client.get(trimmed_url).send().await.map_err(|error| {
         NetworkError::with_detail(
             "subscription_fetch_failed",
             "订阅请求失败",
-            error.to_string(),
+            format!(
+                "{}；未更新本地节点，保留上一份有效配置",
+                error.without_url()
+            ),
         )
     })?;
     let status = response.status();
@@ -129,7 +149,7 @@ pub async fn fetch_subscription(url: &str) -> NetworkResult<FetchedSubscription>
         NetworkError::with_detail(
             "subscription_fetch_failed",
             "读取订阅内容失败",
-            error.to_string(),
+            error.without_url().to_string(),
         )
     })? {
         if bytes.len() + chunk.len() > MAX_SUBSCRIPTION_BYTES {
@@ -645,6 +665,10 @@ pub fn plan_subscription_update(
     let new_subscription = Subscription {
         id: id.clone(),
         name: trimmed_name.to_owned(),
+        kind: existing_subscription
+            .as_ref()
+            .map(|sub| sub.kind)
+            .unwrap_or(crate::config::SubscriptionKind::Clash),
         url_ref: url_ref.to_owned(),
         source_label: source_label.to_owned(),
         enabled: existing_subscription
@@ -698,6 +722,246 @@ pub fn plan_subscription_update(
         summary: preview,
         profile: candidate,
         pending_secrets: bundle.pending_secrets,
+        removed_secret_refs,
+        blocking_issues: Vec::new(),
+    })
+}
+
+/// Plan creating or refreshing one dynamic Outline source. The logical node
+/// id stays stable across server/port/cipher/password changes so application
+/// policies and rules keep pointing at the updated exit.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_outline_update(
+    profile: &Profile,
+    existing_id: Option<&str>,
+    subscription_id: &str,
+    name: &str,
+    url_ref: &str,
+    source_label: &str,
+    bundle: &OutlineBundle,
+) -> NetworkResult<SubscriptionUpdatePlan> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
+        return Err(NetworkError::invalid("订阅名称需为 1..=64 个字符"));
+    }
+    let existing_subscription = match existing_id {
+        Some(id) => Some(
+            profile
+                .subscription(id)
+                .cloned()
+                .ok_or_else(|| NetworkError::new("subscription_not_found", "订阅不存在"))?,
+        ),
+        None => None,
+    };
+    if existing_id.is_none() && profile.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        return Err(NetworkError::invalid("订阅数量超过上限"));
+    }
+    let id = subscription_id.to_owned();
+    let config: &OutlineNodeConfig = &bundle.config;
+    let existing_nodes: Vec<ProxyNode> = profile
+        .nodes
+        .iter()
+        .filter(|node| node.subscription_id.as_deref() == Some(id.as_str()))
+        .cloned()
+        .collect();
+    let existing_node = existing_nodes.first().cloned();
+    let now = now_ms();
+    let node_id = existing_node
+        .as_ref()
+        .map(|node| node.id.clone())
+        .unwrap_or_else(|| generate_id("node"));
+    let fingerprint = secret_fingerprint("shadowsocks", config.password.as_str());
+    let label = existing_node
+        .as_ref()
+        .map(|node| node.label.clone())
+        .or_else(|| crate::outline::sanitize_name(trimmed_name))
+        .unwrap_or_else(|| "Outline 节点".to_owned());
+    let existing_matches = existing_node.as_ref().is_some_and(|node| {
+        node.protocol == crate::config::ProxyProtocol::Shadowsocks
+            && node.host.eq_ignore_ascii_case(&config.host)
+            && node.port == config.port
+            && node.method.as_deref() == Some(config.method.as_str())
+            && node.credential_fingerprint.as_deref() == Some(fingerprint.as_str())
+            && node.secret_ref.is_some()
+    });
+    let mut pending_secrets = Vec::new();
+    let mut removed_secret_refs: Vec<String> = Vec::new();
+    let secret_ref = if existing_matches {
+        existing_node
+            .as_ref()
+            .and_then(|node| node.secret_ref.clone())
+            .unwrap_or_else(|| node_secret_reference(&node_id))
+    } else {
+        let reference = if existing_node.is_some() {
+            rotated_node_secret_reference(&node_id)
+        } else {
+            node_secret_reference(&node_id)
+        };
+        pending_secrets.push(PendingSecret {
+            reference: reference.clone(),
+            value: config.password.to_string(),
+        });
+        if let Some(old_ref) = existing_node
+            .as_ref()
+            .and_then(|node| node.secret_ref.clone())
+        {
+            if old_ref != reference {
+                removed_secret_refs.push(old_ref);
+            }
+        }
+        reference
+    };
+    for node in existing_nodes.iter().skip(1) {
+        if let Some(reference) = &node.secret_ref {
+            removed_secret_refs.push(reference.clone());
+        }
+    }
+    let mut tags = existing_node
+        .as_ref()
+        .map(|node| node.tags.clone())
+        .unwrap_or_default();
+    if !tags.iter().any(|tag| tag == "Outline") {
+        tags.push("Outline".to_owned());
+    }
+    let updated_node = ProxyNode {
+        id: node_id.clone(),
+        label: label.clone(),
+        protocol: crate::config::ProxyProtocol::Shadowsocks,
+        host: config.host.clone(),
+        port: config.port,
+        method: Some(config.method.clone()),
+        secret_ref: Some(secret_ref.clone()),
+        tls_sni: None,
+        tls_insecure: false,
+        credential_fingerprint: Some(fingerprint),
+        enabled: existing_node
+            .as_ref()
+            .map(|node| node.enabled)
+            .unwrap_or(true),
+        favorite: existing_node
+            .as_ref()
+            .map(|node| node.favorite)
+            .unwrap_or(false),
+        tags,
+        subscription_id: Some(id.clone()),
+        source: "outline".to_owned(),
+        created_at_ms: existing_node
+            .as_ref()
+            .map(|node| node.created_at_ms)
+            .unwrap_or(now),
+        updated_at_ms: if existing_matches {
+            existing_node
+                .as_ref()
+                .map(|node| node.updated_at_ms)
+                .unwrap_or(now)
+        } else {
+            now
+        },
+    };
+    let (added, updated, unchanged, added_nodes, updated_nodes) = match &existing_node {
+        None => (1, 0, 0, vec![summarize(&updated_node)], Vec::new()),
+        Some(_) if existing_matches && existing_nodes.len() == 1 => {
+            (0, 0, 1, Vec::new(), Vec::new())
+        }
+        Some(_) => (0, 1, 0, Vec::new(), vec![summarize(&updated_node)]),
+    };
+    let removed_nodes: Vec<SubscriptionNodeSummary> = existing_nodes
+        .iter()
+        .filter(|node| node.id != node_id)
+        .map(summarize)
+        .collect();
+
+    let mut candidate = profile.clone();
+    candidate
+        .nodes
+        .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
+    candidate.nodes.push(updated_node);
+    if matches!(candidate.runtime.default_target, Target::Direct) {
+        crate::config::ensure_default_groups(&mut candidate);
+    }
+    let new_subscription = Subscription {
+        id: id.clone(),
+        name: trimmed_name.to_owned(),
+        kind: crate::config::SubscriptionKind::OutlineDynamic,
+        url_ref: url_ref.to_owned(),
+        source_label: source_label.to_owned(),
+        enabled: existing_subscription
+            .as_ref()
+            .map(|sub| sub.enabled)
+            .unwrap_or(true),
+        auto_refresh: existing_subscription
+            .as_ref()
+            .map(|sub| sub.auto_refresh)
+            .unwrap_or(true),
+        refresh_interval_hours: existing_subscription
+            .as_ref()
+            .map(|sub| sub.refresh_interval_hours)
+            .unwrap_or(24),
+        updated_at_ms: now,
+        last_error: None,
+        usage: None,
+        unsupported_nodes: 0,
+    };
+    if let Some(slot) = candidate.subscriptions.iter_mut().find(|sub| sub.id == id) {
+        *slot = new_subscription;
+    } else {
+        candidate.subscriptions.push(new_subscription);
+    }
+    let mut issues = bundle.issues.clone();
+    candidate
+        .import_issues
+        .retain(|issue| issue.code != "outline_udp_not_declared");
+    for issue in &issues {
+        if issue.severity != IssueSeverity::Blocking && !candidate.import_issues.contains(issue) {
+            candidate.import_issues.push(issue.clone());
+        }
+    }
+    candidate.updated_at_ms = now;
+    let mut blocking_issues: Vec<ConfigIssue> = issues
+        .iter()
+        .filter(|issue| issue.is_blocking())
+        .cloned()
+        .collect();
+    let validation: Vec<ConfigIssue> = candidate.blocking_issues().into_iter().collect();
+    blocking_issues.extend(validation);
+    let mut preview = SubscriptionPreviewSummary {
+        subscription_id: Some(id.clone()),
+        name: trimmed_name.to_owned(),
+        source_label: source_label.to_owned(),
+        added,
+        updated,
+        removed: removed_nodes.len(),
+        unchanged,
+        unsupported_nodes: 0,
+        added_nodes,
+        updated_nodes,
+        removed_nodes,
+        issues: issues.clone(),
+        blocking: !blocking_issues.is_empty(),
+        usage: None,
+    };
+    if !blocking_issues.is_empty() {
+        preview.blocking = true;
+        issues.push(ConfigIssue::warning(
+            "outline_update_blocked",
+            "subscriptions",
+            "动态配置更新未通过校验，已保留上一份有效配置",
+        ));
+        preview.issues = issues;
+        return Ok(SubscriptionUpdatePlan {
+            summary: preview,
+            profile: profile.clone(),
+            pending_secrets: Vec::new(),
+            removed_secret_refs: Vec::new(),
+            blocking_issues,
+        });
+    }
+    removed_secret_refs.sort();
+    removed_secret_refs.dedup();
+    Ok(SubscriptionUpdatePlan {
+        summary: preview,
+        profile: candidate,
+        pending_secrets,
         removed_secret_refs,
         blocking_issues: Vec::new(),
     })
@@ -759,6 +1023,7 @@ mod tests {
         profile.subscriptions.push(Subscription {
             id: id.to_owned(),
             name: "旧订阅".to_owned(),
+            kind: crate::config::SubscriptionKind::Clash,
             url_ref: subscription_url_ref(id),
             source_label: "https://example.com".to_owned(),
             enabled: true,
@@ -1170,5 +1435,139 @@ rules:
             .removed_nodes
             .iter()
             .any(|node| node.id == old_nodes[1].id));
+    }
+    #[test]
+    fn outline_dynamic_plan_keeps_node_identity_and_rotates_secret_transactionally() {
+        let empty = Profile::default();
+        let bundle1 = crate::outline::analyze_payload(
+            r#"{"server":"outline.example","server_port":8388,"password":"first-password","method":"chacha20-ietf-poly1305"}"#,
+        )
+        .unwrap();
+        let plan1 = plan_outline_update(
+            &empty,
+            None,
+            "sub_outline",
+            "Outline 动态",
+            "subscription/sub_outline",
+            "Outline · outline.example",
+            &bundle1,
+        )
+        .unwrap();
+        assert!(!plan1.summary.blocking, "{:?}", plan1.blocking_issues);
+        assert_eq!(plan1.summary.added, 1);
+        assert_eq!(
+            plan1.summary.subscription_id.as_deref(),
+            Some("sub_outline")
+        );
+        let node1 = &plan1.profile.nodes[0];
+        assert_eq!(node1.label, "Outline 动态");
+        assert_eq!(node1.source, "outline");
+        assert_eq!(node1.subscription_id.as_deref(), Some("sub_outline"));
+        assert_eq!(plan1.pending_secrets.len(), 1);
+        assert_eq!(
+            plan1.pending_secrets[0].reference,
+            node_secret_reference(&node1.id)
+        );
+        assert_eq!(plan1.removed_secret_refs.len(), 0);
+        let subscription = plan1
+            .profile
+            .subscription("sub_outline")
+            .expect("subscription record");
+        assert_eq!(
+            subscription.kind,
+            crate::config::SubscriptionKind::OutlineDynamic
+        );
+        assert_eq!(subscription.source_label, "Outline · outline.example");
+        assert!(!plan1.profile.groups.is_empty());
+        let node_id = node1.id.clone();
+        let old_secret_ref = node1.secret_ref.clone().unwrap();
+        let old_fingerprint = node1.credential_fingerprint.clone().unwrap();
+
+        // A user pins an application to the Outline node.
+        let mut bound = plan1.profile.clone();
+        bound.app_policies.push(crate::config::AppPolicy {
+            id: "app_outline".to_owned(),
+            identity_key: "path:/usr/bin/curl".to_owned(),
+            label: "curl".to_owned(),
+            mode: crate::config::AppPolicyMode::Fixed,
+            target: Some(Target::Outbound {
+                id: node_id.clone(),
+            }),
+            rules: Vec::new(),
+            route_after_rules: None,
+            upload_limit_kbps: None,
+            download_limit_kbps: None,
+            max_connections: None,
+            quota_bytes: None,
+            quota_period: None,
+            enabled: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        });
+        assert!(bound.blocking_issues().is_empty());
+
+        // Password, server, port and cipher all change.
+        let bundle2 = crate::outline::analyze_payload(
+            r#"{"server":"outline2.example","server_port":8389,"password":"second-password","method":"aes-256-gcm"}"#,
+        )
+        .unwrap();
+        let plan2 = plan_outline_update(
+            &bound,
+            Some("sub_outline"),
+            "sub_outline",
+            "Outline 动态",
+            "subscription/sub_outline",
+            "Outline · outline2.example",
+            &bundle2,
+        )
+        .unwrap();
+        assert!(!plan2.summary.blocking, "{:?}", plan2.blocking_issues);
+        assert_eq!(plan2.summary.updated, 1);
+        let node2 = plan2
+            .profile
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .expect("node id must stay stable across credential rotation");
+        assert_eq!(node2.host, "outline2.example");
+        assert_eq!(node2.port, 8389);
+        assert_eq!(node2.method.as_deref(), Some("aes-256-gcm"));
+        assert_ne!(
+            node2.credential_fingerprint.as_deref(),
+            Some(old_fingerprint.as_str())
+        );
+        let new_secret_ref = node2.secret_ref.clone().unwrap();
+        assert_ne!(new_secret_ref, old_secret_ref);
+        assert_eq!(plan2.pending_secrets.len(), 1);
+        assert_eq!(plan2.pending_secrets[0].reference, new_secret_ref);
+        assert_eq!(plan2.pending_secrets[0].value, "second-password");
+        assert_eq!(plan2.removed_secret_refs, vec![old_secret_ref.clone()]);
+        assert!(matches!(
+            &plan2.profile.app_policy("app_outline").unwrap().target,
+            Some(Target::Outbound { id }) if *id == node_id
+        ));
+        assert!(plan2.profile.blocking_issues().is_empty());
+
+        // Same config again is a no-op that keeps the current secret ref.
+        let committed = plan2.profile.clone();
+        let plan3 = plan_outline_update(
+            &committed,
+            Some("sub_outline"),
+            "sub_outline",
+            "Outline 动态",
+            "subscription/sub_outline",
+            "Outline · outline2.example",
+            &bundle2,
+        )
+        .unwrap();
+        assert_eq!(plan3.summary.unchanged, 1);
+        assert_eq!(plan3.summary.updated, 0);
+        assert!(plan3.pending_secrets.is_empty());
+        assert!(plan3.removed_secret_refs.is_empty());
+        assert_eq!(
+            plan3.profile.nodes[0].secret_ref.as_deref(),
+            Some(new_secret_ref.as_str())
+        );
+        assert_eq!(plan3.profile.nodes[0].id, node_id);
     }
 }

@@ -1,5 +1,6 @@
 //! End-to-end service tests with real local servers as independent oracles.
 
+use base64::Engine as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2042,4 +2043,739 @@ async fn save_profile_stamps_app_policy_change_times_and_preserves_unchanged() {
         changed.updated_at_ms > updated,
         "changing a policy must bump updated_at_ms so old connections no longer verify it"
     );
+}
+
+#[tokio::test]
+async fn outline_static_and_config_imports_merge_into_active_profile_without_touching_existing_policies(
+) {
+    let dir = temp_dir("outline-merge");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+
+    let mut profile = Profile::default();
+    profile.nodes.push(ProxyNode {
+        id: "node_existing".to_owned(),
+        label: "现有节点".to_owned(),
+        protocol: ProxyProtocol::Socks5,
+        host: "127.0.0.1".to_owned(),
+        port: 1080,
+        method: None,
+        secret_ref: None,
+        tls_sni: None,
+        tls_insecure: false,
+        credential_fingerprint: None,
+        enabled: true,
+        favorite: false,
+        tags: Vec::new(),
+        subscription_id: None,
+        source: "manual".to_owned(),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    });
+    profile.rules.push(rule(
+        "rule_existing",
+        RuleKind::DomainSuffix,
+        "example.com",
+        Target::Direct,
+    ));
+    profile.app_policies.push(AppPolicy {
+        id: "app_existing".to_owned(),
+        identity_key: "path:/usr/bin/curl".to_owned(),
+        label: "curl".to_owned(),
+        mode: AppPolicyMode::Fixed,
+        target: Some(Target::Outbound {
+            id: "node_existing".to_owned(),
+        }),
+        rules: Vec::new(),
+        route_after_rules: None,
+        upload_limit_kbps: None,
+        download_limit_kbps: None,
+        max_connections: None,
+        quota_bytes: None,
+        quota_period: None,
+        enabled: true,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    });
+    service.save_profile(profile).await.unwrap();
+
+    let key = format!(
+        "ss://{}@outline.example:8388/?outline=1#Outline%20Node",
+        base64_encode(b"chacha20-ietf-poly1305:first-outline-password")
+    );
+    let preview = service.import_clash_preview(&key, None, None).unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    assert_eq!(preview.detected_format, "outline_access_key");
+    assert_eq!(preview.report.source, "outline");
+    assert_eq!(preview.profile.id, "default");
+    assert_eq!(preview.profile.nodes.len(), 2);
+    assert_eq!(preview.profile.rules.len(), 1);
+    assert_eq!(preview.profile.app_policies.len(), 1);
+    let preview_id = preview.preview_id.clone().unwrap();
+    let saved = service.import_clash_confirm(&preview_id).await.unwrap();
+    assert_eq!(saved.profiles.len(), 1);
+    let active = saved.active().unwrap().clone();
+    assert_eq!(active.id, "default");
+    assert_eq!(active.nodes.len(), 2);
+    assert_eq!(active.rules.len(), 1);
+    assert_eq!(active.app_policies.len(), 1);
+    assert_eq!(active.nodes[0].id, "node_existing");
+    let outline_node = active
+        .nodes
+        .iter()
+        .find(|node| node.label == "Outline Node")
+        .unwrap();
+    assert_eq!(outline_node.protocol, ProxyProtocol::Shadowsocks);
+    assert_eq!(outline_node.source, "outline");
+    assert!(outline_node.tags.iter().any(|tag| tag == "Outline"));
+    let outline_id = outline_node.id.clone();
+    let first_ref = outline_node.secret_ref.clone().unwrap();
+    assert_eq!(secrets.get(&first_ref).unwrap(), "first-outline-password");
+
+    // Pin an application to the Outline node.
+    let mut bound = active.clone();
+    bound.app_policies.push(AppPolicy {
+        id: "app_outline".to_owned(),
+        identity_key: "path:/opt/outline-test".to_owned(),
+        label: "outline-test".to_owned(),
+        mode: AppPolicyMode::Fixed,
+        target: Some(Target::Outbound {
+            id: outline_id.clone(),
+        }),
+        rules: Vec::new(),
+        route_after_rules: None,
+        upload_limit_kbps: None,
+        download_limit_kbps: None,
+        max_connections: None,
+        quota_bytes: None,
+        quota_period: None,
+        enabled: true,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    });
+    service.save_profile(bound).await.unwrap();
+
+    // Re-importing the same endpoint with a rotated password updates the node
+    // in place: id and app binding survive; old secret reference is removed.
+    let rotated = format!(
+        "ss://{}@outline.example:8388/?outline=1#Outline%20Node",
+        base64_encode(b"chacha20-ietf-poly1305:second-outline-password")
+    );
+    let preview2 = service.import_clash_preview(&rotated, None, None).unwrap();
+    assert!(preview2.can_confirm, "{:?}", preview2.blocking_issues);
+    let saved2 = service
+        .import_clash_confirm(preview2.preview_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let active2 = saved2.active().unwrap().clone();
+    assert_eq!(active2.nodes.len(), 2);
+    let rotated_node = active2
+        .nodes
+        .iter()
+        .find(|node| node.id == outline_id)
+        .unwrap();
+    let second_ref = rotated_node.secret_ref.clone().unwrap();
+    assert_ne!(second_ref, first_ref);
+    assert_eq!(secrets.get(&second_ref).unwrap(), "second-outline-password");
+    assert!(
+        secrets.get(&first_ref).is_err(),
+        "rotated secret reference must be cleaned up after commit"
+    );
+    assert!(matches!(
+        &active2.app_policy("app_outline").unwrap().target,
+        Some(Target::Outbound { id }) if *id == outline_id
+    ));
+
+    // Outline legacy JSON config import merges too.
+    let json = r#"{"server":"outline-json.example","server_port":8389,"password":"json-password","method":"aes-256-gcm"}"#;
+    let preview3 = service
+        .import_clash_preview(json, Some("JSON 节点".to_owned()), None)
+        .unwrap();
+    assert!(preview3.can_confirm, "{:?}", preview3.blocking_issues);
+    assert_eq!(preview3.detected_format, "outline_json");
+    let saved3 = service
+        .import_clash_confirm(preview3.preview_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let active3 = saved3.active().unwrap().clone();
+    assert_eq!(active3.nodes.len(), 3);
+    assert_eq!(active3.rules.len(), 1);
+    assert_eq!(active3.app_policies.len(), 2);
+    let json_node = active3
+        .nodes
+        .iter()
+        .find(|node| node.host == "outline-json.example")
+        .unwrap();
+    assert_eq!(json_node.label, "JSON 节点");
+    assert_eq!(json_node.method.as_deref(), Some("aes-256-gcm"));
+
+    // Unsupported Outline transports are rejected explicitly and leave the
+    // active profile untouched.
+    let websocket = r#"
+transport:
+  $type: tcpudp
+  tcp:
+    $type: shadowsocks
+    endpoint:
+      $type: websocket
+      url: wss://example.com/SECRET_PATH/tcp
+    cipher: chacha20-ietf-poly1305
+    secret: SS_SECRET
+"#;
+    let error = service
+        .import_clash_preview(websocket, None, None)
+        .unwrap_err();
+    assert!(error.message.contains("websocket"), "{error:?}");
+    assert_eq!(
+        service.get_active_profile().unwrap().nodes.len(),
+        3,
+        "failed import must not mutate the profile"
+    );
+}
+
+async fn curl_via_proxy(listen: SocketAddr, url: &str, max_time: &str) -> std::process::Output {
+    tokio::process::Command::new("/usr/bin/curl")
+        .args(["-sS", "--max-time", max_time, url])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HTTP_PROXY", format!("http://{listen}"))
+        .env("HTTPS_PROXY", format!("http://{listen}"))
+        .env("http_proxy", format!("http://{listen}"))
+        .env("https_proxy", format!("http://{listen}"))
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .output()
+        .await
+        .expect("spawn curl")
+}
+
+#[tokio::test]
+#[ignore = "requires MUX_OUTLINE_KEY_FILE pointing at a real Outline Access Key"]
+async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
+    let key_path = std::env::var("MUX_OUTLINE_KEY_FILE")
+        .expect("MUX_OUTLINE_KEY_FILE is required for live Outline checks");
+    let key = std::fs::read_to_string(&key_path)
+        .expect("read local access key file")
+        .trim()
+        .to_owned();
+    let dir = temp_dir("outline-live");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+
+    let preview = service.import_clash_preview(&key, None, None).unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    assert_eq!(preview.detected_format, "outline_access_key");
+    let saved = service
+        .import_clash_confirm(preview.preview_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let active = saved.active().unwrap().clone();
+    let node = active.nodes[0].clone();
+    assert_eq!(node.source, "outline");
+    assert_eq!(node.protocol, ProxyProtocol::Shadowsocks);
+    let secret_ref = node.secret_ref.clone().unwrap();
+    assert!(!secrets.get(&secret_ref).unwrap().is_empty());
+
+    let mut profile = active;
+    profile.inbound.system_proxy = false;
+    profile.runtime.probe_target = "example.com:80".to_owned();
+    profile.app_policies = vec![
+        app_policy(
+            "app_outline",
+            "Outline App",
+            AppPolicyMode::Fixed,
+            Some(Target::Outbound {
+                id: node.id.clone(),
+            }),
+        ),
+        app_policy("app_direct", "Direct App", AppPolicyMode::Direct, None),
+        app_policy("app_block", "Blocked App", AppPolicyMode::Block, None),
+    ];
+    service.save_profile(profile).await.unwrap();
+
+    let probe = service.probe_node(&node.id).await.unwrap();
+    eprintln!(
+        "probe available={} handshake={:?} latency_ms={:?} detail={}",
+        probe.available, probe.handshake, probe.latency_ms, probe.detail
+    );
+    assert!(probe.available, "Outline probe failed: {}", probe.detail);
+
+    let outcome = service.set_connected(true, false).await.unwrap();
+    assert_eq!(
+        outcome.status.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    let apps = service.apps_view().await.unwrap();
+    let listen_of = |id: &str| -> SocketAddr {
+        apps.policies
+            .iter()
+            .find(|policy| policy.id == id)
+            .and_then(|policy| policy.listen.clone())
+            .and_then(|value| value.parse::<SocketAddr>().ok())
+            .unwrap_or_else(|| panic!("missing listen for {id}"))
+    };
+    let outline_listen = listen_of("app_outline");
+    let direct_listen = listen_of("app_direct");
+    let block_listen = listen_of("app_block");
+
+    let lookup_before = service.dns_lookup("example.com").await;
+    eprintln!("dns lookup before direct: {lookup_before:?}");
+    let direct_example = curl_via_proxy(direct_listen, "https://example.com/", "15").await;
+    eprintln!(
+        "direct example status={:?} stderr={} body_len={}",
+        direct_example.status.code(),
+        String::from_utf8_lossy(&direct_example.stderr),
+        direct_example.stdout.len()
+    );
+    let conns_after = service.connections_view().await;
+    for conn in conns_after.gateway.connections.iter().rev().take(5) {
+        eprintln!(
+            "gw conn app={:?} target={}:{} status={:?} kind={:?} failure={:?}",
+            conn.app_policy_id,
+            conn.target_host,
+            conn.target_port,
+            conn.status,
+            conn.outbound_kind,
+            conn.failure
+        );
+    }
+    for failure in conns_after.gateway.failures.iter().rev().take(3) {
+        eprintln!("gw failure {:?}", failure);
+    }
+    assert!(direct_example.status.success(), "direct example failed");
+    assert!(String::from_utf8_lossy(&direct_example.stdout).contains("Example Domain"));
+    let direct = curl_via_proxy(direct_listen, "https://ipinfo.io/ip", "15").await;
+    eprintln!(
+        "direct ipinfo status={:?} stderr={}",
+        direct.status.code(),
+        String::from_utf8_lossy(&direct.stderr)
+    );
+    assert!(
+        direct.status.success(),
+        "direct curl failed: {}",
+        String::from_utf8_lossy(&direct.stderr)
+    );
+    let direct_ip = String::from_utf8_lossy(&direct.stdout).trim().to_owned();
+    let outline = curl_via_proxy(outline_listen, "https://ipinfo.io/ip", "20").await;
+    assert!(
+        outline.status.success(),
+        "outline curl failed: {}",
+        String::from_utf8_lossy(&outline.stderr)
+    );
+    let outline_ip = String::from_utf8_lossy(&outline.stdout).trim().to_owned();
+    eprintln!("direct_ip={direct_ip} outline_ip={outline_ip}");
+    assert!(!outline_ip.is_empty());
+    assert_ne!(
+        outline_ip, direct_ip,
+        "Outline exit IP must differ from direct"
+    );
+    assert_ne!(
+        outline_ip, "188.253.12.30",
+        "Outline exit IP must differ from the existing system proxy"
+    );
+
+    let example = curl_via_proxy(outline_listen, "https://example.com/", "15").await;
+    assert!(
+        example.status.success(),
+        "outline example failed: {}",
+        String::from_utf8_lossy(&example.stderr)
+    );
+    let body = String::from_utf8_lossy(&example.stdout);
+    assert!(
+        body.contains("Example Domain"),
+        "unexpected example.com body"
+    );
+
+    let blocked = curl_via_proxy(block_listen, "https://example.com/", "8").await;
+    assert!(
+        !blocked.status.success(),
+        "blocked ingress must refuse requests"
+    );
+    eprintln!(
+        "blocked stderr={}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+
+    let live_apps = service.apps_view().await.unwrap();
+    let policy = live_apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_outline")
+        .unwrap();
+    let evidence = policy
+        .last_success
+        .as_ref()
+        .expect("Outline app policy must carry real connection evidence");
+    eprintln!(
+        "app evidence target={}:{} outbound={:?} kind={:?} status={}",
+        evidence.target_host,
+        evidence.target_port,
+        evidence.outbound_label,
+        evidence.outbound_kind,
+        evidence.status
+    );
+    assert_eq!(evidence.outbound_kind.as_deref(), Some("shadowsocks"));
+    assert_eq!(
+        evidence.outbound_label.as_deref(),
+        Some(node.label.as_str())
+    );
+    assert!(matches!(evidence.status.as_str(), "active" | "closed"));
+    assert!(policy.last_connection.is_some());
+
+    let connections = service.connections_view().await;
+    let controlled: Vec<_> = connections
+        .gateway
+        .connections
+        .iter()
+        .filter(|conn| conn.app_policy_id.as_deref() == Some("app_outline"))
+        .collect();
+    assert!(!controlled.is_empty());
+    assert!(controlled
+        .iter()
+        .all(|conn| conn.outbound_kind.as_deref() == Some("shadowsocks")));
+    assert!(connections
+        .gateway
+        .connections
+        .iter()
+        .any(|conn| conn.app_policy_id.as_deref() == Some("app_direct")
+            && conn.outbound_kind.as_deref() == Some("direct")));
+    assert!(connections
+        .gateway
+        .connections
+        .iter()
+        .any(|conn| conn.app_policy_id.as_deref() == Some("app_block")
+            && conn.status.as_str() == "rejected"));
+
+    // Local DNS stays on the host and is not redirected through the proxy.
+    let lookup = service.dns_lookup("example.com").await.unwrap();
+    assert!(!lookup.addresses.is_empty());
+
+    let outcome = service.set_connected(false, false).await.unwrap();
+    assert_eq!(
+        outcome.status.state,
+        meshvia_gateway::runtime::GatewayState::Disabled
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires outbound internet to httpbin.org for real HTTPS dynamic config fetch"]
+async fn live_outline_dynamic_ssconf_https_import_refresh_and_failure_preserves_last_good() {
+    let dir = temp_dir("outline-dynamic-live");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+
+    let payload = r#"{"server":"outline-dynamic.example","server_port":8388,"password":"dynamic-test-password","method":"chacha20-ietf-poly1305"}"#;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(payload.as_bytes());
+    let key = format!("ssconf://httpbin.org/base64/{encoded}#Dynamic%20Key");
+
+    let preview = service
+        .outline_preview_new(&key, None)
+        .await
+        .expect("real HTTPS dynamic Outline fetch must succeed");
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    assert_eq!(preview.summary.name, "Dynamic Key");
+    assert_eq!(preview.summary.source_label, "Outline · httpbin.org");
+    assert_eq!(preview.summary.added, 1);
+    let saved = service
+        .subscription_confirm(&preview.plan_id)
+        .await
+        .unwrap();
+    let active = saved.active().unwrap().clone();
+    assert_eq!(active.nodes.len(), 1);
+    let node = active.nodes[0].clone();
+    assert_eq!(node.label, "Dynamic Key");
+    assert_eq!(node.host, "outline-dynamic.example");
+    assert_eq!(node.source, "outline");
+    assert_eq!(
+        active.subscriptions[0].kind,
+        muxlayer_network::config::SubscriptionKind::OutlineDynamic
+    );
+    let url_ref = active.subscriptions[0].url_ref.clone();
+    let stored_url = secrets.get(&url_ref).unwrap();
+    assert!(stored_url.starts_with("https://httpbin.org/base64/"));
+    assert!(!stored_url.contains("ssconf://"));
+    let node_secret_ref = node.secret_ref.clone().unwrap();
+    assert_eq!(
+        secrets.get(&node_secret_ref).unwrap(),
+        "dynamic-test-password"
+    );
+    assert!(!format!("{preview:?}").contains("dynamic-test-password"));
+    assert!(!format!("{saved:?}").contains("dynamic-test-password"));
+
+    // Refreshing the same hosted config is a no-op with real HTTPS fetch.
+    let refresh = service
+        .subscription_preview_refresh(&active.subscriptions[0].id)
+        .await
+        .expect("dynamic refresh must fetch over HTTPS");
+    assert!(refresh.can_confirm, "{:?}", refresh.blocking_issues);
+    assert_eq!(refresh.summary.unchanged, 1);
+    assert_eq!(refresh.summary.updated, 0);
+    let saved2 = service
+        .subscription_confirm(&refresh.plan_id)
+        .await
+        .unwrap();
+    assert_eq!(saved2.active().unwrap().nodes[0].id, node.id);
+
+    // HTTP error on refresh keeps the last good node and secret untouched.
+    secrets
+        .set(&url_ref, "https://httpbin.org/status/500")
+        .unwrap();
+    let error = service
+        .subscription_preview_refresh(&active.subscriptions[0].id)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "outline_http_error");
+    let still = service.get_active_profile().unwrap();
+    assert_eq!(still.nodes.len(), 1);
+    assert_eq!(still.nodes[0].id, node.id);
+    assert_eq!(still.nodes[0].host, "outline-dynamic.example");
+    assert_eq!(
+        secrets.get(&node_secret_ref).unwrap(),
+        "dynamic-test-password"
+    );
+
+    // A plain HTTPS URL hosting Outline JSON also routes to the Outline dynamic flow.
+    let payload2 = r#"{"server":"outline-plain.example","server_port":8443,"password":"plain-url-password","method":"aes-256-gcm"}"#;
+    let encoded2 = base64::engine::general_purpose::STANDARD.encode(payload2.as_bytes());
+    let plain = service
+        .subscription_preview_new(
+            &format!("https://httpbin.org/base64/{encoded2}"),
+            Some("Plain HTTPS Outline".to_owned()),
+        )
+        .await
+        .expect("plain HTTPS Outline config must be detected");
+    assert!(plain.can_confirm, "{:?}", plain.blocking_issues);
+    assert_eq!(plain.summary.name, "Plain HTTPS Outline");
+    let saved3 = service.subscription_confirm(&plain.plan_id).await.unwrap();
+    let active3 = saved3.active().unwrap().clone();
+    assert_eq!(active3.nodes.len(), 2);
+    assert!(active3
+        .nodes
+        .iter()
+        .any(|node| node.host == "outline-plain.example" && node.source == "outline"));
+    assert_eq!(
+        active3
+            .subscriptions
+            .iter()
+            .filter(|sub| sub.kind == muxlayer_network::config::SubscriptionKind::OutlineDynamic)
+            .count(),
+        2
+    );
+}
+
+async fn open_socks5_udp_association(proxy: SocketAddr) -> (TcpStream, SocketAddr) {
+    let mut client = TcpStream::connect(proxy).await.unwrap();
+    client.write_all(&[5, 1, 0]).await.unwrap();
+    let mut greeting = [0u8; 2];
+    client.read_exact(&mut greeting).await.unwrap();
+    assert_eq!(greeting, [5, 0]);
+    client
+        .write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    let mut header = [0u8; 4];
+    client.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 5);
+    assert_eq!(header[1], 0);
+    let ip = match header[3] {
+        1 => {
+            let mut octets = [0u8; 4];
+            client.read_exact(&mut octets).await.unwrap();
+            std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets))
+        }
+        4 => {
+            let mut octets = [0u8; 16];
+            client.read_exact(&mut octets).await.unwrap();
+            std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets))
+        }
+        other => panic!("unexpected reply address type {other}"),
+    };
+    let mut port = [0u8; 2];
+    client.read_exact(&mut port).await.unwrap();
+    let relay = SocketAddr::new(ip, u16::from_be_bytes(port));
+    let relay = if relay.ip().is_unspecified() {
+        SocketAddr::new(proxy.ip(), relay.port())
+    } else {
+        relay
+    };
+    (client, relay)
+}
+
+#[tokio::test]
+#[ignore = "requires MUX_OUTLINE_KEY_FILE pointing at a real Outline Access Key"]
+async fn live_outline_gateway_socks5_udp_dns_round_trip() {
+    let key_path = std::env::var("MUX_OUTLINE_KEY_FILE")
+        .expect("MUX_OUTLINE_KEY_FILE is required for live Outline checks");
+    let key = std::fs::read_to_string(&key_path)
+        .expect("read local access key file")
+        .trim()
+        .to_owned();
+    let dir = temp_dir("outline-udp");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets, fake);
+    let preview = service.import_clash_preview(&key, None, None).unwrap();
+    let saved = service
+        .import_clash_confirm(preview.preview_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let mut profile = saved.active().unwrap().clone();
+    let node = profile.nodes[0].clone();
+    profile.inbound.system_proxy = false;
+    profile.runtime.default_target = Target::Outbound {
+        id: node.id.clone(),
+    };
+    service.save_profile(profile).await.unwrap();
+    let outcome = service.set_connected(true, false).await.unwrap();
+    let listen: SocketAddr = outcome.status.listen.unwrap();
+    let (_control, relay) = open_socks5_udp_association(listen).await;
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dns_query: Vec<u8> = vec![
+        0x4d, 0x55, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e', b'x',
+        b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+    ];
+    let mut datagram = vec![0u8, 0, 0, 1, 1, 1, 1, 1, 0, 53];
+    datagram.extend_from_slice(&dns_query);
+    client.send_to(&datagram, relay).await.unwrap();
+    let mut buffer = vec![0u8; 2048];
+    let (read, _) = tokio::time::timeout(Duration::from_secs(10), client.recv_from(&mut buffer))
+        .await
+        .expect("UDP relay through Outline must answer within 10s")
+        .unwrap();
+    assert_eq!(&buffer[..3], &[0, 0, 0]);
+    assert_eq!(buffer[3], 1);
+    let source_port = u16::from_be_bytes([buffer[8], buffer[9]]);
+    assert_eq!(source_port, 53);
+    let payload = &buffer[10..read];
+    eprintln!(
+        "gateway socks5 udp through Outline: bytes={} dns_id={:02x}{:02x} answers={}",
+        payload.len(),
+        payload[0],
+        payload[1],
+        u16::from_be_bytes([payload[6], payload[7]])
+    );
+    assert_eq!(&payload[..2], &[0x4d, 0x55]);
+    assert!(u16::from_be_bytes([payload[6], payload[7]]) > 0);
+    let live_apps = service.apps_view().await.unwrap();
+    assert!(live_apps.policies.is_empty());
+    let _ = service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires MUX_OUTLINE_KEY_FILE pointing at a real Outline Access Key"]
+async fn live_outline_wrong_password_fails_without_direct_fallback() {
+    let key_path = std::env::var("MUX_OUTLINE_KEY_FILE")
+        .expect("MUX_OUTLINE_KEY_FILE is required for live Outline checks");
+    let key = std::fs::read_to_string(&key_path)
+        .expect("read local access key file")
+        .trim()
+        .to_owned();
+    let parts = muxlayer_network::outline::parse_ss_access_key(&key).unwrap();
+    let dir = temp_dir("outline-bad-auth");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+    let secret_ref = "node/bad_outline".to_owned();
+    secrets
+        .set(&secret_ref, "definitely-wrong-password")
+        .unwrap();
+    let node = ProxyNode {
+        id: "node_bad_outline".to_owned(),
+        label: "Outline 错误密码".to_owned(),
+        protocol: ProxyProtocol::Shadowsocks,
+        host: parts.host,
+        port: parts.port,
+        method: Some(parts.method),
+        secret_ref: Some(secret_ref),
+        tls_sni: None,
+        tls_insecure: false,
+        credential_fingerprint: None,
+        enabled: true,
+        favorite: false,
+        tags: vec!["Outline".to_owned()],
+        subscription_id: None,
+        source: "outline".to_owned(),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let mut profile = Profile::default();
+    profile.runtime.probe_target = "example.com:80".to_owned();
+    profile.inbound.system_proxy = false;
+    profile.nodes.push(node.clone());
+    profile.app_policies.push(app_policy(
+        "app_bad_outline",
+        "Bad Outline App",
+        AppPolicyMode::Fixed,
+        Some(Target::Outbound {
+            id: node.id.clone(),
+        }),
+    ));
+    service.save_profile(profile).await.unwrap();
+    let probe = service.probe_node(&node.id).await.unwrap();
+    eprintln!(
+        "wrong-password probe available={} handshake={:?} detail={}",
+        probe.available, probe.handshake, probe.detail
+    );
+    assert!(!probe.available);
+    let outcome = service.set_connected(true, false).await.unwrap();
+    assert_eq!(
+        outcome.status.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    let apps = service.apps_view().await.unwrap();
+    let listen: SocketAddr = apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_bad_outline")
+        .and_then(|policy| policy.listen.clone())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let result = curl_via_proxy(listen, "https://example.com/", "12").await;
+    eprintln!(
+        "wrong-password curl success={} stderr={}",
+        result.status.success(),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        !result.status.success(),
+        "wrong credentials must fail instead of falling back to DIRECT"
+    );
+    assert!(
+        !String::from_utf8_lossy(&result.stdout).contains("Example Domain"),
+        "no content may be returned via an unauthorized direct path"
+    );
+    let live_apps = service.apps_view().await.unwrap();
+    let policy = live_apps
+        .policies
+        .iter()
+        .find(|policy| policy.id == "app_bad_outline")
+        .unwrap();
+    let evidence = policy
+        .last_connection
+        .as_ref()
+        .expect("failed policy attempt must be observable");
+    eprintln!(
+        "wrong-password evidence status={} kind={:?} failure={:?}",
+        evidence.status, evidence.outbound_kind, evidence.failure_category
+    );
+    assert_eq!(evidence.outbound_kind.as_deref(), Some("shadowsocks"));
+    assert!(
+        matches!(evidence.status.as_str(), "failed" | "connecting" | "active"),
+        "a failed request must never be recorded as a successful verification: {}",
+        evidence.status
+    );
+    assert!(
+        evidence.failure_category.is_some() || evidence.status == "active",
+        "failed attempts should carry a failure reason once settled"
+    );
+    let connections = service.connections_view().await;
+    assert!(connections.gateway.connections.iter().all(|conn| {
+        conn.app_policy_id.as_deref() != Some("app_bad_outline")
+            || conn.outbound_kind.as_deref() == Some("shadowsocks")
+    }));
+    let _ = service.set_connected(false, false).await.unwrap();
 }

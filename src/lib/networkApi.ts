@@ -115,8 +115,13 @@ export const networkApi = {
   resolveImportInput: (input: string) =>
     unwrapJson<
       | { kind: "subscription"; url: string; name?: string | null }
+      | { kind: "outline_dynamic"; url: string; name?: string | null }
       | { kind: "config_text"; format: string; text: string }
     >(commands.networkResolveImportInput(input)),
+  outlinePreviewNew: (url: string, name?: string) =>
+    unwrapJson<SubscriptionPlanView>(
+      commands.networkOutlinePreviewNew(url, name ?? null)
+    ),
   takePendingDeeplink: () =>
     unwrapValue<string | null>(commands.networkTakePendingDeeplink()),
   subscriptionPreviewNew: (url: string, name?: string) =>

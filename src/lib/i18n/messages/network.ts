@@ -77,8 +77,8 @@ export const network: MessageTable = {
   "net.proxy.add_subscription": ["添加订阅", "Add subscription"],
   "net.proxy.update_subscription": ["更新订阅", "Update"],
   "net.proxy.no_nodes": [
-    "还没有节点。导入已有 Clash 配置或添加订阅开始使用。",
-    "No nodes yet. Import a Clash config or add a subscription.",
+    "还没有节点。粘贴 Outline Access Key、导入 Clash 配置或添加订阅开始使用。",
+    "No nodes yet. Paste an Outline Access Key, import a Clash config or add a subscription.",
   ],
   "net.proxy.protocol": ["协议", "Protocol"],
   "net.proxy.endpoint": ["端点", "Endpoint"],
@@ -113,8 +113,8 @@ export const network: MessageTable = {
   "net.proxy.system_proxy_force": ["强制接管", "Force takeover"],
   "net.proxy.import_title": ["导入订阅或配置", "Import subscription or config"],
   "net.proxy.import_hint": [
-    "粘贴订阅 URL、muxlayer:// 导入链接、节点链接、Base64 或 Clash YAML，先识别并预览，再确认导入。不会自动启用系统代理或执行脚本。",
-    "Paste a subscription URL, muxlayer:// import link, node link, Base64 or Clash YAML. Preview first, then confirm. Nothing enables the system proxy or runs scripts automatically.",
+    "粘贴 Outline Access Key（ss:// / ssconf://）、Outline JSON/YAML、订阅 URL、muxlayer:// 导入链接、节点链接、Base64 或 Clash YAML，先识别并预览，再确认导入。不会自动启用系统代理或执行脚本。",
+    "Paste an Outline Access Key (ss:// / ssconf://), Outline JSON/YAML, subscription URL, muxlayer:// import link, node link, Base64 or Clash YAML. Preview first, then confirm. Nothing enables the system proxy or runs scripts automatically.",
   ],
   "net.proxy.import_name": [
     "配置 / 订阅名称（可选）",
@@ -131,7 +131,11 @@ export const network: MessageTable = {
     "存在阻断问题，无法生效，请先调整配置",
     "Blocking issues prevent activation; fix the config first",
   ],
-  "net.proxy.subscription_url": ["订阅 URL", "Subscription URL"],
+  "net.proxy.subscription_url": [
+    "订阅 / 动态 Access Key URL",
+    "Subscription / dynamic Access Key URL",
+  ],
+  "net.proxy.outline_dynamic": ["Outline 动态", "Outline dynamic"],
   "net.proxy.subscription_name": ["订阅名称", "Subscription name"],
   "net.proxy.subscription_usage": [
     "流量：{used} / {total}",
@@ -456,12 +460,12 @@ export const network: MessageTable = {
   ],
   "net.proxy.import_clear": ["清空", "Clear"],
   "net.proxy.import_input_label": [
-    "订阅 URL、导入链接、节点链接或 Clash YAML",
-    "Subscription URL, import link, node link or Clash YAML",
+    "订阅 URL、Outline Access Key、导入链接、节点链接或 Clash YAML",
+    "Subscription URL, Outline Access Key, import link, node link or Clash YAML",
   ],
   "net.proxy.import_placeholder": [
-    "https://… 订阅链接 / muxlayer://install-config?url=… / anytls://… / 粘贴 Clash YAML",
-    "https://… subscription URL / muxlayer://install-config?url=… / anytls://… / paste Clash YAML",
+    "https://… 订阅链接 / ss:// 或 ssconf:// Outline Access Key / muxlayer://install-config?url=… / 粘贴 Clash YAML 或 Outline JSON/YAML",
+    "https://… subscription URL / ss:// or ssconf:// Outline Access Key / muxlayer://install-config?url=… / paste Clash YAML or Outline JSON/YAML",
   ],
   "net.proxy.import_detected": [
     "识别格式：{format}",

@@ -922,6 +922,7 @@ mod tests {
         profile.subscriptions.push(crate::config::Subscription {
             id: "sub_1".to_owned(),
             name: "测试订阅".to_owned(),
+            kind: crate::config::SubscriptionKind::Clash,
             url_ref: "url/sub_1".to_owned(),
             source_label: "https://sub.example".to_owned(),
             enabled: true,

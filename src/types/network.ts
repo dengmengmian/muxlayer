@@ -112,6 +112,7 @@ export interface AppPolicy {
 export interface Subscription {
   id: string;
   name: string;
+  kind?: "clash" | "outline_dynamic";
   url_ref: string;
   source_label: string;
   enabled: boolean;
@@ -300,6 +301,7 @@ export interface ProxyNodeView {
 export interface SubscriptionView {
   id: string;
   name: string;
+  kind?: "clash" | "outline_dynamic";
   source_label: string;
   enabled: boolean;
   auto_refresh: boolean;

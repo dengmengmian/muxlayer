@@ -2282,7 +2282,11 @@ fn import_uri_list(text: &str, options: &ImportOptions) -> NetworkResult<Importe
     profile.import_issues.clear();
     profile.import_issues.extend(ctx.issues.iter().cloned());
     let report = ImportReport {
-        source: "subscription".to_owned(),
+        source: if profile.nodes.len() == 1 && profile.nodes[0].source == "outline" {
+            "outline".to_owned()
+        } else {
+            "subscription".to_owned()
+        },
         issues: ctx.issues.clone(),
         converted_nodes: profile.nodes.len(),
         converted_groups: profile.groups.len(),
@@ -2328,61 +2332,46 @@ fn convert_uri(
     }
     match scheme {
         "ss" => {
-            // SIP002: ss://BASE64(method:password)@host:port[/?plugin=...]
-            // or legacy: ss://BASE64(method:password@host:port)
-            let (userinfo, hostport) = match body.rsplit_once('@') {
-                Some((left, right)) => (left.to_owned(), Some(right.to_owned())),
-                None => (body.to_owned(), None),
+            // Static Outline access keys share the `ss://` form (SIP002 or the
+            // legacy whole-link Base64 form). Parsing and compatibility checks
+            // live in `outline` so the same rules apply everywhere.
+            let key = match crate::outline::parse_ss_access_key(&format!("ss://{rest}")) {
+                Ok(key) => key,
+                Err(error) => {
+                    let message = format!("节点 {name}：{}", error.message);
+                    match error.code.as_str() {
+                        "outline_unsupported_transport" => {
+                            ctx.blocking("unsupported_transport", field, message);
+                        }
+                        "outline_unsupported_cipher" => {
+                            ctx.blocking("unsupported_cipher", field, message);
+                        }
+                        _ => return Err(error.message),
+                    }
+                    return Ok(());
+                }
             };
-            let decoded_userinfo = decode_base64_lenient(&userinfo).unwrap_or(userinfo.clone());
-            let (method, password, host, port) = if let Some(hostport) = hostport {
-                let (method, password) = decoded_userinfo
-                    .split_once(':')
-                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
-                    .ok_or_else(|| "缺少 method:password".to_owned())?;
-                let host = percent_decode(&hostport);
-                let (host, port) = split_host_port(&host)?;
-                (method, password, host, port)
+            let label = key.name.clone().unwrap_or_else(|| name.clone());
+            let source = if key.outline_flag {
+                "outline"
             } else {
-                let (credentials, hostport) = decoded_userinfo
-                    .rsplit_once('@')
-                    .ok_or_else(|| "SS URI 缺少主机".to_owned())?;
-                let (method, password) = credentials
-                    .split_once(':')
-                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
-                    .ok_or_else(|| "缺少 method:password".to_owned())?;
-                let (host, port) = split_host_port(hostport)?;
-                (method, password, host, port)
+                "subscription"
             };
-            if body.contains("plugin=") {
-                ctx.blocking(
-                    "unsupported_transport",
-                    field,
-                    format!("节点 {name} 使用 SIP003 plugin，M1 不支持"),
-                );
-            }
-            if !matches!(
-                method.as_str(),
-                "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305"
-            ) {
-                ctx.blocking(
-                    "unsupported_cipher",
-                    field,
-                    format!("节点 {name} 的 Shadowsocks 加密方法 {method} 在 M1 不支持"),
-                );
-            }
-            let node = ctx.build_node(
+            let mut node = ctx.build_node(
                 field,
                 ProxyProtocol::Shadowsocks,
-                name.clone(),
-                host,
-                port,
-                Some(method),
+                label,
+                key.host.clone(),
+                key.port,
+                Some(key.method.clone()),
                 None,
                 false,
-                Some(password),
-                "subscription",
+                Some(key.password.to_string()),
+                source,
             );
+            if key.outline_flag {
+                node.tags.push("Outline".to_owned());
+            }
             nodes.push(node);
         }
         "trojan" => {
@@ -2520,19 +2509,6 @@ fn convert_uri(
         _ => unreachable!("checked by caller"),
     }
     Ok(())
-}
-
-fn decode_base64_lenient(text: &str) -> Option<String> {
-    let padded = pad_base64(text);
-    base64::engine::general_purpose::STANDARD
-        .decode(&padded)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-}
-
-fn split_host_port(value: &str) -> Result<(String, u16), String> {
-    let (host, port, _) = split_host_port_with_query(value)?;
-    Ok((host, port))
 }
 
 fn split_host_port_with_query(value: &str) -> Result<(String, u16, String), String> {
@@ -3130,5 +3106,92 @@ hosts:
             .import_issues
             .iter()
             .any(|issue| issue.code == "hosts_unsupported"));
+    }
+    #[test]
+    fn ss_uri_imports_outline_websafe_percent_and_rejects_unsupported_params() {
+        let credentials = "chacha20-ietf-poly1305:\u{00fb}\u{00ff}??";
+        let userinfo = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(credentials);
+        assert!(userinfo.contains('-') || userinfo.contains('_'));
+        let link = format!("ss://{userinfo}@outline.example:443/?outline=1#Outline%20Home");
+        let bundle = import_subscription_payload(&link, &opts("outline")).unwrap();
+        assert_eq!(bundle.profile.nodes.len(), 1);
+        let node = &bundle.profile.nodes[0];
+        assert_eq!(node.label, "Outline Home");
+        assert_eq!(node.protocol, ProxyProtocol::Shadowsocks);
+        assert_eq!(node.host, "outline.example");
+        assert_eq!(node.port, 443);
+        assert_eq!(node.method.as_deref(), Some("chacha20-ietf-poly1305"));
+        assert_eq!(node.source, "outline");
+        assert!(node.tags.iter().any(|tag| tag == "Outline"));
+        assert!(!bundle.report.has_blocking(), "{:?}", bundle.report.issues);
+        assert_eq!(bundle.report.source, "outline");
+        assert_eq!(bundle.pending_secrets.len(), 1);
+        assert_eq!(
+            bundle.pending_secrets[0].value,
+            credentials.split_once(':').unwrap().1
+        );
+
+        let plain = import_subscription_payload(
+            "ss://aes-256-gcm:pa%40ss%3Aword@outline.example:8388#Plain",
+            &opts("plain"),
+        )
+        .unwrap();
+        assert_eq!(plain.profile.nodes.len(), 1);
+        assert_eq!(plain.profile.nodes[0].host, "outline.example");
+        assert_eq!(
+            plain.pending_secrets[0].value, "pa@ss:word",
+            "percent-encoded plain userinfo must be decoded"
+        );
+        assert_eq!(plain.profile.nodes[0].source, "subscription");
+
+        let plugin = import_subscription_payload(
+            &format!(
+                "ss://{}@outline.example:8388/?plugin=obfs-local%3Bobfs%3Dhttp#Bad",
+                base64::engine::general_purpose::STANDARD
+                    .encode("chacha20-ietf-poly1305:secret-value")
+            ),
+            &opts("plugin"),
+        )
+        .unwrap();
+        assert!(plugin.report.has_blocking());
+        assert!(
+            plugin
+                .report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "unsupported_transport"
+                    && issue.message.contains("plugin"))
+        );
+        assert!(
+            plugin.profile.nodes.is_empty(),
+            "unsupported ss:// parameters must not produce a usable node"
+        );
+
+        let unknown = import_subscription_payload(
+            &format!(
+                "ss://{}@outline.example:8388?udp=true#Bad",
+                base64::engine::general_purpose::STANDARD
+                    .encode("chacha20-ietf-poly1305:secret-value")
+            ),
+            &opts("unknown"),
+        )
+        .unwrap();
+        assert!(unknown.report.has_blocking());
+        assert!(unknown.profile.nodes.is_empty());
+
+        let cipher = import_subscription_payload(
+            &format!(
+                "ss://{}@outline.example:8388#Bad",
+                base64::engine::general_purpose::STANDARD.encode("aes-256-cfb:secret-value")
+            ),
+            &opts("cipher"),
+        )
+        .unwrap();
+        assert!(cipher
+            .report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "unsupported_cipher"));
+        assert!(cipher.profile.nodes.is_empty());
     }
 }

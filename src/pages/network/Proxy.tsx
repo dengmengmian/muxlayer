@@ -63,6 +63,10 @@ const FORMAT_TEXT: Record<string, string> = {
   uri_list: "节点链接订阅",
   base64_uri_list: "Base64 节点订阅",
   subscription_url: "订阅链接",
+  outline_access_key: "Outline Access Key",
+  outline_json: "Outline JSON 配置",
+  outline_yaml: "Outline YAML 配置",
+  ss_uri: "Shadowsocks 节点链接",
 };
 
 const TLS_PROTOCOLS = new Set(["https_proxy", "trojan", "any_tls"]);
@@ -188,6 +192,12 @@ export function Proxy() {
           setSubUrl(resolved.url);
           if (resolved.name) setSubName(resolved.name);
           const result = await networkApi.subscriptionPreviewNew(
+            resolved.url,
+            resolved.name || undefined
+          );
+          if (!cancelled) setPlan(result);
+        } else if (resolved.kind === "outline_dynamic") {
+          const result = await networkApi.outlinePreviewNew(
             resolved.url,
             resolved.name || undefined
           );
@@ -358,6 +368,15 @@ export function Proxy() {
         const result = await networkApi.subscriptionPreviewNew(
           resolved.url,
           name
+        );
+        setImportOpen(false);
+        setPlan(result);
+        return;
+      }
+      if (resolved.kind === "outline_dynamic") {
+        const result = await networkApi.outlinePreviewNew(
+          resolved.url,
+          resolved.name || importName || undefined
         );
         setImportOpen(false);
         setPlan(result);
@@ -749,7 +768,7 @@ export function Proxy() {
                   <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.node_label")}
                   </th>
-                  <th className="px-2.5 py-1.5 font-medium">
+                  <th className="hidden px-2.5 py-1.5 font-medium min-[1100px]:table-cell">
                     {t("net.proxy.protocol")}
                   </th>
                   <th className="px-2.5 py-1.5 font-medium">
@@ -785,8 +804,8 @@ export function Proxy() {
                           {node.favorite ? "★" : "☆"}
                         </button>
                       </td>
-                      <td className="max-w-[220px] px-2.5 py-1.5">
-                        <div className="flex items-center gap-1.5">
+                      <td className="max-w-[160px] px-2.5 py-1.5 min-[1100px]:max-w-[190px]">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate font-medium">
                             {node.label}
                           </span>
@@ -804,24 +823,28 @@ export function Proxy() {
                           </div>
                         )}
                       </td>
-                      <td className="px-2.5 py-1.5">
+                      <td className="hidden px-2.5 py-1.5 min-[1100px]:table-cell">
                         <Tag tone="neutral">
                           {PROTOCOL_TEXT[node.protocol] ?? node.protocol}
                         </Tag>
                       </td>
-                      <td className="max-w-[200px] truncate px-2.5 py-1.5 font-mono text-xs">
+                      <td className="max-w-[130px] truncate px-2.5 py-1.5 font-mono text-xs min-[1100px]:max-w-[160px]">
                         {node.host}:{node.port}
                       </td>
-                      <td className="px-2.5 py-1.5 text-xs">
+                      <td className="max-w-[150px] px-2.5 py-1.5 text-xs min-[1100px]:max-w-[210px]">
                         {node.probe ? (
-                          <span className="flex items-center gap-1.5">
+                          <span className="flex min-w-0 items-center gap-1.5">
                             <Tag tone={node.probe.available ? "live" : "bad"}>
                               {node.probe.available
                                 ? t("net.proxy.available")
                                 : t("net.proxy.unavailable")}
                             </Tag>
-                            <span className="text-text-secondary">
-                              {node.probe.latency_ms != null
+                            <span
+                              className="min-w-0 max-w-[85px] truncate text-text-secondary min-[1100px]:max-w-[120px]"
+                              title={localize(node.probe.detail)}
+                            >
+                              {node.probe.available &&
+                              node.probe.latency_ms != null
                                 ? `${node.probe.latency_ms} ms`
                                 : localize(node.probe.detail)}
                             </span>
@@ -832,41 +855,43 @@ export function Proxy() {
                           </span>
                         )}
                       </td>
-                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                        <Button
-                          kind="ghost"
-                          disabled={!node.enabled || !full || inUse}
-                          onClick={() =>
-                            void setDefaultExit({
-                              kind: "outbound",
-                              id: node.id,
-                            })
-                          }
-                        >
-                          {t("net.proxy.use_node")}
-                        </Button>
-                        <Button
-                          kind="ghost"
-                          busy={submit.busy}
-                          onClick={() =>
-                            void submit
-                              .run(() => networkApi.probeNode(node.id))
-                              .then(() => refresh())
-                          }
-                        >
-                          {t("net.proxy.probe")}
-                        </Button>
-                        <Button
-                          kind="ghost"
-                          disabled={!full}
-                          onClick={() => {
-                            if (!full) return;
-                            setNodeError(null);
-                            setNodeForm(nodeToForm(full));
-                          }}
-                        >
-                          {t("net.edit")}
-                        </Button>
+                      <td className="px-2.5 py-1.5 text-right align-middle">
+                        <div className="flex flex-wrap justify-end gap-1 min-[1100px]:flex-nowrap">
+                          <Button
+                            kind="ghost"
+                            disabled={!node.enabled || !full || inUse}
+                            onClick={() =>
+                              void setDefaultExit({
+                                kind: "outbound",
+                                id: node.id,
+                              })
+                            }
+                          >
+                            {t("net.proxy.use_node")}
+                          </Button>
+                          <Button
+                            kind="ghost"
+                            busy={submit.busy}
+                            onClick={() =>
+                              void submit
+                                .run(() => networkApi.probeNode(node.id))
+                                .then(() => refresh())
+                            }
+                          >
+                            {t("net.proxy.probe")}
+                          </Button>
+                          <Button
+                            kind="ghost"
+                            disabled={!full}
+                            onClick={() => {
+                              if (!full) return;
+                              setNodeError(null);
+                              setNodeForm(nodeToForm(full));
+                            }}
+                          >
+                            {t("net.edit")}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1012,6 +1037,9 @@ export function Proxy() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 font-medium">
                     <span className="truncate">{sub.name}</span>
+                    {sub.kind === "outline_dynamic" && (
+                      <Tag>{t("net.proxy.outline_dynamic")}</Tag>
+                    )}
                     {!sub.enabled && <Tag>{t("net.disabled")}</Tag>}
                   </div>
                   <div className="text-xs text-text-secondary">
@@ -1878,6 +1906,9 @@ export function Proxy() {
         {plan && (
           <>
             <div className="text-[13px] font-medium">{plan.summary.name}</div>
+            <div className="text-xs text-text-secondary">
+              {plan.summary.source_label}
+            </div>
             <div className="text-[13px]">
               {t("net.proxy.subscription_diff", {
                 added: plan.summary.added,

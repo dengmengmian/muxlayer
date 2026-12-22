@@ -247,6 +247,20 @@ pub async fn network_subscription_preview_new(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn network_outline_preview_new(
+    url: String,
+    name: Option<String>,
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let preview = service(&state)?
+        .outline_preview_new(&url, name)
+        .await
+        .map_err(to_app)?;
+    json(&preview)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn network_subscription_preview_refresh(
     subscription_id: String,
     state: State<'_, NetworkManager>,

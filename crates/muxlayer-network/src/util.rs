@@ -49,6 +49,15 @@ pub fn subscription_secret_reference(subscription_id: &str) -> String {
     format!("subscription/{subscription_id}")
 }
 
+/// Fresh reference for a rotated node credential. Rotating to a new
+/// reference keeps rollback transactional: the previous reference still
+/// holds the old valid secret until the new configuration is committed.
+pub fn rotated_node_secret_reference(node_id: &str) -> String {
+    let suffix = generate_id("rev");
+    let suffix = suffix.rsplit('_').next().unwrap_or("0");
+    format!("node/{node_id}-{suffix}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

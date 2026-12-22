@@ -16,6 +16,7 @@ pub mod dns;
 pub mod error;
 pub mod import;
 pub mod observer;
+pub mod outline;
 pub mod processes;
 pub mod secret;
 pub mod service;
