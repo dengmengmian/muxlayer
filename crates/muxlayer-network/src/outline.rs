@@ -25,7 +25,15 @@ pub const OUTLINE_MAX_REDIRECTS: usize = 3;
 
 /// Ciphers the native Shadowsocks adapter can actually run with the current
 /// feature set. A cipher that only parses is not claimed as supported.
-pub const SUPPORTED_CIPHERS: &[&str] = &["aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"];
+pub const SUPPORTED_CIPHERS: &[&str] = &[
+    "aes-128-gcm",
+    "aes-256-gcm",
+    "chacha20-ietf-poly1305",
+    "xchacha20-ietf-poly1305",
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+];
 
 const MAX_CONFIG_DEPTH: usize = 16;
 const MAX_CONFIG_NODES: usize = 4000;
@@ -1128,6 +1136,31 @@ mod tests {
         assert!(encoded.contains('-') || encoded.contains('_'));
         let decoded = parse_ss_access_key(&format!("ss://{encoded}@h.example:443")).unwrap();
         assert_eq!(decoded.password.as_str(), "\u{00fb}\u{00ff}??");
+    }
+
+    #[test]
+    fn static_key_accepts_extra_and_2022_aead_ciphers() {
+        let key128 = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
+        for (method, password) in [
+            ("xchacha20-ietf-poly1305", "secret-value".to_owned()),
+            ("2022-blake3-aes-128-gcm", key128.clone()),
+            (
+                "2022-blake3-aes-256-gcm",
+                base64::engine::general_purpose::STANDARD.encode([9u8; 32]),
+            ),
+            (
+                "2022-blake3-chacha20-poly1305",
+                base64::engine::general_purpose::STANDARD.encode([9u8; 32]),
+            ),
+        ] {
+            let parsed = parse_ss_access_key(&format!(
+                "ss://{}@outline.example:8388#Node",
+                encode_std(&format!("{method}:{password}"))
+            ))
+            .unwrap();
+            assert_eq!(parsed.method, method);
+            assert_eq!(parsed.password.as_str(), password);
+        }
     }
 
     #[test]

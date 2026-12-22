@@ -639,11 +639,11 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
                     } else if let Some(group_id) = group_name_to_id.get(name) {
                         Some(group_id.clone())
                     } else if unsupported_proxy_reasons.contains_key(name) {
-                        ctx.blocking(
-                            "unsupported_protocol_reference",
+                        ctx.warning(
+                            "group_member_skipped_unsupported",
                             &pending.field,
                             format!(
-                                "策略组 {} 引用了不支持协议的节点 {}（{}），无法生效",
+                                "策略组 {} 的成员 {} 使用了不支持的协议或传输（{}），已跳过该成员",
                                 pending.name,
                                 name,
                                 unsupported_proxy_reasons
@@ -652,7 +652,6 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
                                     .unwrap_or("unsupported")
                             ),
                         );
-                        unresolved = true;
                         None
                     } else if unsupported_group_names.contains(name) {
                         ctx.blocking(
@@ -697,6 +696,12 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
                     "group_empty",
                     &pending.field,
                     format!("策略组 {} 没有成员", pending.name),
+                );
+            } else {
+                ctx.blocking(
+                    "group_no_usable_members",
+                    &pending.field,
+                    format!("策略组 {} 没有可用成员", pending.name),
                 );
             }
         } else if profile.groups.len() < 64 {
@@ -1299,16 +1304,16 @@ fn convert_proxy(
         "ss" => {
             let method = yaml_string_any(map, "cipher").ok_or_else(|| "缺少 cipher".to_owned())?;
             let pass = password.clone().ok_or_else(|| "缺少 password".to_owned())?;
-            if !matches!(
-                method.as_str(),
-                "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305"
-            ) {
-                ctx.blocking(
-                    "unsupported_cipher",
+            let mut unsupported_reason: Option<String> = None;
+            if !crate::outline::SUPPORTED_CIPHERS.contains(&method.as_str()) {
+                ctx.warning(
+                    "proxy_unsupported_cipher",
                     format!("{field}.cipher"),
-                    format!("节点 {name} 的 Shadowsocks 加密方法 {method} 在 M1 不支持"),
+                    format!("节点 {name} 的 Shadowsocks 加密方法 {method} 不受支持，已跳过该节点"),
                 );
+                unsupported_reason = Some(format!("Shadowsocks 加密方法 {method} 不支持"));
             }
+            let mut unsupported_transports = Vec::new();
             for transport_key in ["plugin", "plugin-opts", "udp-over-tcp"] {
                 let present = match map.get(transport_key) {
                     Some(Value::String(text)) => !text.trim().is_empty(),
@@ -1317,12 +1322,24 @@ fn convert_proxy(
                     _ => false,
                 };
                 if present {
-                    ctx.blocking(
-                        "unsupported_transport",
-                        format!("{field}.{transport_key}"),
-                        format!("节点 {name} 使用 Shadowsocks {transport_key}，M1 不支持"),
-                    );
+                    unsupported_transports.push(transport_key);
                 }
+            }
+            if !unsupported_transports.is_empty() {
+                ctx.warning(
+                    "proxy_unsupported_transport",
+                    field,
+                    format!(
+                        "节点 {name} 使用 Shadowsocks {}，已跳过该节点",
+                        unsupported_transports.join("/")
+                    ),
+                );
+                unsupported_reason.get_or_insert_with(|| {
+                    format!("Shadowsocks {} 不支持", unsupported_transports.join("/"))
+                });
+            }
+            if let Some(reason) = unsupported_reason {
+                return Ok(ConvertedProxy::Unsupported(reason));
             }
             ctx.build_node(
                 field,
@@ -1743,10 +1760,10 @@ fn convert_rule_line(
         let normalized = match normalize_rule_value(kind, value) {
             Ok(value) => value,
             Err(message) => {
-                ctx.blocking(
-                    "invalid_rule",
+                ctx.warning(
+                    "invalid_rule_ignored",
                     field,
-                    format!("{message}：{}", truncate(line)),
+                    format!("{message}：{}，已忽略该规则", truncate(line)),
                 );
                 return RuleConversion::Ignored;
             }
@@ -1766,10 +1783,10 @@ fn convert_rule_line(
     let normalized = match normalize_rule_value(kind, normalized_value) {
         Ok(value) => value,
         Err(message) => {
-            ctx.blocking(
-                "invalid_rule",
+            ctx.warning(
+                "invalid_rule_ignored",
                 field,
-                format!("{message}：{}", truncate(line)),
+                format!("{message}：{}，已忽略该规则", truncate(line)),
             );
             return RuleConversion::Ignored;
         }
@@ -3193,5 +3210,93 @@ hosts:
             .iter()
             .any(|issue| issue.code == "unsupported_cipher"));
         assert!(cipher.profile.nodes.is_empty());
+    }
+
+    #[test]
+    fn unreferenced_unsupported_shadowsocks_notice_nodes_and_invalid_rules_do_not_block_config() {
+        let yaml = r#"
+proxies:
+  - name: good
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: "重要通知：如果只显示当前节点"
+    type: ss
+    server: notice.invalid
+    port: 443
+    cipher: rc4-md5
+    password: notice
+    plugin: obfs
+    plugin-opts:
+      mode: http
+proxy-groups:
+  - name: G
+    type: select
+    proxies: [good, "重要通知：如果只显示当前节点"]
+rules:
+  - DOMAIN-SUFFIX,smartdns节点选择.com,G
+  - MATCH,G
+"#;
+        let bundle = import_clash_yaml(yaml, &opts("notice")).unwrap();
+        assert!(!bundle.report.has_blocking(), "{:?}", bundle.report.issues);
+        assert_eq!(bundle.profile.nodes.len(), 1);
+        assert_eq!(
+            bundle.report.unsupported_nodes,
+            vec!["重要通知：如果只显示当前节点".to_owned()]
+        );
+        assert!(bundle
+            .profile
+            .import_issues
+            .iter()
+            .any(|issue| { !issue.is_blocking() && issue.code == "proxy_unsupported_cipher" }));
+        assert!(bundle
+            .profile
+            .import_issues
+            .iter()
+            .any(|issue| { !issue.is_blocking() && issue.code == "invalid_rule_ignored" }));
+        assert!(bundle.profile.import_issues.iter().any(|issue| {
+            !issue.is_blocking() && issue.code == "group_member_skipped_unsupported"
+        }));
+        assert_eq!(bundle.profile.groups[0].members.len(), 1);
+        // The skipped notice node must never become a fake usable outbound.
+        assert!(bundle
+            .profile
+            .nodes
+            .iter()
+            .all(|node| node.label != "重要通知：如果只显示当前节点"));
+    }
+
+    #[test]
+    fn imports_extra_and_2022_shadowsocks_ciphers() {
+        use base64::Engine as _;
+        let key128 = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
+        let key256 = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        let yaml = format!(
+            "proxies:\n  - name: X\n    type: ss\n    server: a.example.com\n    port: 443\n    cipher: xchacha20-ietf-poly1305\n    password: p\n  - name: Y\n    type: ss\n    server: b.example.com\n    port: 443\n    cipher: 2022-blake3-aes-256-gcm\n    password: {key256}\nrules:\n  - MATCH,X\n"
+        );
+        let imported = import_subscription_payload(&yaml, &opts("extra")).unwrap();
+        assert!(!imported.report.has_blocking());
+        assert_eq!(imported.profile.nodes.len(), 2);
+        assert_eq!(
+            imported.profile.nodes[0].method.as_deref(),
+            Some("xchacha20-ietf-poly1305")
+        );
+        assert_eq!(
+            imported.profile.nodes[1].method.as_deref(),
+            Some("2022-blake3-aes-256-gcm")
+        );
+        let uri = base64::engine::general_purpose::STANDARD
+            .encode(format!("2022-blake3-aes-128-gcm:{key128}"));
+        let via_uri = import_subscription_payload(
+            &format!("ss://{uri}@outline.example:8388#Zero"),
+            &opts("uri"),
+        )
+        .unwrap();
+        assert!(!via_uri.report.has_blocking());
+        assert_eq!(via_uri.profile.nodes.len(), 1);
+        assert_eq!(
+            via_uri.profile.nodes[0].method.as_deref(),
+            Some("2022-blake3-aes-128-gcm")
+        );
     }
 }
