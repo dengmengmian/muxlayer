@@ -67,7 +67,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 rustls-native-certs = "0.8.5"
 rustls-pki-types = { version = "1", features = ["std"] }
 sha2 = "0.10.9"
-shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher"] }
+shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-extra", "aead-cipher-2022"] }
 snow = "0.10.3"
 subtle = "2.6"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }

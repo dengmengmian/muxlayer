@@ -52,6 +52,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes-gcm-siv"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ctutils",
+ "polyval",
+]
+
+[[package]]
 name = "agentgate"
 version = "2.0.15"
 dependencies = [
@@ -962,6 +976,18 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
+]
+
+[[package]]
+name = "ccm"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0be9b34d99d395af800e996c5784f810f8400ccd64202f91859dc677825b5378"
+dependencies = [
+ "aead",
+ "cipher",
+ "ctr",
+ "ctutils",
 ]
 
 [[package]]
@@ -3506,6 +3532,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lru_time_cache"
+version = "0.11.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9106e1d747ffd48e6be5bb2d97fa706ed25b144fbee4d5c02eae110cd8d6badd"
+
+[[package]]
 name = "mac-notification-sys"
 version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3867,6 +3899,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "getrandom 0.4.4",
  "hex",
  "meshvia-desktop",
  "meshvia-gateway",
@@ -6242,6 +6276,7 @@ version = "1.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2065b026dbe4f47048eca384adf07f693bf901050d80abd3adb7b2422709b2d"
 dependencies = [
+ "aes",
  "base64 0.23.1",
  "blake3",
  "byte_string",
@@ -6251,8 +6286,10 @@ dependencies = [
  "futures",
  "libc",
  "log",
+ "lru_time_cache",
  "percent-encoding",
  "pin-project",
+ "rand 0.10.5",
  "sealed",
  "sendfd",
  "serde",
@@ -6275,14 +6312,24 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b404a62ebea5003f44b9a2748dee7555c5f9ae39896508e466a2a91ee6fa5df5"
 dependencies = [
+ "aead",
+ "aes",
  "aes-gcm",
+ "aes-gcm-siv",
  "aws-lc-rs",
+ "blake3",
+ "bytes",
+ "ccm",
  "cfg-if",
  "chacha20poly1305",
+ "ctr",
+ "ghash",
  "hkdf",
  "md-5",
  "rand 0.10.5",
  "sha1",
+ "sm4",
+ "subtle",
 ]
 
 [[package]]
@@ -6370,6 +6417,15 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "sm4"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2d621883cdeeaee6759d39f4bc8cd314b29db72b6ac3d6714b31422512ee11"
+dependencies = [
+ "cipher",
+]
 
 [[package]]
 name = "smallvec"

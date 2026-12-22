@@ -56,6 +56,7 @@ use crate::subscription::{
     validate_subscription_url, SubscriptionNodeSummary, SubscriptionPreviewSummary,
     SubscriptionUpdatePlan,
 };
+use crate::transparent::{TransparentBridgeOptions, TRANSPARENT_IPC_VERSION};
 use crate::util::{
     generate_id, node_secret_reference, now_ms, rotated_node_secret_reference, secret_fingerprint,
     subscription_secret_reference,
@@ -225,6 +226,46 @@ pub struct ConnectOutcome {
     pub status: GatewayStatus,
     pub system_proxy: SystemProxyStatus,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Serialize, PartialEq, Eq)]
+pub struct TransparentBridgeInfo {
+    pub socket_path: String,
+    pub token_path: String,
+    pub protocol_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransparentBridgeSnapshot {
+    pub running: bool,
+    pub socket_path: Option<String>,
+    pub token_path: Option<String>,
+    pub connected_clients: u64,
+    pub peer_requirement_configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransparentStatus {
+    pub platform_supported: bool,
+    pub enabled: bool,
+    pub bridge_running: bool,
+    pub gateway_ready: bool,
+    pub socket_path: Option<String>,
+    pub protocol_version: u16,
+    pub peer_requirement_configured: bool,
+    pub connected_clients: u64,
+    pub detail: Option<String>,
+    pub bridge: Option<TransparentBridgeInfo>,
+}
+
+pub(crate) struct TransparentBridgeHandle {
+    pub(crate) info: TransparentBridgeInfo,
+    pub(crate) connected: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) peer_requirement_configured: bool,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) task: tokio::task::JoinHandle<()>,
+    pub(crate) socket_path: PathBuf,
+    pub(crate) token_path: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -564,6 +605,10 @@ pub struct AiCorrelationView {
 
 pub struct NetworkService {
     state_dir: PathBuf,
+    /// Directory holding the transparent bridge socket and token. Defaults to
+    /// `state_dir/transparent`, overridable via `MUXLAYER_TRANSPARENT_IPC_DIR`
+    /// so a sandboxed system extension can use an App Group container.
+    transparent_ipc_dir: PathBuf,
     /// True for the production service (`open`): arms the detached
     /// system-proxy watchdog so SIGKILL/crash still restores the proxy.
     spawn_watchdog: bool,
@@ -589,6 +634,8 @@ pub struct NetworkService {
     ai_shim_addr: StdMutex<Option<std::net::SocketAddr>>,
     ai_pending: StdMutex<BTreeMap<String, AiPendingRequest>>,
     ai_correlations: StdMutex<std::collections::VecDeque<AiCorrelation>>,
+    transparent_bridge: StdMutex<Option<TransparentBridgeHandle>>,
+    transparent_options: StdMutex<TransparentBridgeOptions>,
 }
 
 /// Spawn a detached same-user watchdog once per process. It waits for this
@@ -724,6 +771,13 @@ impl NetworkService {
     ) -> NetworkResult<Arc<Self>> {
         let state_dir = state_dir.into();
         std::fs::create_dir_all(&state_dir)?;
+        let transparent_ipc_dir = std::env::var("MUXLAYER_TRANSPARENT_IPC_DIR")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| state_dir.join("transparent"));
         let store = NetworkConfigStore::open(&state_dir)?;
         // Load once to report corrupt files at startup instead of later.
         let config = store.load()?;
@@ -768,6 +822,7 @@ impl NetworkService {
             .and_then(|listener| listener.local_addr().ok());
         let service = Arc::new(Self {
             state_dir,
+            transparent_ipc_dir,
             spawn_watchdog,
             store,
             secrets,
@@ -795,6 +850,8 @@ impl NetworkService {
             ai_shim_addr: StdMutex::new(ai_shim_addr),
             ai_pending: StdMutex::new(BTreeMap::new()),
             ai_correlations: StdMutex::new(std::collections::VecDeque::new()),
+            transparent_bridge: StdMutex::new(None),
+            transparent_options: StdMutex::new(TransparentBridgeOptions::production_default()),
         });
         {
             let hooks: Arc<dyn AiHooks> = service.clone();
@@ -1078,6 +1135,7 @@ impl NetworkService {
                 error: None,
             },
         };
+        self.stop_transparent_bridge_inner().await;
         let gateway_stopped = matches!(
             tokio::time::timeout(Duration::from_secs(6), self.runtime.stop()).await,
             Ok(Ok(_))
@@ -2865,6 +2923,15 @@ impl NetworkService {
                     }
                 }
             }
+            if crate::transparent::platform_supported() {
+                if profile.inbound.transparent_enabled {
+                    if let Err(error) = self.start_transparent_bridge_inner() {
+                        warnings.push(format!("透明应用代理桥接未能启动：{}", error.message));
+                    }
+                } else {
+                    self.stop_transparent_bridge_inner().await;
+                }
+            }
             let system_proxy = self.system_proxy_status_async(&status).await?;
             Ok(ConnectOutcome {
                 status,
@@ -2872,6 +2939,7 @@ impl NetworkService {
                 warnings,
             })
         } else {
+            self.stop_transparent_bridge_inner().await;
             // Restore the system proxy before the listener disappears.
             let status = self.runtime.status().await;
             let proxy_status = self.system_proxy_status_async(&status).await?;
@@ -2911,6 +2979,180 @@ impl NetworkService {
                     error.to_string(),
                 )
             })?
+    }
+
+    // ── transparent application proxy bridge ─────────────────────
+
+    /// Override the peer code-signature requirement used when the bridge
+    /// starts. Production hosts pass the requirement derived from the signed
+    /// extension bundle identifier and Apple team identifier.
+    pub fn set_transparent_bridge_options(&self, options: TransparentBridgeOptions) {
+        *self
+            .transparent_options
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = options;
+    }
+
+    pub fn transparent_bridge_status(&self) -> TransparentBridgeSnapshot {
+        let bridge = self
+            .transparent_bridge
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match bridge.as_ref() {
+            Some(handle) => crate::transparent::bridge_snapshot(handle),
+            None => TransparentBridgeSnapshot {
+                running: false,
+                socket_path: None,
+                token_path: None,
+                connected_clients: 0,
+                peer_requirement_configured: self
+                    .transparent_options
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .peer_requirement
+                    .is_some(),
+            },
+        }
+    }
+
+    fn start_transparent_bridge_inner(&self) -> NetworkResult<TransparentBridgeInfo> {
+        let mut bridge = self
+            .transparent_bridge
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(handle) = bridge.as_ref() {
+            return Ok(handle.info.clone());
+        }
+        let options = self
+            .transparent_options
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let handle = crate::transparent::spawn_bridge(
+            self.runtime.clone(),
+            &self.transparent_ipc_dir,
+            options,
+        )?;
+        let info = handle.info.clone();
+        *bridge = Some(handle);
+        Ok(info)
+    }
+
+    async fn stop_transparent_bridge_inner(&self) {
+        let handle = self
+            .transparent_bridge
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            crate::transparent::stop_bridge(handle).await;
+        }
+    }
+
+    /// Start the authenticated local IPC bridge. Requires a running gateway.
+    pub async fn start_transparent_bridge(&self) -> NetworkResult<TransparentBridgeInfo> {
+        let _op = self.op.lock().await;
+        let status = self.runtime.status().await;
+        if status.state != GatewayState::Running {
+            return Err(NetworkError::new(
+                "gateway_not_running",
+                "请先启动本地代理，再开启透明应用代理",
+            ));
+        }
+        self.start_transparent_bridge_inner()
+    }
+
+    pub async fn stop_transparent_bridge(&self) -> NetworkResult<()> {
+        let _op = self.op.lock().await;
+        self.stop_transparent_bridge_inner().await;
+        Ok(())
+    }
+
+    fn persist_transparent_intent(&self, enabled: bool) -> NetworkResult<()> {
+        let mut config = self.store.load()?;
+        if let Some(active_id) = config.active_profile.clone() {
+            if let Some(profile) = config.profile_mut(&active_id) {
+                if profile.inbound.transparent_enabled != enabled {
+                    profile.inbound.transparent_enabled = enabled;
+                    profile.revision = profile.revision.saturating_add(1);
+                    profile.updated_at_ms = now_ms();
+                    self.store.save(&config)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Persist and apply the user's transparent application proxy intent.
+    /// Enabling requires a running gateway and a startable bridge; failure
+    /// leaves the intent unchanged.
+    pub async fn set_transparent_enabled(&self, enabled: bool) -> NetworkResult<TransparentStatus> {
+        let _op = self.op.lock().await;
+        if enabled {
+            if !crate::transparent::platform_supported() {
+                return Err(NetworkError::new(
+                    "platform_unsupported",
+                    "当前平台不支持 macOS 透明应用代理",
+                ));
+            }
+            let status = self.runtime.status().await;
+            if status.state != GatewayState::Running {
+                return Err(NetworkError::new(
+                    "gateway_not_running",
+                    "请先启动本地代理，再开启透明应用代理",
+                ));
+            }
+            self.start_transparent_bridge_inner()?;
+            if let Err(error) = self.persist_transparent_intent(true) {
+                self.stop_transparent_bridge_inner().await;
+                return Err(error);
+            }
+        } else {
+            self.stop_transparent_bridge_inner().await;
+            self.persist_transparent_intent(false)?;
+        }
+        drop(_op);
+        self.transparent_status().await
+    }
+
+    pub async fn transparent_status(&self) -> NetworkResult<TransparentStatus> {
+        let profile = self.get_active_profile()?;
+        let gateway = self.runtime.status().await;
+        let snapshot = self.transparent_bridge_status();
+        let enabled = profile.inbound.transparent_enabled;
+        let gateway_ready = gateway.state == GatewayState::Running;
+        let detail = if !crate::transparent::platform_supported() {
+            Some("platform_unsupported".to_owned())
+        } else if enabled && !gateway_ready {
+            Some("gateway_unavailable".to_owned())
+        } else if enabled && !snapshot.running {
+            Some("bridge_not_started".to_owned())
+        } else if enabled {
+            Some("active".to_owned())
+        } else {
+            None
+        };
+        let bridge = if snapshot.running {
+            Some(TransparentBridgeInfo {
+                socket_path: snapshot.socket_path.clone().unwrap_or_default(),
+                token_path: snapshot.token_path.clone().unwrap_or_default(),
+                protocol_version: TRANSPARENT_IPC_VERSION,
+            })
+        } else {
+            None
+        };
+        Ok(TransparentStatus {
+            platform_supported: crate::transparent::platform_supported(),
+            enabled,
+            bridge_running: snapshot.running,
+            gateway_ready,
+            socket_path: snapshot.socket_path,
+            protocol_version: TRANSPARENT_IPC_VERSION,
+            peer_requirement_configured: snapshot.peer_requirement_configured,
+            connected_clients: snapshot.connected_clients,
+            detail,
+            bridge,
+        })
     }
 
     pub async fn system_proxy_status(&self) -> NetworkResult<SystemProxyStatus> {
@@ -3356,8 +3598,12 @@ impl NetworkService {
         let mut policies = Vec::new();
         for policy in &profile.app_policies {
             let runtime = ingress_by_id.get(&policy.id);
-            let active_connections = runtime.map(|item| item.active).unwrap_or(0);
-            let accepted = runtime.map(|item| item.accepted).unwrap_or(0);
+            let active_connections = runtime
+                .map(|item| item.active.saturating_add(item.transparent_active))
+                .unwrap_or(0);
+            let accepted = runtime
+                .map(|item| item.accepted.saturating_add(item.transparent_accepted))
+                .unwrap_or(0);
             let status = if !policy.enabled {
                 "disabled".to_owned()
             } else if runtime_status.state != GatewayState::Running {

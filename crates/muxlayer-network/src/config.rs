@@ -2035,6 +2035,11 @@ pub struct InboundConfig {
     pub auto_connect: bool,
     #[serde(default)]
     pub tun_enabled: bool,
+    /// User intent to run the macOS transparent application proxy. Takes
+    /// effect only while the local gateway runs and the signed system
+    /// extension has been approved by the user.
+    #[serde(default)]
+    pub transparent_enabled: bool,
 }
 
 impl InboundConfig {

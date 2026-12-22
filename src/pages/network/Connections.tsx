@@ -30,6 +30,69 @@ const loadConnections = () => networkApi.connectionsView();
 
 type Tab = "all" | "controlled" | "observed" | "http" | "history";
 
+type SourceFilter =
+  | "all"
+  | "controlled"
+  | "observed"
+  | "transparent"
+  | "tun"
+  | "mixed"
+  | "system_proxy"
+  | "explicit";
+
+function ingressKey(ingress: string): string {
+  if (ingress === "transparent" || ingress.startsWith("transparent"))
+    return "transparent";
+  if (ingress === "tun" || ingress.startsWith("tun")) return "tun";
+  // The main mixed listener carries both explicit env-proxy and system-proxy
+  // traffic; per-connection origin cannot be distinguished there, so label it
+  // honestly instead of claiming "system proxy" for explicit clients.
+  if (ingress === "mixed") return "mixed";
+  if (ingress === "system_proxy" || ingress === "system") return "system_proxy";
+  if (ingress === "app" || ingress.startsWith("app:") || ingress === "explicit")
+    return "explicit";
+  return ingress;
+}
+
+function matchesSourceFilter(ingress: string, filter: SourceFilter): boolean {
+  switch (filter) {
+    case "all":
+    case "controlled":
+      return true;
+    case "observed":
+      return false;
+    case "transparent":
+      return ingressKey(ingress) === "transparent";
+    case "tun":
+      return ingressKey(ingress) === "tun";
+    case "mixed":
+      return ingressKey(ingress) === "mixed";
+    case "system_proxy":
+      return ingressKey(ingress) === "system_proxy" && ingress !== "system";
+    case "explicit":
+      return ingressKey(ingress) === "explicit";
+  }
+}
+
+function protocolLabel(protocol: string): string {
+  switch (protocol) {
+    case "transparent_tcp":
+      return "Transparent Proxy · TCP";
+    case "transparent_udp":
+      return "Transparent Proxy · UDP";
+    case "socks5_udp":
+      return "SOCKS5 UDP";
+    case "http_connect":
+      return "HTTP CONNECT";
+    case "http":
+      return "HTTP";
+    case "socks5":
+      return "SOCKS5";
+    default:
+      return protocol.toUpperCase();
+  }
+}
+
 function statusKey(status: string): string {
   switch (status) {
     case "connecting":
@@ -64,6 +127,7 @@ export function Connections() {
   const submit = useSubmit();
   const [searchParams] = useSearchParams();
   const [view, setView] = useState<Tab>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
@@ -76,15 +140,39 @@ export function Connections() {
       ),
     [data]
   );
+  const sourceGatewayRows = useMemo(
+    () =>
+      gatewayRows.filter((conn) =>
+        matchesSourceFilter(conn.ingress, sourceFilter)
+      ),
+    [gatewayRows, sourceFilter]
+  );
+  const sourceSystemRows = useMemo(
+    () =>
+      sourceFilter === "all" || sourceFilter === "observed" ? systemRows : [],
+    [systemRows, sourceFilter]
+  );
   const openGateway = useMemo(
-    () => gatewayRows.filter(isOpenGateway),
-    [gatewayRows]
+    () => sourceGatewayRows.filter(isOpenGateway),
+    [sourceGatewayRows]
   );
   const historyGateway = useMemo(
-    () => gatewayRows.filter((conn) => !isOpenGateway(conn)),
-    [gatewayRows]
+    () => sourceGatewayRows.filter((conn) => !isOpenGateway(conn)),
+    [sourceGatewayRows]
   );
-  const gatewayFailures = useMemo(() => data?.gateway.failures ?? [], [data]);
+  const gatewayFailures = useMemo(() => {
+    const rows = data?.gateway.failures ?? [];
+    if (
+      sourceFilter === "all" ||
+      sourceFilter === "controlled" ||
+      sourceFilter === "observed"
+    ) {
+      return rows;
+    }
+    return rows.filter((failure) =>
+      matchesSourceFilter(failure.ingress, sourceFilter)
+    );
+  }, [data, sourceFilter]);
 
   const filteredGateway = (rows: GatewayConnection[]) => {
     const q = query.trim().toLowerCase();
@@ -94,6 +182,8 @@ export function Connections() {
         conn.target_host,
         conn.target_port,
         conn.app_name,
+        conn.process_name,
+        conn.executable_path,
         conn.app_policy_label,
         conn.app_key,
         conn.rule_label,
@@ -112,6 +202,7 @@ export function Connections() {
         failure.target_host,
         String(failure.target_port),
         failure.app_name,
+        failure.ingress,
         failure.rule_label,
         failure.outbound_label,
         failure.category,
@@ -154,13 +245,16 @@ export function Connections() {
   const tabOptions: (readonly [Tab, string])[] = [
     [
       "all",
-      `${t("net.connections.tab.all")} ${openGateway.length + systemRows.length}`,
+      `${t("net.connections.tab.all")} ${openGateway.length + sourceSystemRows.length}`,
     ],
     [
       "controlled",
       `${t("net.connections.tab.controlled")} ${openGateway.length}`,
     ],
-    ["observed", `${t("net.connections.tab.observed")} ${systemRows.length}`],
+    [
+      "observed",
+      `${t("net.connections.tab.observed")} ${sourceSystemRows.length}`,
+    ],
     ["http", t("net.connections.tab.http")],
     [
       "history",
@@ -181,7 +275,9 @@ export function Connections() {
           ? filteredGateway(historyGateway)
           : [];
   const systemInView =
-    view === "all" || view === "observed" ? filteredSystem(systemRows) : [];
+    view === "all" || view === "observed"
+      ? filteredSystem(sourceSystemRows)
+      : [];
   const failuresInView =
     view === "all" || view === "history"
       ? filteredFailures(gatewayFailures)
@@ -225,9 +321,10 @@ export function Connections() {
       </td>
       <td className="whitespace-nowrap px-2 py-1.5 text-xs text-text-secondary">
         <Tag tone={history ? "neutral" : "live"}>
-          {history
-            ? t("net.connections.tab.history")
-            : t("net.connections.gateway_origin")}
+          {t(
+            `net.connections.ingress.${ingressKey(conn.ingress)}`,
+            t("net.connections.gateway_origin")
+          )}
         </Tag>
       </td>
       <td
@@ -314,10 +411,26 @@ export function Connections() {
             key={failure.id}
             className="flex flex-wrap items-center gap-2 rounded-md bg-error-soft px-2.5 py-1.5 text-xs"
           >
-            <Tag tone="bad">{failure.category}</Tag>
+            <Tag tone="bad">
+              {t(
+                `net.connections.failure.${failure.category}`,
+                failure.category
+              )}
+            </Tag>
+            <Tag>
+              {t(`net.connections.ingress.${ingressKey(failure.ingress)}`)}
+            </Tag>
             <span className="font-mono">
               {failure.target_host}:{failure.target_port}
             </span>
+            {failure.app_name && (
+              <span className="text-text-muted">{failure.app_name}</span>
+            )}
+            {failure.outbound_label && (
+              <span className="text-text-muted">
+                → {failure.outbound_label}
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate">
               {localize(failure.message ?? failure.code ?? "")}
             </span>
@@ -340,6 +453,42 @@ export function Connections() {
           }}
         />
         {view !== "http" && (
+          <select
+            aria-label={t("net.connections.source_filter")}
+            className="form-input h-8 w-[150px] py-1 text-xs"
+            value={sourceFilter}
+            onChange={(event) => {
+              setSourceFilter(event.target.value as SourceFilter);
+              clearSelection();
+            }}
+          >
+            <option value="all">
+              {t("net.connections.source_filter.all")}
+            </option>
+            <option value="controlled">
+              {t("net.connections.source_filter.controlled")}
+            </option>
+            <option value="observed">
+              {t("net.connections.source_filter.observed")}
+            </option>
+            <option value="transparent">
+              {t("net.connections.source_filter.transparent")}
+            </option>
+            <option value="tun">
+              {t("net.connections.source_filter.tun")}
+            </option>
+            <option value="mixed">
+              {t("net.connections.source_filter.mixed")}
+            </option>
+            <option value="system_proxy">
+              {t("net.connections.source_filter.system_proxy")}
+            </option>
+            <option value="explicit">
+              {t("net.connections.source_filter.explicit")}
+            </option>
+          </select>
+        )}
+        {view !== "http" && (
           <div className="relative">
             <input
               aria-label={t("net.search")}
@@ -354,7 +503,7 @@ export function Connections() {
           <span className="text-xs text-text-secondary">
             {t("net.connections.stats", {
               controlled: openGateway.length,
-              observed: systemRows.length,
+              observed: sourceSystemRows.length,
             })}
             {" · "}↑ {formatBytes(stats.upload_bytes)} ↓{" "}
             {formatBytes(stats.download_bytes)}
@@ -575,7 +724,7 @@ export function Connections() {
                   {selectedGateway.target_host}:{selectedGateway.target_port}
                 </KeyValue>
                 <KeyValue label={t("net.connections.state")}>
-                  {selectedGateway.protocol.toUpperCase()} /{" "}
+                  {protocolLabel(selectedGateway.protocol)} /{" "}
                   {selectedGateway.network}
                 </KeyValue>
                 {selectedGateway.resolved_ips.length > 0 && (
@@ -593,8 +742,31 @@ export function Connections() {
                     selectedGateway.app_name ??
                     t("net.unknown")}
                 </KeyValue>
+                {selectedGateway.process_name && (
+                  <KeyValue label={t("net.connections.process")}>
+                    {selectedGateway.process_name}
+                    {selectedGateway.process_pid != null
+                      ? ` · PID ${selectedGateway.process_pid}`
+                      : ""}
+                  </KeyValue>
+                )}
+                {!selectedGateway.process_name &&
+                  selectedGateway.process_pid != null && (
+                    <KeyValue label={t("net.connections.process")} mono>
+                      PID {selectedGateway.process_pid}
+                    </KeyValue>
+                  )}
+                {selectedGateway.executable_path && (
+                  <KeyValue label={t("net.connections.executable")} mono>
+                    {selectedGateway.executable_path}
+                  </KeyValue>
+                )}
                 <KeyValue label={t("net.connections.ingress")} mono>
-                  {selectedGateway.ingress}
+                  {t(
+                    `net.connections.ingress.${ingressKey(selectedGateway.ingress)}`,
+                    selectedGateway.ingress
+                  )}{" "}
+                  · {selectedGateway.ingress}
                 </KeyValue>
                 {selectedGateway.app_key && (
                   <KeyValue label={t("net.apps.identity")} mono>
@@ -643,7 +815,10 @@ export function Connections() {
                   )}
                   {selectedGateway.failure && (
                     <Notice tone="bad">
-                      {selectedGateway.failure.category}
+                      {t(
+                        `net.connections.failure.${selectedGateway.failure.category}`,
+                        selectedGateway.failure.category
+                      )}
                       {selectedGateway.failure.message
                         ? `: ${localize(selectedGateway.failure.message)}`
                         : ""}

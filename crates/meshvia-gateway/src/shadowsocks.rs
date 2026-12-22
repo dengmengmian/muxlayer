@@ -49,7 +49,7 @@ impl ShadowsocksClient {
                 format!("Shadowsocks cipher {method:?} is not supported by the native adapter"),
             )
         })?;
-        if !cipher.is_aead() {
+        if !cipher.is_aead() && !cipher.is_aead_2022() {
             return Err(MeshError::with_context(
                 ErrorCode::PlatformUnsupported,
                 format!("Shadowsocks cipher {method:?} is not an enabled AEAD cipher"),
@@ -607,6 +607,39 @@ pub(crate) mod tests {
         assert!(probe.tcp_connect_supported);
         assert!(probe.detail.contains("real HTTP response"));
         cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn extra_and_2022_aead_ciphers_really_round_trip() {
+        use base64::Engine as _;
+        let key128 = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
+        let key256 = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        for (method, password) in [
+            ("xchacha20-ietf-poly1305", PASSWORD.to_owned()),
+            ("2022-blake3-aes-128-gcm", key128),
+            ("2022-blake3-aes-256-gcm", key256.clone()),
+            ("2022-blake3-chacha20-poly1305", key256.clone()),
+        ] {
+            let echo = spawn_tcp_echo().await;
+            let (server, cancel) = spawn_shadowsocks_tcp_server(method, &password).await;
+            let client = ShadowsocksClient::new(
+                &endpoint(server),
+                method,
+                &password,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            let target = ProxyTarget::new(echo.ip().to_string(), echo.port()).unwrap();
+            let probe = client.probe(&target, Duration::from_secs(2)).await;
+            assert_eq!(
+                probe.handshake,
+                ProxyHandshake::Available,
+                "{method}: {}",
+                probe.detail
+            );
+            assert!(probe.tcp_connect_supported, "{method}");
+            cancel.cancel();
+        }
     }
 
     #[tokio::test]

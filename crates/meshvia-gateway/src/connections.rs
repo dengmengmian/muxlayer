@@ -28,6 +28,10 @@ pub enum ConnectionProtocol {
     Http,
     Socks5,
     Socks5Udp,
+    /// A TCP flow delivered by the platform transparent proxy ingress.
+    TransparentTcp,
+    /// A UDP flow delivered by the platform transparent proxy ingress.
+    TransparentUdp,
 }
 
 impl ConnectionProtocol {
@@ -37,12 +41,14 @@ impl ConnectionProtocol {
             Self::Http => "http",
             Self::Socks5 => "socks5",
             Self::Socks5Udp => "socks5_udp",
+            Self::TransparentTcp => "transparent_tcp",
+            Self::TransparentUdp => "transparent_udp",
         }
     }
 
     pub const fn network(self) -> &'static str {
         match self {
-            Self::Socks5Udp => "udp",
+            Self::Socks5Udp | Self::TransparentUdp => "udp",
             _ => "tcp",
         }
     }
@@ -198,6 +204,21 @@ impl IngressTag {
             app_label: Some(label.to_owned()),
         }
     }
+
+    /// Transparent proxy ingress. The policy fields are present only when the
+    /// flow matched an explicit application policy.
+    pub fn transparent(
+        policy_id: Option<&str>,
+        app_key: Option<&str>,
+        label: Option<&str>,
+    ) -> Self {
+        Self {
+            ingress: "transparent".to_owned(),
+            app_policy_id: policy_id.map(str::to_owned),
+            app_key: app_key.map(str::to_owned),
+            app_label: label.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -219,6 +240,9 @@ pub struct ConnectionView {
     pub source_ip: String,
     pub source_port: u16,
     pub app_name: Option<String>,
+    pub process_name: Option<String>,
+    pub process_pid: Option<u32>,
+    pub executable_path: Option<String>,
     pub ingress: String,
     pub app_policy_id: Option<String>,
     pub app_policy_label: Option<String>,
@@ -247,6 +271,7 @@ pub struct ConnectionFailureView {
     pub target_host: String,
     pub target_port: u16,
     pub app_name: Option<String>,
+    pub ingress: String,
     pub rule_label: Option<String>,
     pub outbound_label: Option<String>,
     pub category: FailureCategory,
@@ -330,6 +355,9 @@ struct EntryState {
     outbound: Option<OutboundRef>,
     resolved_ips: Vec<String>,
     app_name: Option<String>,
+    process_name: Option<String>,
+    process_pid: Option<u32>,
+    executable_path: Option<String>,
     started_at_ms: u64,
     updated_at_ms: u64,
     ended_at_ms: Option<u64>,
@@ -409,6 +437,9 @@ impl ConnectionTracker {
                 outbound: None,
                 resolved_ips: Vec::new(),
                 app_name: None,
+                process_name: None,
+                process_pid: None,
+                executable_path: None,
                 started_at_ms: now,
                 updated_at_ms: now,
                 ended_at_ms: None,
@@ -432,6 +463,7 @@ impl ConnectionTracker {
         tokio::spawn(async move {
             if let Some(process) = lookup.lookup(meta.source).await {
                 async_handle.set_app_name(process.app_label.as_deref().unwrap_or(&process.name));
+                async_handle.set_process_identity(Some(&process.name), Some(process.pid), None);
             }
         });
         handle
@@ -690,6 +722,42 @@ impl ConnectionHandle {
         state.updated_at_ms = now_ms();
     }
 
+    /// Attach display-only process attribution learned from the kernel
+    /// (transparent flows) or the local process lookup (explicit inbounds).
+    /// It never participates in policy decisions.
+    pub fn set_process_identity(
+        &self,
+        process_name: Option<&str>,
+        process_pid: Option<u32>,
+        executable_path: Option<&str>,
+    ) {
+        let sanitize_text = |value: &str, max: usize| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty() && trimmed.len() <= max && !trimmed.chars().any(char::is_control))
+                .then(|| trimmed.to_owned())
+        };
+        let mut state = self
+            .entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.finished {
+            return;
+        }
+        if let Some(name) = process_name.and_then(|value| sanitize_text(value, 128)) {
+            state.process_name = Some(name);
+        }
+        if let Some(pid) = process_pid.filter(|pid| *pid != 0) {
+            state.process_pid = Some(pid);
+        }
+        if let Some(path) = executable_path
+            .and_then(|value| sanitize_text(value, 512))
+            .filter(|path| path.starts_with('/') && !path.contains(".."))
+        {
+            state.executable_path = Some(path);
+        }
+    }
+
     pub fn mark_active(&self) {
         let mut state = self
             .entry
@@ -755,6 +823,7 @@ impl ConnectionHandle {
                     target_host: self.entry.target.host.clone(),
                     target_port: self.entry.target.port,
                     app_name: state.app_name.clone(),
+                    ingress: state.ingress.ingress.clone(),
                     rule_label: state.rule.as_ref().map(|rule| rule.label.clone()),
                     outbound_label: state
                         .outbound
@@ -806,6 +875,9 @@ fn connection_view(entry: &Entry, now: u64) -> ConnectionView {
         source_ip: entry.source.ip().to_string(),
         source_port: entry.source.port(),
         app_name: state.app_name.clone(),
+        process_name: state.process_name.clone(),
+        process_pid: state.process_pid,
+        executable_path: state.executable_path.clone(),
         ingress: state.ingress.ingress.clone(),
         app_policy_id: state.ingress.app_policy_id.clone(),
         app_policy_label: state.ingress.app_label.clone(),
@@ -974,10 +1046,13 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let snapshot = tracker.snapshot();
+        assert_eq!(snapshot.connections[0].app_name.as_deref(), Some("Safari"));
         assert_eq!(
-            tracker.snapshot().connections[0].app_name.as_deref(),
+            snapshot.connections[0].process_name.as_deref(),
             Some("Safari")
         );
+        assert_eq!(snapshot.connections[0].process_pid, Some(501));
         handle.finish_closed(None);
     }
 

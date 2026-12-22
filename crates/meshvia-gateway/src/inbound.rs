@@ -119,6 +119,17 @@ pub trait IngressRouter: Send + Sync {
         self.route(target).await
     }
 
+    /// Route for a flow whose source process identity was supplied by the
+    /// platform ingress instead of being looked up from a socket address.
+    /// Routers that do not support explicit identity inherit `route`.
+    async fn route_with_identity(
+        &self,
+        target: &ProxyTarget,
+        _process_names: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route(target).await
+    }
+
     /// Whether any route this router can produce has a UDP data plane. The
     /// ingress uses this to refuse an association up front when every possible
     /// exit is TCP-only; per-target failures are still recorded after that.
@@ -227,7 +238,7 @@ pub fn classify_connect_failure(
     )
 }
 
-fn route_failure_record(failure: &RouteFailure) -> ConnectionFailure {
+pub(crate) fn route_failure_record(failure: &RouteFailure) -> ConnectionFailure {
     let category = match failure.kind {
         RouteFailureKind::RuleRejected => FailureCategory::RuleRejected,
         RouteFailureKind::DnsFailure => FailureCategory::DnsFailure,
@@ -1134,7 +1145,11 @@ async fn connect_with_cancel(
     }
 }
 
-fn record_connect_failure(handle: &ConnectionHandle, decision: &RouteDecision, error: &MeshError) {
+pub(crate) fn record_connect_failure(
+    handle: &ConnectionHandle,
+    decision: &RouteDecision,
+    error: &MeshError,
+) {
     let (category, code, message) = classify_connect_failure(error, &decision.outbound.kind);
     handle.finish_failed(
         ConnectionStatus::Failed,
@@ -1142,7 +1157,7 @@ fn record_connect_failure(handle: &ConnectionHandle, decision: &RouteDecision, e
     );
 }
 
-fn record_route_failure(
+pub(crate) fn record_route_failure(
     handle: &ConnectionHandle,
     failure: &RouteFailure,
     status: ConnectionStatus,
@@ -1424,7 +1439,7 @@ async fn handle_http(
     Ok(())
 }
 
-fn finish_relay(handle: &ConnectionHandle, outcome: Result<(), MeshError>) {
+pub(crate) fn finish_relay(handle: &ConnectionHandle, outcome: Result<(), MeshError>) {
     match outcome {
         Ok(()) => {
             let detail = if handle.cancelled_by_user() {
@@ -1453,19 +1468,23 @@ fn finish_relay(handle: &ConnectionHandle, outcome: Result<(), MeshError>) {
     }
 }
 
-fn is_client_disconnect(error: &MeshError) -> bool {
+pub(crate) fn is_client_disconnect(error: &MeshError) -> bool {
     error.context.as_deref().is_some_and(|context| {
         context.starts_with("reading from the client failed")
             || context.starts_with("writing to the client failed")
     })
 }
 
-async fn relay_counted(
-    client: &mut TcpStream,
-    upstream: &mut ProxyStream,
+pub(crate) async fn relay_counted<S, U>(
+    client: &mut S,
+    upstream: &mut U,
     handle: &ConnectionHandle,
     rate: Option<&RateController>,
-) -> Result<(), MeshError> {
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + ?Sized,
+    U: AsyncRead + AsyncWrite + Unpin + ?Sized,
+{
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream);
     let mut client_buffer = vec![0u8; 16 * 1024];

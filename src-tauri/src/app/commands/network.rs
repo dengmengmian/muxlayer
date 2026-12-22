@@ -125,10 +125,25 @@ pub async fn network_save_profile(
 ) -> Result<String, AppError> {
     let profile: muxlayer_network::config::Profile = serde_json::from_str(&profile_json)
         .map_err(|error| AppError::validation(format!("配置数据无效：{error}")))?;
-    let saved = service(&state)?
+    let service_instance = service(&state)?;
+    let saved = service_instance
         .save_profile(profile)
         .await
         .map_err(to_app)?;
+    if let Ok(status) = service_instance.transparent_status().await {
+        if status.enabled && status.bridge_running {
+            if let Ok(updated) = service_instance.get_active_profile() {
+                let message = serde_json::json!({
+                    "op": "policy_snapshot",
+                    "snapshot": crate::app::network::NetworkManager::policy_snapshot(&updated),
+                });
+                let reply = crate::app::transparent_host::send_message("", &message).await;
+                if reply.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+                    eprintln!("[transparent] policy snapshot push failed: {reply}");
+                }
+            }
+        }
+    }
     json(&saved)
 }
 
@@ -341,6 +356,222 @@ pub async fn network_set_system_proxy(
 /// Classify a pasted/Opend import input (subscription URL, import link, node
 /// link, URI list, Base64, Clash YAML) without touching the network. Returns
 /// JSON `{kind: "subscription", url} | {kind: "config_text", format, text}`.
+fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
+    let raw_code = host
+        .get("error")
+        .and_then(|value| value.as_str())
+        .unwrap_or("transparent_host_failed");
+    let raw_message = host
+        .get("message")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let (message, mapped) = match raw_code {
+        "user_approval_required" | "needs_user_approval" => (
+            "需要在系统设置中批准 MuxLayer 的网络扩展，然后重试",
+            true,
+        ),
+        "extension_not_embedded" => (
+            "当前应用包未内置透明代理系统扩展（需要 Developer ID 签名与 Network Extension provisioning profile）",
+            true,
+        ),
+        "missing_entitlement" => (
+            "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）",
+            true,
+        ),
+        "missing_system_extension_entitlement" => (
+            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install），请使用包含该能力的 Developer ID provisioning profile 重新签名",
+            true,
+        ),
+        "signing_invalid" | "validation_failed" => ("系统扩展签名或 provisioning profile 无效", true),
+        "unsupported_bundle_location" => {
+            ("请先把 MuxLayer 安装到 /Applications，再启用系统扩展", true)
+        }
+        "forbidden_by_system_policy" => ("系统策略禁止加载该网络扩展", true),
+        "preferences_save_failed" | "tunnel_start_failed" | "provider_message_failed" => (
+            "macOS 未授权 MuxLayer 配置网络扩展（请检查系统设置中的网络扩展权限）",
+            true,
+        ),
+        _ if raw_message.is_empty() => ("透明代理系统扩展操作失败", false),
+        _ => (raw_message, false),
+    };
+    let error = AppError::new(code, message);
+    if mapped || raw_message.trim().is_empty() {
+        error
+    } else {
+        error.with_detail(format!("{raw_code}: {raw_message}"))
+    }
+}
+
+fn transparent_view(
+    service_status: muxlayer_network::service::TransparentStatus,
+    host: serde_json::Value,
+) -> Result<String, AppError> {
+    json(&serde_json::json!({
+        "service": service_status,
+        "host": host,
+    }))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_transparent_status(
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    let service_status = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
+    let host = crate::app::transparent_host::status("").await;
+    transparent_view(service_status, host)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_set_transparent_enabled(
+    enabled: bool,
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    if !enabled {
+        let stopped = crate::app::transparent_host::stop("").await;
+        let service_status = service_instance
+            .set_transparent_enabled(false)
+            .await
+            .map_err(to_app)?;
+        let host = crate::app::transparent_host::status("").await;
+        if stopped.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+            return json(&serde_json::json!({
+                "service": service_status,
+                "host": host,
+                "stop_warning": stopped,
+            }));
+        }
+        return transparent_view(service_status, host);
+    }
+
+    let current = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
+    if !current.platform_supported {
+        return Err(AppError::new(
+            "platform_unsupported",
+            "当前平台不支持 macOS 透明应用代理",
+        ));
+    }
+    if !current.gateway_ready {
+        return Err(AppError::new(
+            "gateway_not_running",
+            "请先连接本地代理，再开启透明应用代理",
+        ));
+    }
+    let host = crate::app::transparent_host::status("").await;
+    if host.get("embedded").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(transparent_host_error(
+            "transparent_extension_missing",
+            &serde_json::json!({"error": "extension_not_embedded"}),
+        ));
+    }
+    if host
+        .get("host_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Err(transparent_host_error(
+            "transparent_entitlement_missing",
+            &serde_json::json!({"error": "missing_entitlement"}),
+        ));
+    }
+    if host
+        .get("system_extension_install_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Err(transparent_host_error(
+            "transparent_entitlement_missing",
+            &serde_json::json!({"error": "missing_system_extension_entitlement"}),
+        ));
+    }
+    let activated = crate::app::transparent_host::activate("").await;
+    let state_name = activated
+        .get("state")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if state_name == "will_activate_after_reboot" {
+        return Err(AppError::new(
+            "transparent_reboot_required",
+            "网络扩展将在下次重启后生效，请重启 Mac 后再开启透明应用代理",
+        ));
+    }
+    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(transparent_host_error(
+            "transparent_activation_failed",
+            &activated,
+        ));
+    }
+
+    let service_status = service_instance
+        .set_transparent_enabled(true)
+        .await
+        .map_err(to_app)?;
+    let Some(bridge) = service_status.bridge.clone() else {
+        let _ = service_instance.set_transparent_enabled(false).await;
+        return Err(AppError::new(
+            "transparent_bridge_unavailable",
+            "透明代理本地桥接未能启动",
+        ));
+    };
+    let token = match std::fs::read_to_string(&bridge.token_path) {
+        Ok(token) => token,
+        Err(error) => {
+            let _ = service_instance.set_transparent_enabled(false).await;
+            return Err(AppError::new(
+                "transparent_bridge_unavailable",
+                "无法读取透明代理本地令牌",
+            )
+            .with_detail(error.to_string()));
+        }
+    };
+    let profile = service_instance.get_active_profile().map_err(to_app)?;
+    let options = serde_json::json!({
+        "socketPath": bridge.socket_path,
+        "token": token,
+        "snapshot": crate::app::network::NetworkManager::policy_snapshot(&profile),
+    });
+    let started = crate::app::transparent_host::start("", &options).await;
+    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        let _ = service_instance.set_transparent_enabled(false).await;
+        return Err(transparent_host_error("transparent_start_failed", &started));
+    }
+    let service_status = service_instance
+        .transparent_status()
+        .await
+        .map_err(to_app)?;
+    let host = crate::app::transparent_host::status("").await;
+    transparent_view(service_status, host)
+}
+
+/// Stop the extension, clear preferences and request deactivation. Used by
+/// uninstall guidance and test cleanup; never runs as part of normal quit.
+#[tauri::command]
+#[specta::specta]
+pub async fn network_transparent_uninstall(
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    let _ = crate::app::transparent_host::stop("").await;
+    let _ = service_instance.set_transparent_enabled(false).await;
+    let removed = crate::app::transparent_host::remove("").await;
+    let deactivated = crate::app::transparent_host::deactivate("").await;
+    let host = crate::app::transparent_host::status("").await;
+    json(&serde_json::json!({
+        "removed": removed,
+        "deactivated": deactivated,
+        "host": host,
+    }))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn network_resolve_import_input(input: String) -> Result<String, AppError> {

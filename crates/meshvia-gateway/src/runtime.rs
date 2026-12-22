@@ -43,6 +43,7 @@ use crate::proxy::{
 };
 use crate::shadowsocks::{ShadowsocksClient, ShadowsocksOutbound};
 use crate::snapshot::ProxyEndpoint;
+use crate::transparent::{TransparentDecision, TransparentIdentity, TransparentSelection};
 
 pub const DEFAULT_PROBE_TARGET: &str = "example.com:80";
 
@@ -310,6 +311,12 @@ pub struct AppIngressRuntimeView {
     pub accepted: u64,
     pub rejected: u64,
     pub active: u64,
+    /// Transparent proxy flows accepted by this application policy since the
+    /// running generation started.
+    #[serde(default)]
+    pub transparent_accepted: u64,
+    #[serde(default)]
+    pub transparent_active: u64,
     pub max_connections: usize,
     pub upload_limit_bps: Option<u64>,
     pub download_limit_bps: Option<u64>,
@@ -1266,8 +1273,18 @@ impl GatewayRouting {
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
         let process_names = self.process_names_for(source).await;
+        self.route_for_process_names(target, &process_names).await
+    }
+
+    /// Route with process names supplied by a platform ingress (the
+    /// transparent proxy knows the originating process identity directly).
+    async fn route_for_process_names(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
         let (rule_id, rule_label, target, resolved_ips) = self
-            .route_with_policy(&self.policy, target, &process_names)
+            .route_with_policy(&self.policy, target, process_names)
             .await?;
         let rule = RuleRef {
             id: rule_id,
@@ -1346,6 +1363,14 @@ impl IngressRouter for GatewayRouting {
         source: SocketAddr,
     ) -> Result<RouteDecision, RouteFailure> {
         self.route_for_context(target, Some(source)).await
+    }
+
+    async fn route_with_identity(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_for_process_names(target, process_names).await
     }
 
     fn udp_capable(&self) -> bool {
@@ -1497,8 +1522,21 @@ impl AppGatewayRouting {
         target: &ProxyTarget,
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
+        let process_names = self.base.process_names_for(source).await;
+        self.route_context_with_names(target, &process_names).await
+    }
+
+    async fn route_context_with_names(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
         match &self.policy {
-            AppRoutingPolicy::Inherit => self.base.route_for_context(target, source).await,
+            AppRoutingPolicy::Inherit => {
+                self.base
+                    .route_for_process_names(target, process_names)
+                    .await
+            }
             AppRoutingPolicy::Fixed(fixed) => {
                 let rule = Self::policy_rule(
                     format!("app:{}:policy", self.ingress_id),
@@ -1510,13 +1548,15 @@ impl AppGatewayRouting {
                 policy,
                 has_fallback,
             } => {
-                let process_names = self.base.process_names_for(source).await;
                 let (rule_id, rule_label, compiled_target, resolved_ips) = self
                     .base
-                    .route_with_policy(policy, target, &process_names)
+                    .route_with_policy(policy, target, process_names)
                     .await?;
                 if rule_id == DEFAULT_RULE_ID && !*has_fallback {
-                    return self.base.route_for_context(target, source).await;
+                    return self
+                        .base
+                        .route_for_process_names(target, process_names)
+                        .await;
                 }
                 let rule = if rule_id == DEFAULT_RULE_ID {
                     Self::policy_rule(
@@ -1545,6 +1585,14 @@ impl IngressRouter for AppGatewayRouting {
         source: SocketAddr,
     ) -> Result<RouteDecision, RouteFailure> {
         self.route_context(target, Some(source)).await
+    }
+
+    async fn route_with_identity(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_context_with_names(target, process_names).await
     }
 
     fn udp_capable(&self) -> bool {
@@ -1601,6 +1649,12 @@ struct ActiveExtra {
     cancel: CancellationToken,
     cancel_requested: Arc<AtomicBool>,
     task: JoinHandle<()>,
+    /// Shared traffic shaper for the loopback listener and transparent flows
+    /// owned by this application policy.
+    rate: Option<Arc<RateController>>,
+    /// Active transparent flows charged to this policy's connection limit.
+    transparent_active: Arc<AtomicU64>,
+    transparent_accepted: Arc<AtomicU64>,
 }
 
 /// A UI-facing probe result. `udp: None` means the UDP data plane was not
@@ -2636,6 +2690,7 @@ impl GatewayRuntime {
             None
         };
         let tag = IngressTag::app(&config.id, &config.app_key, &config.label);
+        let stored_rate = rate.clone();
         let router: Arc<dyn IngressRouter> = built.router.clone();
         let slot = RouterSlot::new(router);
         let bind = SocketAddr::from(([127, 0, 0, 1], config.listen_port));
@@ -2679,6 +2734,9 @@ impl GatewayRuntime {
             cancel,
             cancel_requested,
             task,
+            rate: stored_rate,
+            transparent_active: Arc::new(AtomicU64::new(0)),
+            transparent_accepted: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -2743,12 +2801,122 @@ impl GatewayRuntime {
                     accepted: snapshot.accepted,
                     rejected: snapshot.rejected,
                     active: snapshot.active,
+                    transparent_accepted: extra.transparent_accepted.load(Ordering::SeqCst),
+                    transparent_active: extra.transparent_active.load(Ordering::SeqCst),
                     max_connections: extra.request.max_connections.unwrap_or(512) as usize,
                     upload_limit_bps: extra.request.upload_limit_bps,
                     download_limit_bps: extra.request.download_limit_bps,
                 }
             })
             .collect()
+    }
+
+    /// Selection snapshot for one transparent flow. An explicit application
+    /// policy wins according to identity key order; otherwise the global
+    /// routing table is used and the flow is unmanaged.
+    pub(crate) fn transparent_selection(
+        &self,
+        identity: &TransparentIdentity,
+    ) -> Option<TransparentSelection> {
+        let active = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let active = active.as_ref()?;
+        for key in &identity.app_keys {
+            if let Some(extra) = active
+                .extras
+                .iter()
+                .find(|extra| extra.request.app_key == *key)
+            {
+                return Some(TransparentSelection {
+                    router: extra.router.current(),
+                    managed: true,
+                    app_policy_id: Some(extra.id.clone()),
+                    app_key: Some(extra.request.app_key.clone()),
+                    label: Some(extra.request.label.clone()),
+                    rate: extra.rate.clone(),
+                    max_connections: extra.request.max_connections,
+                    active_counter: extra.transparent_active.clone(),
+                    accepted_counter: Some(extra.transparent_accepted.clone()),
+                });
+            }
+        }
+        Some(TransparentSelection {
+            router: active.router.current(),
+            managed: false,
+            app_policy_id: None,
+            app_key: None,
+            label: None,
+            rate: None,
+            max_connections: None,
+            active_counter: Arc::new(AtomicU64::new(0)),
+            accepted_counter: None,
+        })
+    }
+
+    pub(crate) fn connection_tracker(&self) -> Arc<ConnectionTracker> {
+        self.inner.tracker.clone()
+    }
+
+    /// Evaluate a transparent flow against the running gateway. The decision
+    /// is advisory for the platform extension: `pass_through` may only be
+    /// used when the flow is unmanaged and would go direct anyway.
+    pub async fn evaluate_transparent_flow(
+        &self,
+        target: &ProxyTarget,
+        identity: &TransparentIdentity,
+    ) -> TransparentDecision {
+        let identity = identity.clone().sanitized();
+        let selection = self.transparent_selection(&identity);
+        crate::transparent::evaluate(selection, target, &identity).await
+    }
+
+    /// Carry one transparent TCP flow. The stream carries the JSON control
+    /// reply followed by raw payload bytes when the flow is tunnelled.
+    pub async fn serve_transparent_tcp<S>(
+        self: &Arc<Self>,
+        stream: S,
+        target: ProxyTarget,
+        identity: TransparentIdentity,
+    ) -> Result<(), MeshError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let identity = identity.sanitized();
+        let selection = self.transparent_selection(&identity);
+        crate::transparent::serve_tcp(
+            stream,
+            target,
+            identity,
+            selection,
+            self.connection_tracker(),
+        )
+        .await
+    }
+
+    /// Carry one transparent UDP flow. The stream carries the JSON control
+    /// reply followed by length-prefixed datagram frames in both directions.
+    pub async fn serve_transparent_udp<S>(
+        self: &Arc<Self>,
+        stream: S,
+        target: ProxyTarget,
+        identity: TransparentIdentity,
+    ) -> Result<(), MeshError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let identity = identity.sanitized();
+        let selection = self.transparent_selection(&identity);
+        crate::transparent::serve_udp(
+            stream,
+            target,
+            identity,
+            selection,
+            self.connection_tracker(),
+        )
+        .await
     }
 
     async fn stop_active(&self) -> Result<(), MeshError> {

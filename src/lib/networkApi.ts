@@ -26,6 +26,8 @@ import type {
   SubscriptionPlanView,
   SystemProxyStatus,
   TerminateResult,
+  TransparentCenterView,
+  TransparentUninstallResult,
   UnifiedConnectionsView,
 } from "@/types/network";
 
@@ -147,6 +149,16 @@ export const networkApi = {
   setSystemProxy: (enabled: boolean, force = false) =>
     unwrapJson<SystemProxyStatus>(
       commands.networkSetSystemProxy(enabled, force)
+    ),
+  transparentStatus: () =>
+    unwrapJson<TransparentCenterView>(commands.networkTransparentStatus()),
+  setTransparentEnabled: (enabled: boolean) =>
+    unwrapJson<TransparentCenterView>(
+      commands.networkSetTransparentEnabled(enabled)
+    ),
+  transparentUninstall: () =>
+    unwrapJson<TransparentUninstallResult>(
+      commands.networkTransparentUninstall()
     ),
   probeNode: (nodeId: string) =>
     unwrapJson<unknown>(commands.networkProbeNode(nodeId)),

@@ -156,6 +156,7 @@ export interface Profile {
     system_proxy: boolean;
     auto_connect: boolean;
     tun_enabled: boolean;
+    transparent_enabled?: boolean;
   };
   capture: {
     mitm_enabled: boolean;
@@ -231,6 +232,8 @@ export interface AppIngressRuntimeView {
   accepted: number;
   rejected: number;
   active: number;
+  transparent_accepted?: number;
+  transparent_active?: number;
   max_connections: number;
   upload_limit_bps?: number | null;
   download_limit_bps?: number | null;
@@ -424,6 +427,9 @@ export interface GatewayConnection {
   source_ip: string;
   source_port: number;
   app_name?: string | null;
+  process_name?: string | null;
+  process_pid?: number | null;
+  executable_path?: string | null;
   ingress: string;
   app_policy_id?: string | null;
   app_policy_label?: string | null;
@@ -511,6 +517,7 @@ export interface UnifiedConnectionsView {
       target_host: string;
       target_port: number;
       app_name?: string | null;
+      ingress: string;
       rule_label?: string | null;
       outbound_label?: string | null;
       category: string;
@@ -810,4 +817,49 @@ export interface InstalledApp {
   bundle_id?: string | null;
   path: string;
   bundle_path: string;
+}
+
+export interface TransparentBridgeInfo {
+  socket_path: string;
+  token_path: string;
+  protocol_version: number;
+}
+
+export interface TransparentServiceStatus {
+  platform_supported: boolean;
+  enabled: boolean;
+  bridge_running: boolean;
+  gateway_ready: boolean;
+  socket_path?: string | null;
+  protocol_version: number;
+  peer_requirement_configured: boolean;
+  connected_clients: number;
+  detail?: string | null;
+  bridge?: TransparentBridgeInfo | null;
+}
+
+export interface TransparentHostStatus {
+  ok?: boolean;
+  error?: string;
+  host_bundle_id?: string;
+  extension_bundle_id?: string;
+  embedded: boolean;
+  host_entitlement: boolean;
+  activation_state: string;
+  configured: boolean;
+  enabled: boolean;
+  connection_state: string;
+  last_error?: string | null;
+}
+
+export interface TransparentCenterView {
+  service: TransparentServiceStatus;
+  host: TransparentHostStatus;
+  stop_warning?: unknown;
+}
+
+export interface TransparentUninstallResult {
+  removed: unknown;
+  deactivated: unknown;
+  host: TransparentHostStatus;
 }
