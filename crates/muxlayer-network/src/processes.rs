@@ -52,7 +52,7 @@ pub struct ProcessInfo {
 
 /// A process snapshot returned to the UI. `command` is intentionally omitted
 /// from the serialized process list except through the redacted field.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessInventory {
     pub processes: Vec<ProcessView>,
     pub total: usize,
@@ -61,7 +61,7 @@ pub struct ProcessInventory {
     pub limitations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessView {
     pub pid: u32,
     pub ppid: u32,
@@ -71,7 +71,7 @@ pub struct ProcessView {
     pub executable: String,
     pub command_redacted: String,
     pub status: String,
-    pub cpu_percent: u32,
+    pub cpu_percent: f32,
     pub memory_bytes: u64,
     pub started_at_text: String,
     pub started_at_ms: Option<u64>,
@@ -92,7 +92,7 @@ impl From<&ProcessInfo> for ProcessView {
             executable: info.executable.clone(),
             command_redacted: info.command_redacted.clone(),
             status: info.status.clone(),
-            cpu_percent: info.cpu_percent.round() as u32,
+            cpu_percent: info.cpu_percent,
             memory_bytes: info.memory_bytes,
             started_at_text: info.started_at_text.clone(),
             started_at_ms: info.started_at_ms,

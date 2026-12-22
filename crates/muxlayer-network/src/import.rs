@@ -153,14 +153,20 @@ fn parse_import_link(text: &str) -> NetworkResult<Option<ResolvedImport>> {
                 return Ok(None);
             }
             if !params.is_empty() {
+                let mut link_url: Option<String> = None;
+                let mut link_name: Option<String> = None;
                 for (key, value) in query_pairs(&params) {
-                    if key == "url" && !value.trim().is_empty() {
-                        let url = validate_http_url(&value)?;
-                        return Ok(Some(ResolvedImport::Subscription { url, name: None }));
+                    if key == "url" && !value.trim().is_empty() && link_url.is_none() {
+                        link_url = Some(validate_http_url(&value)?);
+                    } else if key == "name" && link_name.is_none() {
+                        link_name = link_display_name(&value);
                     }
-                    if key == "name" {
-                        continue;
-                    }
+                }
+                if let Some(url) = link_url {
+                    return Ok(Some(ResolvedImport::Subscription {
+                        url,
+                        name: link_name,
+                    }));
                 }
             }
             Err(NetworkError::invalid(
@@ -170,11 +176,20 @@ fn parse_import_link(text: &str) -> NetworkResult<Option<ResolvedImport>> {
         "sing-box" => {
             let head = rest.split(['?', '/']).next().unwrap_or("");
             if head.eq_ignore_ascii_case("import-remote-profile") {
+                let mut link_url: Option<String> = None;
+                let mut link_name: Option<String> = None;
                 for (key, value) in query_pairs(rest) {
-                    if key == "url" && !value.trim().is_empty() {
-                        let url = validate_http_url(&value)?;
-                        return Ok(Some(ResolvedImport::Subscription { url, name: None }));
+                    if key == "url" && !value.trim().is_empty() && link_url.is_none() {
+                        link_url = Some(validate_http_url(&value)?);
+                    } else if key == "name" && link_name.is_none() {
+                        link_name = link_display_name(&value);
                     }
+                }
+                if let Some(url) = link_url {
+                    return Ok(Some(ResolvedImport::Subscription {
+                        url,
+                        name: link_name,
+                    }));
                 }
                 return Err(NetworkError::invalid("导入链接缺少 url 参数"));
             }
@@ -216,6 +231,20 @@ fn parse_import_link(text: &str) -> NetworkResult<Option<ResolvedImport>> {
         }
         _ => Ok(None),
     }
+}
+
+/// Optional display name carried by an import deep link. Control characters
+/// are stripped, surrounding whitespace is trimmed and the length is bounded.
+fn link_display_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 fn resolve_sub_or_node(value: &str) -> Option<ResolvedImport> {
@@ -388,7 +417,18 @@ mod tests {
             decoded,
             ResolvedImport::Subscription {
                 url: "https://example.com/sub?token=a+b".to_owned(),
-                name: None,
+                name: Some("测试".to_owned()),
+            }
+        );
+        let name_before_url = resolve_import_input(
+            "muxlayer://install-config?name=My%20Sub&url=https%3A%2F%2Fexample.com%2Fsub",
+        )
+        .unwrap();
+        assert_eq!(
+            name_before_url,
+            ResolvedImport::Subscription {
+                url: "https://example.com/sub".to_owned(),
+                name: Some("My Sub".to_owned()),
             }
         );
         let double = resolve_import_input(

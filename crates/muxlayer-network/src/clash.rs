@@ -12,10 +12,10 @@ use base64::Engine as _;
 use serde_json::{Map, Value};
 
 use crate::config::{
-    normalize_rule_value, valid_identity_key, AppPolicy, AppPolicyMode, ConfigIssue, DnsConfig,
-    DnsRoute, DnsServer, DnsServerProtocol, DnsSplitRule, GroupType, ImportReport, IssueSeverity,
-    Profile, ProxyGroup, ProxyNode, ProxyProtocol, Rule, RuleKind, RuleSet, RuleSetKind,
-    RuntimeMode, Target, MAX_NODES, MAX_RULES, MAX_RULE_VALUE_LEN,
+    normalize_rule_value, ConfigIssue, DnsConfig, DnsRoute, DnsServer, DnsServerProtocol,
+    DnsSplitRule, GroupType, ImportReport, IssueSeverity, Profile, ProxyGroup, ProxyNode,
+    ProxyProtocol, Rule, RuleKind, RuleSet, RuleSetKind, RuntimeMode, Target, MAX_NODES, MAX_RULES,
+    MAX_RULE_VALUE_LEN,
 };
 use crate::error::{NetworkError, NetworkResult};
 use crate::util::{generate_id, node_secret_reference, now_ms, secret_fingerprint};
@@ -801,8 +801,6 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
     // ── rules ──────────────────────────────────────────────────
     let mut default_target: Option<Target> = None;
     let mut default_set = false;
-    let mut process_rules: std::collections::BTreeMap<String, Vec<(RuleKind, String, Target)>> =
-        std::collections::BTreeMap::new();
     if let Some(rules_value) = root.get("rules") {
         let Some(items) = rules_value.as_array() else {
             ctx.blocking("rules_not_list", "rules", "rules 必须是列表");
@@ -839,12 +837,6 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
                 RuleConversion::Default(target) => {
                     default_target = Some(target);
                     default_set = true;
-                }
-                RuleConversion::Process(name, kind, value, target) => {
-                    process_rules
-                        .entry(name)
-                        .or_default()
-                        .push((kind, value, target));
                 }
                 RuleConversion::Expanded(rules) => {
                     for rule in rules {
@@ -886,56 +878,6 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
         );
     }
     profile.runtime.default_target = default_target.unwrap_or(Target::Direct);
-
-    // Convert PROCESS-NAME rules to application policies (documented
-    // behaviour difference: application policies rank above global rules).
-    for (name, rules) in process_rules {
-        let identity_key = format!("name:{name}");
-        if !valid_identity_key(&identity_key) {
-            ctx.blocking(
-                "process_rule_invalid",
-                "rules",
-                format!("PROCESS-NAME 规则值无效：{name}"),
-            );
-            continue;
-        }
-        if profile.app_policies.len() >= 256 {
-            ctx.blocking("too_many_app_policies", "rules", "应用策略数量超过上限");
-            break;
-        }
-        // Every PROCESS-NAME rule in this group targets the same process name, so
-        // the first rule already matches all of that process's connections; the
-        // native equivalent is a fixed-exit application policy.
-        let fixed_target = rules
-            .into_iter()
-            .next()
-            .map(|(_, _, target)| target)
-            .unwrap_or(Target::Direct);
-        profile.app_policies.push(AppPolicy {
-            id: generate_id("app"),
-            identity_key,
-            label: name.clone(),
-            mode: AppPolicyMode::Fixed,
-            target: Some(fixed_target),
-            rules: Vec::new(),
-            route_after_rules: None,
-            upload_limit_kbps: None,
-            download_limit_kbps: None,
-            max_connections: None,
-            quota_bytes: None,
-            quota_period: None,
-            enabled: true,
-            created_at_ms: now,
-            updated_at_ms: now,
-        });
-        ctx.warning(
-            "process_rule_converted",
-            "rules",
-            format!(
-                "PROCESS-NAME {name} 已转换为应用策略（应用策略优先于全局规则，存在优先级差异）"
-            ),
-        );
-    }
 
     // ── mode / ports / security flags ──────────────────────────
     if let Some(mode) = yaml_str(root, "mode") {
@@ -1524,7 +1466,6 @@ fn convert_proxy(
 enum RuleConversion {
     Rule(Rule),
     Default(Target),
-    Process(String, RuleKind, String, Target),
     Expanded(Vec<Rule>),
     Ignored,
 }
@@ -1758,7 +1699,16 @@ fn convert_rule_line(
                 return RuleConversion::Ignored;
             }
         };
-        return RuleConversion::Process(normalized.clone(), kind, normalized, target);
+        // PROCESS-NAME stays a global rule in its original position. The
+        // gateway matches it against the attributed local process name; it is
+        // never promoted into a higher-priority per-app ingress policy.
+        return RuleConversion::Rule(Rule {
+            id: generate_id("rule"),
+            kind: RuleKind::ProcessName,
+            value: normalized,
+            target,
+            enabled: true,
+        });
     }
     let normalized_value = mapped_rule_set.as_deref().unwrap_or(value);
     let normalized = match normalize_rule_value(kind, normalized_value) {
@@ -2722,13 +2672,20 @@ rules:
         );
         assert!(!bundle.profile.inbound.system_proxy);
         assert!(!bundle.profile.capture.mitm_enabled);
-        assert_eq!(bundle.profile.app_policies.len(), 1);
-        assert_eq!(bundle.profile.app_policies[0].identity_key, "name:curl");
+        assert_eq!(
+            bundle.profile.app_policies.len(),
+            0,
+            "PROCESS-NAME must stay a global rule, not a per-app ingress policy"
+        );
         assert_eq!(
             bundle.profile.rules.len(),
-            4,
-            "RULE-SET expands to one set rule + 3 normal rules"
+            5,
+            "PROCESS-NAME keeps its position; RULE-SET expands to one set rule"
         );
+        let process_rule = &bundle.profile.rules[3];
+        assert_eq!(process_rule.kind, RuleKind::ProcessName);
+        assert_eq!(process_rule.value, "curl");
+        assert!(matches!(process_rule.target, Target::Group { .. }));
         assert!(bundle
             .profile
             .rule_sets

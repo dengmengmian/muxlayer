@@ -380,6 +380,28 @@ pub struct AppsView {
     pub coverage: ObservationCoverage,
 }
 
+/// True when a system-observed loopback socket is one side of a connection
+/// the gateway already tracks: either the client -> proxy socket or the
+/// proxy's accepted socket. Both endpoints share the client's ephemeral port
+/// and the gateway listener port.
+fn is_gateway_loopback_duplicate(
+    conn: &crate::observer::ObservedConnection,
+    listen_port: u16,
+    source_ports: &std::collections::BTreeSet<u16>,
+) -> bool {
+    let is_loopback = |value: &str| value == "127.0.0.1" || value == "::1";
+    if !is_loopback(&conn.local_addr) && !is_loopback(&conn.remote_addr) {
+        return false;
+    }
+    let client_to_proxy = is_loopback(&conn.remote_addr)
+        && conn.remote_port == listen_port
+        && source_ports.contains(&conn.local_port);
+    let proxy_to_client = is_loopback(&conn.local_addr)
+        && conn.local_port == listen_port
+        && source_ports.contains(&conn.remote_port);
+    client_to_proxy || proxy_to_client
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UnifiedConnectionsView {
     pub gateway: ConnectionSnapshot,
@@ -2990,10 +3012,62 @@ impl NetworkService {
         } else {
             self.cached_observation()
         };
-        let gateway = self.runtime.connections();
+        let mut gateway = self.runtime.connections();
+        let mut system = system;
+        let listen = self.runtime.status().await.listen;
+        if let Some(listen) = listen {
+            let source_ports: std::collections::BTreeSet<u16> = gateway
+                .connections
+                .iter()
+                .filter(|conn| matches!(conn.status.as_str(), "connecting" | "active"))
+                .map(|conn| conn.source_port)
+                .collect();
+            if !source_ports.is_empty() {
+                // The client->proxy loopback socket still carries the observed
+                // process attribution. Attach its stable app identity to the
+                // gateway row before the duplicate observation is hidden.
+                let mut attributed: std::collections::BTreeMap<u16, (String, Option<String>)> =
+                    std::collections::BTreeMap::new();
+                for observed in &system.connections {
+                    if observed.remote_port != listen.port()
+                        || !(observed.remote_addr == "127.0.0.1" || observed.remote_addr == "::1")
+                        || !source_ports.contains(&observed.local_port)
+                    {
+                        continue;
+                    }
+                    if let Some(key) = observed.app_key.as_ref() {
+                        attributed.insert(
+                            observed.local_port,
+                            (key.clone(), observed.app_label.clone()),
+                        );
+                    }
+                }
+                for conn in &mut gateway.connections {
+                    if conn.app_key.is_none() {
+                        if let Some((key, label)) = attributed.get(&conn.source_port) {
+                            conn.app_key = Some(key.clone());
+                            if conn.app_name.is_none() {
+                                conn.app_name = label.clone();
+                            }
+                        }
+                    }
+                }
+                let before = system.connections.len();
+                system.connections.retain(|conn| {
+                    !is_gateway_loopback_duplicate(conn, listen.port(), &source_ports)
+                });
+                let hidden = before - system.connections.len();
+                system.coverage.connection_count = system.connections.len();
+                if hidden > 0 {
+                    system.coverage.limitations.push(format!(
+                        "已归并 {hidden} 条指向网关回环端口的系统观测重复视图（同一连接由网关追踪）；未归并的系统连接仍单独展示"
+                    ));
+                }
+            }
+        }
         let mut limitations = system.coverage.limitations.clone();
         limitations.extend(gateway.limitations.clone());
-        limitations.push("代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举，可能存在同一连接的两条视图，不会被合并为同一事实".to_owned());
+        limitations.push("代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举；匹配网关监听端口与客户端源端口的回环重复视图已归并，其余各自保留".to_owned());
         UnifiedConnectionsView {
             gateway,
             system,

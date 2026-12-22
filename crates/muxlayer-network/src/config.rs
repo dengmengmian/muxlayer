@@ -693,15 +693,6 @@ impl Profile {
         }
         let mut rule_ids = BTreeSet::new();
         issues.extend(validate_rules(&self.rules, "rules", &mut rule_ids, self));
-        for (index, rule) in self.rules.iter().enumerate() {
-            if rule.kind == RuleKind::ProcessName {
-                issues.push(ConfigIssue::blocking(
-                    "process_rule_global_unsupported",
-                    format!("rules[{index}].kind"),
-                    "进程规则只能通过应用策略配置，不能作为全局目标规则",
-                ));
-            }
-        }
         if let Target::Outbound { id } = &self.runtime.default_target {
             if !node_ids.contains(id) {
                 issues.push(ConfigIssue::blocking(

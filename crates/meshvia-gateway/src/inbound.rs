@@ -109,6 +109,16 @@ pub struct RouteFailure {
 pub trait IngressRouter: Send + Sync {
     async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure>;
 
+    /// Route with the local socket peer identity available for PROCESS-NAME
+    /// rules. Routers that do not inspect process names inherit `route`.
+    async fn route_for(
+        &self,
+        target: &ProxyTarget,
+        _source: std::net::SocketAddr,
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route(target).await
+    }
+
     /// Whether any route this router can produce has a UDP data plane. The
     /// ingress uses this to refuse an association up front when every possible
     /// exit is TCP-only; per-target failures are still recorded after that.
@@ -1095,11 +1105,12 @@ async fn route_with_cancel(
     router: &Arc<dyn IngressRouter>,
     target: &ProxyTarget,
     handle: &ConnectionHandle,
+    source: std::net::SocketAddr,
 ) -> Option<Result<RouteDecision, RouteFailure>> {
     let cancel = handle.cancel_token();
     tokio::select! {
         _ = cancel.cancelled() => None,
-        decision = router.route(target) => Some(decision),
+        decision = router.route_for(target, source) => Some(decision),
     }
 }
 
@@ -1199,7 +1210,7 @@ async fn handle_http(
             ingress.clone(),
         );
         let _guard = ConnectionGuard::new(handle.clone());
-        let decision = match route_with_cancel(&router, &target, &handle).await {
+        let decision = match route_with_cancel(&router, &target, &handle, source).await {
             None => {
                 handle.finish_closed(Some("已由用户断开".to_owned()));
                 return Ok(());
@@ -1324,7 +1335,7 @@ async fn handle_http(
         ingress.clone(),
     );
     let _guard = ConnectionGuard::new(handle.clone());
-    let decision = match route_with_cancel(&router, &target, &handle).await {
+    let decision = match route_with_cancel(&router, &target, &handle, source).await {
         None => {
             handle.finish_closed(Some("已由用户断开".to_owned()));
             return Ok(());
@@ -1423,6 +1434,12 @@ fn finish_relay(handle: &ConnectionHandle, outcome: Result<(), MeshError>) {
             };
             handle.finish_closed(Some(detail.to_owned()));
         }
+        Err(error) if is_client_disconnect(&error) => {
+            // A browser or app closing its keep-alive tunnel with RST / broken
+            // pipe is the normal end of a proxied connection, not a gateway
+            // failure. Keep the socket error visible as detail only.
+            handle.finish_closed(error.context);
+        }
         Err(error) => {
             handle.finish_failed(
                 ConnectionStatus::Failed,
@@ -1434,6 +1451,13 @@ fn finish_relay(handle: &ConnectionHandle, outcome: Result<(), MeshError>) {
             );
         }
     }
+}
+
+fn is_client_disconnect(error: &MeshError) -> bool {
+    error.context.as_deref().is_some_and(|context| {
+        context.starts_with("reading from the client failed")
+            || context.starts_with("writing to the client failed")
+    })
 }
 
 async fn relay_counted(
@@ -1670,7 +1694,7 @@ async fn handle_socks5(
                 ingress.clone(),
             );
             let _guard = ConnectionGuard::new(handle.clone());
-            let decision = match route_with_cancel(&router, &target, &handle).await {
+            let decision = match route_with_cancel(&router, &target, &handle, source).await {
                 None => {
                     handle.finish_closed(Some("已由用户断开".to_owned()));
                     return Ok(());
@@ -2099,7 +2123,7 @@ async fn run_udp_association(
                 handle.finish_closed(Some("UDP 关联已结束".to_owned()));
                 break;
             }
-            decision = router.route(&target) => decision,
+            decision = router.route_for(&target, client_source) => decision,
         };
         let decision = match decision {
             Err(failure) => {
@@ -3372,5 +3396,49 @@ mod tests {
         client.read_exact(&mut echo_back).await.unwrap();
         assert_eq!(&echo_back, b"native");
         cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn client_disconnect_during_relay_is_closed_not_failed() {
+        let tracker = ConnectionTracker::new(Arc::new(crate::connections::NoProcessLookup));
+        let target = ProxyTarget::new("example.com", 443).unwrap();
+        let reset = tracker.begin(ConnectionMeta {
+            protocol: ConnectionProtocol::HttpConnect,
+            target: target.clone(),
+            source: "127.0.0.1:45678".parse().unwrap(),
+        });
+        finish_relay(
+            &reset,
+            Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                "reading from the client failed: Connection reset by peer (os error 54)",
+            )),
+        );
+        let upstream = tracker.begin(ConnectionMeta {
+            protocol: ConnectionProtocol::HttpConnect,
+            target,
+            source: "127.0.0.1:45679".parse().unwrap(),
+        });
+        finish_relay(
+            &upstream,
+            Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                "reading from the upstream failed: Connection reset by peer (os error 54)",
+            )),
+        );
+        let snapshot = tracker.snapshot();
+        let by_id = |id: u64| {
+            snapshot
+                .connections
+                .iter()
+                .find(|connection| connection.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_id(reset.id()).status, ConnectionStatus::Closed);
+        assert!(by_id(reset.id()).failure.is_none());
+        assert_eq!(by_id(upstream.id()).status, ConnectionStatus::Failed);
+        assert_eq!(snapshot.failures.len(), 1);
+        assert_eq!(snapshot.failures[0].id, upstream.id());
     }
 }

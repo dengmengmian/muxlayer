@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::connections::{ConnectionTracker, IngressTag, OutboundRef, RuleRef};
+use crate::connections::{ConnectionTracker, IngressTag, OutboundRef, ProcessLookup, RuleRef};
 use crate::inbound::{
     AnyTlsOutbound, DirectOutbound, HostResolver, InboundCounters, InboundLimits, InboundOutbound,
     InboundServer, InboundStatus, IngressRouter, NativeProxyOutbound, RateController,
@@ -795,6 +795,7 @@ struct GatewayRouting {
     registry: Arc<StdMutex<OutboundRegistry>>,
     group_state: Arc<StdMutex<GroupRuntimeState>>,
     resolver: Arc<dyn HostResolver>,
+    process_lookup: Arc<dyn ProcessLookup>,
 }
 
 impl GatewayRouting {
@@ -1243,16 +1244,49 @@ impl GatewayRouting {
         })
     }
 
+    async fn process_names_for(&self, source: Option<SocketAddr>) -> Vec<String> {
+        let Some(source) = source else {
+            return Vec::new();
+        };
+        let Some(process) = self.process_lookup.lookup(source).await else {
+            return Vec::new();
+        };
+        let mut names = vec![process.name];
+        if let Some(label) = process.app_label {
+            if !names.contains(&label) {
+                names.push(label);
+            }
+        }
+        names
+    }
+
+    async fn route_for_context(
+        &self,
+        target: &ProxyTarget,
+        source: Option<SocketAddr>,
+    ) -> Result<RouteDecision, RouteFailure> {
+        let process_names = self.process_names_for(source).await;
+        let (rule_id, rule_label, target, resolved_ips) = self
+            .route_with_policy(&self.policy, target, &process_names)
+            .await?;
+        let rule = RuleRef {
+            id: rule_id,
+            label: rule_label,
+        };
+        self.route_to_target(rule, &target, resolved_ips)
+    }
+
     async fn route_with_policy(
         &self,
         policy: &CompiledPolicy,
         target: &ProxyTarget,
+        process_names: &[String],
     ) -> Result<(String, String, CompiledTarget, Vec<IpAddr>), RouteFailure> {
         let mut resolved: Vec<IpAddr> = Vec::new();
         let mut attempts = 0;
         loop {
             attempts += 1;
-            match policy.decide(target, &resolved) {
+            match policy.decide_with_process(target, &resolved, process_names) {
                 PolicyDecision::Matched {
                     rule_id,
                     rule_label,
@@ -1303,13 +1337,15 @@ impl GatewayRouting {
 #[async_trait]
 impl IngressRouter for GatewayRouting {
     async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
-        let (rule_id, rule_label, target, resolved_ips) =
-            self.route_with_policy(&self.policy, target).await?;
-        let rule = RuleRef {
-            id: rule_id,
-            label: rule_label,
-        };
-        self.route_to_target(rule, &target, resolved_ips)
+        self.route_for_context(target, None).await
+    }
+
+    async fn route_for(
+        &self,
+        target: &ProxyTarget,
+        source: SocketAddr,
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_for_context(target, Some(source)).await
     }
 
     fn udp_capable(&self) -> bool {
@@ -1455,11 +1491,14 @@ impl AppGatewayRouting {
     }
 }
 
-#[async_trait]
-impl IngressRouter for AppGatewayRouting {
-    async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
+impl AppGatewayRouting {
+    async fn route_context(
+        &self,
+        target: &ProxyTarget,
+        source: Option<SocketAddr>,
+    ) -> Result<RouteDecision, RouteFailure> {
         match &self.policy {
-            AppRoutingPolicy::Inherit => self.base.route(target).await,
+            AppRoutingPolicy::Inherit => self.base.route_for_context(target, source).await,
             AppRoutingPolicy::Fixed(fixed) => {
                 let rule = Self::policy_rule(
                     format!("app:{}:policy", self.ingress_id),
@@ -1471,10 +1510,13 @@ impl IngressRouter for AppGatewayRouting {
                 policy,
                 has_fallback,
             } => {
-                let (rule_id, rule_label, compiled_target, resolved_ips) =
-                    self.base.route_with_policy(policy, target).await?;
+                let process_names = self.base.process_names_for(source).await;
+                let (rule_id, rule_label, compiled_target, resolved_ips) = self
+                    .base
+                    .route_with_policy(policy, target, &process_names)
+                    .await?;
                 if rule_id == DEFAULT_RULE_ID && !*has_fallback {
-                    return self.base.route(target).await;
+                    return self.base.route_for_context(target, source).await;
                 }
                 let rule = if rule_id == DEFAULT_RULE_ID {
                     Self::policy_rule(
@@ -1488,6 +1530,21 @@ impl IngressRouter for AppGatewayRouting {
                     .route_to_target(rule, &compiled_target, resolved_ips)
             }
         }
+    }
+}
+
+#[async_trait]
+impl IngressRouter for AppGatewayRouting {
+    async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
+        self.route_context(target, None).await
+    }
+
+    async fn route_for(
+        &self,
+        target: &ProxyTarget,
+        source: SocketAddr,
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_context(target, Some(source)).await
     }
 
     fn udp_capable(&self) -> bool {
@@ -1599,6 +1656,7 @@ struct Inner {
     status: StdMutex<GatewayStatus>,
     next_generation: AtomicU64,
     tracker: Arc<ConnectionTracker>,
+    process_lookup: Arc<dyn ProcessLookup>,
     group_state: Arc<StdMutex<GroupRuntimeState>>,
     resolver: StdMutex<Arc<dyn HostResolver>>,
 }
@@ -1644,6 +1702,7 @@ impl ServerExit {
 
 impl GatewayRuntime {
     pub fn new(secrets: Arc<dyn SecretResolver>, options: GatewayOptions) -> Arc<Self> {
+        let process_lookup = default_process_lookup();
         Arc::new(Self {
             secrets,
             options,
@@ -1654,7 +1713,8 @@ impl GatewayRuntime {
                 registry: Arc::new(StdMutex::new(OutboundRegistry::new())),
                 status: StdMutex::new(GatewayStatus::initial()),
                 next_generation: AtomicU64::new(0),
-                tracker: ConnectionTracker::new(default_process_lookup()),
+                tracker: ConnectionTracker::new(process_lookup.clone()),
+                process_lookup,
                 group_state: Arc::new(StdMutex::new(GroupRuntimeState::default())),
                 resolver: StdMutex::new(Arc::new(SystemHostResolver)),
             }),
@@ -2378,6 +2438,7 @@ impl GatewayRuntime {
             registry: self.inner.registry.clone(),
             group_state: self.inner.group_state.clone(),
             resolver,
+            process_lookup: self.inner.process_lookup.clone(),
         }))
     }
 
@@ -3465,6 +3526,75 @@ mod tests {
         runtime.stop().await.unwrap();
         cancel_a.cancel();
         cancel_b.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn process_name_rule_matches_real_client_process_and_keeps_order() {
+        let echo = spawn_tcp_echo().await;
+        let http = spawn_http_target().await;
+        let runtime = GatewayRuntime::new(
+            Arc::new(StaticSecrets::default()),
+            GatewayOptions::default(),
+        );
+        let status = runtime
+            .apply(GatewayConfig {
+                enabled: true,
+                listen_port: 0,
+                default_outbound: None,
+                outbounds: Vec::new(),
+                rules: vec![GatewayRuleConfig {
+                    id: "r-curl".to_owned(),
+                    kind: crate::policy::GatewayRuleKind::ProcessName,
+                    value: "curl".to_owned(),
+                    target: RuleTarget::Reject,
+                }],
+                ..GatewayConfig::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.state, GatewayState::Running);
+        let listen = status.listen.unwrap();
+
+        // A real curl client is attributed through lsof + ps and rejected.
+        let output = tokio::process::Command::new("/usr/bin/curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "10",
+                "--noproxy",
+                "",
+                "-x",
+                &format!("http://{listen}"),
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                &format!("http://{http}/"),
+            ])
+            .output()
+            .await
+            .expect("spawn curl");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "403");
+        let rejected = wait_for_connection(&runtime, |connection| {
+            connection.rule_id.as_deref() == Some("r-curl")
+        })
+        .await;
+        assert_eq!(
+            rejected.status,
+            crate::connections::ConnectionStatus::Rejected
+        );
+        assert_eq!(rejected.rule_label.as_deref(), Some("PROCESS-NAME curl"));
+
+        // This test process itself is not curl: the rule is skipped and the
+        // connection reaches the echo target through the default exit.
+        assert_eq!(socks5_round_trip(listen, echo).await, b"ping");
+        let direct = wait_for_connection(&runtime, |connection| {
+            connection.rule_id.as_deref() == Some(crate::policy::DEFAULT_RULE_ID)
+                && connection.target_port == echo.port()
+        })
+        .await;
+        assert_eq!(direct.outbound_label.as_deref(), Some("DIRECT"));
+        runtime.stop().await.unwrap();
     }
 
     #[tokio::test]

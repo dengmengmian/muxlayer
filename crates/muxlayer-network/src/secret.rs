@@ -332,6 +332,23 @@ mod tests {
         );
     }
 
+    /// Opt-in real Keychain check (not part of the default test gate because
+    /// it writes and deletes one temporary login-keychain item).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "writes one temporary item to the real login Keychain"]
+    fn macos_keychain_round_trips_and_deletes_its_own_item() {
+        let service = format!("com.mengmian.agentgate.test.{}", std::process::id());
+        let reference = "test/keychain-roundtrip";
+        let store = KeychainSecretStore::with_service(&service);
+        store.set(reference, "keychain-test-secret").unwrap();
+        assert_eq!(store.get(reference).unwrap(), "keychain-test-secret");
+        store.set(reference, "keychain-test-secret-v2").unwrap();
+        assert_eq!(store.get(reference).unwrap(), "keychain-test-secret-v2");
+        store.delete(reference).unwrap();
+        assert_eq!(store.get(reference).unwrap_err().code, "secret_not_found");
+    }
+
     #[test]
     fn file_store_hashes_names_and_restricts_permissions() {
         let root =

@@ -55,6 +55,7 @@ pub enum GatewayRuleKind {
     IpCidr,
     Port,
     RuleSet,
+    ProcessName,
 }
 
 impl GatewayRuleKind {
@@ -66,6 +67,7 @@ impl GatewayRuleKind {
             Self::IpCidr => "ip_cidr",
             Self::Port => "port",
             Self::RuleSet => "rule_set",
+            Self::ProcessName => "process_name",
         }
     }
 
@@ -77,6 +79,7 @@ impl GatewayRuleKind {
             Self::IpCidr => "IP-CIDR",
             Self::Port => "PORT",
             Self::RuleSet => "RULE-SET",
+            Self::ProcessName => "PROCESS-NAME",
         }
     }
 }
@@ -131,6 +134,16 @@ impl GatewayRuleConfig {
                 let id = self.value.trim();
                 valid_rule_id(id).map_err(|_| invalid("规则集 id 无效"))?;
                 Ok(id.to_owned())
+            }
+            GatewayRuleKind::ProcessName => {
+                let name = self.value.trim();
+                if name.is_empty()
+                    || name.chars().count() > 255
+                    || name.chars().any(|c| c.is_control() || c == '/')
+                {
+                    return Err(invalid("进程名称无效"));
+                }
+                Ok(name.to_owned())
             }
         }
     }
@@ -490,6 +503,7 @@ pub struct CompiledRule {
     cidr: Option<Cidr>,
     ports: Option<(u16, u16)>,
     rule_set: Option<String>,
+    process_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -743,23 +757,29 @@ impl CompiledPolicy {
             }
             let normalized = rule.normalized_value()?;
             let target = resolve_target(&rule.target, outbounds, &default_exit, &compiled_groups)?;
-            let (domain, cidr, ports, rule_set) = match rule.kind {
+            let (domain, cidr, ports, rule_set, process_name) = match rule.kind {
                 GatewayRuleKind::Domain
                 | GatewayRuleKind::DomainSuffix
-                | GatewayRuleKind::DomainKeyword => (Some(normalized.clone()), None, None, None),
+                | GatewayRuleKind::DomainKeyword => {
+                    (Some(normalized.clone()), None, None, None, None)
+                }
                 GatewayRuleKind::IpCidr => (
                     None,
                     Some(Cidr::parse(&normalized).expect("normalized CIDR parses")),
                     None,
                     None,
+                    None,
                 ),
-                GatewayRuleKind::Port => (None, None, Some(parse_port_range(&normalized)?), None),
+                GatewayRuleKind::Port => {
+                    (None, None, Some(parse_port_range(&normalized)?), None, None)
+                }
                 GatewayRuleKind::RuleSet => {
                     if !compiled_sets.contains_key(&normalized) {
                         return Err(invalid("规则引用的规则集不存在"));
                     }
-                    (None, None, None, Some(normalized.clone()))
+                    (None, None, None, Some(normalized.clone()), None)
                 }
+                GatewayRuleKind::ProcessName => (None, None, None, None, Some(normalized.clone())),
             };
             compiled.push(CompiledRule {
                 id: rule.id.clone(),
@@ -771,6 +791,7 @@ impl CompiledPolicy {
                 cidr,
                 ports,
                 rule_set,
+                process_name,
             });
         }
         validate_target_with_groups(default_target, &ids, &group_ids)?;
@@ -784,6 +805,7 @@ impl CompiledPolicy {
             cidr: None,
             ports: None,
             rule_set: None,
+            process_name: None,
         };
         Ok(Self {
             mode,
@@ -798,6 +820,18 @@ impl CompiledPolicy {
     /// Decide one target. `resolved` must contain the local DNS answers when
     /// the caller has already resolved the hostname for CIDR matching.
     pub fn decide(&self, target: &ProxyTarget, resolved: &[IpAddr]) -> PolicyDecision {
+        self.decide_with_process(target, resolved, &[])
+    }
+
+    /// Decide one target with the observed local process names for the
+    /// connection. `PROCESS-NAME` rules match when any observed name equals
+    /// the configured process name; an unknown process never matches.
+    pub fn decide_with_process(
+        &self,
+        target: &ProxyTarget,
+        resolved: &[IpAddr],
+        process_names: &[String],
+    ) -> PolicyDecision {
         if self.mode == GatewayMode::Direct {
             return PolicyDecision::Matched {
                 rule_id: MODE_RULE_ID.to_owned(),
@@ -882,6 +916,10 @@ impl CompiledPolicy {
                         None => false,
                     }
                 }
+                Some(GatewayRuleKind::ProcessName) => rule
+                    .process_name
+                    .as_deref()
+                    .is_some_and(|name| process_names.iter().any(|observed| observed == name)),
                 None => false,
             };
             if matched {
@@ -1502,6 +1540,67 @@ mod tests {
                 assert_eq!(target.label, "A");
             }
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn process_name_rule_matches_in_order_and_never_matches_unknown_process() {
+        let compiled = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[
+                rule(
+                    "p1",
+                    GatewayRuleKind::ProcessName,
+                    "curl",
+                    RuleTarget::Reject,
+                ),
+                rule(
+                    "d1",
+                    GatewayRuleKind::DomainSuffix,
+                    "example.com",
+                    RuleTarget::Direct,
+                ),
+            ],
+            &RuleTarget::DefaultExit,
+            None,
+            &outbounds(),
+        )
+        .unwrap();
+        let target = target("api.example.com");
+        assert_eq!(
+            compiled.decide_with_process(&target, &[], &["Safari".to_owned()]),
+            compiled.decide(&target, &[]),
+        );
+        match compiled.decide_with_process(&target, &[], &["curl".to_owned()]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "p1"),
+            other => panic!("unexpected decision {other:?}"),
+        }
+        // A process-name rule placed after a matching domain rule keeps the
+        // original first-match order.
+        let ordered = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[
+                rule(
+                    "d1",
+                    GatewayRuleKind::DomainSuffix,
+                    "example.com",
+                    RuleTarget::Direct,
+                ),
+                rule(
+                    "p1",
+                    GatewayRuleKind::ProcessName,
+                    "curl",
+                    RuleTarget::Reject,
+                ),
+            ],
+            &RuleTarget::DefaultExit,
+            None,
+            &outbounds(),
+        )
+        .unwrap();
+        match ordered.decide_with_process(&target, &[], &["curl".to_owned()]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "d1"),
+            other => panic!("unexpected decision {other:?}"),
         }
     }
 }

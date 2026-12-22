@@ -102,23 +102,23 @@ fn label_for(kind: IdentityKind, value: &str) -> String {
     }
 }
 
-/// Pure path check: find the nearest enclosing `.app` bundle of an
-/// executable path. Works for helper processes inside `Foo.app/Contents/...`.
+/// Pure path check: find the **outermost** enclosing `.app` bundle of an
+/// executable path. Helper processes often live in nested bundles such as
+/// `ChatGPT.app/Contents/Resources/Spot.app/Contents/MacOS/Spot` or
+/// `Google Chrome.app/Contents/Frameworks/.../Helper.app/...`; those helpers
+/// belong to the top-level application, not to a separate app identity.
 pub fn app_bundle_path(executable: &str) -> Option<PathBuf> {
     let path = Path::new(executable);
-    let mut current: Option<&Path> = Some(path);
-    while let Some(candidate) = current {
-        if candidate
+    let mut outermost: Option<&Path> = None;
+    for ancestor in path.ancestors() {
+        if ancestor
             .extension()
             .is_some_and(|extension| extension == "app")
         {
-            return Some(candidate.to_path_buf());
+            outermost = Some(ancestor);
         }
-        current = candidate.parent();
     }
-    // Paths outside a bundle may point at `.../Foo.app/Contents/MacOS/Foo`
-    // with unusual extensions; the loop above covers standard layouts.
-    None
+    outermost.map(Path::to_path_buf)
 }
 
 /// Cached reader of CFBundleIdentifier from an Info.plist. On macOS it asks
@@ -474,16 +474,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_bundle_path_finds_enclosing_app_for_helpers() {
-        let bundle = app_bundle_path("/Applications/Google Chrome.app/Contents/Frameworks/Chrome Helper.app/Contents/MacOS/Chrome Helper");
+    fn app_bundle_path_finds_outermost_app_for_helpers() {
+        let chrome = app_bundle_path("/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper");
         assert_eq!(
-            bundle.unwrap().to_string_lossy(),
-            "/Applications/Google Chrome.app/Contents/Frameworks/Chrome Helper.app"
+            chrome.unwrap().to_string_lossy(),
+            "/Applications/Google Chrome.app"
+        );
+        let chatgpt = app_bundle_path(
+            "/Applications/ChatGPT.app/Contents/Resources/Spot.app/Contents/MacOS/Spot",
+        );
+        assert_eq!(
+            chatgpt.unwrap().to_string_lossy(),
+            "/Applications/ChatGPT.app"
+        );
+        let codex = app_bundle_path("/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/1/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)");
+        assert_eq!(
+            codex.unwrap().to_string_lossy(),
+            "/Applications/ChatGPT.app"
         );
         assert_eq!(
             app_bundle_path("/usr/bin/curl").map(|path| path.to_string_lossy().into_owned()),
             None
         );
+    }
+
+    #[test]
+    fn nested_helpers_resolve_to_the_outer_application_bundle_id_and_label() {
+        let root = std::env::temp_dir().join(format!("muxlayer-apps-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("ChatGPT.app");
+        std::fs::create_dir_all(app.join("Contents/Resources/Spot.app/Contents/MacOS")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>com.openai.codex</string></dict></plist>"#,
+        )
+        .unwrap();
+        let spot = app.join("Contents/Resources/Spot.app/Contents/MacOS/Spot");
+        std::fs::write(&spot, b"").unwrap();
+        let cache = BundleIdCache::new();
+        let identity = resolve_process_identity(&cache, spot.to_str().unwrap(), "Spot");
+        assert_eq!(identity.key, "bundle:com.openai.codex");
+        assert_eq!(identity.label, "ChatGPT");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

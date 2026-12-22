@@ -126,14 +126,7 @@ fn map_rules(
             RuleKind::IpCidr => GatewayRuleKind::IpCidr,
             RuleKind::Port => GatewayRuleKind::Port,
             RuleKind::RuleSet => GatewayRuleKind::RuleSet,
-            RuleKind::ProcessName => {
-                issues.push(ConfigIssue::blocking(
-                    "process_rule_global_unsupported",
-                    &field,
-                    "进程规则只能通过应用策略配置",
-                ));
-                continue;
-            }
+            RuleKind::ProcessName => GatewayRuleKind::ProcessName,
         };
         let value = match rule.normalized_value() {
             Ok(value) => value,
