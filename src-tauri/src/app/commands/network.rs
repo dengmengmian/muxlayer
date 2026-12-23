@@ -357,7 +357,9 @@ pub async fn restore_transparent_host_after_connect(
         status.bridge_running,
         status.gateway_ready,
         host.get("embedded").and_then(|value| value.as_bool()) == Some(true),
-        host.get("host_entitlement").and_then(|value| value.as_bool()) == Some(true),
+        host.get("host_entitlement")
+            .and_then(|value| value.as_bool())
+            == Some(true),
         host.get("connection_state")
             .and_then(|value| value.as_str())
             .unwrap_or("unknown"),
@@ -899,24 +901,51 @@ pub fn network_app_icon(
 
 #[cfg(test)]
 mod transparent_error_tests {
-    use super::TransparentRestorePlan::*;
     use super::transparent_restore_plan;
+    use super::TransparentRestorePlan::*;
 
     #[test]
     fn restore_requires_enabled_bridge_gateway_and_entitlements() {
-        assert_eq!(transparent_restore_plan(false, true, true, true, true, "disconnected", 0), Skip);
-        assert_eq!(transparent_restore_plan(true, false, true, true, true, "disconnected", 0), Skip);
-        assert_eq!(transparent_restore_plan(true, true, false, true, true, "disconnected", 0), Skip);
-        assert_eq!(transparent_restore_plan(true, true, true, false, true, "disconnected", 0), Skip);
-        assert_eq!(transparent_restore_plan(true, true, true, true, false, "disconnected", 0), Skip);
+        assert_eq!(
+            transparent_restore_plan(false, true, true, true, true, "disconnected", 0),
+            Skip
+        );
+        assert_eq!(
+            transparent_restore_plan(true, false, true, true, true, "disconnected", 0),
+            Skip
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, false, true, true, "disconnected", 0),
+            Skip
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, true, false, true, "disconnected", 0),
+            Skip
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, true, true, false, "disconnected", 0),
+            Skip
+        );
     }
 
     #[test]
     fn restore_starts_tunnel_for_stale_or_absent_session_and_skips_attached_one() {
-        assert_eq!(transparent_restore_plan(true, true, true, true, true, "disconnected", 0), ActivateAndStart);
-        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connecting", 0), ActivateAndStart);
-        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connected", 0), ActivateAndStart);
-        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connected", 1), Skip);
+        assert_eq!(
+            transparent_restore_plan(true, true, true, true, true, "disconnected", 0),
+            ActivateAndStart
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, true, true, true, "connecting", 0),
+            ActivateAndStart
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, true, true, true, "connected", 0),
+            ActivateAndStart
+        );
+        assert_eq!(
+            transparent_restore_plan(true, true, true, true, true, "connected", 1),
+            Skip
+        );
     }
 
     #[test]
