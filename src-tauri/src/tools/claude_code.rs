@@ -229,7 +229,8 @@ pub fn cc_notify_file() -> Result<PathBuf, AppError> {
     Ok(settings_path()?.with_file_name("agentgate-cc-notify.json"))
 }
 
-/// 信箱临时文件:hook 先写它再原子 mv 成正式文件,避免接收端读到半截。
+/// 信箱临时文件基础名:hook 在运行时追加 shell PID 写独占临时文件,再原子 mv
+/// 成正式文件,避免接收端读到半截或多会话并发抢走同一个临时文件。
 pub fn cc_notify_tmp_file() -> Result<PathBuf, AppError> {
     Ok(settings_path()?.with_file_name(".agentgate-cc-notify.tmp"))
 }
@@ -239,12 +240,13 @@ fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// hook 命令:stdin 写临时文件后原子 mv 成信箱文件。路径做 POSIX 引号转义,
-/// 用户名 / 目录含空格或引号时不会拆词。
+/// hook 命令:stdin 写进程独占的临时文件后原子 mv 成信箱文件。路径做 POSIX
+/// 引号转义,用户名 / 目录含空格或引号时不会拆词;临时名追加 shell 的 `$$`,
+/// 避免多个 Claude Code 会话并发触发 hook 时互相抢走同一临时文件。
 fn cc_hook_command(tmp: &Path, target: &Path) -> String {
     let tmp = sh_single_quote(&tmp.to_string_lossy());
     let target = sh_single_quote(&target.to_string_lossy());
-    format!("cat > {tmp} && mv {tmp} {target}")
+    format!("t={tmp}; f=\"${{t}}.$$\"; cat > \"$f\" && mv -f \"$f\" {target}")
 }
 
 fn entry_has_marker(entry: &Value) -> bool {
@@ -898,10 +900,8 @@ mod tests {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
 
-        let dir = std::env::temp_dir().join(format!(
-            "agentgate-cc-hook-race-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agentgate-cc-hook-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tmp = dir.join(".agentgate-cc-notify.tmp");
@@ -951,12 +951,7 @@ mod tests {
             .unwrap();
         let second_out = second.wait_with_output().unwrap();
 
-        first
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"{\"n\":1}")
-            .unwrap();
+        first.stdin.take().unwrap().write_all(b"{\"n\":1}").unwrap();
         let first_out = first.wait_with_output().unwrap();
 
         assert!(
