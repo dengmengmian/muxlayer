@@ -30,11 +30,11 @@ English: [Main Reference](./full-reference.md)
 
 | 你的机器 | 下载 |
 |---|---|
-| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_aarch64.dmg) |
-| 🍎 macOS — Intel | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_x64.dmg) |
-| 🪟 Windows 10 / 11 | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_x64-setup.exe) |
-| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_amd64.deb) |
-| 🐧 Linux — 其他发行版 | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_amd64.AppImage) |
+| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.20](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.20/MuxLayer_2.0.20_aarch64.dmg) |
+| 🍎 macOS — Intel | [MuxLayer 2.0.20](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.20/MuxLayer_2.0.20_x64.dmg) |
+| 🪟 Windows 10 / 11 | [MuxLayer 2.0.20](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.20/MuxLayer_2.0.20_x64-setup.exe) |
+| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.20](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.20/MuxLayer_2.0.20_amd64.deb) |
+| 🐧 Linux — 其他发行版 | [MuxLayer 2.0.20](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.20/MuxLayer_2.0.20_amd64.AppImage) |
 
 macOS 也可以用 Homebrew 安装：
 
