@@ -135,7 +135,7 @@ static void centerText(NSString *s, NSPoint p, NSFont *font, NSColor *color);
     _tools = @[@"rect",@"oval",@"arrow",@"pen",@"mosaic",@"text",@"tag",
                @"pin",@"undo",@"redo",@"save",@"cancel",@"copy"];
     _labels = [options[@"zh"] boolValue]
-        ? @[@"矩形 / 遮挡",@"椭圆",@"箭头",@"画笔",@"马赛克",@"文字",@"序号",@"贴图",@"撤销",@"重做",@"保存",@"取消",@"复制"]
+        ? @[@"矩形 / 遮挡",@"椭圆",@"箭头",@"画笔",@"马赛克",@"文字",@"序号",@"固定到屏幕",@"撤销",@"重做",@"保存",@"取消",@"复制"]
         : @[@"Rectangle / Redact",@"Ellipse",@"Arrow",@"Pen",@"Mosaic",@"Text",@"Number",@"Pin",@"Undo",@"Redo",@"Save",@"Cancel",@"Copy"];
     _colors = @[swatch(0xff5b50),swatch(0xff982d),swatch(0xffd431),swatch(0x36c873),
                 swatch(0x3087ff),swatch(0x9a62ec),NSColor.whiteColor,NSColor.blackColor];

@@ -3,7 +3,7 @@ import type { MessageTable } from "../define";
 export const settings = {
   "shot.enabled": ["启用截图", "Enable screenshots"],
   "shot.hint": [
-    "使用快捷键或托盘菜单截图。关闭后释放快捷键并关闭贴图。",
+    "使用快捷键或托盘菜单截图。关闭后释放快捷键，并关闭固定在屏幕上的截图。",
     "Use the shortcut or tray menu. Turning this off releases the shortcut and closes pins.",
   ],
   "shot.portal": [

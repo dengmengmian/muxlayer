@@ -72,6 +72,10 @@ static BOOL checkPalette(MuxShotCanvas *view) {
     return YES;
 }
 static BOOL checkTools(MuxShotCanvas *view) {
+    NSUInteger pin=[view.tools indexOfObject:@"pin"];
+    if (pin==NSNotFound || ![view.labels[pin] isEqual:@"固定到屏幕"]) {
+        fprintf(stderr,"Expected pin tooltip: 固定到屏幕\n");return NO;
+    }
     if(NSHeight(view.bar)!=44 || ![view.tools containsObject:@"tag"]) {
         fprintf(stderr,"Missing 44pt toolbar or tag tool\n");return NO;
     }
