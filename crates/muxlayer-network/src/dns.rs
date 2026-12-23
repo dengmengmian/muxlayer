@@ -1007,18 +1007,96 @@ async fn resolve_server_socket(server: &DnsServer) -> NetworkResult<SocketAddr> 
     if let Ok(ip) = bare.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, port));
     }
-    let addresses = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((bare, port)))
-        .await
-        .map_err(|_| NetworkError::new("dns_timeout", "解析 DNS 服务器地址超时"))?
-        .map_err(|error| {
-            NetworkError::with_detail(
-                "dns_resolution_failed",
-                "无法解析 DNS 服务器地址",
-                error.to_string(),
-            )
-        })?;
+    // DNS server hostnames must be resolved without re-entering the gateway
+    // DNS ingress (mDNSResponder -> transparent proxy -> DNS ingress -> ...).
+    let addresses = resolve_host_loop_safe(&bare).await?;
     let resolved = addresses.into_iter().next();
-    resolved.ok_or_else(|| NetworkError::new("dns_server_invalid", "DNS 服务器地址无结果"))
+    resolved
+        .map(|ip| SocketAddr::new(ip, port))
+        .ok_or_else(|| NetworkError::new("dns_server_invalid", "DNS 服务器地址无结果"))
+}
+
+async fn resolve_host_loop_safe(host: &str) -> NetworkResult<Vec<IpAddr>> {
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return Ok(vec![ip]);
+    }
+    if bare.eq_ignore_ascii_case("localhost") {
+        return Ok(vec![
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ]);
+    }
+    let resolvers = load_system_resolvers().await;
+    let mut servers = select_system_servers(&resolvers, &bare);
+    if servers.is_empty() {
+        servers = resolvers.default;
+    }
+    if servers.is_empty() {
+        return Err(NetworkError::new(
+            "dns_no_server",
+            "无法解析 DNS 服务器主机名：系统没有可用 DNS 服务器",
+        ));
+    }
+    let counter = AtomicU16::new(1);
+    let mut last_error: Option<NetworkError> = None;
+    for qtype in [1u16, 28u16] {
+        for server in &servers {
+            let id = next_query_id(&counter);
+            let query = encode_query(id, &bare, qtype)?;
+            match query_addr_detailed(*server, &query, id, false).await {
+                Ok(response) if response.rcode == 0 => {
+                    if !response.addresses.is_empty() {
+                        return Ok(response.addresses);
+                    }
+                }
+                Ok(response) => {
+                    last_error = Some(NetworkError::new(
+                        "dns_resolution_failed",
+                        format!("DNS 服务器主机名解析返回错误码 {}", response.rcode),
+                    ));
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        NetworkError::new(
+            "dns_resolution_failed",
+            format!("无法解析 DNS 服务器主机名 {bare}"),
+        )
+    }))
+}
+
+async fn build_doh_client(server: &DnsServer) -> NetworkResult<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(DNS_TIMEOUT)
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .user_agent("MuxLayer-Network/2.0");
+    if let Ok(url) = reqwest::Url::parse(server.address.trim()) {
+        if let Some(host) = url.host_str() {
+            let bare = host.trim_start_matches('[').trim_end_matches(']');
+            if bare.parse::<IpAddr>().is_err() {
+                if let Ok(addresses) = resolve_host_loop_safe(bare).await {
+                    if let Some(ip) = addresses.into_iter().next() {
+                        let port = url.port_or_known_default().unwrap_or(443);
+                        builder = builder.resolve(bare, SocketAddr::new(ip, port));
+                    }
+                }
+            }
+        }
+    }
+    builder.build().map_err(|error| {
+        NetworkError::with_detail(
+            "dns_client_failed",
+            "初始化 DoH 客户端失败",
+            error.to_string(),
+        )
+    })
 }
 
 async fn query_udp_tcp(
@@ -1202,19 +1280,7 @@ async fn query_doh(
             "DoH 必须使用 https:// 地址",
         ));
     }
-    let client = reqwest::Client::builder()
-        .timeout(DNS_TIMEOUT)
-        .connect_timeout(Duration::from_secs(3))
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .user_agent("MuxLayer-Network/2.0")
-        .build()
-        .map_err(|error| {
-            NetworkError::with_detail(
-                "dns_client_failed",
-                "初始化 DoH 客户端失败",
-                error.to_string(),
-            )
-        })?;
+    let client = build_doh_client(server).await?;
     let response = client
         .post(server.address.trim())
         .header("content-type", "application/dns-message")
@@ -1758,19 +1824,7 @@ async fn raw_exchange_server(
                     "DoH 必须使用 https:// 地址",
                 ));
             }
-            let client = reqwest::Client::builder()
-                .timeout(DNS_TIMEOUT)
-                .connect_timeout(Duration::from_secs(3))
-                .redirect(reqwest::redirect::Policy::limited(3))
-                .user_agent("MuxLayer-Network/2.0")
-                .build()
-                .map_err(|error| {
-                    NetworkError::with_detail(
-                        "dns_client_failed",
-                        "初始化 DoH 客户端失败",
-                        error.to_string(),
-                    )
-                })?;
+            let client = build_doh_client(server).await?;
             let response = client
                 .post(server.address.trim())
                 .header("content-type", "application/dns-message")
@@ -2477,6 +2531,16 @@ mod tests {
             .unwrap();
         assert_eq!(&response[0..2], &[0x33, 0x44]);
         assert_eq!(tcp.queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn loop_safe_server_resolution_handles_literals_and_localhost() {
+        assert_eq!(
+            resolve_host_loop_safe("223.5.5.5").await.unwrap(),
+            vec!["223.5.5.5".parse::<IpAddr>().unwrap()]
+        );
+        let local = resolve_host_loop_safe("localhost").await.unwrap();
+        assert!(local.contains(&"127.0.0.1".parse::<IpAddr>().unwrap()));
     }
 
     #[tokio::test]

@@ -538,13 +538,15 @@ impl DomainEvidenceStore {
             self.entries.remove(&ip);
             return Attribution::Unknown;
         }
-        let chosen: &[&EvidenceEntry] = if !scoped.is_empty() { &scoped } else { &shared };
-        if chosen.is_empty() {
+        // Own-app evidence and shared-resolver evidence are both relevant:
+        // when a shared upstream maps one IP to another domain, preferring the
+        // scoped entry silently would guess which domain the connection meant.
+        if scoped.is_empty() && shared.is_empty() {
             return Attribution::Unknown;
         }
         let mut domains: std::collections::BTreeMap<String, DomainEvidenceSource> =
             std::collections::BTreeMap::new();
-        for entry in chosen {
+        for entry in scoped.iter().chain(shared.iter()) {
             domains
                 .entry(entry.domain.clone())
                 .and_modify(|source| {
@@ -777,6 +779,57 @@ mod tests {
         assert_eq!(
             store.lookup(ip("10.0.0.5"), &["bundle:app.c".to_owned()], 2_000),
             Attribution::Unknown
+        );
+    }
+
+    #[test]
+    fn scoped_and_shared_evidence_on_same_ip_is_ambiguous() {
+        let mut store = DomainEvidenceStore::new(32);
+        store.record(
+            "scoped.test",
+            &[ip("10.0.0.6")],
+            DomainEvidenceSource::DnsResponse,
+            60,
+            Some("bundle:app.a"),
+            1_000,
+        );
+        store.record(
+            "shared.test",
+            &[ip("10.0.0.6")],
+            DomainEvidenceSource::DnsResponse,
+            60,
+            None,
+            1_000,
+        );
+        assert_eq!(
+            store.lookup(ip("10.0.0.6"), &["bundle:app.a".to_owned()], 2_000),
+            Attribution::Ambiguous {
+                domains: vec!["scoped.test".to_owned(), "shared.test".to_owned()],
+            }
+        );
+        let mut same = DomainEvidenceStore::new(32);
+        same.record(
+            "same.test",
+            &[ip("10.0.0.7")],
+            DomainEvidenceSource::DnsResponse,
+            60,
+            Some("bundle:app.a"),
+            1_000,
+        );
+        same.record(
+            "same.test",
+            &[ip("10.0.0.7")],
+            DomainEvidenceSource::DnsResponse,
+            60,
+            None,
+            1_000,
+        );
+        assert_eq!(
+            same.lookup(ip("10.0.0.7"), &["bundle:app.a".to_owned()], 2_000),
+            Attribution::Known {
+                domain: "same.test".to_owned(),
+                source: DomainEvidenceSource::DnsResponse,
+            }
         );
     }
 
