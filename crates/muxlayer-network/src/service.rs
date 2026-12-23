@@ -188,7 +188,41 @@ fn dns_mesh_error(error: crate::error::NetworkError) -> MeshError {
 #[async_trait]
 impl HostResolver for DnsHostResolver {
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError> {
-        self.dns.resolve(host).await.map_err(dns_mesh_error)
+        let bare = host.trim().trim_start_matches('[').trim_end_matches(']');
+        if let Ok(address) = bare.parse::<IpAddr>() {
+            return Ok(vec![address]);
+        }
+        // Gateway-internal resolution (direct connectors, outbound nodes,
+        // non-no-resolve CIDR rules) must never re-enter the system resolver:
+        // with DNS ingress claiming port 53 and Fake-IP enabled, a system
+        // lookup would be answered with a Fake-IP and dialing it would fail.
+        // Resolve through the same loop-safe DnsRuntime record path instead.
+        let mut addresses: Vec<IpAddr> = Vec::new();
+        let mut last_error = None;
+        for qtype in [1u16, 28u16] {
+            match self.dns.resolve_record(bare, qtype, None, false).await {
+                Ok(answer) if answer.rcode == 0 => {
+                    for value in answer.addresses {
+                        if let Ok(address) = value.parse::<IpAddr>() {
+                            if !addresses.contains(&address) {
+                                addresses.push(address);
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if addresses.is_empty() {
+            return Err(dns_mesh_error(last_error.unwrap_or_else(|| {
+                crate::error::NetworkError::new(
+                    "dns_no_addresses",
+                    format!("{bare} 没有可用的真实解析地址"),
+                )
+            })));
+        }
+        Ok(addresses)
     }
 
     async fn resolve_dns(
