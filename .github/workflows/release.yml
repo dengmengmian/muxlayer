@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch: {} # Verify both signed Mac packages without creating a release.
   push:
     tags:
       - 'v*'
@@ -15,6 +16,7 @@ permissions:
 # 正式版,已安装的客户端不会检查更新 404。修好后 re-run 失败的 job 即可继续。
 jobs:
   preflight:
+    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,28 +139,36 @@ jobs:
 
   build:
     needs: create-release
+    if: >-
+      !cancelled() && (needs.create-release.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-15
-            args: --target aarch64-apple-darwin --bundles app,dmg
-            rust_target: aarch64-apple-darwin
-          - platform: macos-15
-            args: --target x86_64-apple-darwin --bundles app,dmg
-            rust_target: x86_64-apple-darwin
-          - platform: ubuntu-22.04
-            args: --bundles appimage,deb
-            rust_target: ''
-          - platform: windows-2022
-            args: --bundles nsis
-            rust_target: ''
+        include: >-
+          ${{ fromJSON(format('[
+            {{"platform":"macos-15","rust_target":"aarch64-apple-darwin"}},
+            {{"platform":"macos-15","rust_target":"x86_64-apple-darwin"}}
+            {0}
+          ]', github.event_name == 'push' &&
+            ',{"platform":"ubuntu-22.04","args":"--bundles appimage,deb","rust_target":""},
+             {"platform":"windows-2022","args":"--bundles nsis","rust_target":""}' || '')) }}
 
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate Developer ID before compilation
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MUXLAYER_HOST_PROFILE_BASE64: ${{ secrets.MUXLAYER_HOST_PROFILE_BASE64 }}
+          MUXLAYER_EXTENSION_PROFILE_BASE64: ${{ secrets.MUXLAYER_EXTENSION_PROFILE_BASE64 }}
+        run: bash scripts/release-macos.sh "${{ matrix.rust_target }}" --check
 
       - name: Install dependencies (Ubuntu)
         if: matrix.platform == 'ubuntu-22.04'
@@ -197,23 +207,6 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
-      - name: Prepare App Store Connect API key
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
-        run: |
-          if [ -z "$APPLE_API_KEY" ] || [ -z "$APPLE_API_KEY_CONTENT" ]; then
-            echo "APPLE_API_KEY and APPLE_API_KEY_CONTENT secrets are required for macOS notarization" >&2
-            exit 1
-          fi
-
-          mkdir -p "$RUNNER_TEMP/private_keys"
-          api_key_path="$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY}.p8"
-          printf '%s' "$APPLE_API_KEY_CONTENT" > "$api_key_path"
-          echo "APPLE_API_KEY_PATH=$api_key_path" >> "$GITHUB_ENV"
-
       - name: Check updater signing key
         shell: bash
         env:
@@ -233,20 +226,46 @@ jobs:
           fi
           bash scripts/prepare-desktop-cli.sh "$TARGET"
 
-      # 这一步 env 里有签名私钥 / Apple 证书密码 / 公证 key,action 必须钉死 commit SHA。
-      # 传 releaseId 后 tauri-action 只往这个草稿上传,不再自己建 release。
+      - name: Build macOS app before signing
+        if: runner.os == 'macOS'
+        run: |
+          pnpm exec tauri build --target "${{ matrix.rust_target }}" --bundles app \
+            --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Sign and notarize macOS app, extension and disk image
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MUXLAYER_HOST_PROFILE_BASE64: ${{ secrets.MUXLAYER_HOST_PROFILE_BASE64 }}
+          MUXLAYER_EXTENSION_PROFILE_BASE64: ${{ secrets.MUXLAYER_EXTENSION_PROFILE_BASE64 }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          target="${{ matrix.rust_target }}"
+          bash scripts/release-macos.sh "$target" "src-tauri/target/$target/release/bundle/macos/MuxLayer.app" "$RUNNER_TEMP/mac-assets"
+
+      - name: Upload verified Mac assets to the existing draft
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" |
+            jq -e --arg tag "$GITHUB_REF_NAME" '.draft and .tag_name == $tag'
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/mac-assets/"* --clobber
+
       - name: Build Tauri
+        if: runner.os != 'macOS' && github.event_name == 'push'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         with:
           tagName: ${{ github.ref_name }}
           releaseId: ${{ needs.create-release.outputs.release_id }}
@@ -256,6 +275,7 @@ jobs:
           args: ${{ matrix.args }} --config src-tauri/tauri.ci.conf.json
 
   updater-json:
+    if: github.event_name == 'push'
     needs: [create-release, build]
     runs-on: ubuntu-22.04
     permissions:
