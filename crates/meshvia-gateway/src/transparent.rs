@@ -194,15 +194,14 @@ impl TransparentFlowMeta {
         self.identity.validate()
     }
 
-    /// Target used for policy matching and outbound dialing. A connect-by-name
-    /// flow carries the hostname supplied by the kernel, which lets domain
-    /// rules match; otherwise only the numeric destination is known.
+    /// Target used for policy matching and outbound dialing. The endpoint host
+    /// is authoritative: when the kernel reports a numeric endpoint, the
+    /// optional `remote_hostname` can be a reverse/cache hint for that IP (a
+    /// last-resolved domain) and must not be treated as the requested host.
+    /// Domain intent for numeric endpoints comes from the controlled DNS
+    /// ingress (Fake-IP or bounded evidence), never from that cache hint.
     pub fn target(&self) -> Result<ProxyTarget, MeshError> {
-        let host = self
-            .remote_hostname
-            .as_deref()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(self.remote_host.trim());
+        let host = self.remote_host.trim();
         let host = host
             .strip_prefix('[')
             .and_then(|value| value.strip_suffix(']'))
@@ -2221,7 +2220,12 @@ mod tests {
         // Bracketed IPv6 literal normalises to a bare host for ProxyTarget.
         meta.remote_host = "[2001:db8::1]".to_owned();
         assert_eq!(meta.target().unwrap().host, "2001:db8::1");
-        // Connect-by-name uses the hostname for rule matching, not only the IP.
+        // A hostname field on a numeric endpoint may be a system-cache reverse
+        // hint rather than the requested domain; it must not route the flow.
+        meta.remote_hostname = Some("cached.example".to_owned());
+        assert_eq!(meta.target().unwrap().host, "2001:db8::1");
+        // A genuine hostname endpoint is routed by the endpoint hostname.
+        meta.remote_host = "connect.example".to_owned();
         meta.remote_hostname = Some("connect.example".to_owned());
         assert_eq!(meta.target().unwrap().host, "connect.example");
     }
