@@ -141,11 +141,29 @@ pub trait IngressRouter: Send + Sync {
         self.route_with_identity(target, process_names).await
     }
 
+    /// Classify a domain for the DNS ingress without resolving IP-CIDR rules
+    /// that lack `no-resolve`; this avoids recursive DNS during DNS handling.
+    async fn route_for_dns(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_with_process(target, process_names, process_paths)
+            .await
+    }
+
     /// Whether any route this router can produce has a UDP data plane. The
     /// ingress uses this to refuse an association up front when every possible
     /// exit is TCP-only; per-target failures are still recorded after that.
     fn udp_capable(&self) -> bool {
         true
+    }
+
+    /// True when this router belongs to an application policy that rejects
+    /// every flow (used by the DNS ingress before per-query classification).
+    fn rejects_all(&self) -> bool {
+        false
     }
 }
 
@@ -431,9 +449,52 @@ impl InboundOutbound for AnyTlsOutbound {
 /// Hostname resolution contract used by the policy engine and direct egress.
 /// The network service injects a DNS runtime that implements split DNS,
 /// cache and DoH/DoT; the default implementation uses the OS resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsRecordResult {
+    pub rcode: u8,
+    pub addresses: Vec<IpAddr>,
+    pub cname_chain: Vec<String>,
+    pub ttl_seconds: u32,
+    pub cached: bool,
+}
+
 #[async_trait]
 pub trait HostResolver: Send + Sync {
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError>;
+
+    /// Resolve one record type with rcode/CNAME/TTL for the DNS ingress.
+    async fn resolve_dns(
+        &self,
+        _host: &str,
+        _qtype: u16,
+        _upstream_hint: Option<SocketAddr>,
+        _prefer_tcp: bool,
+    ) -> Result<DnsRecordResult, MeshError> {
+        Err(MeshError::with_context(
+            ErrorCode::DnsResolutionFailed,
+            "resolver does not implement structured DNS resolution",
+        ))
+    }
+
+    /// Forward an arbitrary DNS query and validate its response.
+    async fn forward_dns(
+        &self,
+        _query: &[u8],
+        _host: &str,
+        _upstream_hint: Option<SocketAddr>,
+        _prefer_tcp: bool,
+    ) -> Result<Vec<u8>, MeshError> {
+        Err(MeshError::with_context(
+            ErrorCode::DnsResolutionFailed,
+            "resolver does not implement raw DNS forwarding",
+        ))
+    }
+
+    /// Hosts overrides, split-DNS suffixes and `.local` stay on the local
+    /// resolution path even when their route would select a proxy.
+    fn is_local_domain(&self, _host: &str) -> bool {
+        false
+    }
 }
 
 pub struct SystemHostResolver;
@@ -511,6 +572,7 @@ impl InboundOutbound for DirectOutbound {
             v4,
             v6,
             timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            resolver: self.resolver.clone(),
             buffers: tokio::sync::Mutex::new(DirectUdpBuffers {
                 v4: Vec::new(),
                 v6: Vec::new(),
@@ -519,6 +581,14 @@ impl InboundOutbound for DirectOutbound {
     }
 
     async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
+        if let Ok(ip) = target.host.parse::<IpAddr>() {
+            if crate::domain::FakeIpPool::is_fake_ip(ip) {
+                return Err(MeshError::with_context(
+                    ErrorCode::DnsResolutionFailed,
+                    format!("refusing to dial unmapped fake IP {}", target.authority()),
+                ));
+            }
+        }
         let addresses: Vec<SocketAddr> = if let Some(resolver) = &self.resolver {
             let ips = resolver.resolve(&target.host).await?;
             if ips.is_empty() {
@@ -596,6 +666,7 @@ struct DirectUdp {
     v4: UdpSocket,
     v6: Option<UdpSocket>,
     timeout: Duration,
+    resolver: Option<Arc<dyn HostResolver>>,
     buffers: tokio::sync::Mutex<DirectUdpBuffers>,
 }
 
@@ -613,24 +684,41 @@ impl OutboundUdp for DirectUdp {
                 "direct UDP payload exceeds the datagram limit",
             ));
         }
-        let addresses: Vec<SocketAddr> = tokio::time::timeout(
-            self.timeout,
-            tokio::net::lookup_host((target.host.as_str(), target.port)),
-        )
-        .await
-        .map_err(|_| {
-            MeshError::with_context(
-                ErrorCode::PlatformTimeout,
-                format!("resolving {} for UDP timed out", target.authority()),
+        let addresses: Vec<SocketAddr> = if let Ok(ip) = target.host.parse::<IpAddr>() {
+            if crate::domain::FakeIpPool::is_fake_ip(ip) {
+                return Err(MeshError::with_context(
+                    ErrorCode::DnsResolutionFailed,
+                    format!("refusing to dial unmapped fake IP {}", target.authority()),
+                ));
+            }
+            vec![SocketAddr::new(ip, target.port)]
+        } else if let Some(resolver) = &self.resolver {
+            resolver
+                .resolve(&target.host)
+                .await?
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, target.port))
+                .collect()
+        } else {
+            tokio::time::timeout(
+                self.timeout,
+                tokio::net::lookup_host((target.host.as_str(), target.port)),
             )
-        })?
-        .map_err(|error| {
-            MeshError::with_context(
-                ErrorCode::PlatformIo,
-                format!("resolving {} for UDP failed: {error}", target.authority()),
-            )
-        })?
-        .collect();
+            .await
+            .map_err(|_| {
+                MeshError::with_context(
+                    ErrorCode::PlatformTimeout,
+                    format!("resolving {} for UDP timed out", target.authority()),
+                )
+            })?
+            .map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("resolving {} for UDP failed: {error}", target.authority()),
+                )
+            })?
+            .collect()
+        };
         let mut last_error = None;
         for address in addresses {
             let socket = match address {

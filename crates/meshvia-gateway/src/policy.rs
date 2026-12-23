@@ -897,6 +897,29 @@ impl CompiledPolicy {
         process_names: &[String],
         process_paths: &[String],
     ) -> PolicyDecision {
+        self.decide_with_identity_inner(target, resolved, process_names, process_paths, true)
+    }
+
+    /// Classification for the DNS ingress: IP-CIDR rules without `no-resolve`
+    /// are skipped for hostname targets instead of asking for DNS.
+    pub fn decide_with_identity_for_dns(
+        &self,
+        target: &ProxyTarget,
+        resolved: &[IpAddr],
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> PolicyDecision {
+        self.decide_with_identity_inner(target, resolved, process_names, process_paths, false)
+    }
+
+    fn decide_with_identity_inner(
+        &self,
+        target: &ProxyTarget,
+        resolved: &[IpAddr],
+        process_names: &[String],
+        process_paths: &[String],
+        allow_dns: bool,
+    ) -> PolicyDecision {
         if self.mode == GatewayMode::Direct {
             return PolicyDecision::Matched {
                 rule_id: MODE_RULE_ID.to_owned(),
@@ -929,7 +952,7 @@ impl CompiledPolicy {
                             .unwrap_or(false)
                 }
                 Some(GatewayRuleKind::IpCidr) => {
-                    if literal.is_none() && rule.no_resolve {
+                    if literal.is_none() && (rule.no_resolve || !allow_dns) {
                         false
                     } else {
                         let cidr = rule.cidr.expect("compiled CIDR rule has a CIDR");
@@ -937,12 +960,16 @@ impl CompiledPolicy {
                             Some(address) => cidr.contains(address),
                             None => {
                                 if resolved.is_empty() {
-                                    return PolicyDecision::NeedDns;
+                                    if allow_dns {
+                                        return PolicyDecision::NeedDns;
+                                    }
+                                    false
+                                } else {
+                                    resolved
+                                        .iter()
+                                        .copied()
+                                        .any(|address| cidr.contains(address))
                                 }
-                                resolved
-                                    .iter()
-                                    .copied()
-                                    .any(|address| cidr.contains(address))
                             }
                         }
                     }
@@ -970,19 +997,23 @@ impl CompiledPolicy {
                                 literal.is_none() && set.contains_domain(&host)
                             }
                             GatewayRuleSetKind::IpCidr => {
-                                if literal.is_none() && rule.no_resolve {
+                                if literal.is_none() && (rule.no_resolve || !allow_dns) {
                                     false
                                 } else {
                                     match literal {
                                         Some(address) => set.contains_ip(address),
                                         None => {
                                             if resolved.is_empty() {
-                                                return PolicyDecision::NeedDns;
+                                                if allow_dns {
+                                                    return PolicyDecision::NeedDns;
+                                                }
+                                                false
+                                            } else {
+                                                resolved
+                                                    .iter()
+                                                    .copied()
+                                                    .any(|address| set.contains_ip(address))
                                             }
-                                            resolved
-                                                .iter()
-                                                .copied()
-                                                .any(|address| set.contains_ip(address))
                                         }
                                     }
                                 }

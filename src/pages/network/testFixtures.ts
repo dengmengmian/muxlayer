@@ -567,6 +567,17 @@ export function dnsState(over: Partial<DnsStateView> = {}): DnsStateView {
     cache_hits: 3,
     cache_misses: 2,
     queries: 6,
+    ingress: {
+      queries: 0,
+      fake_answers: 0,
+      direct_answers: 0,
+      forwarded: 0,
+      rejected: 0,
+      failures: 0,
+      fake_entries: 0,
+      evidence_entries: 0,
+    },
+    recent: [],
     ...over,
   };
 }

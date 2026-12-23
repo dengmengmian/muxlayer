@@ -77,11 +77,13 @@ const loadProxy = () =>
     networkApi.getActiveProfile(),
     networkApi.overview(),
     networkApi.transparentStatus(),
-  ]).then(([center, profile, overview, transparent]) => ({
+    networkApi.dnsState(),
+  ]).then(([center, profile, overview, transparent, dns]) => ({
     center,
     profile,
     overview,
     transparent,
+    dns,
   }));
 
 interface NodeForm {
@@ -262,7 +264,7 @@ export function Proxy() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile, overview, transparent } = res.data;
+  const { center, profile, overview, transparent, dns } = res.data;
   const transparentService = transparent.service;
   const transparentHost = transparent.host;
   const transparentLive =
@@ -803,7 +805,23 @@ export function Proxy() {
             </Notice>
           )}
           {transparentLive && (
-            <Notice tone="neutral">{t("net.transparent.active_hint")}</Notice>
+            <>
+              <Notice tone="neutral">{t("net.transparent.active_hint")}</Notice>
+              <div className="rounded-lg bg-card-secondary px-3 py-2 text-xs text-text-secondary">
+                {t("net.transparent.dns_summary", {
+                  mode: profile.dns.fake_ip
+                    ? t("net.transparent.dns_mode_fake")
+                    : t("net.transparent.dns_mode_direct"),
+                  queries: dns.ingress.queries,
+                })}
+              </div>
+              <Notice tone="neutral">{t("net.dns.doh_boundary")}</Notice>
+            </>
+          )}
+          {!transparentLive && transparentService.enabled && (
+            <p className="text-xs text-text-secondary">
+              {t("net.transparent.dns_off")}
+            </p>
           )}
           <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Switch

@@ -30,8 +30,33 @@ pub struct DnsLookupResult {
     pub duration_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnsRecordAnswer {
+    pub host: String,
+    pub rcode: u8,
+    pub addresses: Vec<String>,
+    pub cname_chain: Vec<String>,
+    pub ttl_seconds: u32,
+    pub cached: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemDnsResolvers {
+    pub default: Vec<SocketAddr>,
+    pub scoped: Vec<ScopedSystemResolver>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedSystemResolver {
+    pub domain: String,
+    pub servers: Vec<SocketAddr>,
+}
+
 struct CacheEntry {
+    host: String,
     addresses: Vec<IpAddr>,
+    cname_chain: Vec<String>,
     expires_at_ms: u64,
 }
 
@@ -45,6 +70,7 @@ pub struct DnsStats {
 pub struct DnsRuntime {
     config: StdMutex<DnsConfig>,
     cache: StdMutex<BTreeMap<String, CacheEntry>>,
+    system_cache: StdMutex<Option<(Instant, SystemDnsResolvers)>>,
     query_id: AtomicU16,
     pub stats: DnsStats,
 }
@@ -54,6 +80,7 @@ impl DnsRuntime {
         std::sync::Arc::new(Self {
             config: StdMutex::new(config),
             cache: StdMutex::new(BTreeMap::new()),
+            system_cache: StdMutex::new(None),
             query_id: AtomicU16::new(1),
             stats: DnsStats::default(),
         })
@@ -75,6 +102,10 @@ impl DnsRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+        *self
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     pub fn clear_cache(&self) {
@@ -100,10 +131,11 @@ impl DnsRuntime {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (host, entry) in cache.iter() {
+        for entry in cache.values() {
             if entry.expires_at_ms <= now {
                 continue;
             }
+            let host = &entry.host;
             for address in &entry.addresses {
                 let slot = hints.entry(*address).or_insert_with(|| host.clone());
                 if slot != host {
@@ -152,7 +184,7 @@ impl DnsRuntime {
                 duration_ms: started.elapsed().as_millis() as u64,
             });
         }
-        if let Some(entry) = self.cache_get(&normalized, &config) {
+        if let Some(entry) = self.cache_get(&cache_key(&normalized, 0), &config) {
             let addresses = filter_families(&entry.addresses, &config);
             if !addresses.is_empty() {
                 self.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -258,7 +290,13 @@ impl DnsRuntime {
         };
         if config.cache {
             let ttl = resolved.1.max(1).min(config.cache_ttl_seconds.max(1));
-            self.cache_put(&normalized, resolved.0.clone(), ttl);
+            self.cache_put(
+                &cache_key(&normalized, 0),
+                &normalized,
+                resolved.0.clone(),
+                Vec::new(),
+                ttl,
+            );
         }
         Ok(DnsLookupResult {
             host: normalized,
@@ -321,26 +359,35 @@ impl DnsRuntime {
         }
     }
 
-    fn cache_get(&self, host: &str, _config: &DnsConfig) -> Option<CacheEntry> {
+    fn cache_get(&self, key: &str, _config: &DnsConfig) -> Option<CacheEntry> {
         let now = now_ms();
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match cache.get(host) {
+        match cache.get(key) {
             Some(entry) if entry.expires_at_ms > now => Some(CacheEntry {
+                host: entry.host.clone(),
                 addresses: entry.addresses.clone(),
+                cname_chain: entry.cname_chain.clone(),
                 expires_at_ms: entry.expires_at_ms,
             }),
             Some(_) => {
-                cache.remove(host);
+                cache.remove(key);
                 None
             }
             None => None,
         }
     }
 
-    fn cache_put(&self, host: &str, addresses: Vec<IpAddr>, ttl_seconds: u32) {
+    fn cache_put(
+        &self,
+        key: &str,
+        host: &str,
+        addresses: Vec<IpAddr>,
+        cname_chain: Vec<String>,
+        ttl_seconds: u32,
+    ) {
         let mut cache = self
             .cache
             .lock()
@@ -353,12 +400,430 @@ impl DnsRuntime {
             }
         }
         cache.insert(
-            host.to_owned(),
+            key.to_owned(),
             CacheEntry {
+                host: host.to_owned(),
                 addresses,
+                cname_chain,
                 expires_at_ms: now_ms().saturating_add(u64::from(ttl_seconds) * 1000),
             },
         );
+    }
+
+    /// True when a domain must be resolved locally even if its routing rule
+    /// would select a proxy: hosts overrides, .local/localhost and split-DNS
+    /// suffixes stay on the local resolver path.
+    pub fn is_local_domain(&self, host: &str) -> bool {
+        let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if normalized.is_empty() {
+            return false;
+        }
+        if normalized == "localhost" || normalized.ends_with(".local") {
+            return true;
+        }
+        let config = self.config();
+        if config.hosts.contains_key(&normalized) {
+            return true;
+        }
+        config.split.iter().any(|rule| {
+            let suffix = rule
+                .suffix
+                .trim()
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            !suffix.is_empty() && suffix_matches(&normalized, &suffix)
+        })
+    }
+
+    async fn system_resolvers(&self) -> SystemDnsResolvers {
+        {
+            let cache = self
+                .system_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, resolvers)) = cache.as_ref() {
+                if at.elapsed() < Duration::from_secs(30) {
+                    return resolvers.clone();
+                }
+            }
+        }
+        let loaded = load_system_resolvers().await;
+        *self
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((Instant::now(), loaded.clone()));
+        loaded
+    }
+
+    /// Resolve one record type with structured rcode/CNAME/TTL, using the
+    /// configured policy. A System-route query with an upstream hint (the DNS
+    /// server intercepted from the app) queries that upstream directly so the
+    /// gateway's own resolution never re-enters the transparent DNS ingress.
+    pub async fn resolve_record(
+        &self,
+        host: &str,
+        qtype: u16,
+        upstream_hint: Option<SocketAddr>,
+        prefer_tcp: bool,
+    ) -> NetworkResult<DnsRecordAnswer> {
+        let normalized = normalize_host(host)?;
+        let config = self.config();
+        if qtype != 1 && qtype != 28 {
+            return Err(NetworkError::new(
+                "dns_qtype_unsupported",
+                "结构化解析仅支持 A/AAAA 查询",
+            ));
+        }
+        let family_allowed = match qtype {
+            1 => config.ipv4,
+            28 => config.ipv6,
+            _ => false,
+        };
+        if let Ok(address) = normalized.parse::<IpAddr>() {
+            let addresses = if family_allowed
+                && matches!((qtype, address), (1, IpAddr::V4(_)) | (28, IpAddr::V6(_)))
+            {
+                vec![address]
+            } else {
+                Vec::new()
+            };
+            return Ok(DnsRecordAnswer {
+                host: normalized,
+                rcode: 0,
+                addresses: addresses.iter().map(ToString::to_string).collect(),
+                cname_chain: Vec::new(),
+                ttl_seconds: 60,
+                cached: false,
+                source: "literal".to_owned(),
+            });
+        }
+        if let Some(raw) = config.hosts.get(&normalized) {
+            let parsed: Vec<IpAddr> = raw
+                .iter()
+                .filter_map(|value| value.parse::<IpAddr>().ok())
+                .collect();
+            let addresses: Vec<IpAddr> = parsed
+                .into_iter()
+                .filter(|address| {
+                    filter_families(std::slice::from_ref(address), &config).len() == 1
+                        && match qtype {
+                            1 => address.is_ipv4(),
+                            28 => address.is_ipv6(),
+                            _ => false,
+                        }
+                })
+                .collect();
+            return Ok(DnsRecordAnswer {
+                host: normalized,
+                rcode: 0,
+                addresses: addresses.iter().map(ToString::to_string).collect(),
+                cname_chain: Vec::new(),
+                ttl_seconds: 300,
+                cached: false,
+                source: "hosts".to_owned(),
+            });
+        }
+        if normalized == "localhost" || normalized.ends_with(".local") {
+            let resolved = system_resolve(&normalized).await?;
+            let addresses: Vec<IpAddr> = resolved
+                .into_iter()
+                .filter(|address| match qtype {
+                    1 => address.is_ipv4(),
+                    28 => address.is_ipv6(),
+                    _ => false,
+                })
+                .filter(|address| {
+                    filter_families(std::slice::from_ref(address), &config).len() == 1
+                })
+                .collect();
+            return Ok(DnsRecordAnswer {
+                host: normalized,
+                rcode: 0,
+                addresses: addresses.iter().map(ToString::to_string).collect(),
+                cname_chain: Vec::new(),
+                ttl_seconds: 60,
+                cached: false,
+                source: "system".to_owned(),
+            });
+        }
+        let key = cache_key(&normalized, qtype);
+        if let Some(entry) = self.cache_get(&key, &config) {
+            let remaining = entry.expires_at_ms.saturating_sub(now_ms());
+            if remaining > 0 {
+                self.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                let addresses: Vec<String> = entry
+                    .addresses
+                    .into_iter()
+                    .filter(|address| match qtype {
+                        1 => address.is_ipv4(),
+                        28 => address.is_ipv6(),
+                        _ => false,
+                    })
+                    .filter(|address| {
+                        filter_families(std::slice::from_ref(address), &config).len() == 1
+                    })
+                    .map(|address| address.to_string())
+                    .collect();
+                return Ok(DnsRecordAnswer {
+                    host: normalized.clone(),
+                    rcode: 0,
+                    addresses,
+                    cname_chain: entry.cname_chain,
+                    ttl_seconds: (remaining.div_ceil(1000)).max(1) as u32,
+                    cached: true,
+                    source: "cache".to_owned(),
+                });
+            }
+        }
+        self.stats.cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.stats.queries.fetch_add(1, Ordering::Relaxed);
+        let (route, server) = self.select_route(&config, &normalized)?;
+        let mut resolved: Option<(ParsedResponse, String)> = None;
+        let mut last_error: Option<NetworkError> = None;
+        if family_allowed {
+            match route {
+                DnsRoute::System => {
+                    if let Some(hint) = upstream_hint {
+                        let query =
+                            encode_query(next_query_id(&self.query_id), &normalized, qtype)?;
+                        let id = u16::from_be_bytes([query[0], query[1]]);
+                        match query_addr_detailed(hint, &query, id, prefer_tcp).await {
+                            Ok(response) => {
+                                resolved = Some((response, "system-upstream".to_owned()))
+                            }
+                            Err(error) => last_error = Some(error),
+                        }
+                    } else {
+                        let resolvers = self.system_resolvers().await;
+                        let servers = select_system_servers(&resolvers, &normalized);
+                        let server_count = servers.len();
+                        for address in servers {
+                            let query =
+                                encode_query(next_query_id(&self.query_id), &normalized, qtype)?;
+                            let id = u16::from_be_bytes([query[0], query[1]]);
+                            match query_addr_detailed(address, &query, id, prefer_tcp).await {
+                                Ok(response) => {
+                                    resolved = Some((response, format!("system:{address}")));
+                                    break;
+                                }
+                                Err(error) => last_error = Some(error),
+                            }
+                        }
+                        if resolved.is_none() && server_count == 0 && last_error.is_none() {
+                            last_error = Some(NetworkError::new(
+                                "dns_no_server",
+                                "系统未返回可用的 DNS 服务器",
+                            ));
+                        }
+                    }
+                }
+                DnsRoute::Direct => {
+                    let candidates: Vec<&DnsServer> = match server {
+                        Some(server) => vec![server],
+                        None => config.servers.iter().collect(),
+                    };
+                    if candidates.is_empty() {
+                        if config.leak_policy == DnsLeakPolicy::AllowLocalFallback {
+                            let addresses = system_resolve(&normalized).await?;
+                            let parsed = ParsedResponse {
+                                addresses,
+                                ttl_seconds: 60,
+                                rcode: 0,
+                                cname_chain: Vec::new(),
+                            };
+                            resolved = Some((parsed, "system-fallback".to_owned()));
+                        } else {
+                            return Err(NetworkError::new(
+                                "dns_no_server",
+                                "DNS 策略为直连解析但未配置 DNS 服务器",
+                            ));
+                        }
+                    } else {
+                        for candidate in candidates {
+                            if candidate.via.is_some() {
+                                last_error = Some(NetworkError::new(
+                                    "dns_via_outbound_unsupported",
+                                    "M1 不支持经代理出口访问 DNS 服务器",
+                                ));
+                                continue;
+                            }
+                            match query_server_record(candidate, &normalized, qtype, &self.query_id)
+                                .await
+                            {
+                                Ok(response) => {
+                                    let rcode = response.rcode;
+                                    let has_addresses = !response.addresses.is_empty();
+                                    if rcode == 3 || rcode == 0 {
+                                        resolved =
+                                            Some((response, format!("dns:{}", candidate.name)));
+                                        if rcode == 3 || has_addresses {
+                                            break;
+                                        }
+                                    } else {
+                                        last_error = Some(NetworkError::with_detail(
+                                            "dns_resolution_failed",
+                                            format!("DNS 服务器返回错误码 {rcode}"),
+                                            candidate.name.clone(),
+                                        ));
+                                    }
+                                }
+                                Err(error) => last_error = Some(error),
+                            }
+                        }
+                    }
+                }
+                DnsRoute::Outbound { .. } => {
+                    return Err(NetworkError::new(
+                        "dns_outbound_route_unsupported",
+                        "M1 不支持经代理出口解析 DNS",
+                    ));
+                }
+            }
+        }
+        let Some((response, source)) = resolved else {
+            if !family_allowed {
+                return Ok(DnsRecordAnswer {
+                    host: normalized,
+                    rcode: 0,
+                    addresses: Vec::new(),
+                    cname_chain: Vec::new(),
+                    ttl_seconds: 60,
+                    cached: false,
+                    source: "family-disabled".to_owned(),
+                });
+            }
+            return Err(last_error.unwrap_or_else(|| {
+                NetworkError::new("dns_no_addresses", format!("{normalized} 解析结果为空"))
+            }));
+        };
+        if response.rcode != 0 {
+            return Ok(DnsRecordAnswer {
+                host: normalized,
+                rcode: response.rcode,
+                addresses: Vec::new(),
+                cname_chain: Vec::new(),
+                ttl_seconds: 60,
+                cached: false,
+                source,
+            });
+        }
+        let filtered = filter_families(&response.addresses, &config);
+        let addresses: Vec<IpAddr> = filtered
+            .into_iter()
+            .filter(|address| match qtype {
+                1 => address.is_ipv4(),
+                28 => address.is_ipv6(),
+                _ => false,
+            })
+            .collect();
+        let ttl = response
+            .ttl_seconds
+            .max(1)
+            .min(config.cache_ttl_seconds.max(1));
+        if config.cache && !addresses.is_empty() {
+            self.cache_put(
+                &key,
+                &normalized,
+                addresses.clone(),
+                response.cname_chain.clone(),
+                ttl,
+            );
+        }
+        Ok(DnsRecordAnswer {
+            host: normalized,
+            rcode: 0,
+            addresses: addresses.iter().map(ToString::to_string).collect(),
+            cname_chain: response.cname_chain,
+            ttl_seconds: ttl,
+            cached: false,
+            source,
+        })
+    }
+
+    /// Forward an arbitrary DNS query (for record types the gateway does not
+    /// synthesize) to the configured/original upstream and validate the answer
+    /// before it is returned to the app.
+    pub async fn forward_raw(
+        &self,
+        query_bytes: &[u8],
+        host: &str,
+        upstream_hint: Option<SocketAddr>,
+        prefer_tcp: bool,
+    ) -> NetworkResult<Vec<u8>> {
+        let question = meshvia_gateway::dns_wire::parse_query(query_bytes)
+            .map_err(|_| NetworkError::new("dns_protocol_error", "DNS 查询报文无效"))?;
+        let config = self.config();
+        let normalized = normalize_host(host).unwrap_or_else(|_| question.qname.clone());
+        let (route, server) = self.select_route(&config, &normalized)?;
+        let id = question.id;
+        let mut last_error: Option<NetworkError> = None;
+        match route {
+            DnsRoute::System => {
+                if let Some(hint) = upstream_hint {
+                    match raw_exchange_addr(hint, query_bytes, &question, prefer_tcp).await {
+                        Ok(response) => return Ok(response),
+                        Err(error) => last_error = Some(error),
+                    }
+                } else {
+                    let resolvers = self.system_resolvers().await;
+                    for address in select_system_servers(&resolvers, &normalized) {
+                        match raw_exchange_addr(address, query_bytes, &question, prefer_tcp).await {
+                            Ok(response) => return Ok(response),
+                            Err(error) => last_error = Some(error),
+                        }
+                    }
+                }
+            }
+            DnsRoute::Direct => {
+                let candidates: Vec<&DnsServer> = match server {
+                    Some(server) => vec![server],
+                    None => config.servers.iter().collect(),
+                };
+                if candidates.is_empty() {
+                    if config.leak_policy == DnsLeakPolicy::AllowLocalFallback {
+                        let resolvers = self.system_resolvers().await;
+                        for address in resolvers.default {
+                            match raw_exchange_addr(address, query_bytes, &question, prefer_tcp)
+                                .await
+                            {
+                                Ok(response) => return Ok(response),
+                                Err(error) => last_error = Some(error),
+                            }
+                        }
+                    } else {
+                        return Err(NetworkError::new(
+                            "dns_no_server",
+                            "DNS 策略为直连解析但未配置 DNS 服务器",
+                        ));
+                    }
+                } else {
+                    for candidate in candidates {
+                        if candidate.via.is_some() {
+                            last_error = Some(NetworkError::new(
+                                "dns_via_outbound_unsupported",
+                                "M1 不支持经代理出口访问 DNS 服务器",
+                            ));
+                            continue;
+                        }
+                        match raw_exchange_server(candidate, query_bytes, &question).await {
+                            Ok(response) => return Ok(response),
+                            Err(error) => last_error = Some(error),
+                        }
+                    }
+                }
+            }
+            DnsRoute::Outbound { .. } => {
+                return Err(NetworkError::new(
+                    "dns_outbound_route_unsupported",
+                    "M1 不支持经代理出口解析 DNS",
+                ));
+            }
+        }
+        let _ = id;
+        Err(last_error
+            .unwrap_or_else(|| NetworkError::new("dns_resolution_failed", "DNS 转发失败")))
     }
 }
 
@@ -462,6 +927,14 @@ async fn query_server(
         };
         match result {
             Ok(response) => {
+                if response.rcode != 0 {
+                    last_error = Some(NetworkError::with_detail(
+                        "dns_resolution_failed",
+                        format!("DNS 服务器返回错误码 {}", response.rcode),
+                        server.name.clone(),
+                    ));
+                    continue;
+                }
                 addresses.extend(response.addresses);
                 min_ttl = min_ttl.min(response.ttl_seconds.max(1));
             }
@@ -479,6 +952,8 @@ async fn query_server(
 struct ParsedResponse {
     addresses: Vec<IpAddr>,
     ttl_seconds: u32,
+    rcode: u8,
+    cname_chain: Vec<String>,
 }
 
 fn parse_server_host_port(server: &DnsServer) -> NetworkResult<(String, u16)> {
@@ -581,6 +1056,8 @@ async fn query_udp_tcp(
     Ok(ParsedResponse {
         addresses: parsed.addresses,
         ttl_seconds: parsed.ttl_seconds,
+        rcode: parsed.rcode,
+        cname_chain: parsed.cname_chain,
     })
 }
 
@@ -627,6 +1104,8 @@ async fn query_tcp_at(
     Ok(ParsedResponse {
         addresses: parsed.addresses,
         ttl_seconds: parsed.ttl_seconds,
+        rcode: parsed.rcode,
+        cname_chain: parsed.cname_chain,
     })
 }
 
@@ -707,6 +1186,8 @@ async fn query_dot(
     Ok(ParsedResponse {
         addresses: parsed.addresses,
         ttl_seconds: parsed.ttl_seconds,
+        rcode: parsed.rcode,
+        cname_chain: parsed.cname_chain,
     })
 }
 
@@ -760,6 +1241,8 @@ async fn query_doh(
     Ok(ParsedResponse {
         addresses: parsed.addresses,
         ttl_seconds: parsed.ttl_seconds,
+        rcode: parsed.rcode,
+        cname_chain: parsed.cname_chain,
     })
 }
 
@@ -793,37 +1276,77 @@ struct ParsedDns {
     addresses: Vec<IpAddr>,
     ttl_seconds: u32,
     truncated: bool,
+    rcode: u8,
+    cname_chain: Vec<String>,
 }
 
-fn skip_name(bytes: &[u8], pos: &mut usize) -> Result<(), NetworkError> {
-    let mut cursor = *pos;
+fn parse_name_safe(bytes: &[u8], start: usize) -> NetworkResult<(String, usize)> {
+    let mut pos = start;
+    let mut next_after = start;
+    let mut jumped = false;
+    let mut visited: Vec<usize> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut total_len = 0usize;
+    let mut steps = 0usize;
     loop {
-        if cursor >= bytes.len() {
+        steps += 1;
+        if steps > 256 {
+            return Err(NetworkError::new("dns_protocol_error", "DNS 压缩指针循环"));
+        }
+        if pos >= bytes.len() {
             return Err(NetworkError::new("dns_protocol_error", "DNS 名称越界"));
         }
-        let length = bytes[cursor];
+        let length = bytes[pos];
         if length & 0xC0 == 0xC0 {
-            if cursor + 2 > bytes.len() {
+            if pos + 1 >= bytes.len() {
                 return Err(NetworkError::new("dns_protocol_error", "DNS 压缩指针越界"));
             }
-            *pos = cursor + 2;
-            return Ok(());
+            let target = (usize::from(length & 0x3F) << 8) | usize::from(bytes[pos + 1]);
+            if target >= bytes.len() {
+                return Err(NetworkError::new("dns_protocol_error", "DNS 压缩指针越界"));
+            }
+            if target == pos || visited.contains(&target) || visited.len() >= 32 {
+                return Err(NetworkError::new("dns_protocol_error", "DNS 压缩指针循环"));
+            }
+            visited.push(pos);
+            if !jumped {
+                next_after = pos + 2;
+                jumped = true;
+            }
+            pos = target;
+            continue;
         }
         if length & 0xC0 != 0 {
             return Err(NetworkError::new("dns_protocol_error", "DNS 名称标签无效"));
         }
-        cursor += 1;
-        if length == 0 {
-            *pos = cursor;
-            return Ok(());
+        let label_len = usize::from(length);
+        if label_len == 0 {
+            if !jumped {
+                next_after = pos + 1;
+            }
+            break;
         }
-        cursor += usize::from(length);
+        if pos + 1 + label_len > bytes.len() {
+            return Err(NetworkError::new("dns_protocol_error", "DNS 名称越界"));
+        }
+        let label = std::str::from_utf8(&bytes[pos + 1..pos + 1 + label_len])
+            .map_err(|_| NetworkError::new("dns_protocol_error", "DNS 标签编码无效"))?;
+        total_len += 1 + label_len;
+        if total_len > 253 || labels.len() >= 128 {
+            return Err(NetworkError::new("dns_protocol_error", "DNS 名称过长"));
+        }
+        labels.push(label.to_ascii_lowercase());
+        pos += 1 + label_len;
     }
+    Ok((labels.join("."), next_after))
 }
 
 fn parse_response(bytes: &[u8], expected_id: u16) -> NetworkResult<ParsedDns> {
-    if bytes.len() < 12 {
-        return Err(NetworkError::new("dns_protocol_error", "DNS 响应过短"));
+    if bytes.len() < 12 || bytes.len() > MAX_DNS_MESSAGE {
+        return Err(NetworkError::new(
+            "dns_protocol_error",
+            "DNS 响应过短或过大",
+        ));
     }
     let id = u16::from_be_bytes([bytes[0], bytes[1]]);
     if id != expected_id {
@@ -839,28 +1362,28 @@ fn parse_response(bytes: &[u8], expected_id: u16) -> NetworkResult<ParsedDns> {
             "DNS 响应缺少 QR 标记",
         ));
     }
-    let rcode = flags & 0x000F;
-    if rcode != 0 {
-        return Err(NetworkError::new(
-            "dns_resolution_failed",
-            format!("DNS 服务器返回错误码 {rcode}"),
-        ));
-    }
+    let rcode = (flags & 0x000F) as u8;
     let truncated = flags & 0x0200 != 0;
     let qdcount = u16::from_be_bytes([bytes[4], bytes[5]]);
     let ancount = u16::from_be_bytes([bytes[6], bytes[7]]);
+    if qdcount > 16 || ancount > 1024 {
+        return Err(NetworkError::new("dns_protocol_error", "DNS 计数过大"));
+    }
     let mut pos = 12usize;
     for _ in 0..qdcount {
-        skip_name(bytes, &mut pos)?;
-        pos += 4;
-        if pos > bytes.len() {
+        let (_, next) = parse_name_safe(bytes, pos)?;
+        pos = next;
+        if pos + 4 > bytes.len() {
             return Err(NetworkError::new("dns_protocol_error", "DNS 问题区被截断"));
         }
+        pos += 4;
     }
     let mut addresses = Vec::new();
     let mut min_ttl: u32 = u32::MAX;
+    let mut cname_chain: Vec<String> = Vec::new();
     for _ in 0..ancount {
-        skip_name(bytes, &mut pos)?;
+        let (_, next) = parse_name_safe(bytes, pos)?;
+        pos = next;
         if pos + 10 > bytes.len() {
             return Err(NetworkError::new("dns_protocol_error", "DNS 回答区被截断"));
         }
@@ -873,14 +1396,14 @@ fn parse_response(bytes: &[u8], expected_id: u16) -> NetworkResult<ParsedDns> {
             bytes[pos + 7],
         ]);
         let rdlength = u16::from_be_bytes([bytes[pos + 8], bytes[pos + 9]]) as usize;
-        pos += 10;
-        if pos + rdlength > bytes.len() {
+        let rdata_start = pos + 10;
+        if rdata_start + rdlength > bytes.len() {
             return Err(NetworkError::new(
                 "dns_protocol_error",
                 "DNS 记录数据被截断",
             ));
         }
-        let data = &bytes[pos..pos + rdlength];
+        let data = &bytes[rdata_start..rdata_start + rdlength];
         if class == 1 {
             if rtype == 1 && rdlength == 4 {
                 addresses.push(IpAddr::V4(Ipv4Addr::new(
@@ -892,15 +1415,439 @@ fn parse_response(bytes: &[u8], expected_id: u16) -> NetworkResult<ParsedDns> {
                 octets.copy_from_slice(data);
                 addresses.push(IpAddr::V6(Ipv6Addr::from(octets)));
                 min_ttl = min_ttl.min(ttl);
+            } else if rtype == 5 {
+                let (target, name_end) = parse_name_safe(bytes, rdata_start)?;
+                if name_end > rdata_start + rdlength {
+                    return Err(NetworkError::new(
+                        "dns_protocol_error",
+                        "DNS CNAME 数据无效",
+                    ));
+                }
+                if !cname_chain.contains(&target) {
+                    cname_chain.push(target);
+                }
+                min_ttl = min_ttl.min(ttl);
             }
         }
-        pos += rdlength;
+        pos = rdata_start + rdlength;
     }
     Ok(ParsedDns {
         addresses,
         ttl_seconds: if min_ttl == u32::MAX { 60 } else { min_ttl },
         truncated,
+        rcode,
+        cname_chain,
     })
+}
+
+fn cache_key(host: &str, qtype: u16) -> String {
+    format!("{host}\u{0}{qtype}")
+}
+
+fn suffix_matches(host: &str, suffix: &str) -> bool {
+    host == suffix
+        || host
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Parse `scutil --dns` output into default and domain-scoped resolver lists.
+pub fn parse_scutil_dns(text: &str) -> SystemDnsResolvers {
+    let mut result = SystemDnsResolvers::default();
+    let mut current_domain: Option<String> = None;
+    let mut current_servers: Vec<SocketAddr> = Vec::new();
+    let flush =
+        |domain: Option<String>, servers: Vec<SocketAddr>, result: &mut SystemDnsResolvers| {
+            if servers.is_empty() {
+                return;
+            }
+            match domain {
+                Some(domain) if !domain.is_empty() => {
+                    if !result.scoped.iter().any(|item| item.domain == domain) {
+                        result.scoped.push(ScopedSystemResolver { domain, servers });
+                    }
+                }
+                _ => {
+                    if result.default.is_empty() {
+                        result.default = servers;
+                    }
+                }
+            }
+        };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("resolver #") {
+            flush(
+                current_domain.take(),
+                std::mem::take(&mut current_servers),
+                &mut result,
+            );
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(':') {
+            let key = key.trim();
+            if key == "domain" {
+                current_domain = Some(
+                    value
+                        .trim()
+                        .trim_start_matches('.')
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase(),
+                );
+            } else if key.starts_with("nameserver[") {
+                let bare = value.trim().split('%').next().unwrap_or("").trim();
+                if let Ok(ip) = bare.parse::<IpAddr>() {
+                    let address = SocketAddr::new(ip, 53);
+                    if !current_servers.contains(&address) {
+                        current_servers.push(address);
+                    }
+                }
+            }
+        }
+    }
+    flush(current_domain.take(), current_servers, &mut result);
+    result
+}
+
+/// Parse a classic resolv.conf nameserver list.
+pub fn parse_resolv_conf(text: &str) -> SystemDnsResolvers {
+    let mut result = SystemDnsResolvers::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(value) = parts.next() {
+                if let Ok(ip) = value.parse::<IpAddr>() {
+                    let address = SocketAddr::new(ip, 53);
+                    if !result.default.contains(&address) {
+                        result.default.push(address);
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+async fn load_system_resolvers() -> SystemDnsResolvers {
+    if cfg!(target_os = "macos") {
+        let output = tokio::task::spawn_blocking(|| {
+            std::process::Command::new("/usr/sbin/scutil")
+                .arg("--dns")
+                .output()
+                .ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(output) = output {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let parsed = parse_scutil_dns(&text);
+                if !parsed.default.is_empty() || !parsed.scoped.is_empty() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    std::fs::read_to_string("/etc/resolv.conf")
+        .map(|text| parse_resolv_conf(&text))
+        .unwrap_or_default()
+}
+
+fn select_system_servers(resolvers: &SystemDnsResolvers, host: &str) -> Vec<SocketAddr> {
+    let mut best: Option<(usize, &ScopedSystemResolver)> = None;
+    for scoped in &resolvers.scoped {
+        if suffix_matches(host, &scoped.domain)
+            && best
+                .map(|(length, _)| scoped.domain.len() > length)
+                .unwrap_or(true)
+        {
+            best = Some((scoped.domain.len(), scoped));
+        }
+    }
+    let chosen = match best {
+        Some((_, scoped)) => scoped.servers.clone(),
+        None => resolvers.default.clone(),
+    };
+    if chosen.is_empty() {
+        resolvers.default.clone()
+    } else {
+        chosen
+    }
+}
+
+async fn query_server_record(
+    server: &DnsServer,
+    host: &str,
+    qtype: u16,
+    query_id: &AtomicU16,
+) -> NetworkResult<ParsedResponse> {
+    let id = next_query_id(query_id);
+    let query = encode_query(id, host, qtype)?;
+    match server.protocol {
+        DnsServerProtocol::Udp => query_udp_tcp(server, &query, id, false).await,
+        DnsServerProtocol::Tcp => query_udp_tcp(server, &query, id, true).await,
+        DnsServerProtocol::Dot => query_dot(server, &query, id).await,
+        DnsServerProtocol::Doh => query_doh(server, &query, id).await,
+    }
+}
+
+async fn query_addr_detailed(
+    address: SocketAddr,
+    query: &[u8],
+    expected_id: u16,
+    prefer_tcp: bool,
+) -> NetworkResult<ParsedResponse> {
+    if prefer_tcp {
+        return query_tcp_at(address, query, expected_id).await;
+    }
+    let bind = if address.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = UdpSocket::bind(bind).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
+    })?;
+    socket.send_to(query, address).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "发送 DNS 查询失败", error.to_string())
+    })?;
+    let mut buffer = vec![0u8; 4096];
+    let (read, _) = tokio::time::timeout(DNS_TIMEOUT, socket.recv_from(&mut buffer))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "DNS 查询超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DNS 响应失败", error.to_string())
+        })?;
+    let parsed = parse_response(&buffer[..read], expected_id)?;
+    if parsed.truncated {
+        return query_tcp_at(address, query, expected_id).await;
+    }
+    Ok(ParsedResponse {
+        addresses: parsed.addresses,
+        ttl_seconds: parsed.ttl_seconds,
+        rcode: parsed.rcode,
+        cname_chain: parsed.cname_chain,
+    })
+}
+
+fn validate_raw_response(
+    question: &meshvia_gateway::dns_wire::DnsQuestion,
+    response: &[u8],
+) -> NetworkResult<()> {
+    meshvia_gateway::dns_wire::validate_response(question, response).map_err(|error| {
+        NetworkError::with_detail(
+            "dns_protocol_error",
+            "DNS 响应校验失败",
+            format!("{error:?}"),
+        )
+    })
+}
+
+async fn raw_tcp_validated(
+    address: SocketAddr,
+    query: &[u8],
+    question: &meshvia_gateway::dns_wire::DnsQuestion,
+) -> NetworkResult<Vec<u8>> {
+    let response = raw_tcp_exchange(address, query).await?;
+    validate_raw_response(question, &response)?;
+    Ok(response)
+}
+
+async fn raw_exchange_addr(
+    address: SocketAddr,
+    query: &[u8],
+    question: &meshvia_gateway::dns_wire::DnsQuestion,
+    prefer_tcp: bool,
+) -> NetworkResult<Vec<u8>> {
+    if prefer_tcp {
+        return raw_tcp_validated(address, query, question).await;
+    }
+    let bind = if address.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = UdpSocket::bind(bind).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
+    })?;
+    socket.send_to(query, address).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "发送 DNS 查询失败", error.to_string())
+    })?;
+    let mut buffer = vec![0u8; MAX_DNS_MESSAGE + 1];
+    let (read, _) = tokio::time::timeout(DNS_TIMEOUT, socket.recv_from(&mut buffer))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "DNS 转发超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DNS 响应失败", error.to_string())
+        })?;
+    if read > MAX_DNS_MESSAGE {
+        return Err(NetworkError::new("dns_protocol_error", "DNS 响应过大"));
+    }
+    let response = buffer[..read].to_vec();
+    validate_raw_response(question, &response)?;
+    if response.len() >= 4 && response[2] & 0x02 != 0 {
+        return raw_tcp_validated(address, query, question).await;
+    }
+    Ok(response)
+}
+
+async fn raw_tcp_exchange(address: SocketAddr, query: &[u8]) -> NetworkResult<Vec<u8>> {
+    let mut stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "连接 DNS TCP 服务器超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "连接 DNS TCP 服务器失败", error.to_string())
+        })?;
+    let length = (query.len() as u16).to_be_bytes();
+    stream.write_all(&length).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "写入 DNS TCP 长度失败", error.to_string())
+    })?;
+    stream.write_all(query).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "写入 DNS TCP 查询失败", error.to_string())
+    })?;
+    let mut len_buf = [0u8; 2];
+    tokio::time::timeout(DNS_TIMEOUT, stream.read_exact(&mut len_buf))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "读取 DNS TCP 响应超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DNS TCP 长度失败", error.to_string())
+        })?;
+    let length = u16::from_be_bytes(len_buf) as usize;
+    if length == 0 || length > MAX_DNS_MESSAGE {
+        return Err(NetworkError::new(
+            "dns_protocol_error",
+            "DNS TCP 响应长度无效",
+        ));
+    }
+    let mut response = vec![0u8; length];
+    tokio::time::timeout(DNS_TIMEOUT, stream.read_exact(&mut response))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "读取 DNS TCP 响应超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DNS TCP 响应失败", error.to_string())
+        })?;
+    Ok(response)
+}
+
+async fn raw_exchange_server(
+    server: &DnsServer,
+    query: &[u8],
+    question: &meshvia_gateway::dns_wire::DnsQuestion,
+) -> NetworkResult<Vec<u8>> {
+    let response = match server.protocol {
+        DnsServerProtocol::Udp => {
+            raw_exchange_addr(resolve_server_socket(server).await?, query, question, false).await?
+        }
+        DnsServerProtocol::Tcp => {
+            raw_exchange_addr(resolve_server_socket(server).await?, query, question, true).await?
+        }
+        DnsServerProtocol::Dot => {
+            let response = raw_dot_exchange(server, query).await?;
+            validate_raw_response(question, &response)?;
+            response
+        }
+        DnsServerProtocol::Doh => {
+            if !server.address.starts_with("https://") {
+                return Err(NetworkError::new(
+                    "dns_server_invalid",
+                    "DoH 必须使用 https:// 地址",
+                ));
+            }
+            let client = reqwest::Client::builder()
+                .timeout(DNS_TIMEOUT)
+                .connect_timeout(Duration::from_secs(3))
+                .redirect(reqwest::redirect::Policy::limited(3))
+                .user_agent("MuxLayer-Network/2.0")
+                .build()
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "dns_client_failed",
+                        "初始化 DoH 客户端失败",
+                        error.to_string(),
+                    )
+                })?;
+            let response = client
+                .post(server.address.trim())
+                .header("content-type", "application/dns-message")
+                .header("accept", "application/dns-message")
+                .body(query.to_vec())
+                .send()
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail("dns_io_error", "DoH 请求失败", error.to_string())
+                })?;
+            if !response.status().is_success() {
+                return Err(NetworkError::new(
+                    "dns_protocol_error",
+                    format!("DoH 服务器返回 HTTP {}", response.status()),
+                ));
+            }
+            let bytes = response.bytes().await.map_err(|error| {
+                NetworkError::with_detail("dns_io_error", "读取 DoH 响应失败", error.to_string())
+            })?;
+            if bytes.len() > MAX_DNS_MESSAGE {
+                return Err(NetworkError::new("dns_protocol_error", "DoH 响应过大"));
+            }
+            validate_raw_response(question, &bytes)?;
+            bytes.to_vec()
+        }
+    };
+    Ok(response)
+}
+
+async fn raw_dot_exchange(server: &DnsServer, query: &[u8]) -> NetworkResult<Vec<u8>> {
+    let (host, _port) = parse_server_host_port(server)?;
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let address = resolve_server_socket(server).await?;
+    let stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "连接 DoT 服务器超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "连接 DoT 服务器失败", error.to_string())
+        })?;
+    let server_name = rustls::pki_types::ServerName::try_from(bare)
+        .map_err(|_| NetworkError::new("dns_server_invalid", "DoT 服务器名称无效"))?;
+    let connector = tokio_rustls::TlsConnector::from(dot_tls_config());
+    let mut tls = tokio::time::timeout(DNS_TIMEOUT, connector.connect(server_name, stream))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "DoT TLS 握手超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_tls_failed", "DoT TLS 握手失败", error.to_string())
+        })?;
+    let length = (query.len() as u16).to_be_bytes();
+    tls.write_all(&length).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "写入 DoT 长度失败", error.to_string())
+    })?;
+    tls.write_all(query).await.map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "写入 DoT 查询失败", error.to_string())
+    })?;
+    let mut len_buf = [0u8; 2];
+    tokio::time::timeout(DNS_TIMEOUT, tls.read_exact(&mut len_buf))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "读取 DoT 响应超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DoT 长度失败", error.to_string())
+        })?;
+    let length = u16::from_be_bytes(len_buf) as usize;
+    if length == 0 || length > MAX_DNS_MESSAGE {
+        return Err(NetworkError::new("dns_protocol_error", "DoT 响应长度无效"));
+    }
+    let mut response = vec![0u8; length];
+    tokio::time::timeout(DNS_TIMEOUT, tls.read_exact(&mut response))
+        .await
+        .map_err(|_| NetworkError::new("dns_timeout", "读取 DoT 响应超时"))?
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "读取 DoT 响应失败", error.to_string())
+        })?;
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -1213,5 +2160,357 @@ mod tests {
         let runtime_v4 = DnsRuntime::new(config);
         let result = runtime_v4.lookup("cdn.local.test").await.unwrap();
         assert_eq!(result.addresses, vec!["10.20.30.40".to_owned()]);
+    }
+
+    fn parse_question_parts(query: &[u8]) -> Option<(String, u16, usize)> {
+        if query.len() < 12 {
+            return None;
+        }
+        let mut pos = 12;
+        let mut labels = Vec::new();
+        while pos < query.len() {
+            let len = usize::from(query[pos]);
+            pos += 1;
+            if len == 0 {
+                break;
+            }
+            if pos + len > query.len() {
+                return None;
+            }
+            labels.push(String::from_utf8_lossy(&query[pos..pos + len]).to_ascii_lowercase());
+            pos += len;
+        }
+        if pos + 4 > query.len() {
+            return None;
+        }
+        let qtype = u16::from_be_bytes([query[pos], query[pos + 1]]);
+        Some((labels.join("."), qtype, pos + 4))
+    }
+
+    fn encode_test_name(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for label in name.split('.') {
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out
+    }
+
+    fn test_answer_record(owner: &str, rtype: u16, ttl: u32, rdata: &[u8]) -> Vec<u8> {
+        let mut out = encode_test_name(owner);
+        out.extend_from_slice(&rtype.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&ttl.to_be_bytes());
+        out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        out.extend_from_slice(rdata);
+        out
+    }
+
+    async fn spawn_cname_dns_server() -> TestDnsServer {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let counter = queries.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            loop {
+                let received = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = socket.recv_from(&mut buffer) => result,
+                };
+                let Ok((read, peer)) = received else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let query = &buffer[..read];
+                let Some((qname, qtype, question_end)) = parse_question_parts(query) else {
+                    continue;
+                };
+                let mut response = Vec::new();
+                response.extend_from_slice(&query[0..2]);
+                if qname == "missing.test" {
+                    response.extend_from_slice(&0x8183u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&query[12..question_end]);
+                } else if qname == "alias.test" && qtype == 1 {
+                    response.extend_from_slice(&0x8180u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&2u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&query[12..question_end]);
+                    response.extend_from_slice(&test_answer_record(
+                        "alias.test",
+                        5,
+                        42,
+                        &encode_test_name("edge.test"),
+                    ));
+                    response.extend_from_slice(&test_answer_record(
+                        "edge.test",
+                        1,
+                        42,
+                        &[10, 0, 0, 8],
+                    ));
+                } else if qtype == 1 {
+                    response.extend_from_slice(&0x8180u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&query[12..question_end]);
+                    response.extend_from_slice(&test_answer_record(&qname, 1, 5, &[127, 0, 0, 1]));
+                } else {
+                    response.extend_from_slice(&0x8180u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&query[12..question_end]);
+                }
+                let _ = socket.send_to(&response, peer).await;
+            }
+        });
+        TestDnsServer {
+            addr,
+            queries,
+            cancel,
+            task,
+        }
+    }
+
+    async fn spawn_raw_udp_server(wrong_id: bool) -> TestDnsServer {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let counter = queries.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            loop {
+                let received = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = socket.recv_from(&mut buffer) => result,
+                };
+                let Ok((read, peer)) = received else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let query = &buffer[..read];
+                let Some((qname, _qtype, question_end)) = parse_question_parts(query) else {
+                    continue;
+                };
+                let mut response = Vec::new();
+                response.extend_from_slice(&query[0..2]);
+                if wrong_id {
+                    response[1] ^= 0x7f;
+                }
+                response.extend_from_slice(&0x8180u16.to_be_bytes());
+                response.extend_from_slice(&1u16.to_be_bytes());
+                response.extend_from_slice(&1u16.to_be_bytes());
+                response.extend_from_slice(&0u16.to_be_bytes());
+                response.extend_from_slice(&0u16.to_be_bytes());
+                response.extend_from_slice(&query[12..question_end]);
+                response.extend_from_slice(&test_answer_record(&qname, 1, 30, &[10, 1, 2, 3]));
+                let _ = socket.send_to(&response, peer).await;
+            }
+        });
+        TestDnsServer {
+            addr,
+            queries,
+            cancel,
+            task,
+        }
+    }
+
+    async fn spawn_raw_tcp_server() -> TestDnsServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let counter = queries.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = listener.accept() => result,
+                };
+                let Ok((mut stream, _)) = accepted else { break };
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut len_buf = [0u8; 2];
+                    if stream.read_exact(&mut len_buf).await.is_err() {
+                        return;
+                    }
+                    let length = u16::from_be_bytes(len_buf) as usize;
+                    let mut query = vec![0u8; length];
+                    if stream.read_exact(&mut query).await.is_err() {
+                        return;
+                    }
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let Some((qname, _qtype, question_end)) = parse_question_parts(&query) else {
+                        return;
+                    };
+                    let mut response = Vec::new();
+                    response.extend_from_slice(&query[0..2]);
+                    response.extend_from_slice(&0x8180u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&1u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&0u16.to_be_bytes());
+                    response.extend_from_slice(&query[12..question_end]);
+                    response.extend_from_slice(&test_answer_record(&qname, 1, 30, &[10, 9, 8, 7]));
+                    let framed_len = (response.len() as u16).to_be_bytes();
+                    let _ = stream.write_all(&framed_len).await;
+                    let _ = stream.write_all(&response).await;
+                });
+            }
+        });
+        TestDnsServer {
+            addr,
+            queries,
+            cancel,
+            task,
+        }
+    }
+
+    #[test]
+    fn parses_scutil_and_resolv_conf_resolver_lists() {
+        let scutil = "DNS configuration\n\nresolver #1\n  search domain[0] : lan\n  nameserver[0] : 223.5.5.5\n  nameserver[1] : 119.29.29.29\n  flags    : Request A records\n\nresolver #2\n  domain   : corp.test\n  nameserver[0] : 10.0.0.53\n  reach    : 0x00000002 (Reachable)\n";
+        let parsed = parse_scutil_dns(scutil);
+        assert_eq!(
+            parsed.default,
+            vec![
+                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
+                "119.29.29.29:53".parse::<SocketAddr>().unwrap()
+            ]
+        );
+        assert_eq!(parsed.scoped.len(), 1);
+        assert_eq!(parsed.scoped[0].domain, "corp.test");
+        assert_eq!(
+            parsed.scoped[0].servers,
+            vec!["10.0.0.53:53".parse::<SocketAddr>().unwrap()]
+        );
+        let resolv = "nameserver 1.1.1.1\nnameserver 2001:db8::53\n";
+        let parsed = parse_resolv_conf(resolv);
+        assert_eq!(parsed.default.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn resolve_record_carries_cname_ttl_rcode_and_cache() {
+        let server = spawn_cname_dns_server().await;
+        let config = DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![udp_server("scripted", server.addr)],
+            cache: true,
+            cache_ttl_seconds: 300,
+            ..DnsConfig::default()
+        };
+        let runtime = DnsRuntime::new(config);
+        let first = runtime
+            .resolve_record("alias.test", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(first.rcode, 0);
+        assert_eq!(first.addresses, vec!["10.0.0.8".to_owned()]);
+        assert_eq!(first.cname_chain, vec!["edge.test".to_owned()]);
+        assert_eq!(first.ttl_seconds, 42);
+        assert!(!first.cached);
+        let server_queries = server.queries.load(Ordering::SeqCst);
+        let second = runtime
+            .resolve_record("alias.test", 1, None, false)
+            .await
+            .unwrap();
+        assert!(second.cached);
+        assert_eq!(second.addresses, vec!["10.0.0.8".to_owned()]);
+        assert!(second.ttl_seconds <= 42);
+        assert_eq!(server.queries.load(Ordering::SeqCst), server_queries);
+
+        let missing = runtime
+            .resolve_record("missing.test", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(missing.rcode, 3);
+        assert!(missing.addresses.is_empty());
+
+        let mut v6_disabled = runtime.config();
+        v6_disabled.ipv6 = false;
+        let runtime_v4 = DnsRuntime::new(v6_disabled);
+        let nodata = runtime_v4
+            .resolve_record("v6.test", 28, None, false)
+            .await
+            .unwrap();
+        assert_eq!(nodata.rcode, 0);
+        assert!(nodata.addresses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn forward_raw_supports_udp_tcp_and_rejects_spoofed_ids() {
+        let udp = spawn_raw_udp_server(false).await;
+        let config = DnsConfig {
+            default_route: DnsRoute::System,
+            ..DnsConfig::default()
+        };
+        let runtime = DnsRuntime::new(config);
+        let query = encode_query(0x3344, "raw.example.test", 65).unwrap();
+        let response = runtime
+            .forward_raw(&query, "raw.example.test", Some(udp.addr), false)
+            .await
+            .unwrap();
+        assert_eq!(&response[0..2], &[0x33, 0x44]);
+        assert_eq!(udp.queries.load(Ordering::SeqCst), 1);
+
+        let wrong = spawn_raw_udp_server(true).await;
+        let error = runtime
+            .forward_raw(&query, "raw.example.test", Some(wrong.addr), false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "dns_protocol_error");
+
+        let tcp = spawn_raw_tcp_server().await;
+        let response = runtime
+            .forward_raw(&query, "raw.example.test", Some(tcp.addr), true)
+            .await
+            .unwrap();
+        assert_eq!(&response[0..2], &[0x33, 0x44]);
+        assert_eq!(tcp.queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn system_route_uses_upstream_hint_and_local_domains_are_detected() {
+        let server = spawn_cname_dns_server().await;
+        let mut config = DnsConfig {
+            default_route: DnsRoute::System,
+            ..DnsConfig::default()
+        };
+        config
+            .hosts
+            .insert("hosts.test".to_owned(), vec!["10.7.7.7".to_owned()]);
+        config.split.push(crate::config::DnsSplitRule {
+            suffix: "corp.test".to_owned(),
+            server_id: "scripted".to_owned(),
+        });
+        let runtime = DnsRuntime::new(config);
+        assert!(runtime.is_local_domain("hosts.test"));
+        assert!(runtime.is_local_domain("api.corp.test"));
+        assert!(runtime.is_local_domain("printer.local"));
+        assert!(!runtime.is_local_domain("example.com"));
+        let answer = runtime
+            .resolve_record("hint.example.test", 1, Some(server.addr), false)
+            .await
+            .unwrap();
+        assert_eq!(answer.addresses, vec!["127.0.0.1".to_owned()]);
+        assert!(answer.source.starts_with("system-upstream"));
+        assert_eq!(server.queries.load(Ordering::SeqCst), 1);
+        let hosts = runtime
+            .resolve_record("hosts.test", 1, Some(server.addr), false)
+            .await
+            .unwrap();
+        assert_eq!(hosts.addresses, vec!["10.7.7.7".to_owned()]);
+        assert_eq!(hosts.source, "hosts");
+        assert_eq!(server.queries.load(Ordering::SeqCst), 1);
     }
 }

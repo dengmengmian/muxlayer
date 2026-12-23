@@ -309,7 +309,14 @@ export function Connections() {
         )}
       </td>
       <td className="max-w-[190px] truncate px-2 py-1.5 font-mono text-xs">
-        {conn.target_host}:{conn.target_port}
+        <span className="block truncate">
+          {conn.domain ?? conn.target_host}:{conn.target_port}
+        </span>
+        {conn.dns_path && (
+          <span className="block truncate text-[11px] text-text-muted">
+            {conn.dns_path}
+          </span>
+        )}
       </td>
       <td className="max-w-[110px] truncate px-2 py-1.5 text-xs">
         {conn.outbound_label ?? t("net.connections.exit_unknown")}
@@ -721,8 +728,27 @@ export function Connections() {
             >
               <InspectorSection title={t("net.connections.target")}>
                 <KeyValue label={t("net.connections.target")} mono>
-                  {selectedGateway.target_host}:{selectedGateway.target_port}
+                  {selectedGateway.domain ?? selectedGateway.target_host}:
+                  {selectedGateway.target_port}
                 </KeyValue>
+                {selectedGateway.domain && (
+                  <KeyValue label={t("net.connections.domain")} mono>
+                    {selectedGateway.domain}
+                  </KeyValue>
+                )}
+                {selectedGateway.domain_evidence && (
+                  <KeyValue label={t("net.connections.evidence")}>
+                    {t(
+                      `net.connections.evidence.${selectedGateway.domain_evidence}`,
+                      selectedGateway.domain_evidence
+                    )}
+                  </KeyValue>
+                )}
+                {selectedGateway.dns_path && (
+                  <KeyValue label={t("net.connections.dns_path")} mono>
+                    {selectedGateway.dns_path}
+                  </KeyValue>
+                )}
                 <KeyValue label={t("net.connections.state")}>
                   {protocolLabel(selectedGateway.protocol)} /{" "}
                   {selectedGateway.network}

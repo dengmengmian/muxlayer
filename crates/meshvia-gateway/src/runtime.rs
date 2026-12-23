@@ -22,6 +22,9 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::connections::{ConnectionTracker, IngressTag, OutboundRef, ProcessLookup, RuleRef};
+use crate::dns_ingress::{
+    DnsDecisionView, DnsIngressContext, DnsIngressState, DnsIngressStatsView, GatewayDnsConfig,
+};
 use crate::inbound::{
     AnyTlsOutbound, DirectOutbound, HostResolver, InboundCounters, InboundLimits, InboundOutbound,
     InboundServer, InboundStatus, IngressRouter, NativeProxyOutbound, RateController,
@@ -1355,6 +1358,69 @@ impl GatewayRouting {
     }
 }
 
+impl GatewayRouting {
+    async fn route_for_process_names_for_dns(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        let (rule_id, rule_label, target, resolved_ips) = match self
+            .policy
+            .decide_with_identity_for_dns(target, &[], process_names, process_paths)
+        {
+            PolicyDecision::Matched {
+                rule_id,
+                rule_label,
+                target,
+                resolved_ips,
+            } => (rule_id, rule_label, target, resolved_ips),
+            PolicyDecision::NeedDns => {
+                return Err(RouteFailure {
+                    kind: RouteFailureKind::DnsFailure,
+                    rule: None,
+                    outbound: None,
+                    error: MeshError::with_context(
+                        ErrorCode::DnsResolutionFailed,
+                        "DNS classification unexpectedly required resolution",
+                    ),
+                });
+            }
+        };
+        let rule = RuleRef {
+            id: rule_id,
+            label: rule_label,
+        };
+        self.route_to_target(rule, &target, resolved_ips)
+    }
+
+    async fn route_with_policy_for_dns(
+        &self,
+        policy: &CompiledPolicy,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<(String, String, CompiledTarget, Vec<IpAddr>), RouteFailure> {
+        match policy.decide_with_identity_for_dns(target, &[], process_names, process_paths) {
+            PolicyDecision::Matched {
+                rule_id,
+                rule_label,
+                target,
+                resolved_ips,
+            } => Ok((rule_id, rule_label, target, resolved_ips)),
+            PolicyDecision::NeedDns => Err(RouteFailure {
+                kind: RouteFailureKind::DnsFailure,
+                rule: None,
+                outbound: None,
+                error: MeshError::with_context(
+                    ErrorCode::DnsResolutionFailed,
+                    "DNS classification unexpectedly required resolution",
+                ),
+            }),
+        }
+    }
+}
+
 #[async_trait]
 impl IngressRouter for GatewayRouting {
     async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
@@ -1385,6 +1451,16 @@ impl IngressRouter for GatewayRouting {
         process_paths: &[String],
     ) -> Result<RouteDecision, RouteFailure> {
         self.route_for_process_names(target, process_names, process_paths)
+            .await
+    }
+
+    async fn route_for_dns(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_for_process_names_for_dns(target, process_names, process_paths)
             .await
     }
 
@@ -1588,6 +1664,53 @@ impl AppGatewayRouting {
             }
         }
     }
+
+    async fn route_context_with_names_for_dns(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        match &self.policy {
+            AppRoutingPolicy::Inherit => {
+                self.base
+                    .route_for_process_names_for_dns(target, process_names, process_paths)
+                    .await
+            }
+            AppRoutingPolicy::Fixed(fixed) => {
+                let rule = Self::policy_rule(
+                    format!("app:{}:policy", self.ingress_id),
+                    format!("应用 {} → {}", self.label, fixed.label),
+                );
+                self.base.route_to_target(rule, fixed, Vec::new())
+            }
+            AppRoutingPolicy::Custom {
+                policy,
+                has_fallback,
+            } => {
+                let (rule_id, rule_label, compiled_target, resolved_ips) = self
+                    .base
+                    .route_with_policy_for_dns(policy, target, process_names, process_paths)
+                    .await?;
+                if rule_id == DEFAULT_RULE_ID && !*has_fallback {
+                    return self
+                        .base
+                        .route_for_process_names_for_dns(target, process_names, process_paths)
+                        .await;
+                }
+                let rule = if rule_id == DEFAULT_RULE_ID {
+                    Self::policy_rule(
+                        format!("app:{}:fallback", self.ingress_id),
+                        format!("应用 {} · 回退策略", self.label),
+                    )
+                } else {
+                    Self::policy_rule(rule_id, format!("{} · {}", self.label, rule_label))
+                };
+                self.base
+                    .route_to_target(rule, &compiled_target, resolved_ips)
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -1621,6 +1744,20 @@ impl IngressRouter for AppGatewayRouting {
     ) -> Result<RouteDecision, RouteFailure> {
         self.route_context_with_names(target, process_names, process_paths)
             .await
+    }
+
+    async fn route_for_dns(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_context_with_names_for_dns(target, process_names, process_paths)
+            .await
+    }
+
+    fn rejects_all(&self) -> bool {
+        matches!(&self.policy, AppRoutingPolicy::Fixed(target) if target.is_reject())
     }
 
     fn udp_capable(&self) -> bool {
@@ -1741,6 +1878,7 @@ struct Inner {
     process_lookup: Arc<dyn ProcessLookup>,
     group_state: Arc<StdMutex<GroupRuntimeState>>,
     resolver: StdMutex<Arc<dyn HostResolver>>,
+    dns_state: Arc<DnsIngressState>,
 }
 
 struct ActiveGateway {
@@ -1799,6 +1937,7 @@ impl GatewayRuntime {
                 process_lookup,
                 group_state: Arc::new(StdMutex::new(GroupRuntimeState::default())),
                 resolver: StdMutex::new(Arc::new(SystemHostResolver)),
+                dns_state: DnsIngressState::new(),
             }),
         })
     }
@@ -1816,6 +1955,32 @@ impl GatewayRuntime {
             .resolver
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = resolver;
+    }
+
+    /// Install the transparent DNS ingress configuration. The default remains
+    /// disabled so legacy explicit-ingress tests keep pass-through DNS.
+    pub fn set_dns_config(&self, config: GatewayDnsConfig) {
+        self.inner.dns_state.set_config(config);
+    }
+
+    pub fn dns_config(&self) -> GatewayDnsConfig {
+        self.inner.dns_state.config()
+    }
+
+    pub fn set_dns_state_path(&self, path: Option<std::path::PathBuf>) {
+        self.inner.dns_state.set_persist_path(path);
+    }
+
+    pub fn dns_ingress_stats(&self) -> DnsIngressStatsView {
+        self.inner.dns_state.stats()
+    }
+
+    pub fn dns_recent_decisions(&self) -> Vec<DnsDecisionView> {
+        self.inner.dns_state.recent_decisions()
+    }
+
+    pub fn clear_dns_state(&self) {
+        self.inner.dns_state.clear_on_network_change();
     }
 
     pub fn connections(&self) -> crate::connections::ConnectionSnapshot {
@@ -2356,6 +2521,7 @@ impl GatewayRuntime {
         outbound: &GatewayOutboundConfig,
         target: &ProxyTarget,
     ) -> Result<GatewayProbe, MeshError> {
+        let endpoint = self.resolve_outbound_endpoint(outbound).await;
         match outbound.kind {
             GatewayOutboundKind::HttpConnect | GatewayOutboundKind::Socks5 => {
                 let protocol = match outbound.kind {
@@ -2366,7 +2532,7 @@ impl GatewayRuntime {
                 let credentials = self.resolve_credentials(outbound).await?;
                 let probe = proxy::probe_with_credentials(
                     protocol,
-                    &outbound.endpoint,
+                    &endpoint,
                     credentials.as_ref(),
                     target,
                     self.options.probe_timeout,
@@ -2377,7 +2543,7 @@ impl GatewayRuntime {
             GatewayOutboundKind::HttpsProxy => {
                 let credentials = self.resolve_credentials(outbound).await?;
                 let probe = proxy::probe_https_proxy(
-                    &outbound.endpoint,
+                    &endpoint,
                     outbound.server_name.as_deref(),
                     outbound.tls_insecure,
                     credentials.as_ref(),
@@ -2396,7 +2562,7 @@ impl GatewayRuntime {
                 })?;
                 let secret = self.secrets.resolve(reference).await?;
                 let probe = proxy::probe_trojan(
-                    &outbound.endpoint,
+                    &endpoint,
                     outbound.server_name.as_deref(),
                     outbound.tls_insecure,
                     &secret,
@@ -2415,7 +2581,7 @@ impl GatewayRuntime {
                 })?;
                 let secret = self.secrets.resolve(reference).await?;
                 let probe = crate::anytls::probe(
-                    &outbound.endpoint,
+                    &endpoint,
                     outbound.server_name.as_deref(),
                     outbound.tls_insecure,
                     &secret,
@@ -2439,12 +2605,8 @@ impl GatewayRuntime {
                     )
                 })?;
                 let secret = self.secrets.resolve(reference).await?;
-                let client = ShadowsocksClient::new(
-                    &outbound.endpoint,
-                    method,
-                    &secret,
-                    self.options.probe_timeout,
-                )?;
+                let client =
+                    ShadowsocksClient::new(&endpoint, method, &secret, self.options.probe_timeout)?;
                 let probe = client.probe(target, self.options.probe_timeout).await;
                 Ok(proxy_probe_to_gateway(Some(&outbound.id), &probe))
             }
@@ -2486,7 +2648,11 @@ impl GatewayRuntime {
         ));
         let mut outbounds: BTreeMap<String, Arc<dyn InboundOutbound>> = BTreeMap::new();
         for outbound in config.outbounds.iter().filter(|outbound| outbound.enabled) {
-            outbounds.insert(outbound.id.clone(), self.build_outbound(outbound).await?);
+            let endpoint = self.resolve_outbound_endpoint(outbound).await;
+            outbounds.insert(
+                outbound.id.clone(),
+                self.build_outbound(outbound, &endpoint).await?,
+            );
         }
         let compiled_outbounds: Vec<CompiledOutbound> = config
             .outbounds
@@ -2524,9 +2690,39 @@ impl GatewayRuntime {
         }))
     }
 
+    async fn resolve_outbound_endpoint(&self, outbound: &GatewayOutboundConfig) -> ProxyEndpoint {
+        if outbound.endpoint.host.parse::<IpAddr>().is_ok() {
+            return outbound.endpoint.clone();
+        }
+        let resolver = self
+            .inner
+            .resolver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match resolver.resolve(&outbound.endpoint.host).await {
+            Ok(addresses) => match addresses.into_iter().next() {
+                Some(address) => ProxyEndpoint {
+                    host: address.to_string(),
+                    port: outbound.endpoint.port,
+                },
+                None => outbound.endpoint.clone(),
+            },
+            Err(error) => {
+                eprintln!(
+                    "[gateway] could not pre-resolve proxy endpoint {} via loop-safe resolver: {}; keeping hostname",
+                    outbound.endpoint.host,
+                    error.context.as_deref().unwrap_or("resolution failed")
+                );
+                outbound.endpoint.clone()
+            }
+        }
+    }
+
     async fn build_outbound(
         &self,
         outbound: &GatewayOutboundConfig,
+        endpoint: &ProxyEndpoint,
     ) -> Result<Arc<dyn InboundOutbound>, MeshError> {
         let id = OutboundId::parse(&outbound.id)?;
         match outbound.kind {
@@ -2541,7 +2737,7 @@ impl GatewayRuntime {
                 };
                 let config = NativeProxyConfig {
                     protocol,
-                    endpoint: outbound.endpoint.clone(),
+                    endpoint: endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
                     server_name: outbound.server_name.clone(),
                     tls_insecure: outbound.tls_insecure,
@@ -2564,7 +2760,7 @@ impl GatewayRuntime {
                 let secret = self.secrets.resolve(reference).await?;
                 let config = NativeProxyConfig {
                     protocol: ProxyProtocol::Trojan,
-                    endpoint: outbound.endpoint.clone(),
+                    endpoint: endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
                     server_name: outbound.server_name.clone(),
                     tls_insecure: outbound.tls_insecure,
@@ -2586,7 +2782,7 @@ impl GatewayRuntime {
                 let secret = self.secrets.resolve(reference).await?;
                 let config = NativeProxyConfig {
                     protocol: ProxyProtocol::AnyTls,
-                    endpoint: outbound.endpoint.clone(),
+                    endpoint: endpoint.clone(),
                     secret_reference: outbound.secret_reference.clone(),
                     server_name: outbound.server_name.clone(),
                     tls_insecure: outbound.tls_insecure,
@@ -2614,7 +2810,7 @@ impl GatewayRuntime {
                 let secret = self.secrets.resolve(reference).await?;
                 Ok(Arc::new(ShadowsocksOutbound::new(
                     id,
-                    &outbound.endpoint,
+                    endpoint,
                     method,
                     &secret,
                     self.options.probe_timeout,
@@ -2852,6 +3048,16 @@ impl GatewayRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let active = active.as_ref()?;
+        let resolver = self
+            .inner
+            .resolver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let dns = Some(DnsIngressContext::new(
+            self.inner.dns_state.clone(),
+            resolver,
+        ));
         for key in &identity.app_keys {
             if let Some(extra) = active
                 .extras
@@ -2868,6 +3074,7 @@ impl GatewayRuntime {
                     max_connections: extra.request.max_connections,
                     active_counter: extra.transparent_active.clone(),
                     accepted_counter: Some(extra.transparent_accepted.clone()),
+                    dns,
                 });
             }
         }
@@ -2881,6 +3088,7 @@ impl GatewayRuntime {
             max_connections: None,
             active_counter: Arc::new(AtomicU64::new(0)),
             accepted_counter: None,
+            dns,
         })
     }
 
@@ -2948,6 +3156,7 @@ impl GatewayRuntime {
     }
 
     async fn stop_active(&self) -> Result<(), MeshError> {
+        self.inner.dns_state.save_state();
         if self
             .inner
             .active
@@ -3037,6 +3246,7 @@ impl GatewayRuntime {
 
 impl Drop for GatewayRuntime {
     fn drop(&mut self) {
+        self.inner.dns_state.save_state();
         if let Ok(mut active) = self.inner.active.lock() {
             if let Some(mut gateway) = active.take() {
                 gateway.cancel_requested = true;

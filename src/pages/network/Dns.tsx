@@ -114,11 +114,26 @@ export function Dns() {
             </Button>
           }
         >
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary">
+          <div className="flex flex-col gap-1 text-xs text-text-secondary">
+            <span>
+              {t("net.dns.ingress_stats", {
+                queries: state.ingress.queries,
+                fake: state.ingress.fake_answers,
+                direct: state.ingress.direct_answers,
+                forwarded: state.ingress.forwarded,
+                rejected: state.ingress.rejected,
+                failures: state.ingress.failures,
+              })}
+            </span>
+            <span>
+              {t("net.dns.fake_entries", {
+                fake: state.ingress.fake_entries,
+                evidence: state.ingress.evidence_entries,
+              })}
+            </span>
             <span>{state.queries} queries</span>
-            <span>fake-ip: M1 不支持</span>
-            <span>outbound DNS: 不支持</span>
           </div>
+          <Notice tone="neutral">{t("net.dns.doh_boundary")}</Notice>
         </Panel>
         <Panel title={t("net.dns.lookup")}>
           <div className="flex items-center gap-2">
@@ -229,7 +244,18 @@ export function Dns() {
             />
             {t("net.dns.ipv6")}
           </label>
+          <label className="flex items-center gap-2">
+            <Switch
+              label={t("net.dns.fake_ip")}
+              checked={config.fake_ip}
+              onChange={(checked) => update({ fake_ip: checked })}
+            />
+            {t("net.dns.fake_ip")}
+          </label>
         </div>
+        <p className="text-xs text-text-secondary">
+          {t("net.dns.fake_ip_hint")}
+        </p>
         <Field label={t("net.dns.ttl")}>
           {({ id }) => (
             <input
@@ -406,6 +432,35 @@ export function Dns() {
             </div>
           ))}
         </div>
+      </Panel>
+
+      <Panel title={t("net.dns.recent")}>
+        {state.recent.length === 0 ? (
+          <Empty>{t("net.dns.recent_empty")}</Empty>
+        ) : (
+          <div className="flex flex-col divide-y divide-border">
+            {state.recent.slice(0, 12).map((item, index) => (
+              <div
+                key={`${item.at_ms}-${index}`}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs"
+              >
+                <span className="min-w-[160px] font-mono">{item.domain}</span>
+                <Tag tone={item.rcode === 0 ? "live" : "bad"}>
+                  rcode {item.rcode}
+                </Tag>
+                <span className="text-text-secondary">
+                  {t(`net.dns.recent_path.${item.path}`, item.path)}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-text-secondary">
+                  {item.rule_label ?? "—"} → {item.outbound_label ?? "—"}
+                </span>
+                <span className="font-mono text-text-muted">
+                  {item.duration_ms} ms{item.cached ? " · cache" : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </Panel>
     </div>
   );

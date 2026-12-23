@@ -15,8 +15,11 @@ use meshvia_desktop::{
     ModuleUnsupportedView, SystemProxyManager, SystemProxyRestoreOutcome, SystemProxyStatus,
 };
 use meshvia_gateway::connections::{ConnectionSnapshot, ConnectionStatus};
+use meshvia_gateway::dns_ingress::{
+    AmbiguousDomainPolicy, DnsDecisionView, DnsIngressStatsView, GatewayDnsConfig,
+};
 use meshvia_gateway::https_debug::{DebugCa, HttpRequestView, HttpsDebugSettings, HttpsDebugView};
-use meshvia_gateway::inbound::HostResolver;
+use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
     AppIngressRuntimeView, GatewayConfig, GatewayOptions, GatewayProbe, GatewayRuntime,
@@ -170,20 +173,76 @@ struct DnsHostResolver {
     dns: Arc<DnsRuntime>,
 }
 
+fn dns_mesh_error(error: crate::error::NetworkError) -> MeshError {
+    let code = match error.code.as_str() {
+        "dns_timeout" => ErrorCode::PlatformTimeout,
+        _ => ErrorCode::DnsResolutionFailed,
+    };
+    let context = match error.detail.filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}（{detail}）", error.message),
+        None => error.message,
+    };
+    MeshError::with_context(code, context)
+}
+
 #[async_trait]
 impl HostResolver for DnsHostResolver {
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError> {
-        self.dns.resolve(host).await.map_err(|error| {
-            let code = match error.code.as_str() {
-                "dns_timeout" => ErrorCode::PlatformTimeout,
-                _ => ErrorCode::DnsResolutionFailed,
-            };
-            let context = match error.detail.filter(|detail| !detail.is_empty()) {
-                Some(detail) => format!("{}（{detail}）", error.message),
-                None => error.message,
-            };
-            MeshError::with_context(code, context)
+        self.dns.resolve(host).await.map_err(dns_mesh_error)
+    }
+
+    async fn resolve_dns(
+        &self,
+        host: &str,
+        qtype: u16,
+        upstream_hint: Option<std::net::SocketAddr>,
+        prefer_tcp: bool,
+    ) -> Result<DnsRecordResult, MeshError> {
+        let answer = self
+            .dns
+            .resolve_record(host, qtype, upstream_hint, prefer_tcp)
+            .await
+            .map_err(dns_mesh_error)?;
+        let addresses = answer
+            .addresses
+            .iter()
+            .filter_map(|value| value.parse::<IpAddr>().ok())
+            .collect();
+        Ok(DnsRecordResult {
+            rcode: answer.rcode,
+            addresses,
+            cname_chain: answer.cname_chain,
+            ttl_seconds: answer.ttl_seconds,
+            cached: answer.cached,
         })
+    }
+
+    async fn forward_dns(
+        &self,
+        query: &[u8],
+        host: &str,
+        upstream_hint: Option<std::net::SocketAddr>,
+        prefer_tcp: bool,
+    ) -> Result<Vec<u8>, MeshError> {
+        self.dns
+            .forward_raw(query, host, upstream_hint, prefer_tcp)
+            .await
+            .map_err(dns_mesh_error)
+    }
+
+    fn is_local_domain(&self, host: &str) -> bool {
+        self.dns.is_local_domain(host)
+    }
+}
+
+fn gateway_dns_config(profile: &Profile) -> GatewayDnsConfig {
+    GatewayDnsConfig {
+        ingress_enabled: true,
+        fake_ip: profile.dns.fake_ip,
+        fake_ip_ttl_seconds: 60,
+        ipv4: profile.dns.ipv4,
+        ipv6: profile.dns.ipv6,
+        ambiguous_policy: AmbiguousDomainPolicy::FailClosed,
     }
 }
 
@@ -365,6 +424,12 @@ pub struct AppPolicyConnectionView {
     pub protocol: String,
     pub target_host: String,
     pub target_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_path: Option<String>,
     pub rule_label: Option<String>,
     pub outbound_label: Option<String>,
     pub outbound_kind: Option<String>,
@@ -499,6 +564,8 @@ pub struct DnsStateView {
     pub cache_hits: u64,
     pub cache_misses: u64,
     pub queries: u64,
+    pub ingress: DnsIngressStatsView,
+    pub recent: Vec<DnsDecisionView>,
 }
 
 struct ObserverState {
@@ -723,6 +790,9 @@ fn app_policy_connection_view(
         protocol: conn.protocol.as_str().to_owned(),
         target_host: conn.target_host.clone(),
         target_port: conn.target_port,
+        domain: conn.domain.clone(),
+        domain_evidence: conn.domain_evidence.clone(),
+        dns_path: conn.dns_path.clone(),
         rule_label: conn.rule_label.clone(),
         outbound_label: conn.outbound_label.clone(),
         outbound_kind: conn.outbound_kind.clone(),
@@ -795,6 +865,10 @@ impl NetworkService {
             },
         );
         runtime.set_host_resolver(Arc::new(DnsHostResolver { dns: dns.clone() }));
+        runtime.set_dns_state_path(Some(state_dir.join("dns-fake-ip-state.json")));
+        if let Some(profile) = config.active() {
+            runtime.set_dns_config(gateway_dns_config(profile));
+        }
         let observer = SystemObserver::new();
         let initial_snapshot = ObservationSnapshot {
             connections: Vec::new(),
@@ -1343,6 +1417,7 @@ impl NetworkService {
     ) -> NetworkResult<GatewayStatus> {
         self.resolver.set_formats_for_profile(profile);
         self.dns.update_config(profile.dns.clone());
+        self.runtime.set_dns_config(gateway_dns_config(profile));
         self.sync_https_debug(profile)?;
         self.sync_quota_meta(profile);
         if !enable {
@@ -1361,6 +1436,7 @@ impl NetworkService {
     async fn rollback_runtime_to(&self, profile: &Profile) {
         self.resolver.set_formats_for_profile(profile);
         self.dns.update_config(profile.dns.clone());
+        self.runtime.set_dns_config(gateway_dns_config(profile));
         let _ = self.sync_https_debug(profile);
         if let Ok(compiled) = compile_profile(profile) {
             let mut config = compiled.config;
@@ -1435,6 +1511,7 @@ impl NetworkService {
             };
             self.resolver.set_formats_for_profile(&new_active);
             self.dns.update_config(new_active.dns.clone());
+            self.runtime.set_dns_config(gateway_dns_config(&new_active));
             self.sync_https_debug(&new_active)?;
             self.sync_quota_meta(&new_active);
             let mut gateway_config = compiled.config;
@@ -1491,6 +1568,7 @@ impl NetworkService {
         } else {
             self.resolver.set_formats_for_profile(&new_active);
             self.dns.update_config(new_active.dns.clone());
+            self.runtime.set_dns_config(gateway_dns_config(&new_active));
             self.sync_https_debug(&new_active)?;
             self.sync_quota_meta(&new_active);
         }
@@ -3996,6 +4074,8 @@ impl NetworkService {
             cache_hits: self.dns.stats.cache_hits.load(Ordering::Relaxed),
             cache_misses: self.dns.stats.cache_misses.load(Ordering::Relaxed),
             queries: self.dns.stats.queries.load(Ordering::Relaxed),
+            ingress: self.runtime.dns_ingress_stats(),
+            recent: self.runtime.dns_recent_decisions(),
         }
     }
 

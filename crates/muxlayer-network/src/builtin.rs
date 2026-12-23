@@ -173,7 +173,9 @@ pub fn smart_direct_rules() -> Vec<GatewayRuleConfig> {
             kind: GatewayRuleKind::RuleSet,
             value: BUILTIN_PRIVATE_CIDR.to_owned(),
             target: RuleTarget::Direct,
-            no_resolve: false,
+            // IP literal targets still match; hostname targets avoid local
+            // DNS resolution so proxied domains resolve at the remote node.
+            no_resolve: true,
         },
         GatewayRuleConfig {
             id: "smart_cn_domains".to_owned(),
@@ -187,7 +189,7 @@ pub fn smart_direct_rules() -> Vec<GatewayRuleConfig> {
             kind: GatewayRuleKind::RuleSet,
             value: BUILTIN_CN_CIDR.to_owned(),
             target: RuleTarget::Direct,
-            no_resolve: false,
+            no_resolve: true,
         },
     ]
 }

@@ -236,6 +236,12 @@ pub struct ConnectionView {
     pub network: &'static str,
     pub target_host: String,
     pub target_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_path: Option<String>,
     pub resolved_ips: Vec<String>,
     pub source_ip: String,
     pub source_port: u16,
@@ -356,6 +362,9 @@ struct EntryState {
     rule: Option<RuleRef>,
     outbound: Option<OutboundRef>,
     resolved_ips: Vec<String>,
+    domain: Option<String>,
+    domain_evidence: Option<String>,
+    dns_path: Option<String>,
     app_name: Option<String>,
     process_name: Option<String>,
     process_pid: Option<u32>,
@@ -449,6 +458,9 @@ impl ConnectionTracker {
                 failure: None,
                 rule_counted: false,
                 finished: false,
+                domain: None,
+                domain_evidence: None,
+                dns_path: None,
             }),
         });
         self.entries
@@ -698,6 +710,55 @@ impl ConnectionHandle {
         state.updated_at_ms = now_ms();
     }
 
+    /// Attach display-safe domain attribution and DNS handling evidence.
+    pub fn set_domain_evidence(
+        &self,
+        domain: Option<&str>,
+        evidence: Option<&str>,
+        dns_path: Option<&str>,
+    ) {
+        let sanitize = |value: &str, max: usize| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty() && trimmed.len() <= max && !trimmed.chars().any(char::is_control))
+                .then(|| trimmed.to_owned())
+        };
+        let mut state = self
+            .entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.finished {
+            return;
+        }
+        if let Some(domain) = domain.and_then(|value| sanitize(value, 253)) {
+            state.domain = Some(domain);
+        }
+        if let Some(evidence) = evidence.and_then(|value| sanitize(value, 64)) {
+            state.domain_evidence = Some(evidence);
+        }
+        if let Some(path) = dns_path.and_then(|value| sanitize(value, 64)) {
+            state.dns_path = Some(path);
+        }
+        state.updated_at_ms = now_ms();
+    }
+
+    pub fn set_detail(&self, detail: &str) {
+        let trimmed = detail.trim();
+        if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
+            return;
+        }
+        let mut state = self
+            .entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.finished || state.detail.is_some() {
+            return;
+        }
+        state.detail = Some(trimmed.to_owned());
+        state.updated_at_ms = now_ms();
+    }
+
     pub fn set_resolved(&self, ips: &[std::net::IpAddr]) {
         let mut state = self
             .entry
@@ -877,6 +938,9 @@ fn connection_view(entry: &Entry, now: u64) -> ConnectionView {
         network: entry.protocol.network(),
         target_host: entry.target.host.clone(),
         target_port: entry.target.port,
+        domain: state.domain.clone(),
+        domain_evidence: state.domain_evidence.clone(),
+        dns_path: state.dns_path.clone(),
         resolved_ips: state.resolved_ips.clone(),
         source_ip: entry.source.ip().to_string(),
         source_port: entry.source.port(),

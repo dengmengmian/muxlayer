@@ -79,6 +79,7 @@ export interface DnsServer {
 }
 
 export interface DnsConfig {
+  hosts?: Record<string, string[]>;
   default_route:
     | { kind: "system" | "direct" }
     | { kind: "outbound"; id: string };
@@ -352,6 +353,9 @@ export interface AppPolicyConnectionView {
   protocol: string;
   target_host: string;
   target_port: number;
+  domain?: string | null;
+  domain_evidence?: string | null;
+  dns_path?: string | null;
   rule_label?: string | null;
   outbound_label?: string | null;
   outbound_kind?: string | null;
@@ -424,6 +428,9 @@ export interface GatewayConnection {
   network: string;
   target_host: string;
   target_port: number;
+  domain?: string | null;
+  domain_evidence?: string | null;
+  dns_path?: string | null;
   resolved_ips: string[];
   source_ip: string;
   source_port: number;
@@ -651,12 +658,40 @@ export interface DnsLookupResult {
   duration_ms: number;
 }
 
+export interface DnsIngressStatsView {
+  queries: number;
+  fake_answers: number;
+  direct_answers: number;
+  forwarded: number;
+  rejected: number;
+  failures: number;
+  fake_entries: number;
+  evidence_entries: number;
+}
+
+export interface DnsDecisionView {
+  at_ms: number;
+  domain: string;
+  qtype: number;
+  app_key?: string | null;
+  rule_id?: string | null;
+  rule_label?: string | null;
+  outbound_label?: string | null;
+  outbound_kind?: string | null;
+  path: string;
+  rcode: number;
+  cached: boolean;
+  duration_ms: number;
+}
+
 export interface DnsStateView {
   config: DnsConfig;
   cache_entries: number;
   cache_hits: number;
   cache_misses: number;
   queries: number;
+  ingress: DnsIngressStatsView;
+  recent: DnsDecisionView[];
 }
 
 export interface HttpsDebugView {

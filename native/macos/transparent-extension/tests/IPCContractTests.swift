@@ -259,6 +259,22 @@ func testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown() throws {
 }
 
 
+func testFlowAdmissionClaimsDnsWhenInterceptEnabled() throws {
+    let snapshot = PlacementSnapshot(
+        revision: 2,
+        managed: ["bundle:com.example.proxied"],
+        blocked: ["bundle:com.example.blocked"],
+        dnsIntercept: true
+    )
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: true) == .claim, "managed DNS is claimed by the gateway ingress")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 53, snapshot: snapshot, healthy: true) == .claim, "unmanaged DNS is claimed for fake-IP attribution")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.blocked"], port: 53, snapshot: snapshot, healthy: true) == .claim, "blocked DNS reaches the gateway for a recorded rejection")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: false) == .reject, "managed DNS fails closed when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.blocked"], port: 53, snapshot: snapshot, healthy: false) == .reject, "blocked DNS fails closed when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 53, snapshot: snapshot, healthy: false) == .passThrough, "unmanaged DNS stays direct when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 443, snapshot: snapshot, healthy: true) == .claim, "non-DNS flow stays claimed")
+}
+
 func testDatagramFrameEncodingMatchesGatewayWireFormat() throws {
     let payload = Data("hello".utf8)
     guard let frame = IPCFrame.encodeDatagram(host: "10.9.9.107", port: 19_000, payload: payload) else {
@@ -300,6 +316,7 @@ struct IPCContractTests {
             ("protocol_error_closes_without_deadlock", testProtocolErrorClosesWithoutDeadlock),
             ("nested_helper_aggregates_to_outermost_bundle", testNestedHelperAggregatesToOutermostBundle),
             ("flow_admission_fails_closed_for_managed_dns_when_gateway_down", testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown),
+            ("flow_admission_claims_dns_when_intercept_enabled", testFlowAdmissionClaimsDnsWhenInterceptEnabled),
             ("datagram_frame_encoding_matches_gateway_wire_format", testDatagramFrameEncodingMatchesGatewayWireFormat),
         ]
         var failed = 0

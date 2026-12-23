@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "agentgate"
-version = "2.0.18"
+version = "2.0.19"
 dependencies = [
  "arboard",
  "axum",

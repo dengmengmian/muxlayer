@@ -81,6 +81,7 @@ impl NetworkManager {
             "revision": profile.revision,
             "managed": managed,
             "blocked": blocked,
+            "dns_intercept": profile.inbound.transparent_enabled,
         })
     }
 

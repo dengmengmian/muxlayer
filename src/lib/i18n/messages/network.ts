@@ -360,6 +360,73 @@ export const network: MessageTable = {
     "M1 不支持经代理出口解析 DNS（配置会在生效前被拒绝）",
     "M1 does not support DNS over proxy outbounds (configs are rejected before activation)",
   ],
+  "net.dns.ingress_stats": [
+    "接管查询 {queries} · Fake-IP 应答 {fake} · 直连解析 {direct} · 原样转发 {forwarded} · 拒绝 {rejected} · 失败 {failures}",
+    "Ingress queries {queries} · fake-IP {fake} · direct {direct} · forwarded {forwarded} · rejected {rejected} · failed {failures}",
+  ],
+  "net.dns.fake_ip": ["Fake-IP 域名映射", "Fake-IP domain mapping"],
+  "net.dns.fake_ip_hint": [
+    "开启后透明代理返回 198.18.0.0/15 内的合成地址，连接按域名匹配规则；国内/局域网直连解析使用真实地址，经代理域名由节点远端解析。",
+    "When enabled the transparent proxy returns synthetic 198.18.0.0/15 addresses so connections match domain rules; direct/LAN domains resolve to real addresses while proxied domains resolve at the remote node.",
+  ],
+  "net.dns.fake_entries": [
+    "Fake-IP 条目 {fake} · 域名证据 {evidence}",
+    "Fake-IP entries {fake} · domain evidence {evidence}",
+  ],
+  "net.dns.recent": ["最近 DNS 解析", "Recent DNS resolutions"],
+  "net.dns.recent_empty": ["暂无接管记录", "No intercepted queries yet"],
+  "net.dns.doh_boundary": [
+    "浏览器或应用自行使用 DoH/DoT 时会绕过系统 DNS 接管；这类连接只能按应用/IP/默认规则处理，无法命中域名规则。需要浏览器域名分流时请使用系统 DNS。",
+    "Browser or app-built-in DoH/DoT bypasses the system DNS ingress; those flows can only match app/IP/default rules, not domain rules. Use system DNS when browser domain routing is needed.",
+  ],
+  "net.dns.recent_path.fake_ip_proxy": [
+    "Fake-IP · 代理节点远端解析",
+    "Fake-IP · remote proxy resolution",
+  ],
+  "net.dns.recent_path.fake_ip_direct": [
+    "Fake-IP · 直连解析",
+    "Fake-IP · direct resolution",
+  ],
+  "net.dns.recent_path.fake_ip_local": [
+    "Fake-IP · 本地解析",
+    "Fake-IP · local resolution",
+  ],
+  "net.dns.recent_path.fake_ip_nodata": [
+    "Fake-IP · 空应答",
+    "Fake-IP · NODATA",
+  ],
+  "net.dns.recent_path.fake_ip_proxy_nodata": [
+    "代理域名 · 空应答",
+    "Proxied domain · NODATA",
+  ],
+  "net.dns.recent_path.fake_ip_proxy_local_resolve": [
+    "代理域名 · 本地解析",
+    "Proxied domain · local resolution",
+  ],
+  "net.dns.recent_path.direct_resolve": ["直连解析", "Direct resolution"],
+  "net.dns.recent_path.local_resolve": [
+    "本地/私有解析",
+    "Local/private resolution",
+  ],
+  "net.dns.recent_path.proxy_local_resolve": [
+    "代理域名本地解析",
+    "Proxied domain local resolution",
+  ],
+  "net.dns.recent_path.forwarded": ["原样转发", "Forwarded"],
+  "net.dns.recent_path.rejected": ["规则拒绝", "Rejected"],
+  "net.dns.recent_path.route_failure": [
+    "路由失败（拒绝回落）",
+    "Route failure (fail-closed)",
+  ],
+  "net.dns.recent_path.resolve_failure": ["解析失败", "Resolution failure"],
+  "net.dns.recent_path.nxdomain": ["NXDOMAIN", "NXDOMAIN"],
+  "net.dns.recent_path.upstream_error": ["上游错误", "Upstream error"],
+  "net.dns.recent_path.formerr": ["畸形请求", "FORMERR"],
+  "net.dns.recent_path.family_disabled": [
+    "地址族已关闭",
+    "Address family disabled",
+  ],
+  "net.dns.recent_path.forward_failed": ["转发失败", "Forwarding failed"],
 
   "net.modules.title": ["Surge 模块", "Surge modules"],
   "net.modules.import": ["导入模块 .sgmodule", "Import .sgmodule"],
@@ -627,6 +694,14 @@ export const network: MessageTable = {
   "net.connections.evidence.dns_cache": ["DNS 缓存", "DNS cache"],
   "net.connections.evidence.dns_cache_ambiguous": ["共享 IP", "Shared IP"],
   "net.connections.evidence.unknown": ["未知", "Unknown"],
+  "net.connections.evidence.fake_ip": ["Fake-IP 映射", "Fake-IP mapping"],
+  "net.connections.evidence.flow_hostname": ["目标域名", "Target hostname"],
+  "net.connections.evidence.dns_response": ["DNS 应答", "DNS response"],
+  "net.connections.evidence.shared_ip": [
+    "共享 IP 歧义",
+    "Shared IP (ambiguous)",
+  ],
+  "net.connections.dns_path": ["DNS 处理路径", "DNS path"],
   "net.connections.jump_app": ["应用策略", "App policy"],
   "net.connections.jump_process": ["进程", "Process"],
   "net.connections.jump_rule": ["规则", "Rules"],
@@ -1049,6 +1124,22 @@ export const network: MessageTable = {
   "net.transparent.active_hint": [
     "透明接管已生效：应用正常启动即可按策略运行；关闭窗口不会中断代理。",
     "Transparent routing is active: apps follow their policy when launched normally; closing the window does not stop the proxy.",
+  ],
+  "net.transparent.dns_summary": [
+    "DNS 接管：{mode} · 已处理 {queries} 次查询",
+    "DNS ingress: {mode} · {queries} queries handled",
+  ],
+  "net.transparent.dns_mode_fake": [
+    "Fake-IP 域名归因",
+    "Fake-IP domain attribution",
+  ],
+  "net.transparent.dns_mode_direct": [
+    "域名证据（Fake-IP 关闭）",
+    "Domain evidence (fake-IP off)",
+  ],
+  "net.transparent.dns_off": [
+    "未接管（系统解析器）",
+    "Not intercepted (system resolver)",
   ],
   "net.transparent.tun_switch": ["可选 TUN 开关", "Optional TUN switch"],
   "net.transparent.tun_hint": [

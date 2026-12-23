@@ -129,11 +129,11 @@ No account yet? [Get an OrcaRouter API key](https://www.orcarouter.ai/ref/ref_01
 
 | Platform | Package |
 |---|---|
-| macOS Apple Silicon | [MuxLayer 2.0.18](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.18/MuxLayer_2.0.18_aarch64.dmg) |
-| macOS Intel | [MuxLayer 2.0.18](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.18/MuxLayer_2.0.18_x64.dmg) |
-| Windows 10 / 11 | [MuxLayer 2.0.18](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.18/MuxLayer_2.0.18_x64-setup.exe) |
-| Debian / Ubuntu | [MuxLayer 2.0.18](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.18/MuxLayer_2.0.18_amd64.deb) |
-| Other Linux distros | [MuxLayer 2.0.18](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.18/MuxLayer_2.0.18_amd64.AppImage) |
+| macOS Apple Silicon | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_aarch64.dmg) |
+| macOS Intel | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_x64.dmg) |
+| Windows 10 / 11 | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_x64-setup.exe) |
+| Debian / Ubuntu | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_amd64.deb) |
+| Other Linux distros | [MuxLayer 2.0.19](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.19/MuxLayer_2.0.19_amd64.AppImage) |
 
 On macOS:
 

@@ -3,8 +3,9 @@
 // it authenticates to the bridge, forwards flow metadata, and relays the
 // payloads the gateway decides to tunnel. The only local decisions are:
 // - loopback traffic never reaches the provider (excluded by settings);
-// - ordinary DNS (port 53) is passed to the system resolver unless the
-//   extension's placement snapshot marks the source app as blocked;
+// - ordinary DNS (port 53) is claimed by the gateway DNS ingress when the
+//   placement snapshot enables dns_intercept (and the gateway is healthy);
+//   otherwise ordinary DNS stays on the system resolver;
 // - when the gateway IPC is unavailable, flows from apps that the snapshot
 //   marks as managed/blocked fail closed, while unlisted apps may fall back to
 //   the system stack only when a snapshot is present.
@@ -732,6 +733,16 @@ struct PlacementSnapshot: Codable {
     var revision: UInt64?
     var managed: [String]
     var blocked: [String]
+    var dnsIntercept: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case managed
+        case blocked
+        case dnsIntercept = "dns_intercept"
+    }
+
+    var interceptsDns: Bool { dnsIntercept ?? false }
 
     static func decode(from value: Any?) -> PlacementSnapshot? {
         guard let value,
@@ -777,10 +788,15 @@ enum FlowAdmission {
         }
         let managed = snapshot.intersects(keys: keys, with: snapshot.managed)
         if port == 53 {
-            // Ordinary DNS stays on the system resolver for unmanaged apps;
-            // blocked apps go to the gateway for a recorded rejection, and a
-            // managed app's DNS fails closed when the gateway is unavailable.
+            // With DNS interception enabled the gateway answers every DNS
+            // flow (blocked apps are rejected by the gateway policy); when the
+            // gateway is unavailable managed/blocked DNS fails closed while
+            // unmanaged flows stay on the system stack. Without interception
+            // the legacy pass-through behaviour is preserved.
             if healthy {
+                if snapshot.interceptsDns {
+                    return .claim
+                }
                 return blocked ? .claim : .passThrough
             }
             return blocked || managed ? .reject : .passThrough

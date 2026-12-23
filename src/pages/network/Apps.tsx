@@ -1079,8 +1079,9 @@ export function Apps() {
                 {connectionExit(selectedState.connection)}
               </KeyValue>
               <KeyValue label={t("net.connections.target")} mono>
-                {selectedState.connection.target_host}:
-                {selectedState.connection.target_port}
+                {selectedState.connection.domain ??
+                  selectedState.connection.target_host}
+                :{selectedState.connection.target_port}
               </KeyValue>
               <KeyValue label={t("net.connections.rule")}>
                 {selectedState.connection.rule_label ?? "—"}
@@ -1116,8 +1117,9 @@ export function Apps() {
                 {connectionExit(selectedState.oldConnection)}
               </KeyValue>
               <KeyValue label={t("net.connections.target")} mono>
-                {selectedState.oldConnection.target_host}:
-                {selectedState.oldConnection.target_port}
+                {selectedState.oldConnection.domain ??
+                  selectedState.oldConnection.target_host}
+                :{selectedState.oldConnection.target_port}
               </KeyValue>
               <Notice tone="neutral">
                 {t("net.apps.connection_before_policy")}

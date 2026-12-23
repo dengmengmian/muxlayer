@@ -1258,6 +1258,54 @@ describe("Secondary workspaces", () => {
     expect(saved.dns.ipv6).toBe(false);
   });
 
+  it("shows transparent DNS ingress stats, recent decisions and toggles Fake-IP", async () => {
+    api.dnsState.mockResolvedValue(
+      dnsState({
+        ingress: {
+          queries: 7,
+          fake_answers: 5,
+          direct_answers: 1,
+          forwarded: 1,
+          rejected: 0,
+          failures: 0,
+          fake_entries: 4,
+          evidence_entries: 3,
+        },
+        recent: [
+          {
+            at_ms: 1,
+            domain: "proxy.test",
+            qtype: 1,
+            app_key: "bundle:com.example.browser",
+            rule_id: "proxy_rule",
+            rule_label: "代理规则",
+            outbound_label: "代理出口",
+            outbound_kind: "socks5",
+            path: "fake_ip_proxy",
+            rcode: 0,
+            cached: false,
+            duration_ms: 12,
+          },
+        ],
+      })
+    );
+    await open("dns");
+    expect(
+      await screen.findByText(/接管查询 7 · Fake-IP 应答 5/)
+    ).toBeInTheDocument();
+    expect(await screen.findByText("proxy.test")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Fake-IP · 代理节点远端解析")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Fake-IP 域名映射" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
+    const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
+      typeof profile
+    >;
+    expect(saved.dns.fake_ip).toBe(true);
+  });
+
   it("generates a CA and persists exact-host capture policy", async () => {
     api.httpsDebugView.mockResolvedValue(
       httpsDebug({ ca_present: false, ca_fingerprint: null, ca_cert_pem: null })

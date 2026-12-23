@@ -24,8 +24,13 @@ use meshvia_types::{ErrorCode, MeshError};
 
 use crate::connections::{
     ConnectionFailure, ConnectionHandle, ConnectionMeta, ConnectionProtocol, ConnectionStatus,
-    ConnectionTracker, FailureCategory, IngressTag,
+    ConnectionTracker, FailureCategory, IngressTag, OutboundRef, RuleRef,
 };
+use crate::dns_ingress::{
+    answer_dns_query, attribute_target, dns_error_reply, evidence_name, AttributedTarget,
+    AttributionOutcome, DnsIngressContext,
+};
+use crate::dns_wire::MAX_DNS_MESSAGE;
 use crate::inbound::{
     classify_connect_failure, finish_relay, record_connect_failure, record_route_failure,
     relay_counted, IngressRouter, OutboundUdp, RateController, RouteDecision, RouteFailure,
@@ -348,6 +353,7 @@ pub(crate) struct TransparentSelection {
     pub max_connections: Option<u32>,
     pub active_counter: Arc<AtomicU64>,
     pub accepted_counter: Option<Arc<AtomicU64>>,
+    pub dns: Option<DnsIngressContext>,
 }
 
 // ── JSON line and datagram framing ──────────────────────────────
@@ -533,22 +539,89 @@ pub(crate) async fn evaluate(
     {
         Ok(decision) => {
             let is_dns = target.port == 53;
+            let dns_ingress = is_dns
+                && selection
+                    .dns
+                    .as_ref()
+                    .is_some_and(|context| context.config().ingress_enabled);
             let direct = decision.outbound.kind == "direct";
-            let kind = if is_dns || (!selection.managed && direct) {
+            let kind = if dns_ingress {
+                TransparentDecisionKind::Tunnel
+            } else if is_dns || (!selection.managed && direct) {
                 TransparentDecisionKind::PassThrough
             } else {
                 TransparentDecisionKind::Tunnel
             };
             let mut result = decision_from_route(&selection, kind, decision);
             if is_dns {
-                // Ordinary DNS is resolved by the system resolver on the
-                // direct path. A block policy still rejects before this
-                // branch because its route returns RuleRejected above.
-                result.detail = Some("dns_system_resolver".to_owned());
+                // Without the ingress, ordinary DNS stays on the system
+                // resolver; with it, the flow is tunnelled and answered by the
+                // gateway's DNS policy. A block policy still rejects above.
+                result.detail = Some(if dns_ingress {
+                    "dns_ingress".to_owned()
+                } else {
+                    "dns_system_resolver".to_owned()
+                });
             }
             result
         }
         Err(failure) => verdict_from_failure(&selection, failure),
+    }
+}
+
+fn apply_attribution_to_handle(handle: &ConnectionHandle, attributed: &AttributedTarget) {
+    handle.set_domain_evidence(
+        attributed.domain.as_deref(),
+        attributed.evidence.map(evidence_name),
+        attributed.dns_path.as_deref(),
+    );
+}
+
+fn merged_resolved(attributed: &AttributedTarget, decision_ips: &[IpAddr]) -> Vec<IpAddr> {
+    let mut merged = attributed.resolved_ips.clone();
+    for address in decision_ips {
+        if !merged.contains(address) {
+            merged.push(*address);
+        }
+    }
+    merged
+}
+
+fn socket_hint(target: &ProxyTarget) -> Option<SocketAddr> {
+    let host = target
+        .host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(&target.host);
+    host.parse::<IpAddr>()
+        .ok()
+        .map(|address| SocketAddr::new(address, target.port))
+}
+
+fn attribution_failure_reply(
+    selection: &TransparentSelection,
+    handle: &ConnectionHandle,
+    detail: &'static str,
+) -> TransparentFlowReply {
+    handle.finish_failed(
+        ConnectionStatus::Failed,
+        ConnectionFailure::new(
+            FailureCategory::DnsFailure,
+            Some(ErrorCode::DnsResolutionFailed.name().to_owned()),
+            Some(detail.to_owned()),
+        ),
+    );
+    TransparentFlowReply {
+        ok: false,
+        decision: TransparentDecisionKind::FailClosed,
+        connection_id: Some(handle.id()),
+        managed: selection.managed,
+        app_policy_id: selection.app_policy_id.clone(),
+        app_key: selection.app_key.clone(),
+        rule_id: None,
+        outbound_label: None,
+        error: Some(detail.to_owned()),
+        detail: Some(detail.to_owned()),
     }
 }
 
@@ -748,6 +821,42 @@ where
         return send_terminal_reply(&mut stream, &reply).await;
     };
 
+    let dns_enabled = selection
+        .dns
+        .as_ref()
+        .is_some_and(|context| context.config().ingress_enabled);
+    if target.port == 53 && dns_enabled {
+        return serve_dns_tcp_flow(stream, target, identity, selection, tracker).await;
+    }
+
+    let attributed = match selection.dns.as_ref() {
+        Some(context) => attribute_target(context, &target, &identity),
+        None => AttributionOutcome::Target(AttributedTarget {
+            target: target.clone(),
+            domain: None,
+            evidence: None,
+            resolved_ips: Vec::new(),
+            dns_path: None,
+        }),
+    };
+    let attributed = match attributed {
+        AttributionOutcome::Target(value) => value,
+        AttributionOutcome::FailClosed { detail } => {
+            let handle = tracker.begin_with_ingress(
+                ConnectionMeta {
+                    protocol: ConnectionProtocol::TransparentTcp,
+                    target: target.clone(),
+                    source: UNIDENTIFIED_SOURCE,
+                },
+                ingress_tag(&selection),
+            );
+            apply_identity_to_handle(&handle, &identity);
+            let reply = attribution_failure_reply(&selection, &handle, detail);
+            return send_terminal_reply(&mut stream, &reply).await;
+        }
+    };
+    let target = attributed.target.clone();
+
     let handle = tracker.begin_with_ingress(
         ConnectionMeta {
             protocol: ConnectionProtocol::TransparentTcp,
@@ -760,6 +869,7 @@ where
         handle: handle.clone(),
     };
     apply_identity_to_handle(&handle, &identity);
+    apply_attribution_to_handle(&handle, &attributed);
 
     let cancel = handle.cancel_token();
     let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
@@ -808,7 +918,7 @@ where
         Some(Ok(decision)) => decision,
     };
     handle.set_route(decision.rule.clone(), decision.outbound.clone());
-    handle.set_resolved(&decision.resolved_ips);
+    handle.set_resolved(&merged_resolved(&attributed, &decision.resolved_ips));
 
     let connect = tokio::time::timeout(CONNECT_TIMEOUT, decision.connector.connect(&target));
     let connected = tokio::select! {
@@ -888,6 +998,199 @@ where
     Ok(())
 }
 
+async fn serve_dns_tcp_flow<S>(
+    mut stream: S,
+    target: ProxyTarget,
+    identity: TransparentIdentity,
+    selection: TransparentSelection,
+    tracker: Arc<ConnectionTracker>,
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Some(context) = selection.dns.clone() else {
+        let reply = fail_reply(
+            TransparentDecisionKind::FailClosed,
+            Some(&selection),
+            "dns_ingress_unavailable",
+            Some("dns_ingress_unavailable".to_owned()),
+        );
+        return send_terminal_reply(&mut stream, &reply).await;
+    };
+    let handle = tracker.begin_with_ingress(
+        ConnectionMeta {
+            protocol: ConnectionProtocol::TransparentTcp,
+            target: target.clone(),
+            source: UNIDENTIFIED_SOURCE,
+        },
+        ingress_tag(&selection),
+    );
+    let _connection_guard = TcpConnectionGuard {
+        handle: handle.clone(),
+    };
+    apply_identity_to_handle(&handle, &identity);
+    handle.set_domain_evidence(None, Some("dns_query"), Some("dns_ingress_tcp"));
+    handle.set_detail("dns_ingress_tcp");
+    let cancel = handle.cancel_token();
+    if selection.router.rejects_all() {
+        let failure = RouteFailure {
+            kind: RouteFailureKind::RuleRejected,
+            rule: None,
+            outbound: None,
+            error: MeshError::with_context(
+                ErrorCode::PermissionDenied,
+                "application policy blocks all traffic",
+            ),
+        };
+        record_route_failure(&handle, &failure, ConnectionStatus::Rejected);
+        let reply = TransparentFlowReply {
+            ok: false,
+            decision: TransparentDecisionKind::Reject,
+            connection_id: Some(handle.id()),
+            managed: selection.managed,
+            app_policy_id: selection.app_policy_id.clone(),
+            app_key: selection.app_key.clone(),
+            rule_id: None,
+            outbound_label: None,
+            error: Some("被应用策略阻止".to_owned()),
+            detail: Some("rule_rejected".to_owned()),
+        };
+        return send_terminal_reply(&mut stream, &reply).await;
+    }
+    handle.set_route(
+        RuleRef {
+            id: "dns_ingress".to_owned(),
+            label: "DNS 入口".to_owned(),
+        },
+        OutboundRef {
+            id: "dns".to_owned(),
+            label: "DNS 策略".to_owned(),
+            kind: "dns".to_owned(),
+        },
+    );
+    handle.mark_active();
+    let reply = TransparentFlowReply {
+        ok: true,
+        decision: TransparentDecisionKind::Tunnel,
+        connection_id: Some(handle.id()),
+        managed: selection.managed,
+        app_policy_id: selection.app_policy_id.clone(),
+        app_key: selection.app_key.clone(),
+        rule_id: Some("dns_ingress".to_owned()),
+        outbound_label: Some("DNS 策略".to_owned()),
+        error: None,
+        detail: Some("dns_ingress".to_owned()),
+    };
+    if let Err(error) = write_json_line(&mut stream, &reply).await {
+        handle.finish_failed(
+            ConnectionStatus::Failed,
+            ConnectionFailure::new(
+                FailureCategory::IoError,
+                Some(error.code.name().to_owned()),
+                error.context.clone(),
+            ),
+        );
+        return Ok(());
+    }
+    let hint = socket_hint(&target);
+    loop {
+        let mut len_buf = [0u8; 2];
+        let read = tokio::select! {
+            _ = cancel.cancelled() => {
+                handle.finish_closed(Some("已由用户断开".to_owned()));
+                return Ok(());
+            }
+            read = tokio::time::timeout(Duration::from_secs(30), stream.read_exact(&mut len_buf)) => read,
+        };
+        match read {
+            Err(_) => {
+                handle.finish_closed(Some("DNS TCP 空闲关闭".to_owned()));
+                return Ok(());
+            }
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                handle.finish_closed(Some("连接已结束".to_owned()));
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                return Err(MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("reading DNS TCP length failed: {error}"),
+                ))
+            }
+            Ok(Ok(_)) => {}
+        }
+        let length = usize::from(u16::from_be_bytes(len_buf));
+        if length == 0 || length > MAX_DNS_MESSAGE {
+            handle.finish_closed(Some("DNS TCP 帧长度无效".to_owned()));
+            return Ok(());
+        }
+        let mut query = vec![0u8; length];
+        let read_query = tokio::select! {
+            _ = cancel.cancelled() => {
+                handle.finish_closed(Some("已由用户断开".to_owned()));
+                return Ok(());
+            }
+            read = tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut query)) => read,
+        };
+        match read_query {
+            Err(_) => {
+                handle.finish_closed(Some("DNS 查询读取超时".to_owned()));
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                return Err(MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("reading DNS TCP query failed: {error}"),
+                ))
+            }
+            Ok(Ok(_)) => {}
+        }
+        handle.add_upload(query.len() as u64);
+        let answer = tokio::time::timeout(
+            Duration::from_secs(8),
+            answer_dns_query(&context, &selection.router, &identity, &query, hint, true),
+        )
+        .await;
+        let response = match answer {
+            Ok(Some(response)) => response,
+            _ => match dns_error_reply(&query, 2, true) {
+                Some(response) => response,
+                None => continue,
+            },
+        };
+        let frame_len = (response.len() as u16).to_be_bytes();
+        let write = tokio::select! {
+            _ = cancel.cancelled() => {
+                handle.finish_closed(Some("已由用户断开".to_owned()));
+                return Ok(());
+            }
+            write = async {
+                stream.write_all(&frame_len).await.map_err(|error| {
+                    MeshError::with_context(
+                        ErrorCode::PlatformIo,
+                        format!("writing DNS TCP length failed: {error}"),
+                    )
+                })?;
+                stream.write_all(&response).await.map_err(|error| {
+                    MeshError::with_context(
+                        ErrorCode::PlatformIo,
+                        format!("writing DNS TCP response failed: {error}"),
+                    )
+                })?;
+                stream.flush().await.map_err(|error| {
+                    MeshError::with_context(
+                        ErrorCode::PlatformIo,
+                        format!("flushing DNS TCP response failed: {error}"),
+                    )
+                })?;
+                Ok::<(), MeshError>(())
+            } => write,
+        };
+        write?;
+        handle.add_download(response.len() as u64);
+    }
+}
+
 struct TcpConnectionGuard {
     handle: ConnectionHandle,
 }
@@ -904,6 +1207,228 @@ impl Drop for TcpConnectionGuard {
 }
 
 // ── UDP data plane ──────────────────────────────────────────────
+
+async fn serve_dns_udp_flow<S>(
+    mut read_half: tokio::io::ReadHalf<S>,
+    writer: Arc<AsyncMutex<tokio::io::WriteHalf<S>>>,
+    target: ProxyTarget,
+    identity: TransparentIdentity,
+    selection: TransparentSelection,
+    tracker: Arc<ConnectionTracker>,
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Some(context) = selection.dns.clone() else {
+        let reply = fail_reply(
+            TransparentDecisionKind::FailClosed,
+            Some(&selection),
+            "dns_ingress_unavailable",
+            Some("dns_ingress_unavailable".to_owned()),
+        );
+        let _ = write_json_line(&mut *writer.lock().await, &reply).await;
+        return Ok(());
+    };
+    let handle = tracker.begin_with_ingress(
+        ConnectionMeta {
+            protocol: ConnectionProtocol::TransparentUdp,
+            target: target.clone(),
+            source: UNIDENTIFIED_SOURCE,
+        },
+        ingress_tag(&selection),
+    );
+    apply_identity_to_handle(&handle, &identity);
+    handle.set_domain_evidence(None, Some("dns_query"), Some("dns_ingress_udp"));
+    handle.set_detail("dns_ingress_udp");
+    if selection.router.rejects_all() {
+        let failure = RouteFailure {
+            kind: RouteFailureKind::RuleRejected,
+            rule: None,
+            outbound: None,
+            error: MeshError::with_context(
+                ErrorCode::PermissionDenied,
+                "application policy blocks all traffic",
+            ),
+        };
+        record_route_failure(&handle, &failure, ConnectionStatus::Rejected);
+        let reply = TransparentFlowReply {
+            ok: false,
+            decision: TransparentDecisionKind::Reject,
+            connection_id: Some(handle.id()),
+            managed: selection.managed,
+            app_policy_id: selection.app_policy_id.clone(),
+            app_key: selection.app_key.clone(),
+            rule_id: None,
+            outbound_label: None,
+            error: Some("被应用策略阻止".to_owned()),
+            detail: Some("rule_rejected".to_owned()),
+        };
+        let _ = write_json_line(&mut *writer.lock().await, &reply).await;
+        return Ok(());
+    }
+    handle.set_route(
+        RuleRef {
+            id: "dns_ingress".to_owned(),
+            label: "DNS 入口".to_owned(),
+        },
+        OutboundRef {
+            id: "dns".to_owned(),
+            label: "DNS 策略".to_owned(),
+            kind: "dns".to_owned(),
+        },
+    );
+    handle.mark_active();
+    let reply = TransparentFlowReply {
+        ok: true,
+        decision: TransparentDecisionKind::Tunnel,
+        connection_id: Some(handle.id()),
+        managed: selection.managed,
+        app_policy_id: selection.app_policy_id.clone(),
+        app_key: selection.app_key.clone(),
+        rule_id: Some("dns_ingress".to_owned()),
+        outbound_label: Some("DNS 策略".to_owned()),
+        error: None,
+        detail: Some("dns_ingress".to_owned()),
+    };
+    if let Err(error) = write_json_line(&mut *writer.lock().await, &reply).await {
+        handle.finish_failed(
+            ConnectionStatus::Failed,
+            ConnectionFailure::new(
+                FailureCategory::IoError,
+                Some(error.code.name().to_owned()),
+                error.context.clone(),
+            ),
+        );
+        return Ok(());
+    }
+    let session_cancel = CancellationToken::new();
+    let cancel_watcher = watch_flow_cancel(&handle, session_cancel.clone());
+    let local_limit = Arc::new(tokio::sync::Semaphore::new(32));
+    let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let mut last_activity = tokio::time::Instant::now();
+    let outcome: Result<(), MeshError> = loop {
+        let remaining = UDP_IDLE.saturating_sub(last_activity.elapsed());
+        if remaining.is_zero() {
+            break Ok(());
+        }
+        let mut length = [0u8; 4];
+        let read = tokio::select! {
+            _ = session_cancel.cancelled() => break Ok(()),
+            read = tokio::time::timeout(remaining, read_half.read_exact(&mut length)) => read,
+        };
+        match read {
+            Err(_) => break Ok(()),
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => break Ok(()),
+            Ok(Err(error)) => {
+                break Err(MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("reading transparent DNS UDP frame failed: {error}"),
+                ))
+            }
+            Ok(Ok(_)) => {}
+        }
+        let body_len = u32::from_be_bytes(length) as usize;
+        if body_len == 0 || body_len > MAX_DATAGRAM_BODY {
+            break Err(MeshError::with_context(
+                ErrorCode::FrameTooLarge,
+                "transparent DNS UDP frame exceeded the limit",
+            ));
+        }
+        let mut body = vec![0u8; body_len];
+        let read_body = tokio::select! {
+            _ = session_cancel.cancelled() => break Ok(()),
+            read = read_half.read_exact(&mut body) => read,
+        };
+        if let Err(error) = read_body {
+            break Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("reading transparent DNS UDP payload failed: {error}"),
+            ));
+        }
+        last_activity = tokio::time::Instant::now();
+        let (datagram_target, payload) = match decode_datagram_frame(&body) {
+            Ok(parsed) => parsed,
+            Err(error) => break Err(error),
+        };
+        let permit = tokio::select! {
+            _ = session_cancel.cancelled() => break Ok(()),
+            permit = local_limit.clone().acquire_owned() => permit,
+        };
+        let Ok(permit) = permit else { break Ok(()) };
+        let task_context = context.clone();
+        let task_router = selection.router.clone();
+        let task_identity = identity.clone();
+        let task_writer = writer.clone();
+        let task_cancel = session_cancel.clone();
+        let task_handle = handle.clone();
+        let hint = socket_hint(&datagram_target);
+        tasks.spawn(async move {
+            let _permit = permit;
+            task_handle.add_upload(payload.len() as u64);
+            let answer = tokio::time::timeout(
+                Duration::from_secs(8),
+                answer_dns_query(
+                    &task_context,
+                    &task_router,
+                    &task_identity,
+                    &payload,
+                    hint,
+                    false,
+                ),
+            )
+            .await;
+            let response = match answer {
+                Ok(Some(response)) => response,
+                _ => match dns_error_reply(&payload, 2, false) {
+                    Some(response) => response,
+                    None => return,
+                },
+            };
+            let Ok(frame) = encode_datagram_frame(&datagram_target, &response) else {
+                return;
+            };
+            let write = tokio::select! {
+                _ = task_cancel.cancelled() => Ok(()),
+                write = async {
+                    let mut guard = task_writer.lock().await;
+                    guard.write_all(&frame).await.map_err(|error| {
+                        MeshError::with_context(
+                            ErrorCode::PlatformIo,
+                            format!("writing DNS UDP reply failed: {error}"),
+                        )
+                    })?;
+                    guard.flush().await.map_err(|error| {
+                        MeshError::with_context(
+                            ErrorCode::PlatformIo,
+                            format!("flushing DNS UDP reply failed: {error}"),
+                        )
+                    })?;
+                    Ok::<(), MeshError>(())
+                } => write,
+            };
+            if write.is_ok() {
+                task_handle.add_download(response.len() as u64);
+            }
+        });
+        while tasks.try_join_next().is_some() {}
+    };
+    session_cancel.cancel();
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    cancel_watcher.abort();
+    match outcome {
+        Ok(()) => handle.finish_closed(Some("连接已结束".to_owned())),
+        Err(error) => handle.finish_failed(
+            ConnectionStatus::Failed,
+            ConnectionFailure::new(
+                FailureCategory::IoError,
+                Some(error.code.name().to_owned()),
+                error.context.clone(),
+            ),
+        ),
+    }
+    Ok(())
+}
 
 struct UdpFlowEntry {
     handle: ConnectionHandle,
@@ -970,9 +1495,44 @@ where
         return Ok(());
     };
 
+    if target.port == 53
+        && selection
+            .dns
+            .as_ref()
+            .is_some_and(|context| context.config().ingress_enabled)
+    {
+        return serve_dns_udp_flow(read_half, writer, target, identity, selection, tracker).await;
+    }
     // Route the initial datagram target before accepting the flow so blocked
     // applications and TCP-only exits are refused without any payload leaving
     // the machine.
+    let attributed = match selection.dns.as_ref() {
+        Some(context) => match attribute_target(context, &target, &identity) {
+            AttributionOutcome::Target(value) => value,
+            AttributionOutcome::FailClosed { detail } => {
+                let handle = tracker.begin_with_ingress(
+                    ConnectionMeta {
+                        protocol: ConnectionProtocol::TransparentUdp,
+                        target: target.clone(),
+                        source: UNIDENTIFIED_SOURCE,
+                    },
+                    ingress_tag(&selection),
+                );
+                apply_identity_to_handle(&handle, &identity);
+                let reply = attribution_failure_reply(&selection, &handle, detail);
+                let _ = write_json_line(&mut *writer.lock().await, &reply).await;
+                return Ok(());
+            }
+        },
+        None => AttributedTarget {
+            target: target.clone(),
+            domain: None,
+            evidence: None,
+            resolved_ips: Vec::new(),
+            dns_path: None,
+        },
+    };
+    let target = attributed.target.clone();
     let initial_handle = tracker.begin_with_ingress(
         ConnectionMeta {
             protocol: ConnectionProtocol::TransparentUdp,
@@ -982,6 +1542,10 @@ where
         ingress_tag(&selection),
     );
     apply_identity_to_handle(&initial_handle, &identity);
+    for address in &attributed.resolved_ips {
+        let _ = address;
+    }
+    apply_attribution_to_handle(&initial_handle, &attributed);
     let routed_cancel = initial_handle.cancel_token();
     let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
     let routed = tokio::select! {
@@ -1030,7 +1594,7 @@ where
         Some(Ok(decision)) => decision,
     };
     initial_handle.set_route(decision.rule.clone(), decision.outbound.clone());
-    initial_handle.set_resolved(&decision.resolved_ips);
+    initial_handle.set_resolved(&merged_resolved(&attributed, &decision.resolved_ips));
 
     if !decision.connector.udp_supported() {
         let message = format!(
@@ -1192,11 +1756,45 @@ where
                 format!("reading transparent UDP payload failed: {error}"),
             ));
         }
-        let (datagram_target, payload) = match decode_datagram_frame(&body) {
+        let (datagram_raw, payload) = match decode_datagram_frame(&body) {
             Ok(parsed) => parsed,
             Err(error) => break Err(error),
         };
         last_activity = tokio::time::Instant::now();
+        let datagram_attributed = match selection.dns.as_ref() {
+            Some(context) => match attribute_target(context, &datagram_raw, &identity) {
+                AttributionOutcome::Target(value) => value,
+                AttributionOutcome::FailClosed { detail } => {
+                    let handle = tracker.begin_with_ingress(
+                        ConnectionMeta {
+                            protocol: ConnectionProtocol::TransparentUdp,
+                            target: datagram_raw.clone(),
+                            source: UNIDENTIFIED_SOURCE,
+                        },
+                        ingress_tag(&selection),
+                    );
+                    apply_identity_to_handle(&handle, &identity);
+                    handle.finish_failed(
+                        ConnectionStatus::Failed,
+                        ConnectionFailure::new(
+                            FailureCategory::DnsFailure,
+                            Some(ErrorCode::DnsResolutionFailed.name().to_owned()),
+                            Some(detail.to_owned()),
+                        ),
+                    );
+                    let _ = send_udp_error(&writer, detail).await;
+                    continue;
+                }
+            },
+            None => AttributedTarget {
+                target: datagram_raw.clone(),
+                domain: None,
+                evidence: None,
+                resolved_ips: Vec::new(),
+                dns_path: None,
+            },
+        };
+        let datagram_target = datagram_attributed.target.clone();
         let key = target_key(&datagram_target);
         let existing = {
             let flows = flows
@@ -1272,6 +1870,7 @@ where
             ingress_tag(&selection),
         );
         apply_identity_to_handle(&handle, &identity);
+        apply_attribution_to_handle(&handle, &datagram_attributed);
         let routed = selection
             .router
             .route_with_process(
@@ -1315,7 +1914,10 @@ where
             Ok(decision) => decision,
         };
         handle.set_route(decision.rule.clone(), decision.outbound.clone());
-        handle.set_resolved(&decision.resolved_ips);
+        handle.set_resolved(&merged_resolved(
+            &datagram_attributed,
+            &decision.resolved_ips,
+        ));
         if !decision.connector.udp_supported() {
             let message = format!(
                 "出口 {} 不支持 UDP（出口协议无 UDP 数据面）",
