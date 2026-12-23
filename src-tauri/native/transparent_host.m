@@ -189,8 +189,9 @@ static NSString *mux_extension_error_code(NSError *error) {
         case OSSystemExtensionErrorExtensionMissingIdentifier:
             return @"extension_not_found";
         case OSSystemExtensionErrorCodeSignatureInvalid:
-        case OSSystemExtensionErrorValidationFailed:
             return @"signing_invalid";
+        case OSSystemExtensionErrorValidationFailed:
+            return @"validation_failed";
         case OSSystemExtensionErrorForbiddenBySystemPolicy:
             return @"forbidden_by_system_policy";
         case OSSystemExtensionErrorAuthorizationRequired:

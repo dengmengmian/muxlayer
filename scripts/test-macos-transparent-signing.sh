@@ -45,3 +45,26 @@ export MUXLAYER_ARCH=x86_64
 unset MUXLAYER_HOST_APP MUXLAYER_HOST_PROFILE MUXLAYER_SIGN_IDENTITY MUXLAYER_EXTENSION_PROFILE
 bash scripts/build-macos-transparent-extension.sh "$tmp/intel"
 lipo "$tmp/intel/$id.transparent.systemextension/Contents/MacOS/TransparentProxy" -verify_arch x86_64 || { echo "Intel extension missing x86_64"; exit 1; }
+
+# OSSystemExtensionErrorValidationFailed includes category validation failures,
+# such as a Mach service name outside the provider's App Groups.
+cat > "$tmp/errors.m" <<'TEST'
+#import "transparent_host.m"
+int main(void) {
+    @autoreleasepool {
+        NSError *error = [NSError errorWithDomain:OSSystemExtensionErrorDomain
+                                            code:OSSystemExtensionErrorValidationFailed
+                                        userInfo:nil];
+        NSString *kind = mux_extension_error_code(error);
+        if (![kind isEqualToString:@"validation_failed"]) {
+            NSLog(@"Expected validation_failed, got %@", kind);
+            return 1;
+        }
+    }
+    return 0;
+}
+TEST
+clang -fobjc-arc -Wno-nullability-completeness -Wno-deprecated-declarations -Isrc-tauri/native "$tmp/errors.m" \
+  -framework Foundation -framework NetworkExtension -framework SystemExtensions \
+  -framework Security -o "$tmp/errors"
+"$tmp/errors"

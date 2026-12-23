@@ -382,7 +382,9 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
             "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install），请使用包含该能力的 Developer ID provisioning profile 重新签名",
             true,
         ),
-        "signing_invalid" | "validation_failed" => ("系统扩展签名或 provisioning profile 无效", true),
+        "validation_failed" if raw_message.trim().is_empty() => ("macOS 未通过网络扩展配置校验", true),
+        "validation_failed" => (raw_message, false),
+        "signing_invalid" => ("系统扩展签名或 provisioning profile 无效", true),
         "unsupported_bundle_location" => {
             ("请先把 MuxLayer 安装到 /Applications，再启用系统扩展", true)
         }
@@ -788,4 +790,17 @@ pub fn network_app_icon(
 ) -> Result<Option<String>, AppError> {
     let _ = service(&state)?;
     Ok(muxlayer_network::apps::app_icon_data_uri(&identity_key))
+}
+
+#[cfg(test)]
+mod transparent_error_tests {
+    #[test]
+    fn validation_failure_does_not_blame_signing() {
+        let error = super::transparent_host_error(
+            "transparent_activation_failed",
+            &serde_json::json!({"error":"validation_failed","message":"Invalid NEMachServiceName"}),
+        );
+        assert!(!error.message.contains("签名"));
+        assert!(error.message.contains("NEMachServiceName"));
+    }
 }
