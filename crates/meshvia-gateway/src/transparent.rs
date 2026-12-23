@@ -544,9 +544,13 @@ pub(crate) async fn evaluate(
                     .as_ref()
                     .is_some_and(|context| context.config().ingress_enabled);
             let direct = decision.outbound.kind == "direct";
+            let fake_target = target
+                .host
+                .parse::<IpAddr>()
+                .is_ok_and(crate::domain::FakeIpPool::is_fake_ip);
             let kind = if dns_ingress {
                 TransparentDecisionKind::Tunnel
-            } else if is_dns || (!selection.managed && direct) {
+            } else if is_dns || (!selection.managed && direct && !fake_target) {
                 TransparentDecisionKind::PassThrough
             } else {
                 TransparentDecisionKind::Tunnel

@@ -518,6 +518,14 @@ async fn evaluate_uses_application_policy_before_global_rules_and_never_falls_ba
     assert_eq!(unmanaged.kind, TransparentDecisionKind::PassThrough);
     assert!(!unmanaged.managed);
 
+    // A Fake-IP cannot be dialed by the system stack, so even an unmanaged
+    // direct decision for a Fake-IP target must be tunnelled back through the
+    // gateway to recover the real destination from DNS mapping/evidence.
+    let fake_target = ProxyTarget::new("198.18.1.1", 80).unwrap();
+    let unmanaged_fake = rt.evaluate_transparent_flow(&fake_target, &unlisted).await;
+    assert_eq!(unmanaged_fake.kind, TransparentDecisionKind::Tunnel);
+    assert_eq!(unmanaged_fake.outbound_kind.as_deref(), Some("direct"));
+
     // Unmanaged application whose traffic matches a global proxy rule is
     // tunnelled (not passed through) and stays unmanaged.
     let unmanaged_proxy = rt.evaluate_transparent_flow(&echo_target, &unlisted).await;
