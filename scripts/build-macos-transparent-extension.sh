@@ -70,7 +70,22 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
     exit 2
   fi
   cp "$PROFILE" "$BUNDLE/Contents/embedded.provisionprofile"
-  codesign --force --options runtime --timestamp \
+  sign_with_timestamp_retry() {
+    local attempt=1 output
+    while true; do
+      if output=$(codesign "$@" 2>&1); then
+        return 0
+      fi
+      if [[ "$output" == *"timestamp service is not available"* && "$attempt" -lt 3 ]]; then
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+        continue
+      fi
+      printf '%s\n' "$output" >&2
+      return 1
+    done
+  }
+  sign_with_timestamp_retry --force --options runtime --timestamp \
     --sign "$SIGN_IDENTITY" \
     --entitlements "$OUT/TransparentProxy.entitlements" \
     "$BUNDLE"
@@ -81,7 +96,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
     mkdir -p "$extensions"
     ditto "$BUNDLE" "$extensions/$EXTENSION_ID.systemextension"
     cp "$HOST_PROFILE" "$APP/Contents/embedded.provisionprofile"
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    sign_with_timestamp_retry --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
       --entitlements "$ROOT/packaging/macos/transparent/MuxLayer-R9.entitlements.template" "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
     echo "signed: $APP"

@@ -506,15 +506,7 @@ impl InboundOutbound for DirectOutbound {
     }
 
     async fn udp_associate(&self) -> Result<Arc<dyn OutboundUdp>, MeshError> {
-        let v4 = UdpSocket::bind("127.0.0.1:0").await.map_err(|error| {
-            MeshError::with_context(
-                ErrorCode::PlatformIo,
-                format!("binding a direct IPv4 UDP association failed: {error}"),
-            )
-        })?;
-        // IPv6 loopback may be unavailable on a reduced host; that disables
-        // IPv6 targets for this association but must not disable IPv4.
-        let v6 = UdpSocket::bind("[::1]:0").await.ok();
+        let (v4, v6) = bind_direct_udp_sockets().await?;
         Ok(Arc::new(DirectUdp {
             v4,
             v6,
@@ -582,6 +574,22 @@ impl InboundOutbound for DirectOutbound {
             ),
         ))
     }
+}
+
+/// Direct UDP egress must bind wildcard addresses: a socket bound to
+/// 127.0.0.1 cannot send to LAN/remote targets (EINVAL / Can't assign
+/// requested address). Each association still gets its own ephemeral port.
+async fn bind_direct_udp_sockets() -> Result<(UdpSocket, Option<UdpSocket>), MeshError> {
+    let v4 = UdpSocket::bind("0.0.0.0:0").await.map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::PlatformIo,
+            format!("binding a direct IPv4 UDP association failed: {error}"),
+        )
+    })?;
+    // IPv6 may be unavailable on a reduced host; that disables IPv6 targets
+    // for this association but must not disable IPv4.
+    let v6 = UdpSocket::bind("[::]:0").await.ok();
+    Ok((v4, v6))
 }
 
 struct DirectUdp {
@@ -3470,5 +3478,29 @@ mod tests {
         assert_eq!(by_id(upstream.id()).status, ConnectionStatus::Failed);
         assert_eq!(snapshot.failures.len(), 1);
         assert_eq!(snapshot.failures[0].id, upstream.id());
+    }
+}
+
+#[cfg(test)]
+mod direct_udp_bind_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn direct_udp_association_binds_wildcard_for_non_loopback_targets() {
+        let (v4, v6) = bind_direct_udp_sockets()
+            .await
+            .expect("bind direct UDP sockets");
+        let v4_addr = v4.local_addr().expect("ipv4 local address");
+        assert!(
+            v4_addr.ip().is_unspecified(),
+            "direct IPv4 UDP must bind wildcard, got {v4_addr}"
+        );
+        if let Some(v6) = v6 {
+            let v6_addr = v6.local_addr().expect("ipv6 local address");
+            assert!(
+                v6_addr.ip().is_unspecified(),
+                "direct IPv6 UDP must bind wildcard, got {v6_addr}"
+            );
+        }
     }
 }

@@ -357,26 +357,24 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         }
     }
 
+    private func admission(keys: [String], port: UInt16) -> FlowDisposition {
+        let state = currentSnapshotState()
+        return FlowAdmission.decide(
+            keys: keys,
+            port: port,
+            snapshot: state.snapshot,
+            healthy: state.healthy
+        )
+    }
+
     /// Returns true when the flow must be terminated rather than passed to
     /// the system stack.
     private func shouldClaim(keys: [String], port: UInt16) -> Bool {
-        let state = currentSnapshotState()
-        let blocked = state.snapshot?.intersects(keys: keys, with: state.snapshot?.blocked ?? []) ?? false
-        if port == 53 {
-            // Ordinary DNS stays on the system resolver for non-blocked apps;
-            // blocked apps also lose their DNS queries.
-            return blocked
-        }
-        if state.healthy {
+        let disposition = admission(keys: keys, port: port)
+        if disposition == .reject {
             return true
         }
-        guard let snapshot = state.snapshot else {
-            // No placement snapshot yet: fail closed for every flow so a
-            // proxied application can never leak while the gateway is down.
-            return true
-        }
-        let managed = snapshot.intersects(keys: keys, with: snapshot.managed)
-        return blocked || managed
+        return disposition == .claim
     }
 
     private func makeMeta(
@@ -479,8 +477,23 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         )
         let path = stateQueue.sync { socketPath }
         let token = stateQueue.sync { self.token }
-        workQueue.async { [weak self] in
-            self?.startUDPFlow(flow: flow, flowId: flowId, meta: meta, path: path, token: token)
+        // The system requires the flow to be opened on the provider's flow
+        // delivery queue before handleNewUDPFlow returns. Deferring open()
+        // onto a worker queue makes the kernel close the flow with
+        // NEAppProxyFlowErrorPeerReset before it can be proxied.
+        let fallbackHost = remote.host.contains(":") ? "::" : "0.0.0.0"
+        let localEndpoint = flow.localFlowEndpoint
+            ?? Network.NWEndpoint.hostPort(host: Network.NWEndpoint.Host(fallbackHost), port: .any)
+        flow.open(withLocalFlowEndpoint: localEndpoint) { [weak self] openError in
+            guard let self else { return }
+            if let openError {
+                let nsError = openError as NSError
+                self.logger.error("UDP flow \(flowId, privacy: .public) open failed: \(nsError.domain, privacy: .public) \(nsError.code) \(openError.localizedDescription, privacy: .public)")
+                return
+            }
+            self.workQueue.async {
+                self.startUDPGateway(flow: flow, flowId: flowId, meta: meta, path: path, token: token)
+            }
         }
         return true
     }
@@ -525,40 +538,37 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         }
     }
 
-    private func startUDPFlow(
+    private func startUDPGateway(
         flow: NEAppProxyUDPFlow,
         flowId: String,
         meta: TransparentFlowMeta,
         path: String,
         token: String
     ) {
-        flow.open(withLocalFlowEndpoint: nil) { [weak self] openError in
+        logger.debug("UDP flow \(flowId, privacy: .public) opened; requesting gateway decision")
+        GatewayFlowConnection.open(path: path, token: token, op: "udp_flow", meta: meta) {
+            [weak self] result in
             guard let self else { return }
-            if openError != nil {
-                return
-            }
-            GatewayFlowConnection.open(path: path, token: token, op: "udp_flow", meta: meta) {
-                [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .failure:
-                    self.closeFlowAfterOpen(flow, code: .refused)
-                case .success(let (connection, reply)):
-                    guard reply.ok, reply.decision == "tunnel" else {
-                        connection.close()
-                        let code: NEAppProxyFlowError.Code = (reply.decision == "reject") ? .refused : .hostUnreachable
-                        self.closeFlowAfterOpen(flow, code: code)
-                        return
-                    }
-                    let relay = UDPFlowRelay(
-                        id: flowId,
-                        flow: flow,
-                        connection: connection,
-                        provider: self
-                    )
-                    self.registerFlow(relay)
-                    relay.start()
+            switch result {
+            case .failure(let error):
+                self.logger.error("UDP flow \(flowId, privacy: .public) gateway handshake failed: \(error.localizedDescription, privacy: .public)")
+                self.closeFlowAfterOpen(flow, code: .refused)
+            case .success(let (connection, reply)):
+                self.logger.debug("UDP flow \(flowId, privacy: .public) gateway reply ok=\(reply.ok, privacy: .public) decision=\(reply.decision, privacy: .public)")
+                guard reply.ok, reply.decision == "tunnel" else {
+                    connection.close()
+                    let code: NEAppProxyFlowError.Code = (reply.decision == "reject") ? .refused : .hostUnreachable
+                    self.closeFlowAfterOpen(flow, code: code)
+                    return
                 }
+                let relay = UDPFlowRelay(
+                    id: flowId,
+                    flow: flow,
+                    connection: connection,
+                    provider: self
+                )
+                self.registerFlow(relay)
+                relay.start()
             }
         }
     }
@@ -781,15 +791,20 @@ final class UDPFlowRelay: FlowRelay {
                 self.queue.async {
                     guard !self.closed else { return }
                     if let error {
+                        self.provider?.log("UDP flow \(self.id) read error: \(error.localizedDescription)")
                         self.finish(error: error)
                         return
                     }
                     guard let pairs, !pairs.isEmpty else {
+                        // No datagrams and no error means the peer side of the
+                        // flow is gone; finish instead of spinning on read.
+                        self.finish(error: nil)
                         return
                     }
                     for (data, endpoint) in pairs {
                         guard let remote = EndpointHelper.hostAndPort(endpoint),
                               let frame = IPCFrame.encodeDatagram(host: remote.host, port: remote.port, payload: data) else {
+                            self.provider?.log("UDP flow \(self.id) dropped datagram with unsupported endpoint")
                             continue
                         }
                         self.connection.socket.write(frame)

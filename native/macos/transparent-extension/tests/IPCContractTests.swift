@@ -244,6 +244,49 @@ func testNestedHelperAggregatesToOutermostBundle() throws {
     try check(resolved.label == "Main", "expected main app label, got \(String(describing: resolved.label))")
 }
 
+
+func testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown() throws {
+    let snapshot = PlacementSnapshot(revision: 1, managed: ["bundle:com.example.proxied"], blocked: ["bundle:com.example.blocked"])
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: true) == .passThrough, "healthy gateway keeps ordinary DNS on the system resolver")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: false) == .reject, "managed app DNS must fail closed when the gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 53, snapshot: snapshot, healthy: false) == .passThrough, "unmanaged app DNS may stay direct when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.blocked"], port: 53, snapshot: snapshot, healthy: true) == .claim, "blocked DNS goes to the gateway so the rejection is recorded")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 53, snapshot: nil, healthy: false) == .reject, "missing snapshot fails closed for all DNS")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 443, snapshot: snapshot, healthy: false) == .passThrough, "unmanaged non-DNS flow stays direct when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 443, snapshot: snapshot, healthy: false) == .reject, "managed non-DNS flow fails closed when gateway is down")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 443, snapshot: nil, healthy: false) == .reject, "missing snapshot fails closed for non-DNS flow")
+    try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: 443, snapshot: snapshot, healthy: true) == .claim, "healthy gateway claims non-DNS flows")
+}
+
+
+func testDatagramFrameEncodingMatchesGatewayWireFormat() throws {
+    let payload = Data("hello".utf8)
+    guard let frame = IPCFrame.encodeDatagram(host: "10.9.9.107", port: 19_000, payload: payload) else {
+        throw TestFailure.failed("IPv4 datagram encoding returned nil")
+    }
+    let expected: [UInt8] = [0, 0, 0, 12, 4, 10, 9, 9, 107, 0x4A, 0x38] + Array(payload)
+    try check(Array(frame) == expected, "IPv4 datagram frame bytes mismatch: \(Array(frame).map { String(format: "%02x", $0) }.joined())")
+    guard case .datagram(let host, let port, let data)? = IPCFrame.decodeDatagramBody(frame.subdata(in: 4..<frame.count)) else {
+        throw TestFailure.failed("IPv4 datagram body did not decode")
+    }
+    try check(host == "10.9.9.107" && port == 19_000 && data == payload, "IPv4 datagram body round trip failed: \(host):\(port)")
+
+    guard let v6frame = IPCFrame.encodeDatagram(host: "2001:db8::1", port: 53, payload: Data([0x78])) else {
+        throw TestFailure.failed("IPv6 datagram encoding returned nil")
+    }
+    let expectedV6: [UInt8] = [0, 0, 0, 20, 6, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 53, 0x78]
+    try check(Array(v6frame) == expectedV6, "IPv6 datagram frame bytes mismatch: \(Array(v6frame).map { String(format: "%02x", $0) }.joined())")
+    guard case .datagram(let host6, let port6, let data6)? = IPCFrame.decodeDatagramBody(v6frame.subdata(in: 4..<v6frame.count)) else {
+        throw TestFailure.failed("IPv6 datagram body did not decode")
+    }
+    try check(host6 == "2001:db8::1" && port6 == 53 && data6 == Data([0x78]), "IPv6 datagram body round trip failed: \(host6):\(port6)")
+
+    guard case .error(let message)? = IPCFrame.decodeDatagramBody(Data([0, 1]) + Data("unsupported".utf8)) else {
+        throw TestFailure.failed("UDP error frame did not decode")
+    }
+    try check(message == "unsupported", "UDP error frame message mismatch: \(message)")
+}
+
 final class Box<T> {
     var value: T?
 }
@@ -256,6 +299,8 @@ struct IPCContractTests {
             ("eof_before_flow_reply_fails_handshake", testEOFBeforeFlowReplyFailsHandshake),
             ("protocol_error_closes_without_deadlock", testProtocolErrorClosesWithoutDeadlock),
             ("nested_helper_aggregates_to_outermost_bundle", testNestedHelperAggregatesToOutermostBundle),
+            ("flow_admission_fails_closed_for_managed_dns_when_gateway_down", testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown),
+            ("datagram_frame_encoding_matches_gateway_wire_format", testDatagramFrameEncodingMatchesGatewayWireFormat),
         ]
         var failed = 0
         for (name, body) in tests {

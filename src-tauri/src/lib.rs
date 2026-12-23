@@ -846,6 +846,10 @@ pub fn run() {
                     Ok(service) => {
                         tauri::async_runtime::spawn(async move {
                             service.start_background().await;
+                            crate::app::commands::network::restore_transparent_host_after_connect(
+                                &service,
+                            )
+                            .await;
                         });
                     }
                     Err(error) => {

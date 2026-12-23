@@ -172,10 +172,10 @@ enum IPCFrame {
         var body = Data()
         if let ipv4 = IPv4Address(host) {
             body.append(4)
-            withUnsafeBytes(of: ipv4.rawValue) { body.append(contentsOf: $0) }
+            body.append(ipv4.rawValue)
         } else if let ipv6 = IPv6Address(host) {
             body.append(6)
-            withUnsafeBytes(of: ipv6.rawValue) { body.append(contentsOf: $0) }
+            body.append(ipv6.rawValue)
         } else {
             return nil
         }
@@ -746,6 +746,49 @@ struct PlacementSnapshot: Codable {
         guard !keys.isEmpty, !list.isEmpty else { return false }
         let set = Set(list)
         return keys.contains { set.contains($0) }
+    }
+}
+
+enum FlowDisposition: Equatable {
+    /// Let the system networking stack handle the flow directly.
+    case passThrough
+    /// Claim the flow and forward it to the gateway for policy evaluation.
+    case claim
+    /// Terminate the flow without sending any payload or DNS query onward.
+    case reject
+}
+
+enum FlowAdmission {
+    /// Decide whether the provider should claim a flow. Ordinary DNS stays on
+    /// the system resolver while the gateway is healthy; blocked applications
+    /// lose DNS, and when the gateway is unavailable every managed or blocked
+    /// application (including its DNS) fails closed.
+    static func decide(
+        keys: [String],
+        port: UInt16,
+        snapshot: PlacementSnapshot?,
+        healthy: Bool
+    ) -> FlowDisposition {
+        let blocked = snapshot?.intersects(keys: keys, with: snapshot?.blocked ?? []) ?? false
+        guard let snapshot else {
+            // No placement snapshot yet: fail closed for every flow so a
+            // proxied application can never leak while the gateway is down.
+            return .reject
+        }
+        let managed = snapshot.intersects(keys: keys, with: snapshot.managed)
+        if port == 53 {
+            // Ordinary DNS stays on the system resolver for unmanaged apps;
+            // blocked apps go to the gateway for a recorded rejection, and a
+            // managed app's DNS fails closed when the gateway is unavailable.
+            if healthy {
+                return blocked ? .claim : .passThrough
+            }
+            return blocked || managed ? .reject : .passThrough
+        }
+        if healthy {
+            return .claim
+        }
+        return blocked || managed ? .reject : .passThrough
     }
 }
 

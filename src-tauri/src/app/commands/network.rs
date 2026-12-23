@@ -313,6 +313,67 @@ pub async fn network_delete_subscription(
     json(&saved)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransparentRestorePlan {
+    Skip,
+    ActivateAndStart,
+}
+
+/// Decide whether a running gateway with a persisted transparent intent needs
+/// the host to (re)activate the extension and start its tunnel after launch,
+/// auto-connect, or a reconnect. An already connected tunnel is left intact.
+pub(crate) fn transparent_restore_plan(
+    enabled: bool,
+    bridge_running: bool,
+    gateway_ready: bool,
+    embedded: bool,
+    entitlement: bool,
+    connection_state: &str,
+    connected_clients: u64,
+) -> TransparentRestorePlan {
+    if !enabled || !bridge_running || !gateway_ready || !embedded || !entitlement {
+        return TransparentRestorePlan::Skip;
+    }
+    // A tunnel that survived a host crash still points at the previous bridge
+    // token/socket. Only skip when the extension is actually attached to this
+    // bridge; otherwise reactivate and restart it with fresh options.
+    if connection_state == "connected" && connected_clients > 0 {
+        return TransparentRestorePlan::Skip;
+    }
+    TransparentRestorePlan::ActivateAndStart
+}
+
+/// Restore the host-side transparent tunnel after the service connected on its
+/// own (persisted auto-connect). Failures are logged, never fatal to startup.
+pub async fn restore_transparent_host_after_connect(
+    service_instance: &muxlayer_network::service::NetworkService,
+) {
+    let Ok(status) = service_instance.transparent_status().await else {
+        return;
+    };
+    let host = crate::app::transparent_host::status("").await;
+    let plan = transparent_restore_plan(
+        status.enabled,
+        status.bridge_running,
+        status.gateway_ready,
+        host.get("embedded").and_then(|value| value.as_bool()) == Some(true),
+        host.get("host_entitlement").and_then(|value| value.as_bool()) == Some(true),
+        host.get("connection_state")
+            .and_then(|value| value.as_str())
+            .unwrap_or("unknown"),
+        status.connected_clients,
+    );
+    if plan == TransparentRestorePlan::Skip {
+        return;
+    }
+    let activated = crate::app::transparent_host::activate("").await;
+    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        eprintln!("[transparent] restore activate failed: {activated}");
+        return;
+    }
+    start_transparent_host_from_status(service_instance, &status).await;
+}
+
 async fn start_transparent_host_from_status(
     service_instance: &muxlayer_network::service::NetworkService,
     status: &muxlayer_network::service::TransparentStatus,
@@ -838,6 +899,26 @@ pub fn network_app_icon(
 
 #[cfg(test)]
 mod transparent_error_tests {
+    use super::TransparentRestorePlan::*;
+    use super::transparent_restore_plan;
+
+    #[test]
+    fn restore_requires_enabled_bridge_gateway_and_entitlements() {
+        assert_eq!(transparent_restore_plan(false, true, true, true, true, "disconnected", 0), Skip);
+        assert_eq!(transparent_restore_plan(true, false, true, true, true, "disconnected", 0), Skip);
+        assert_eq!(transparent_restore_plan(true, true, false, true, true, "disconnected", 0), Skip);
+        assert_eq!(transparent_restore_plan(true, true, true, false, true, "disconnected", 0), Skip);
+        assert_eq!(transparent_restore_plan(true, true, true, true, false, "disconnected", 0), Skip);
+    }
+
+    #[test]
+    fn restore_starts_tunnel_for_stale_or_absent_session_and_skips_attached_one() {
+        assert_eq!(transparent_restore_plan(true, true, true, true, true, "disconnected", 0), ActivateAndStart);
+        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connecting", 0), ActivateAndStart);
+        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connected", 0), ActivateAndStart);
+        assert_eq!(transparent_restore_plan(true, true, true, true, true, "connected", 1), Skip);
+    }
+
     #[test]
     fn validation_failure_does_not_blame_signing() {
         let error = super::transparent_host_error(
