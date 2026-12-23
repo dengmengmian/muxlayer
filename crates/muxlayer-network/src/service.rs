@@ -3194,6 +3194,14 @@ impl NetworkService {
         Ok(())
     }
 
+    /// STOP_REQUESTED → STOP_NEW_MAPPINGS: called before the host stops the
+    /// extension so no new Fake-IP mapping can be created while draining.
+    pub async fn begin_transparent_stop(&self) -> NetworkResult<()> {
+        let _op = self.op.lock().await;
+        self.runtime.begin_dns_ingress_stop();
+        Ok(())
+    }
+
     /// Persist and apply the user's transparent application proxy intent.
     /// Enabling requires a running gateway and a startable bridge; failure
     /// leaves the intent unchanged.
@@ -3213,17 +3221,25 @@ impl NetworkService {
                     "请先启动本地代理，再开启透明应用代理",
                 ));
             }
-            self.start_transparent_bridge_inner()?;
+            if let Err(error) = self.start_transparent_bridge_inner() {
+                self.runtime.begin_dns_ingress_stop();
+                return Err(error);
+            }
+            self.runtime.resume_dns_ingress();
             if let Err(error) = self.persist_transparent_intent(true) {
                 self.stop_transparent_bridge_inner().await;
+                self.runtime.begin_dns_ingress_stop();
                 return Err(error);
             }
         } else {
+            // STOP_REQUESTED → STOP_NEW_MAPPINGS → DRAIN_OR_INVALIDATE →
+            // RELEASE_OWNED_STATE. Gate new mappings before draining sessions;
+            // once the bridge is stopped, quarantine active Fake-IPs (so stale
+            // caches fail closed instead of reaching another domain) and
+            // persist the empty mapping state.
+            self.runtime.begin_dns_ingress_stop();
             self.stop_transparent_bridge_inner().await;
-            // Stopping transparent takeover invalidates the synthetic
-            // addresses handed out while it was active. Clearing them makes
-            // cached stale Fake-IPs fail closed instead of egressing later.
-            self.runtime.clear_dns_state();
+            self.runtime.invalidate_dns_state_for_stop();
             self.persist_transparent_intent(false)?;
         }
         drop(_op);

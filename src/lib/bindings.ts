@@ -2735,12 +2735,13 @@ async networkSetTransparentEnabled(enabled: boolean) : Promise<Result<string, Ap
 }
 },
 /**
- * Stop the extension, clear preferences and request deactivation. Used by
- * uninstall guidance and test cleanup; never runs as part of normal quit.
+ * Advanced management only: stop the extension, clear preferences and
+ * request deactivation. Requires an explicit `confirm = true` from a separate
+ * confirmation flow; normal transparent on/off never calls this command.
  */
-async networkTransparentUninstall() : Promise<Result<string, AppError>> {
+async networkTransparentUninstall(confirm: boolean) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("network_transparent_uninstall") };
+    return { status: "ok", data: await TAURI_INVOKE("network_transparent_uninstall", { confirm }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

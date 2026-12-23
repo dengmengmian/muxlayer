@@ -19,6 +19,7 @@ import type {
   Rule,
   RuleSet,
   Target,
+  TransparentHostStatus,
 } from "@/types/network";
 
 /// 首次加载显示骨架，后续轮询静默刷新，轮询结果不会覆盖较新的手动刷新。
@@ -80,6 +81,69 @@ export function useResource<T>(
     loading,
     refresh: () => run(false),
     refreshSilent: () => run(true),
+  };
+}
+
+/// Truthful system-extension status derived only from host-reported fields;
+/// never claims system approval unless the host reports activation.
+export function extensionStatus(host: TransparentHostStatus): {
+  labelKey: string;
+  tone: Tone;
+  ready: boolean;
+} {
+  if (!host.embedded) {
+    return {
+      labelKey: "net.transparent.extension_not_embedded",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  if (!host.host_entitlement) {
+    return {
+      labelKey: "net.transparent.extension_permission_missing",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  if (host.activation_state === "activated") {
+    return {
+      labelKey: "net.transparent.extension_ready",
+      tone: "live",
+      ready: true,
+    };
+  }
+  if (
+    [
+      "needs_user_approval",
+      "requesting",
+      "will_activate_after_reboot",
+      "deactivation_pending_reboot",
+    ].includes(host.activation_state)
+  ) {
+    return {
+      labelKey: "net.transparent.extension_pending",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  if (host.configured && host.enabled) {
+    return {
+      labelKey: "net.transparent.extension_enabled",
+      tone: "live",
+      ready: true,
+    };
+  }
+  if (host.configured) {
+    return {
+      labelKey: "net.transparent.extension_disabled",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  return {
+    labelKey: "net.transparent.extension_not_installed",
+    tone: "neutral",
+    ready: false,
   };
 }
 

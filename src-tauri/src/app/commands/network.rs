@@ -511,6 +511,49 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
     }
 }
 
+/// Host connection states that mean the tunnel has not finished stopping.
+pub(crate) fn transparent_host_transitional(host: &serde_json::Value) -> bool {
+    matches!(
+        host.get("connection_state")
+            .and_then(|value| value.as_str())
+            .unwrap_or(""),
+        "connected" | "connecting" | "reasserting" | "disconnecting"
+    )
+}
+
+/// Uninstall is a destructive advanced operation: a missing explicit
+/// confirmation must fail before any host or service side effect runs.
+pub(crate) fn require_uninstall_confirmation(confirm: bool) -> Result<(), AppError> {
+    if confirm {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "confirmation_required",
+            "卸载系统扩展需要明确的二次确认",
+        ))
+    }
+}
+
+pub(crate) fn uninstall_failure(
+    removed: &serde_json::Value,
+    deactivated: &serde_json::Value,
+) -> Option<AppError> {
+    let removed_ok = removed.get("ok").and_then(|value| value.as_bool()) == Some(true);
+    let deactivated_ok = deactivated.get("ok").and_then(|value| value.as_bool()) == Some(true);
+    if removed_ok && deactivated_ok {
+        return None;
+    }
+    Some(
+        AppError::new("transparent_uninstall_incomplete", "系统扩展卸载未完成").with_detail(
+            serde_json::json!({
+                "removed": removed,
+                "deactivated": deactivated,
+            })
+            .to_string(),
+        ),
+    )
+}
+
 fn transparent_view(
     service_status: muxlayer_network::service::TransparentStatus,
     host: serde_json::Value,
@@ -543,18 +586,44 @@ pub async fn network_set_transparent_enabled(
 ) -> Result<String, AppError> {
     let service_instance = service(&state)?;
     if !enabled {
+        // STOP_REQUESTED → STOP_NEW_MAPPINGS must gate new Fake-IP mappings
+        // before the host asks the extension to stop, then the service drains
+        // the bridge and invalidates/quarantines owned state.
+        service_instance
+            .begin_transparent_stop()
+            .await
+            .map_err(to_app)?;
         let stopped = crate::app::transparent_host::stop("").await;
         let service_status = service_instance
             .set_transparent_enabled(false)
             .await
             .map_err(to_app)?;
-        let host = crate::app::transparent_host::status("").await;
         if stopped.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-            return json(&serde_json::json!({
-                "service": service_status,
-                "host": host,
-                "stop_warning": stopped,
-            }));
+            let error = AppError::new(
+                "transparent_stop_incomplete",
+                "透明应用代理已停止本地桥接，但系统扩展未能确认停止",
+            )
+            .with_detail(stopped.to_string());
+            return Err(error);
+        }
+        // VERIFY_RECOVERY: wait briefly for the extension tunnel to leave the
+        // connected/transitional states; report an error instead of a fake
+        // success if the host still cannot confirm it stopped.
+        let mut host = crate::app::transparent_host::status("").await;
+        for _ in 0..15 {
+            if !transparent_host_transitional(&host) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            host = crate::app::transparent_host::status("").await;
+        }
+        if transparent_host_transitional(&host) {
+            let error = AppError::new(
+                "transparent_stop_incomplete",
+                "透明应用代理已停止本地桥接，但系统扩展仍处于连接状态",
+            )
+            .with_detail(host.to_string());
+            return Err(error);
         }
         return transparent_view(service_status, host);
     }
@@ -661,18 +730,34 @@ pub async fn network_set_transparent_enabled(
     transparent_view(service_status, host)
 }
 
-/// Stop the extension, clear preferences and request deactivation. Used by
-/// uninstall guidance and test cleanup; never runs as part of normal quit.
+/// Advanced management only: stop the extension, clear preferences and
+/// request deactivation. Requires an explicit `confirm = true` from a separate
+/// confirmation flow; normal transparent on/off never calls this command.
 #[tauri::command]
 #[specta::specta]
 pub async fn network_transparent_uninstall(
+    confirm: bool,
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
+    require_uninstall_confirmation(confirm)?;
     let service_instance = service(&state)?;
+    service_instance
+        .begin_transparent_stop()
+        .await
+        .map_err(to_app)?;
     let _ = crate::app::transparent_host::stop("").await;
     let _ = service_instance.set_transparent_enabled(false).await;
     let removed = crate::app::transparent_host::remove("").await;
-    let deactivated = crate::app::transparent_host::deactivate("").await;
+    let deactivated = if removed.get("state").and_then(|value| value.as_str())
+        == Some("not_configured")
+    {
+        serde_json::json!({"ok": true, "state": "not_configured"})
+    } else {
+        crate::app::transparent_host::deactivate("").await
+    };
+    if let Some(error) = uninstall_failure(&removed, &deactivated) {
+        return Err(error);
+    }
     let host = crate::app::transparent_host::status("").await;
     json(&serde_json::json!({
         "removed": removed,
@@ -901,7 +986,10 @@ pub fn network_app_icon(
 
 #[cfg(test)]
 mod transparent_error_tests {
-    use super::transparent_restore_plan;
+    use super::{
+        require_uninstall_confirmation, transparent_host_transitional,
+        transparent_restore_plan, uninstall_failure,
+    };
     use super::TransparentRestorePlan::*;
 
     #[test]
@@ -946,6 +1034,39 @@ mod transparent_error_tests {
             transparent_restore_plan(true, true, true, true, true, "connected", 1),
             Skip
         );
+    }
+
+    #[test]
+    fn uninstall_requires_explicit_confirmation_before_any_side_effect() {
+        let error = require_uninstall_confirmation(false).unwrap_err();
+        assert_eq!(error.code, "confirmation_required");
+        assert!(require_uninstall_confirmation(true).is_ok());
+    }
+
+    #[test]
+    fn uninstall_failure_reports_incomplete_host_results() {
+        let ok = serde_json::json!({"ok": true, "state": "removed"});
+        assert!(uninstall_failure(&ok, &ok).is_none());
+        let failed = serde_json::json!({"ok": false, "error": "user_approval_required"});
+        let error = uninstall_failure(&failed, &ok).expect("must surface failure");
+        assert_eq!(error.code, "transparent_uninstall_incomplete");
+        let error = uninstall_failure(&ok, &failed).expect("must surface failure");
+        assert_eq!(error.code, "transparent_uninstall_incomplete");
+    }
+
+    #[test]
+    fn stop_verification_flags_transitional_and_connected_host_states() {
+        for state in ["connected", "connecting", "reasserting", "disconnecting"] {
+            assert!(transparent_host_transitional(&serde_json::json!({
+                "connection_state": state
+            })));
+        }
+        for state in ["disconnected", "unconfigured", "invalid", "unknown"] {
+            assert!(!transparent_host_transitional(&serde_json::json!({
+                "connection_state": state
+            })));
+        }
+        assert!(!transparent_host_transitional(&serde_json::json!({})));
     }
 
     #[test]

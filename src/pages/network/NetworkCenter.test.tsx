@@ -1461,6 +1461,123 @@ describe("Secondary workspaces", () => {
 });
 
 describe("M1-R9 transparent app proxy UI", () => {
+  const liveTransparent = (
+    over: Parameters<typeof transparentCenter>[0] = {}
+  ) =>
+    transparentCenter({
+      service: {
+        platform_supported: true,
+        enabled: true,
+        bridge_running: true,
+        gateway_ready: true,
+        socket_path: "/tmp/bridge.sock",
+        protocol_version: 1,
+        peer_requirement_configured: true,
+        connected_clients: 1,
+        detail: "active",
+        bridge: null,
+      },
+      host: {
+        ok: true,
+        embedded: true,
+        host_entitlement: true,
+        activation_state: "activated",
+        configured: true,
+        enabled: true,
+        connection_state: "connected",
+      },
+      ...over,
+    });
+
+  it("keeps uninstall out of the proxy page and never calls it when toggling transparent proxy off", async () => {
+    const live = liveTransparent();
+    api.transparentStatus.mockResolvedValue(live);
+    api.setTransparentEnabled.mockResolvedValue(
+      liveTransparent({
+        service: {
+          platform_supported: true,
+          enabled: false,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          protocol_version: 1,
+          peer_requirement_configured: true,
+          connected_clients: 0,
+          detail: null,
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          embedded: true,
+          host_entitlement: true,
+          activation_state: "activated",
+          configured: true,
+          enabled: true,
+          connection_state: "disconnected",
+        },
+      })
+    );
+    await open("proxy");
+    await screen.findAllByText("透明应用代理");
+
+    const statusRow = await screen.findByTestId("transparent-extension-status");
+    expect(statusRow).toHaveTextContent("已安装 · 已获得系统批准");
+    expect(statusRow).toHaveTextContent("正常");
+    expect(
+      screen.queryByRole("button", { name: /卸载|清理扩展|停用并清理/ })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "高级管理" })).toHaveAttribute(
+      "href",
+      "/network/settings"
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "透明应用代理开关" }));
+    await waitFor(() =>
+      expect(api.setTransparentEnabled).toHaveBeenCalledWith(false)
+    );
+    expect(api.transparentUninstall).not.toHaveBeenCalled();
+  });
+
+  it("moves uninstall to advanced settings behind an explicit confirmation dialog", async () => {
+    api.transparentStatus.mockResolvedValue(liveTransparent());
+    await open("settings");
+    const uninstall = await screen.findByRole("button", {
+      name: "卸载系统扩展…",
+    });
+    fireEvent.click(uninstall);
+    const dialog = await screen.findByRole("dialog", {
+      name: "卸载 MuxLayer 系统扩展？",
+    });
+    expect(
+      within(dialog).getByText(/这不是关闭透明应用代理/)
+    ).toBeInTheDocument();
+    const confirm = within(dialog).getByRole("button", {
+      name: "确认卸载",
+    });
+    expect(confirm).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(
+      screen.queryByRole("dialog", { name: "卸载 MuxLayer 系统扩展？" })
+    ).not.toBeInTheDocument();
+    expect(api.transparentUninstall).not.toHaveBeenCalled();
+
+    fireEvent.click(uninstall);
+    const reopened = await screen.findByRole("dialog", {
+      name: "卸载 MuxLayer 系统扩展？",
+    });
+    fireEvent.click(
+      within(reopened).getByRole("checkbox", { name: "我确认要卸载系统扩展" })
+    );
+    expect(
+      within(reopened).getByRole("button", { name: "确认卸载" })
+    ).not.toBeDisabled();
+    fireEvent.click(within(reopened).getByRole("button", { name: "确认卸载" }));
+    await waitFor(() =>
+      expect(api.transparentUninstall).toHaveBeenCalledWith(true)
+    );
+  });
+
   it("shows truthful extension guidance and enables transparent routing through the backend", async () => {
     api.transparentStatus.mockResolvedValue(
       transparentCenter({

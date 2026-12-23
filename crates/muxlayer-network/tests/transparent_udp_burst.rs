@@ -1226,3 +1226,449 @@ async fn udp_flow_manual_disconnect_closes_session_and_releases_resources() {
     service.set_connected(false, false).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fake-IP stop recovery: after a normal stop the old address stays
+/// quarantined in persisted state, so re-enabling (including after a service
+/// restart) allocates a fresh address for the same domain and stale references
+/// still fail closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_transparent_proxy_quarantines_old_fake_ip_across_restart() {
+    let _serialized = SERVICE_LOCK.lock().await;
+    let (dns_addr, _dns_hits, dns_cancel) = spawn_dns_server().await;
+    let (udp_addr, udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let dir = temp_dir("fakequarantine");
+    let service = open_service(&dir);
+    service
+        .save_profile(build_profile(dns_addr.port()))
+        .await
+        .unwrap();
+    service.set_connected(true, true).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+
+    let first = dns_udp_flow(
+        &path,
+        &token,
+        "quarantine-a",
+        "fake-stop-q.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query before stop");
+    let first_ip = first.first().expect("fake ip").to_string();
+    assert!(first_ip.starts_with("198.18."));
+
+    service.set_transparent_enabled(false).await.unwrap();
+    let state_path = dir.join("dns-fake-ip-state.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(parsed["entries"].as_array().unwrap().is_empty());
+    assert!(
+        parsed["released"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["address"] == first_ip)),
+        "stopped Fake-IP must be persisted in quarantine"
+    );
+
+    // Re-enable: same domain receives a different Fake-IP while the old
+    // address stays unmapped and fails closed.
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+    let second = dns_udp_flow(
+        &path,
+        &token,
+        "quarantine-b",
+        "fake-stop-q.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query after re-enable");
+    let second_ip = second.first().expect("fake ip").to_string();
+    assert_ne!(
+        second_ip, first_ip,
+        "old Fake-IP must not be reassigned immediately after stop"
+    );
+    let stale = echo_udp_flow(
+        &path,
+        &token,
+        "quarantine-stale",
+        &first_ip,
+        udp_addr.port(),
+        b"stale-quarantine",
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        matches!(stale, Err(ref error) if error.contains("fake_ip_unmapped")),
+        "stale Fake-IP must fail closed, got: {stale:?}"
+    );
+    assert_eq!(udp_hits.load(Ordering::SeqCst), 0);
+
+    // Stop, restart the service against the same state directory, and enable
+    // again: the quarantine survives persistence and still blocks the old IP.
+    service.set_transparent_enabled(false).await.unwrap();
+    service.set_connected(false, false).await.unwrap();
+    drop(service);
+    let restarted = open_service(&dir);
+    restarted.set_connected(true, true).await.unwrap();
+    restarted.set_transparent_enabled(true).await.unwrap();
+    let bridge = restarted.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+    let third = dns_udp_flow(
+        &path,
+        &token,
+        "quarantine-c",
+        "fake-stop-q.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query after restart");
+    let third_ip = third.first().expect("fake ip").to_string();
+    assert_ne!(third_ip, first_ip);
+    assert_ne!(third_ip, second_ip);
+
+    restarted.set_transparent_enabled(false).await.unwrap();
+    restarted.set_connected(false, false).await.unwrap();
+    udp_cancel.cancel();
+    dns_cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Normal stop must drain/cancel active TCP and UDP sessions, release their
+/// connection records and remove the IPC socket/token without uninstalling
+/// or touching the system extension.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_transparent_proxy_drains_active_sessions_and_bridge_state() {
+    let _serialized = SERVICE_LOCK.lock().await;
+    let (dns_addr, _dns_hits, dns_cancel) = spawn_dns_server().await;
+    let (udp_addr, udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let (tcp_addr, _tcp_hits, tcp_cancel) = spawn_tcp_echo().await;
+    let dir = temp_dir("stopdrain");
+    let service = open_service(&dir);
+    service
+        .save_profile(build_profile(dns_addr.port()))
+        .await
+        .unwrap();
+    service.set_connected(true, true).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+
+    let (mut tcp_stream, tcp_reply) = open_flow(
+        &path,
+        &token,
+        meta(
+            "stop-tcp",
+            TransparentTransport::Tcp,
+            "127.0.0.1",
+            tcp_addr.port(),
+        ),
+    )
+    .await;
+    assert!(tcp_reply.ok, "{:?}", tcp_reply.error);
+    tcp_stream.write_all(b"before-stop").await.unwrap();
+    let mut echo = [0u8; 11];
+    tcp_stream.read_exact(&mut echo).await.unwrap();
+    assert_eq!(&echo, b"before-stop");
+
+    let (mut udp_stream, udp_reply) = open_flow(
+        &path,
+        &token,
+        meta(
+            "stop-udp",
+            TransparentTransport::Udp,
+            "127.0.0.1",
+            udp_addr.port(),
+        ),
+    )
+    .await;
+    assert!(udp_reply.ok, "{:?}", udp_reply.error);
+    write_datagram(
+        &mut udp_stream,
+        "127.0.0.1",
+        udp_addr.port(),
+        b"before-stop",
+    )
+    .await;
+    let echoed = read_datagram(&mut udp_stream, Duration::from_secs(2)).await;
+    assert_eq!(echoed.expect("udp echo").2, b"before-stop");
+    assert_eq!(udp_hits.load(Ordering::SeqCst), 1);
+
+    service.set_transparent_enabled(false).await.unwrap();
+
+    let mut sink = [0u8; 16];
+    let tcp_eof = tokio::time::timeout(Duration::from_secs(2), tcp_stream.read(&mut sink))
+        .await
+        .expect("tcp stop must close stream")
+        .unwrap_or(0);
+    assert_eq!(tcp_eof, 0);
+    let udp_eof = tokio::time::timeout(Duration::from_secs(2), udp_stream.read(&mut sink))
+        .await
+        .expect("udp stop must close stream")
+        .unwrap_or(0);
+    assert_eq!(udp_eof, 0);
+
+    let active = wait_for_idle(&service, Duration::from_secs(5)).await;
+    assert_eq!(active, 0, "active sessions must be reclaimed after stop");
+    assert!(
+        !std::path::Path::new(&bridge.socket_path).exists(),
+        "IPC socket must be removed after stop"
+    );
+    assert!(
+        !std::path::Path::new(&bridge.token_path).exists(),
+        "IPC token must be removed after stop"
+    );
+
+    service.set_connected(false, false).await.unwrap();
+    udp_cancel.cancel();
+    tcp_cancel.cancel();
+    dns_cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// STOP_REQUESTED / STOP_NEW_MAPPINGS: once stopping begins, new DNS queries
+/// over an existing bridge must fail closed with SERVFAIL instead of handing
+/// out new Fake-IP mappings; full stop invalidates persisted mappings and a
+/// later enable resumes normal allocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transparent_stop_gate_blocks_new_fake_ip_queries_until_reenabled() {
+    let _serialized = SERVICE_LOCK.lock().await;
+    let (dns_addr, dns_hits, dns_cancel) = spawn_dns_server().await;
+    let (_udp_addr, _udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let dir = temp_dir("stopgate");
+    let service = open_service(&dir);
+    service
+        .save_profile(build_profile(dns_addr.port()))
+        .await
+        .unwrap();
+    service.set_connected(true, true).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+
+    let before = dns_udp_flow(
+        &path,
+        &token,
+        "gate-before",
+        "gate-before.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query before stop");
+    assert_eq!(before.len(), 1);
+    let hits_before_stop = dns_hits.load(Ordering::SeqCst);
+
+    service.begin_transparent_stop().await.unwrap();
+
+    // Sending another DNS query over the still-present bridge must return a
+    // non-zero rcode (SERVFAIL) without consulting upstream or allocating.
+    let (mut stream, reply) = open_flow(
+        &path,
+        &token,
+        meta("gate-during", TransparentTransport::Udp, "127.0.0.1", 53),
+    )
+    .await;
+    assert!(reply.ok, "{:?}", reply.error);
+    let query = build_query(0x5151, "gate-during.test", 1);
+    write_datagram(&mut stream, "127.0.0.1", 53, &query).await;
+    let response = read_datagram(&mut stream, Duration::from_secs(2))
+        .await
+        .expect("response during stop")
+        .2;
+    let (_, rcode, addresses) = parse_response(&response).expect("parse response");
+    assert_eq!(
+        rcode, 2,
+        "stopping DNS ingress must fail closed with SERVFAIL"
+    );
+    assert!(addresses.is_empty());
+    assert_eq!(
+        dns_hits.load(Ordering::SeqCst),
+        hits_before_stop,
+        "stopping DNS ingress must not forward new queries upstream"
+    );
+    let state_path = dir.join("dns-fake-ip-state.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(
+        !parsed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["domain"] == "gate-during.test"),
+        "no new Fake-IP may be allocated during stop"
+    );
+
+    service.set_transparent_enabled(false).await.unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert!(parsed["entries"].as_array().unwrap().is_empty());
+
+    // Re-enable resumes the ingress for normal queries.
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+    let after = dns_udp_flow(
+        &path,
+        &token,
+        "gate-after",
+        "gate-after.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query after re-enable");
+    assert_eq!(after.len(), 1);
+
+    service.set_transparent_enabled(false).await.unwrap();
+    service.set_connected(false, false).await.unwrap();
+    udp_cancel.cancel();
+    dns_cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Repeated transparent stop/enable cycles must clean IPC files, leave no
+/// active sessions and never recycle any previously issued Fake-IP to the
+/// same domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_transparent_stop_enable_cycles_keep_quarantine_and_clean_bridge() {
+    let _serialized = SERVICE_LOCK.lock().await;
+    let (dns_addr, _dns_hits, dns_cancel) = spawn_dns_server().await;
+    let (_udp_addr, _udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let dir = temp_dir("stopcycles");
+    let service = open_service(&dir);
+    service
+        .save_profile(build_profile(dns_addr.port()))
+        .await
+        .unwrap();
+    service.set_connected(true, true).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+
+    let mut issued: Vec<String> = Vec::new();
+    for round in 0..5usize {
+        let bridge = service.start_transparent_bridge().await.unwrap();
+        let path = PathBuf::from(&bridge.socket_path);
+        let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+        let answer = dns_udp_flow(
+            &path,
+            &token,
+            &format!("cycle-{round}"),
+            "cycle-fake.test",
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("query during cycle");
+        let ip = answer.first().expect("fake ip").to_string();
+        assert!(
+            !issued.contains(&ip),
+            "round {round} reused a previously issued Fake-IP {ip}"
+        );
+        issued.push(ip);
+        assert!(
+            service
+                .transparent_status()
+                .await
+                .unwrap()
+                .connected_clients
+                <= 1,
+            "client count must stay bounded"
+        );
+
+        service.set_transparent_enabled(false).await.unwrap();
+        assert_eq!(wait_for_idle(&service, Duration::from_secs(5)).await, 0);
+        assert!(!std::path::Path::new(&bridge.socket_path).exists());
+        assert!(!std::path::Path::new(&bridge.token_path).exists());
+        let parsed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("dns-fake-ip-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(parsed["entries"].as_array().unwrap().is_empty());
+
+        if round != 4 {
+            service.set_transparent_enabled(true).await.unwrap();
+        }
+    }
+
+    service.set_connected(false, false).await.unwrap();
+    udp_cancel.cancel();
+    dns_cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Gateway disconnect/reconnect while transparent intent remains enabled keeps
+/// the active Fake-IP mapping available (restart recovery) instead of treating
+/// the live mapping as a stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_reconnect_restores_active_fake_ip_mapping() {
+    let _serialized = SERVICE_LOCK.lock().await;
+    let (dns_addr, _dns_hits, dns_cancel) = spawn_dns_server().await;
+    let (_udp_addr, _udp_hits, udp_cancel) = spawn_udp_echo().await;
+    let dir = temp_dir("reconnect");
+    let service = open_service(&dir);
+    service
+        .save_profile(build_profile(dns_addr.port()))
+        .await
+        .unwrap();
+    service.set_connected(true, true).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+    let before = dns_udp_flow(
+        &path,
+        &token,
+        "reconnect-before",
+        "reconnect.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query before disconnect");
+    let first_ip = before.first().expect("fake ip").to_string();
+
+    service.set_connected(false, false).await.unwrap();
+    assert!(!std::path::Path::new(&bridge.socket_path).exists());
+    let persisted: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("dns-fake-ip-state.json")).unwrap())
+            .unwrap();
+    assert!(persisted["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["address"] == first_ip));
+
+    service.set_connected(true, true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let path = PathBuf::from(&bridge.socket_path);
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+    let after = dns_udp_flow(
+        &path,
+        &token,
+        "reconnect-after",
+        "reconnect.test",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("query after reconnect");
+    assert_eq!(
+        after.first().expect("fake ip").to_string(),
+        first_ip,
+        "active mapping must survive a gateway reconnect"
+    );
+
+    service.set_transparent_enabled(false).await.unwrap();
+    service.set_connected(false, false).await.unwrap();
+    udp_cancel.cancel();
+    dns_cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

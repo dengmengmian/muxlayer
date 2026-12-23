@@ -156,9 +156,9 @@ export const networkApi = {
     unwrapJson<TransparentCenterView>(
       commands.networkSetTransparentEnabled(enabled)
     ),
-  transparentUninstall: () =>
+  transparentUninstall: (confirm: boolean) =>
     unwrapJson<TransparentUninstallResult>(
-      commands.networkTransparentUninstall()
+      commands.networkTransparentUninstall(confirm)
     ),
   probeNode: (nodeId: string) =>
     unwrapJson<unknown>(commands.networkProbeNode(nodeId)),

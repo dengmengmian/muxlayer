@@ -1329,6 +1329,10 @@ where
     }
     let session_cancel = CancellationToken::new();
     let cancel_watcher = watch_flow_cancel(&handle, session_cancel.clone());
+    let _flow_guard = DnsUdpFlowGuard {
+        handle: handle.clone(),
+        watcher: cancel_watcher,
+    };
     let local_limit = Arc::new(tokio::sync::Semaphore::new(32));
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     let mut last_activity = tokio::time::Instant::now();
@@ -1441,7 +1445,6 @@ where
     session_cancel.cancel();
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    cancel_watcher.abort();
     match outcome {
         Ok(()) => handle.finish_closed(Some("连接已结束".to_owned())),
         Err(error) => handle.finish_failed(
@@ -1456,11 +1459,82 @@ where
     Ok(())
 }
 
+/// Finishes the DNS UDP connection record and stops the cancel watcher even
+/// when the bridge future is dropped mid-flight (for example on stop).
+struct DnsUdpFlowGuard {
+    handle: ConnectionHandle,
+    watcher: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for DnsUdpFlowGuard {
+    fn drop(&mut self) {
+        self.watcher.abort();
+        let detail = if self.handle.cancelled_by_user() {
+            "已由用户断开"
+        } else {
+            "连接已结束"
+        };
+        self.handle.finish_closed(Some(detail.to_owned()));
+    }
+}
+
 struct UdpFlowEntry {
     handle: ConnectionHandle,
     outbound_id: String,
     outbound_kind: String,
     failed: bool,
+}
+
+/// Owns the generic UDP flow's spawned receivers, cancel watchers and
+/// connection records so an aborted/dropped handler still cancels them and
+/// releases the IPC write half instead of leaking until transport EOF.
+struct UdpSessionCleanup {
+    session_cancel: CancellationToken,
+    receivers: Vec<tokio::task::JoinHandle<()>>,
+    watchers: Vec<tokio::task::JoinHandle<()>>,
+    flows: Arc<StdMutex<BTreeMap<String, UdpFlowEntry>>>,
+    detail: String,
+}
+
+impl UdpSessionCleanup {
+    fn new(
+        session_cancel: CancellationToken,
+        flows: Arc<StdMutex<BTreeMap<String, UdpFlowEntry>>>,
+    ) -> Self {
+        Self {
+            session_cancel,
+            receivers: Vec::new(),
+            watchers: Vec::new(),
+            flows,
+            detail: "透明代理已停止".to_owned(),
+        }
+    }
+}
+
+impl Drop for UdpSessionCleanup {
+    fn drop(&mut self) {
+        self.session_cancel.cancel();
+        for receiver in &self.receivers {
+            receiver.abort();
+        }
+        for watcher in &self.watchers {
+            watcher.abort();
+        }
+        let flows = self
+            .flows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for flow in flows.values() {
+            if !flow.failed {
+                let reason = if flow.handle.cancelled_by_user() {
+                    "已由用户断开".to_owned()
+                } else {
+                    self.detail.clone()
+                };
+                flow.handle.finish_closed(Some(reason));
+            }
+        }
+    }
 }
 
 fn target_key(target: &ProxyTarget) -> String {
@@ -1743,13 +1817,14 @@ where
     }
     initial_handle.mark_active();
     let session_cancel = CancellationToken::new();
-    let mut cancel_watchers: Vec<tokio::task::JoinHandle<()>> =
-        vec![watch_flow_cancel(&initial_handle, session_cancel.clone())];
+    let mut cleanup = UdpSessionCleanup::new(session_cancel.clone(), flows.clone());
+    cleanup
+        .watchers
+        .push(watch_flow_cancel(&initial_handle, session_cancel.clone()));
 
     // One receiver task per outbound UDP transport forwards replies back to
     // the extension as framed datagrams.
-    let mut receivers: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-    receivers.push(spawn_udp_receiver(
+    cleanup.receivers.push(spawn_udp_receiver(
         decision.outbound.id.clone(),
         initial_transport,
         writer.clone(),
@@ -1999,7 +2074,7 @@ where
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .insert(decision.outbound.id.clone(), transport.clone());
-                        receivers.push(spawn_udp_receiver(
+                        cleanup.receivers.push(spawn_udp_receiver(
                             decision.outbound.id.clone(),
                             transport.clone(),
                             writer.clone(),
@@ -2054,7 +2129,9 @@ where
                 },
             );
         handle.mark_active();
-        cancel_watchers.push(watch_flow_cancel(&handle, session_cancel.clone()));
+        cleanup
+            .watchers
+            .push(watch_flow_cancel(&handle, session_cancel.clone()));
         if let Some(rate) = selection.rate.as_deref() {
             rate.acquire(true, payload.len()).await;
         }
@@ -2084,35 +2161,16 @@ where
         }
     };
 
-    session_cancel.cancel();
-    for receiver in &receivers {
-        receiver.abort();
-    }
-    for watcher in &cancel_watchers {
-        watcher.abort();
-    }
-    let finish_detail = |detail: &str| {
-        let flows = flows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for flow in flows.values() {
-            if !flow.failed {
-                let reason = if flow.handle.cancelled_by_user() {
-                    "已由用户断开"
-                } else {
-                    detail
-                };
-                flow.handle.finish_closed(Some(reason.to_owned()));
-            }
-        }
-    };
     match outcome {
         Ok(()) => {
-            finish_detail("连接已结束");
+            cleanup.detail = "连接已结束".to_owned();
             Ok(())
         }
         Err(error) => {
-            finish_detail(error.context.as_deref().unwrap_or("UDP 会话异常结束"));
+            cleanup.detail = error
+                .context
+                .clone()
+                .unwrap_or_else(|| "UDP 会话异常结束".to_owned());
             Err(error)
         }
     }

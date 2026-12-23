@@ -16,6 +16,7 @@ import type { Profile, Target } from "@/types/network";
 import {
   configGroups,
   configNodes,
+  extensionStatus,
   IssueList,
   Panel,
   TargetSelect,
@@ -31,11 +32,13 @@ const loadSettings = () =>
     networkApi.getActiveProfile(),
     networkApi.overview(),
     networkApi.startupWarnings(),
-  ]).then(([config, profile, overview, startupWarnings]) => ({
+    networkApi.transparentStatus(),
+  ]).then(([config, profile, overview, startupWarnings, transparent]) => ({
     config,
     profile,
     overview,
     startupWarnings,
+    transparent,
   }));
 
 interface SettingsForm {
@@ -74,6 +77,8 @@ export function Settings() {
     note: string;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
+  const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [uninstallAck, setUninstallAck] = useState(false);
   useNetworkChanged(() => void res.refreshSilent());
 
   if (res.loading && !res.data) return <Loading />;
@@ -86,7 +91,13 @@ export function Settings() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { config, profile, overview, startupWarnings } = res.data;
+  const { config, profile, overview, startupWarnings, transparent } = res.data;
+  const extension = extensionStatus(transparent.host);
+  const extensionPresent = Boolean(
+    transparent.host.embedded &&
+    (transparent.host.configured ||
+      transparent.host.activation_state === "activated")
+  );
   const form = draft ?? toForm(profile);
   const nodes = configNodes(profile.nodes);
   const groups = configGroups(profile.groups);
@@ -175,6 +186,18 @@ export function Settings() {
     if (ok) {
       setPendingDelete(null);
       setDraft(null);
+      refresh();
+    }
+  };
+
+  const uninstallExtension = async () => {
+    const ok = await submit.run(
+      () => networkApi.transparentUninstall(true),
+      t("net.transparent.uninstalled")
+    );
+    if (ok) {
+      setUninstallOpen(false);
+      setUninstallAck(false);
       refresh();
     }
   };
@@ -529,6 +552,75 @@ export function Settings() {
           className="form-input min-h-[240px] font-mono text-xs"
           value={exported?.json ?? ""}
         />
+      </Dialog>
+
+      <Panel title={t("net.transparent.advanced_title")}>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">
+              {t("net.transparent.extension_title")}
+            </span>
+            <Tag tone={extension.tone}>{t(extension.labelKey)}</Tag>
+            {extension.ready && (
+              <span className="text-xs text-text-secondary">
+                {t("net.transparent.extension_status_normal")}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-text-secondary">
+            {t("net.transparent.advanced_hint")}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <Button
+              kind="danger"
+              disabled={!extensionPresent}
+              onClick={() => {
+                setUninstallAck(false);
+                setUninstallOpen(true);
+              }}
+            >
+              {t("net.transparent.uninstall")}
+            </Button>
+            {!extensionPresent && (
+              <span className="text-xs text-text-secondary">
+                {t("net.transparent.uninstall_unavailable")}
+              </span>
+            )}
+          </div>
+        </div>
+      </Panel>
+
+      <Dialog
+        open={uninstallOpen}
+        title={t("net.transparent.uninstall_dialog_title")}
+        onClose={() => !submit.busy && setUninstallOpen(false)}
+        locked={submit.busy}
+        footer={
+          <>
+            <Button onClick={() => setUninstallOpen(false)}>
+              {t("net.cancel")}
+            </Button>
+            <Button
+              kind="danger-solid"
+              busy={submit.busy}
+              disabled={!uninstallAck}
+              onClick={() => void uninstallExtension()}
+            >
+              {t("net.transparent.uninstall_action")}
+            </Button>
+          </>
+        }
+      >
+        <Notice tone="warn">{t("net.transparent.uninstall_warning")}</Notice>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            aria-label={t("net.transparent.uninstall_confirm")}
+            checked={uninstallAck}
+            onChange={(event) => setUninstallAck(event.target.checked)}
+          />
+          <span>{t("net.transparent.uninstall_confirm")}</span>
+        </label>
       </Dialog>
 
       <Dialog

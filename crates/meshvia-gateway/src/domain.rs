@@ -306,7 +306,34 @@ impl FakeIpPool {
         self.len(now_ms) == 0
     }
 
-    pub fn clear(&mut self) {
+    /// Drop active mappings while quarantining every address that was in use,
+    /// so a stale client cache can neither be reassigned to another domain nor
+    /// silently resolve again after a stop/network change.
+    pub fn clear(&mut self, now_ms: u64) {
+        self.prune(now_ms);
+        let until = now_ms.saturating_add(RELEASED_QUARANTINE_MS);
+        for address in self.entries.keys().copied().collect::<Vec<_>>() {
+            self.released.insert(address, until);
+        }
+        self.entries.clear();
+        self.by_domain_v4.clear();
+        self.by_domain_v6.clear();
+        self.released.retain(|_, deadline| *deadline > now_ms);
+        let cap = self.max_entries.saturating_mul(2);
+        while self.released.len() > cap {
+            let Some(oldest) = self
+                .released
+                .iter()
+                .min_by_key(|(_, deadline)| **deadline)
+                .map(|(address, _)| *address)
+            else {
+                break;
+            };
+            self.released.remove(&oldest);
+        }
+    }
+
+    fn reset(&mut self) {
         self.entries.clear();
         self.by_domain_v4.clear();
         self.by_domain_v6.clear();
@@ -348,7 +375,7 @@ impl FakeIpPool {
     }
 
     pub fn load_json(&mut self, json: &str, now_ms: u64) -> usize {
-        self.clear();
+        self.reset();
         let Ok(state) = serde_json::from_str::<PersistedFakeState>(json) else {
             return 0;
         };

@@ -27,6 +27,7 @@ import type {
 } from "@/types/network";
 import {
   Empty,
+  extensionStatus,
   formatBytes,
   formatRate,
   formatTime,
@@ -291,6 +292,7 @@ export function Proxy() {
     transparentHost.connection_state === "connected";
   const transparentPermissionMissing =
     !transparentHost.embedded || !transparentHost.host_entitlement;
+  const extension = extensionStatus(transparentHost);
   const recovery = proxyRecoveryProtection(
     center.system_proxy,
     transparentLive
@@ -795,8 +797,8 @@ export function Proxy() {
                       ? t("net.transparent.enabled_toast")
                       : t("net.transparent.disabled_toast")
                   )
-                  .then((ok) => {
-                    if (ok) refresh();
+                  .then(() => {
+                    refresh();
                   })
               }
             />
@@ -822,22 +824,6 @@ export function Proxy() {
                   })
                 : t("net.transparent.summary")}
             </span>
-            {transparentService.enabled && (
-              <Button
-                kind="ghost"
-                busy={submit.busy}
-                onClick={() =>
-                  void submit
-                    .run(
-                      () => networkApi.transparentUninstall(),
-                      t("net.transparent.uninstalled")
-                    )
-                    .then(() => refresh())
-                }
-              >
-                {t("net.transparent.uninstall")}
-              </Button>
-            )}
           </div>
           <p className="text-xs text-text-secondary">
             {t("net.transparent.hint")}
@@ -875,6 +861,23 @@ export function Proxy() {
               {t("net.transparent.dns_off")}
             </p>
           )}
+          <div
+            className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-xs"
+            data-testid="transparent-extension-status"
+          >
+            <span className="text-text-secondary">
+              {t("net.transparent.extension_title")}
+            </span>
+            <Tag tone={extension.tone}>{t(extension.labelKey)}</Tag>
+            {extension.ready && (
+              <span className="text-text-secondary">
+                {t("net.transparent.extension_status_normal")}
+              </span>
+            )}
+            <Link to="/network/settings" className="link ml-auto">
+              {t("net.transparent.advanced_management")}
+            </Link>
+          </div>
           <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Switch
               label={t("net.transparent.tun_switch")}

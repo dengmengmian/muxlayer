@@ -1110,13 +1110,63 @@ export const network: MessageTable = {
     "透明应用代理开关",
     "Transparent app proxy switch",
   ],
-  "net.transparent.uninstall": [
-    "停用并清理扩展",
-    "Disable & clean up extension",
-  ],
+  "net.transparent.uninstall": ["卸载系统扩展…", "Uninstall system extension…"],
   "net.transparent.uninstalled": [
-    "已请求停用系统扩展",
-    "Extension deactivation requested",
+    "已请求 macOS 停用系统扩展",
+    "System extension deactivation requested",
+  ],
+  "net.transparent.extension_title": ["系统扩展", "System extension"],
+  "net.transparent.extension_ready": [
+    "已安装 · 已获得系统批准",
+    "Installed · approved",
+  ],
+  "net.transparent.extension_enabled": [
+    "已安装 · 已启用",
+    "Installed · enabled",
+  ],
+  "net.transparent.extension_not_embedded": [
+    "当前构建未内置系统扩展",
+    "Extension not embedded in this build",
+  ],
+  "net.transparent.extension_permission_missing": [
+    "缺少 Network Extension 权限",
+    "Network Extension authorization missing",
+  ],
+  "net.transparent.extension_pending": [
+    "等待系统批准",
+    "Waiting for system approval",
+  ],
+  "net.transparent.extension_disabled": [
+    "已在系统设置中停用",
+    "Disabled in System Settings",
+  ],
+  "net.transparent.extension_not_installed": ["未安装", "Not installed"],
+  "net.transparent.extension_status_normal": ["正常", "OK"],
+  "net.transparent.advanced_management": ["高级管理", "Advanced management"],
+  "net.transparent.advanced_title": [
+    "系统扩展（高级管理）",
+    "System extension (advanced)",
+  ],
+  "net.transparent.advanced_hint": [
+    "关闭透明应用代理不会卸载系统扩展。卸载是独立的高级操作，仅在排查或彻底移除时使用。",
+    "Turning off the transparent app proxy never uninstalls the system extension. Uninstalling is a separate advanced action for troubleshooting or full removal.",
+  ],
+  "net.transparent.uninstall_dialog_title": [
+    "卸载 MuxLayer 系统扩展？",
+    "Uninstall MuxLayer system extension?",
+  ],
+  "net.transparent.uninstall_warning": [
+    "这不是关闭透明应用代理。卸载会清除扩展配置并请求 macOS 停用系统扩展，之后重新启用可能需要在系统设置中重新批准。",
+    "This is not how you turn off the transparent app proxy. Uninstalling removes the extension configuration and asks macOS to deactivate it; re-enabling later may require approving the extension again in System Settings.",
+  ],
+  "net.transparent.uninstall_confirm": [
+    "我确认要卸载系统扩展",
+    "I confirm I want to uninstall the system extension",
+  ],
+  "net.transparent.uninstall_action": ["确认卸载", "Uninstall"],
+  "net.transparent.uninstall_unavailable": [
+    "当前没有可卸载的已配置系统扩展。",
+    "No configured system extension to uninstall.",
   ],
   "net.transparent.enabled_toast": [
     "透明应用代理已开启",

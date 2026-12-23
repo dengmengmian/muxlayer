@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Instant;
 
@@ -99,6 +99,7 @@ pub struct DnsDecisionView {
 
 pub struct DnsIngressState {
     config: RwLock<GatewayDnsConfig>,
+    stopping: AtomicBool,
     fake: StdMutex<FakeIpPool>,
     evidence: StdMutex<DomainEvidenceStore>,
     persist_path: StdMutex<Option<PathBuf>>,
@@ -115,6 +116,7 @@ impl Default for DnsIngressState {
     fn default() -> Self {
         Self {
             config: RwLock::new(GatewayDnsConfig::default()),
+            stopping: AtomicBool::new(false),
             fake: StdMutex::new(FakeIpPool::new(MAX_FAKE_ENTRIES)),
             evidence: StdMutex::new(DomainEvidenceStore::new(MAX_EVIDENCE_ENTRIES)),
             persist_path: StdMutex::new(None),
@@ -205,11 +207,34 @@ impl DnsIngressState {
         }
     }
 
+    /// Enter STOP_REQUESTED / STOP_NEW_MAPPINGS: no new Fake-IP mappings may
+    /// be created once this flag is set.
+    pub fn begin_stop(&self) {
+        let _fake = self
+            .fake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    pub fn resume(&self) {
+        self.stopping.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub fn invalidate_for_stop(&self) {
+        self.clear_on_network_change();
+    }
+
     pub fn clear_on_network_change(&self) {
+        let now = now_ms();
         self.fake
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+            .clear(now);
         self.evidence
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -262,15 +287,22 @@ impl DnsIngressState {
         recent.push_back(decision);
     }
 
-    fn allocate_fake(&self, domain: &str, ipv6: bool, ttl_seconds: u32) -> IpAddr {
+    fn allocate_fake(&self, domain: &str, ipv6: bool, ttl_seconds: u32) -> Option<IpAddr> {
         let now = now_ms();
-        let address = self
-            .fake
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .allocate(domain, ipv6, ttl_seconds, now);
+        let address = {
+            let mut fake = self
+                .fake
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Checked while holding the pool lock; begin_stop takes the same
+            // lock, so no mapping can be created once stopping is requested.
+            if self.stopping.load(Ordering::SeqCst) {
+                return None;
+            }
+            fake.allocate(domain, ipv6, ttl_seconds, now)
+        };
         self.save_state();
-        address
+        Some(address)
     }
 
     fn record_evidence(
@@ -555,6 +587,11 @@ pub(crate) async fn answer_dns_query(
         }};
     }
 
+    if ctx.state.is_stopping() {
+        ctx.state.failures.fetch_add(1, Ordering::Relaxed);
+        let response = build_question_response(&question, 2, &[], transport_tcp);
+        finish!(response, "transparent_stopping", 2);
+    }
     let normalized = match normalize_domain(&qname) {
         Some(domain) => domain,
         None => {
@@ -630,7 +667,11 @@ pub(crate) async fn answer_dns_query(
             }
             if !local && !is_direct && config.fake_ip {
                 let ttl = config.fake_ip_ttl_seconds.clamp(1, 600);
-                let fake = ctx.state.allocate_fake(&normalized, qtype == 28, ttl);
+                let Some(fake) = ctx.state.allocate_fake(&normalized, qtype == 28, ttl) else {
+                    ctx.state.failures.fetch_add(1, Ordering::Relaxed);
+                    let response = build_question_response(&question, 2, &[], transport_tcp);
+                    finish!(response, "transparent_stopping", 2);
+                };
                 let record = match fake {
                     IpAddr::V4(v4) => DnsRecord::a(normalized.clone(), v4, ttl),
                     IpAddr::V6(v6) => DnsRecord::aaaa(normalized.clone(), v6, ttl),
@@ -693,7 +734,13 @@ pub(crate) async fn answer_dns_query(
                                 build_question_response(&question, 0, &answers, transport_tcp);
                             finish!(response, "fake_ip_nodata", 0);
                         }
-                        let fake = ctx.state.allocate_fake(&normalized, qtype == 28, ttl);
+                        let Some(fake) = ctx.state.allocate_fake(&normalized, qtype == 28, ttl)
+                        else {
+                            ctx.state.failures.fetch_add(1, Ordering::Relaxed);
+                            let response =
+                                build_question_response(&question, 2, &[], transport_tcp);
+                            finish!(response, "transparent_stopping", 2);
+                        };
                         let mut answers =
                             build_record_answers(&normalized, &record.cname_chain, &[], ttl);
                         match fake {
@@ -876,7 +923,9 @@ mod tests {
         let path = dir.join("dns-state.json");
         let state = DnsIngressState::new();
         state.set_persist_path(Some(path.clone()));
-        let ip = state.allocate_fake("persist-gw.test", false, 120);
+        let ip = state
+            .allocate_fake("persist-gw.test", false, 120)
+            .expect("fake");
         assert_eq!(state.lookup_fake(ip).as_deref(), Some("persist-gw.test"));
         state.save_state();
         let reloaded = DnsIngressState::new();
@@ -900,5 +949,58 @@ mod tests {
         fn is_known_for_test(&self) -> bool {
             matches!(self, Attribution::Known { .. })
         }
+    }
+
+    fn test_fnv1a64(value: &str) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
+    fn colliding_domains(count: usize) -> Vec<String> {
+        let mut slots: std::collections::HashMap<u64, Vec<String>> =
+            std::collections::HashMap::new();
+        for index in 0..400_000u32 {
+            let domain = format!("gwq{index}.test");
+            let slot = test_fnv1a64(&domain) % u64::from(crate::domain::FAKE_V4_CAPACITY);
+            let list = slots.entry(slot).or_default();
+            list.push(domain);
+            if list.len() >= count {
+                return list.clone();
+            }
+        }
+        panic!("no {count}-way collision found");
+    }
+
+    #[test]
+    fn network_change_clear_quarantines_fake_ips_and_persists_release() {
+        let dir =
+            std::env::temp_dir().join(format!("mlr922-dns-quarantine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("dns-state.json");
+        let state = DnsIngressState::new();
+        state.set_persist_path(Some(path.clone()));
+        let domains = colliding_domains(2);
+        let old = state.allocate_fake(&domains[0], false, 60).expect("fake");
+        state.clear_on_network_change();
+        assert_eq!(state.lookup_fake(old), None);
+        let persisted = std::fs::read_to_string(&path).expect("persisted state");
+        let parsed: serde_json::Value = serde_json::from_str(&persisted).unwrap();
+        assert!(parsed["entries"].as_array().unwrap().is_empty());
+        assert!(
+            parsed["released"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["address"] == old.to_string())),
+            "cleared fake addresses must be quarantined in persisted state"
+        );
+        let next = state.allocate_fake(&domains[1], false, 60).expect("fake");
+        assert_ne!(
+            next, old,
+            "cleared fake address must not be reassigned to another domain"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

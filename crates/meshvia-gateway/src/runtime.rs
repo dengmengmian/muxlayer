@@ -1985,6 +1985,18 @@ impl GatewayRuntime {
         self.inner.dns_state.clear_on_network_change();
     }
 
+    pub fn begin_dns_ingress_stop(&self) {
+        self.inner.dns_state.begin_stop();
+    }
+
+    pub fn resume_dns_ingress(&self) {
+        self.inner.dns_state.resume();
+    }
+
+    pub fn invalidate_dns_state_for_stop(&self) {
+        self.inner.dns_state.invalidate_for_stop();
+    }
+
     pub fn connections(&self) -> crate::connections::ConnectionSnapshot {
         self.inner.tracker.snapshot()
     }
