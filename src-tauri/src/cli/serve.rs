@@ -871,13 +871,13 @@ fn cmd_provider_list(cli: &Cli) {
     }
 
     println!(
-        "{:<4} {:<20} {:<15} {:<35} {:<25} {}",
-        "#", "Name", "Type", "Base URL", "Model", "Status"
+        "{:<4} {:<20} {:<15} {:<35} {:<25} Status",
+        "#", "Name", "Type", "Base URL", "Model"
     );
     println!("{}", "-".repeat(110));
     for (i, p) in providers.iter().enumerate() {
         let active = if p.is_active { " *" } else { "" };
-        let key_status = if p.api_key.as_ref().map_or(false, |k| !k.is_empty()) {
+        let key_status = if p.api_key.as_ref().is_some_and(|k| !k.is_empty()) {
             "✓ key"
         } else {
             "✗ no key"
@@ -963,6 +963,7 @@ fn cmd_status(cli: &Cli) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_provider_update(
     cli: &Cli,
     name: &str,
