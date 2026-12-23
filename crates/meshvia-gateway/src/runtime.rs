@@ -1879,6 +1879,7 @@ struct Inner {
     group_state: Arc<StdMutex<GroupRuntimeState>>,
     resolver: StdMutex<Arc<dyn HostResolver>>,
     dns_state: Arc<DnsIngressState>,
+    transparent_active_global: Arc<AtomicU64>,
 }
 
 struct ActiveGateway {
@@ -1938,6 +1939,7 @@ impl GatewayRuntime {
                 group_state: Arc::new(StdMutex::new(GroupRuntimeState::default())),
                 resolver: StdMutex::new(Arc::new(SystemHostResolver)),
                 dns_state: DnsIngressState::new(),
+                transparent_active_global: Arc::new(AtomicU64::new(0)),
             }),
         })
     }
@@ -3074,6 +3076,8 @@ impl GatewayRuntime {
                     max_connections: extra.request.max_connections,
                     active_counter: extra.transparent_active.clone(),
                     accepted_counter: Some(extra.transparent_accepted.clone()),
+                    global_active_counter: self.inner.transparent_active_global.clone(),
+                    global_max_connections: crate::transparent::MAX_TRANSPARENT_FLOWS as u32,
                     dns,
                 });
             }
@@ -3088,6 +3092,8 @@ impl GatewayRuntime {
             max_connections: None,
             active_counter: Arc::new(AtomicU64::new(0)),
             accepted_counter: None,
+            global_active_counter: self.inner.transparent_active_global.clone(),
+            global_max_connections: crate::transparent::MAX_TRANSPARENT_FLOWS as u32,
             dns,
         })
     }

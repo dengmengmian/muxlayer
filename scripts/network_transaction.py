@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Transactional, journal-backed system network changes for isolated tests.
+
+Product code owns its own system-proxy transaction. This helper gives test
+tooling the same guarantees without hardcoding the user's baseline:
+
+  * snapshot every network service (proxies, PAC, auto discovery, bypass, DNS)
+    before touching anything;
+  * write a 0600 journal recording the original state, the values this
+    transaction owns, the network service identity, owner process identity,
+    stage and recovery result;
+  * spawn an independent detached watchdog that restores on owner death,
+    including SIGKILL / closed test windows;
+  * restore only fields that still equal what this transaction wrote; a third
+    party's change is reported as a conflict and never overwritten;
+  * repeated restores are idempotent and serialized by a lock file.
+
+`--networksetup-bin` (or MUXLAYER_NETWORKSETUP_BIN) allows tests to exercise
+all of this against a mock without touching the real machine network.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+PRODUCT_DIR_NAME = "test-transactions"
+DEFAULT_NETWORKSETUP = "/usr/sbin/networksetup"
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def bin_path(args) -> str:
+    return args.networksetup_bin or os.environ.get("MUXLAYER_NETWORKSETUP_BIN") or DEFAULT_NETWORKSETUP
+
+
+def run_networksetup(bin, argv, check=True):
+    proc = subprocess.run([bin, *argv], capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"networksetup {' '.join(argv)} failed rc={proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    return proc
+
+
+# ── process identity ────────────────────────────────────────────────
+
+def process_identity(pid: int):
+    """Return a stable process start identity (lstart text) or None if dead/zombie."""
+    if pid <= 0:
+        return None
+    proc = subprocess.run(
+        ["/bin/ps", "-p", str(pid), "-o", "lstart=,stat="],
+        capture_output=True,
+        text=True,
+    )
+    out = proc.stdout.strip()
+    if proc.returncode != 0 or not out:
+        return None
+    parts = out.split()
+    if len(parts) < 2:
+        return None
+    state = parts[-1]
+    if state.startswith("Z"):
+        return None
+    return " ".join(parts[:-1])
+
+
+# ── parsing networksetup output ─────────────────────────────────────
+
+def parse_bool_flag(text: str) -> bool:
+    return text.strip().lower() in ("yes", "on", "1", "true")
+
+
+def parse_proxy_output(text: str) -> dict:
+    setting = {"enabled": False, "host": "", "port": 0, "authenticated": False}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip().lower()
+        value = value.strip()
+        if key == "enabled":
+            setting["enabled"] = parse_bool_flag(value)
+        elif key == "server":
+            setting["host"] = value
+        elif key == "port":
+            try:
+                setting["port"] = int(value)
+            except ValueError:
+                setting["port"] = 0
+        elif key == "authenticated proxy enabled":
+            setting["authenticated"] = parse_bool_flag(value)
+    return setting
+
+
+def parse_auto_proxy_output(text: str) -> dict:
+    result = {"enabled": False, "url": ""}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip().lower()
+        value = value.strip()
+        if key == "url":
+            result["url"] = value
+        elif key == "enabled":
+            result["enabled"] = parse_bool_flag(value)
+    return result
+
+
+def parse_auto_discovery_output(text: str) -> bool:
+    for line in text.splitlines():
+        if ":" in line:
+            _, _, value = line.partition(":")
+            return parse_bool_flag(value)
+    return False
+
+
+def parse_bypass_output(text: str) -> list:
+    trimmed = text.strip()
+    if not trimmed or "there aren't any bypass" in trimmed.lower():
+        return []
+    return [line.strip() for line in trimmed.splitlines() if line.strip()]
+
+
+def parse_dns_output(text: str) -> list:
+    trimmed = text.strip()
+    if not trimmed or "there aren't any dns servers" in trimmed.lower():
+        return []
+    return [line.strip() for line in trimmed.splitlines() if line.strip()]
+
+
+def service_snapshot(bin, service: str) -> dict:
+    def get(args):
+        return run_networksetup(bin, args).stdout
+
+    return {
+        "service": service,
+        "web": parse_proxy_output(get(["-getwebproxy", service])),
+        "secure_web": parse_proxy_output(get(["-getsecurewebproxy", service])),
+        "socks": parse_proxy_output(get(["-getsocksfirewallproxy", service])),
+        "auto_proxy": parse_auto_proxy_output(get(["-getautoproxyurl", service])),
+        "auto_discovery": parse_auto_discovery_output(get(["-getproxyautodiscovery", service])),
+        "bypass": parse_bypass_output(get(["-getproxybypassdomains", service])),
+        "dns": parse_dns_output(get(["-getdnsservers", service])),
+    }
+
+
+def current_snapshot(bin) -> dict:
+    services = run_networksetup(bin, ["-listallnetworkservices"]).stdout.splitlines()
+    result = {"services": []}
+    for line in services:
+        name = line.strip()
+        if not name or name.startswith("An asterisk") or name.startswith("*"):
+            continue
+        result["services"].append(service_snapshot(bin, name))
+    return result
+
+
+def find_service(snapshot: dict, name: str):
+    for svc in snapshot["services"]:
+        if svc["service"] == name:
+            return svc
+    return None
+
+
+# ── equality / ownership helpers ────────────────────────────────────
+
+def proxy_equal(left: dict, right: dict) -> bool:
+    if bool(left.get("enabled")) != bool(right.get("enabled")):
+        return False
+    if bool(left.get("authenticated")) != bool(right.get("authenticated")):
+        return False
+    if not left.get("enabled"):
+        return True
+    return left.get("host") == right.get("host") and int(left.get("port") or 0) == int(right.get("port") or 0)
+
+
+def field_equal(section: str, left, right) -> bool:
+    if section in ("web", "secure_web", "socks"):
+        return proxy_equal(left or {}, right or {})
+    if section == "auto_proxy":
+        return bool(left.get("enabled")) == bool(right.get("enabled")) and (
+            not left.get("enabled") or left.get("url") == right.get("url")
+        )
+    return left == right
+
+
+def owned_fields_for_proxy_off(svc: dict, disable_dns=None):
+    """Return (owned dict, planned write operations) for a proxy-off transaction."""
+    owned = {}
+    ops = []
+    for name, getter in (("web", "-setwebproxy"), ("secure_web", "-setsecurewebproxy"), ("socks", "-setsocksfirewallproxy")):
+        current = svc[name]
+        if current.get("authenticated") and current.get("enabled"):
+            # Credentials cannot be read back; never rewrite an authenticated proxy.
+            continue
+        if current.get("enabled"):
+            owned[name] = {"enabled": False, "host": current.get("host", ""), "port": int(current.get("port") or 0), "authenticated": False}
+            ops.append(("-set" + ("webproxystate" if name == "web" else "securewebproxystate" if name == "secure_web" else "socksfirewallproxystate"), svc["service"], "off"))
+    if svc["auto_proxy"].get("enabled"):
+        owned["auto_proxy"] = {"enabled": False, "url": svc["auto_proxy"].get("url", "")}
+        ops.append(("-setautoproxystate", svc["service"], "off"))
+    if svc["auto_discovery"]:
+        owned["auto_discovery"] = False
+        ops.append(("-setproxyautodiscovery", svc["service"], "off"))
+    if disable_dns is not None:
+        owned["dns"] = list(disable_dns)
+        if disable_dns:
+            ops.append(("-setdnsservers", svc["service"], *disable_dns))
+        else:
+            ops.append(("-setdnsservers", svc["service"], "Empty"))
+    return owned, ops
+
+
+def write_journal(path: pathlib.Path, journal: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    data = json.dumps(journal, ensure_ascii=False, indent=2).encode()
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def read_journal(path: pathlib.Path) -> dict:
+    return json.loads(path.read_text())
+
+
+class Lock:
+    def __init__(self, path: pathlib.Path):
+        self.path = path
+
+    def __enter__(self):
+        for _ in range(2):
+            try:
+                fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                try:
+                    info = json.loads(self.path.read_text())
+                    alive = process_identity(int(info.get("pid", 0))) == info.get("started")
+                except Exception:
+                    alive = False
+                if alive:
+                    raise RuntimeError(f"another recovery is running (lock {self.path})")
+                self.path.unlink(missing_ok=True)
+                continue
+            data = json.dumps({"pid": os.getpid(), "started": process_identity(os.getpid())}).encode()
+            os.write(fd, data)
+            os.close(fd)
+            return self
+        raise RuntimeError(f"could not acquire lock {self.path}")
+
+    def __exit__(self, *_exc):
+        self.path.unlink(missing_ok=True)
+
+
+# ── restore ─────────────────────────────────────────────────────────
+
+def restore_proxy_field(bin, service: str, section: str, original: dict):
+    base = {"web": ("-setwebproxy", "-setwebproxystate"),
+            "secure_web": ("-setsecurewebproxy", "-setsecurewebproxystate"),
+            "socks": ("-setsocksfirewallproxy", "-setsocksfirewallproxystate")}[section]
+    host = original.get("host", "")
+    port = int(original.get("port") or 0)
+    if original.get("authenticated"):
+        raise RuntimeError(f"{service} {section}: authenticated proxy cannot be restored safely")
+    if host and port > 0:
+        run_networksetup(bin, [base[0], service, host, str(port)])
+    run_networksetup(bin, [base[1], service, "on" if original.get("enabled") else "off"])
+
+
+def restore_field(bin, service: str, section: str, original):
+    if section in ("web", "secure_web", "socks"):
+        restore_proxy_field(bin, service, section, original)
+    elif section == "auto_proxy":
+        url = original.get("url", "")
+        if url:
+            run_networksetup(bin, ["-setautoproxyurl", service, url])
+        run_networksetup(bin, ["-setautoproxystate", service, "on" if original.get("enabled") else "off"])
+    elif section == "auto_discovery":
+        run_networksetup(bin, ["-setproxyautodiscovery", service, "on" if original else "off"])
+    elif section == "dns":
+        argv = ["-setdnsservers", service, *(original if original else ["Empty"])]
+        run_networksetup(bin, argv)
+    else:
+        raise RuntimeError(f"unknown field {section}")
+
+
+def restore_transaction(journal_path: pathlib.Path, bin: str, by: str = "caller") -> int:
+    """Restore a test transaction. Returns 0 restored/no-op, 2 conflict, 3 failure."""
+    with Lock(journal_path.with_suffix(".lock")):
+        if not journal_path.exists():
+            return 0
+        journal = read_journal(journal_path)
+        if journal.get("stage") == "restored":
+            journal_path.unlink(missing_ok=True)
+            return 0
+        current = current_snapshot(bin)
+        conflicts = []
+        restored = 0
+        for change in journal.get("changes", []):
+            service = change["service"]
+            section = change["field"]
+            original = change["original"]
+            owned = change["owned"]
+            svc = find_service(current, service)
+            if svc is None:
+                conflicts.append({"service": service, "field": section, "reason": "network service no longer exists"})
+                continue
+            now_value = svc[section]
+            if field_equal(section, now_value, original):
+                continue
+            if not field_equal(section, now_value, owned):
+                conflicts.append({"service": service, "field": section, "reason": "changed by another application", "current": now_value})
+                continue
+            try:
+                restore_field(bin, service, section, original)
+                restored += 1
+            except Exception as error:  # noqa: BLE001 - recorded in journal for the user
+                conflicts.append({"service": service, "field": section, "reason": str(error)})
+        after = current_snapshot(bin)
+        verify_failed = []
+        for change in journal.get("changes", []):
+            if any(c["service"] == change["service"] and c["field"] == change["field"] for c in conflicts):
+                continue
+            svc = find_service(after, change["service"])
+            if svc is None or not field_equal(change["field"], svc[change["field"]], change["original"]):
+                verify_failed.append({"service": change["service"], "field": change["field"]})
+        journal["restored_at_ms"] = now_ms()
+        journal["restored_by"] = by
+        journal["restored_fields"] = restored
+        if conflicts or verify_failed:
+            journal["stage"] = "conflict" if conflicts else "restore_failed"
+            journal["conflicts"] = conflicts if conflicts else verify_failed
+            journal["recovery_result"] = (
+                "not restored; conflicting fields were left untouched" if conflicts else "restore verification failed"
+            )
+            write_journal(journal_path, journal)
+            print(json.dumps({"ok": False, "stage": journal["stage"], "conflicts": journal["conflicts"]}, ensure_ascii=False))
+            return 2 if conflicts else 3
+        journal["stage"] = "restored"
+        journal["conflicts"] = []
+        journal["recovery_result"] = "restored" if restored else "no changes"
+        write_journal(journal_path, journal)
+        journal_path.unlink(missing_ok=True)
+        print(json.dumps({"ok": True, "stage": "restored", "restored_fields": restored, "by": by}, ensure_ascii=False))
+        return 0
+
+
+def apply_transaction(bin: str, journal_dir: pathlib.Path, operations: dict, owner_pid: int) -> dict:
+    original = current_snapshot(bin)
+    journal_id = uuid.uuid4().hex
+    path = journal_dir / f"txn-{journal_id}.json"
+    changes = []
+    planned_ops = []
+    for svc in original["services"]:
+        disable_dns = operations.get("dns", {}).get(svc["service"])
+        owned, ops = owned_fields_for_proxy_off(svc, disable_dns=disable_dns)
+        for field, value in owned.items():
+            changes.append({"service": svc["service"], "field": field, "original": svc[field], "owned": value})
+        planned_ops.extend(ops)
+    journal = {
+        "version": 1,
+        "txn_id": f"test-{journal_id}",
+        "ownership": "test-environment",
+        "created_at_ms": now_ms(),
+        "owner_pid": owner_pid,
+        "owner_started": process_identity(owner_pid),
+        "stage": "prepared",
+        "original": original,
+        "changes": changes,
+        "recovery_result": None,
+        "conflicts": [],
+    }
+    journal_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(journal_dir, 0o700)
+    write_journal(path, journal)
+    # Spawn the detached recovery watchdog before any network setting changes.
+    watchdog = subprocess.Popen(
+        [sys.executable, str(pathlib.Path(__file__).resolve()), "_watchdog",
+         "--journal", str(path), "--owner-pid", str(owner_pid),
+         "--owner-started", journal["owner_started"] or "",
+         "--networksetup-bin", bin],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
+    )
+    journal["watchdog_pid"] = watchdog.pid
+    write_journal(path, journal)
+    # Apply the planned writes; any failure rolls back immediately.
+    try:
+        journal["stage"] = "applying"
+        write_journal(path, journal)
+        for op in planned_ops:
+            run_networksetup(bin, list(op))
+        after = current_snapshot(bin)
+        mismatches = []
+        for change in changes:
+            svc = find_service(after, change["service"])
+            if svc is None or not field_equal(change["field"], svc[change["field"]], change["owned"]):
+                mismatches.append(change)
+        if mismatches:
+            raise RuntimeError(f"post-apply verification failed for {len(mismatches)} field(s)")
+        journal["stage"] = "applied"
+        write_journal(path, journal)
+    except Exception as error:  # noqa: BLE001 - roll back and record
+        journal["apply_error"] = str(error)
+        journal["stage"] = "rollback_failed"
+        write_journal(path, journal)
+        # Immediate rollback attempt; keep the journal if anything remains.
+        code = restore_transaction(path, bin, by="apply-rollback")
+        if code != 0:
+            journal["stage"] = "rollback_failed"
+            journal["recovery_result"] = f"apply failed: {error}"
+            write_journal(path, journal)
+            raise
+        raise RuntimeError(f"transaction apply failed and was rolled back: {error}") from error
+    return journal, path
+
+
+# ── product journal restore (read-only diagnostics / apply) ─────────
+
+def product_current_matches_target(svc: dict, target: dict) -> bool:
+    host = target.get("host", "")
+    port = int(target.get("port") or 0)
+    for name in ("web", "secure_web", "socks"):
+        setting = svc[name]
+        if not (setting.get("enabled") and setting.get("host") == host and int(setting.get("port") or 0) == port):
+            return False
+    return not svc["auto_proxy"].get("enabled") and not svc["auto_discovery"]
+
+
+def product_matches_snapshot(svc: dict, snap: dict) -> bool:
+    if snap.get("service") != svc["service"]:
+        return False
+    for name in ("web", "secure_web", "socks"):
+        if not proxy_equal(svc[name], snap.get(name, {})):
+            return False
+    if not field_equal("auto_proxy", svc["auto_proxy"], snap.get("auto_proxy", {})):
+        return False
+    return svc["auto_discovery"] == bool(snap.get("auto_discovery"))
+
+
+def restore_product_journal(journal_path: pathlib.Path, bin: str, apply: bool) -> int:
+    if not journal_path.exists():
+        print(json.dumps({"ok": True, "journal": False, "detail": "no product journal"}))
+        return 0
+    try:
+        journal = read_journal(journal_path)
+        snapshot = journal["snapshot"]
+        target = journal["target"]
+        service = snapshot["service"]
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"invalid journal: {error}"}))
+        return 2
+    identity = {
+        "txn_id": journal.get("txn_id", ""),
+        "owner_pid": journal.get("owner_pid", 0),
+        "owner_started_us": journal.get("owner_started_us", 0),
+        "stage": journal.get("stage", "legacy"),
+        "service": service,
+        "target": target,
+        "snapshot": snapshot,
+    }
+    if not apply:
+        print(json.dumps({"ok": True, "journal": True, "identity": identity}, ensure_ascii=False))
+        return 0
+    with Lock(journal_path.with_suffix(".lock")):
+        current = current_snapshot(bin)
+        svc = find_service(current, service)
+        if svc is None:
+            print(json.dumps({"ok": False, "error": f"network service {service} no longer exists"}))
+            return 2
+        if product_matches_snapshot(svc, snapshot):
+            journal_path.unlink(missing_ok=True)
+            print(json.dumps({"ok": True, "restored": True, "detail": "already equal to snapshot"}))
+            return 0
+        if not (product_current_matches_target(svc, target) or journal.get("stage") == "rollback_failed"):
+            print(json.dumps({"ok": False, "conflict": True, "detail": "current proxy no longer matches this transaction; left untouched"}, ensure_ascii=False))
+            return 2
+        if any(snapshot.get(name, {}).get("authenticated") and snapshot.get(name, {}).get("enabled") for name in ("web", "secure_web", "socks")):
+            print(json.dumps({"ok": False, "error": "authenticated proxy snapshot cannot be restored safely"}))
+            return 3
+        try:
+            for name in ("web", "secure_web", "socks"):
+                restore_proxy_field(bin, service, name, snapshot[name])
+            restore_field(bin, service, "auto_proxy", snapshot.get("auto_proxy", {"enabled": False, "url": ""}))
+            restore_field(bin, service, "auto_discovery", snapshot.get("auto_discovery", False))
+        except Exception as error:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": f"restore failed: {error}"}))
+            return 3
+        after = current_snapshot(bin)
+        svc_after = find_service(after, service)
+        if svc_after is None or not product_matches_snapshot(svc_after, snapshot):
+            print(json.dumps({"ok": False, "error": "restore verification failed"}))
+            return 3
+        journal_path.unlink(missing_ok=True)
+        print(json.dumps({"ok": True, "restored": True, "service": service}))
+        return 0
+
+
+# ── CLI ─────────────────────────────────────────────────────────────
+
+def default_journal_dir() -> pathlib.Path:
+    return pathlib.Path.home() / "Library/Application Support/com.mengmian.agentgate/network" / PRODUCT_DIR_NAME
+
+
+def watchdog_main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--journal", required=True)
+    parser.add_argument("--owner-pid", type=int, required=True)
+    parser.add_argument("--owner-started", default="")
+    parser.add_argument("--networksetup-bin", default=DEFAULT_NETWORKSETUP)
+    args = parser.parse_args(argv)
+    journal_path = pathlib.Path(args.journal)
+    expected = args.owner_started or None
+    while journal_path.exists():
+        alive = False
+        if expected is None:
+            alive = process_identity(args.owner_pid) is not None
+        else:
+            alive = process_identity(args.owner_pid) == expected
+        if not alive:
+            break
+        time.sleep(0.1)
+    if not journal_path.exists():
+        return 0
+    time.sleep(0.2)
+    try:
+        return restore_transaction(journal_path, args.networksetup_bin, by="watchdog")
+    except Exception as error:  # noqa: BLE001
+        print(json.dumps({"ok": False, "stage": "watchdog_error", "error": str(error)}), file=sys.stderr)
+        return 3
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "_watchdog":
+        return watchdog_main(argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--networksetup-bin", default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    snap = sub.add_parser("snapshot", help="read-only snapshot of all services")
+    snap.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    begin = sub.add_parser("begin", help="snapshot, journal, watchdog and apply isolated changes")
+    begin.add_argument("--journal-dir", default=None)
+    begin.add_argument("--owner-pid", type=int, default=None)
+    begin.add_argument("--dns", action="append", default=[], help="service=server1,server2 or service=Empty")
+    begin.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    restore = sub.add_parser("restore", help="restore a test transaction (idempotent, conflict-aware)")
+    restore.add_argument("--journal", required=True)
+    restore.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    status = sub.add_parser("status", help="read-only transaction status")
+    status.add_argument("--journal", required=True)
+    status.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    product = sub.add_parser("product-journal", help="read-only inspect or restore the product proxy journal")
+    product.add_argument("--journal", required=True)
+    product.add_argument("--apply", action="store_true")
+    product.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    run = sub.add_parser("run", help="apply changes, run a command, then restore")
+    run.add_argument("--journal-dir", default=None)
+    run.add_argument("--owner-pid", type=int, default=None)
+    run.add_argument("--dns", action="append", default=[])
+    run.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+    run.add_argument("child_command", nargs=argparse.REMAINDER)
+
+    args = parser.parse_args(argv)
+    if args.networksetup_bin_sub:
+        args.networksetup_bin = args.networksetup_bin_sub
+    bin = bin_path(args)
+
+    if args.command == "snapshot":
+        print(json.dumps({"ok": True, "snapshot": current_snapshot(bin)}, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "status":
+        path = pathlib.Path(args.journal)
+        if not path.exists():
+            print(json.dumps({"ok": True, "journal": False}))
+            return 0
+        journal = read_journal(path)
+        print(json.dumps({"ok": True, "journal": journal}, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "restore":
+        try:
+            return restore_transaction(pathlib.Path(args.journal), bin, by="manual")
+        except Exception as error:  # noqa: BLE001 - surfaced to the operator
+            print(json.dumps({"ok": False, "stage": "restore_error", "error": str(error)}, ensure_ascii=False))
+            return 4
+    if args.command == "product-journal":
+        try:
+            return restore_product_journal(pathlib.Path(args.journal), bin, apply=args.apply)
+        except Exception as error:  # noqa: BLE001 - surfaced to the operator
+            print(json.dumps({"ok": False, "stage": "restore_error", "error": str(error)}, ensure_ascii=False))
+            return 4
+    if args.command in ("begin", "run"):
+        journal_dir = pathlib.Path(args.journal_dir) if args.journal_dir else default_journal_dir()
+        # `begin` returns immediately, so its owner is the calling test script
+        # (parent process); `run` stays alive as the owner while the command runs.
+        default_owner = os.getppid() if args.command == "begin" else os.getpid()
+        owner = args.owner_pid or default_owner
+        if process_identity(owner) is None:
+            print(json.dumps({"ok": False, "error": f"owner process {owner} is not alive"}))
+            return 2
+        operations = {"dns": {}}
+        for item in args.dns:
+            if "=" not in item:
+                parser.error("--dns expects service=server1,server2")
+            service, _, servers = item.partition("=")
+            operations["dns"][service.strip()] = [] if servers.strip().lower() == "empty" else [s.strip() for s in servers.split(",") if s.strip()]
+        try:
+            journal, journal_path = apply_transaction(bin, journal_dir, operations, owner)
+        except Exception as error:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
+            return 1
+        if args.command == "begin":
+            print(json.dumps({"ok": True, "journal": str(journal_path), "txn_id": journal["txn_id"], "applied": True}, ensure_ascii=False))
+            return 0
+        command = args.child_command
+        if command and command[0] == "--":
+            command = command[1:]
+        if not command:
+            parser.error("run needs a command after --")
+        child = subprocess.Popen(command)
+        code = 1
+        try:
+            while True:
+                try:
+                    code = child.wait()
+                    break
+                except KeyboardInterrupt:
+                    child.terminate()
+                    code = 130
+                except Exception:  # noqa: BLE001
+                    code = 1
+                    break
+        finally:
+            restore_code = restore_transaction(journal_path, bin, by="runner")
+            if restore_code != 0 and code == 0:
+                code = restore_code
+        return code
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

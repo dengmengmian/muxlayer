@@ -40,6 +40,9 @@ use crate::service::{TransparentBridgeHandle, TransparentBridgeInfo, Transparent
 pub const TRANSPARENT_IPC_VERSION: u16 = 1;
 pub const DEFAULT_TRANSPARENT_PEER_REQUIREMENT: &str = "identifier \"com.mengmian.agentgate.transparent\" and anchor apple generic and certificate leaf[subject.OU] = \"2X563CM9Y5\"";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound on concurrent authenticated/unauthenticated bridge clients so
+/// a burst cannot grow the gateway's descriptor table without bound.
+const MAX_BRIDGE_CLIENTS: usize = 1024;
 const MAX_TOKEN_LEN: usize = 128;
 const MAX_CLIENT_LEN: usize = 64;
 const MAX_IDENTITY_ID_LEN: usize = 253;
@@ -684,6 +687,10 @@ async fn run_bridge(
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
+                        if clients.len() >= MAX_BRIDGE_CLIENTS {
+                            drop(stream);
+                            continue;
+                        }
                         clients.spawn(handle_client(stream, context.clone()));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,

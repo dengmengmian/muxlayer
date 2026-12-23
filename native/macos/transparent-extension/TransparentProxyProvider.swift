@@ -35,6 +35,10 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     private var running = false
     private var activeFlows: [String: FlowRelay] = [:]
     private var nextFlowId: UInt64 = 1
+    // Flow admission budget shared by handshaking and registered flows.
+    private let flowBudget = FlowBudget(limit: FlowBudget.defaultLimit())
+    // Protected by stateQueue: ids that currently hold a budget slot.
+    private var budgetedFlowIds: Set<String> = []
 
     // Touched only on controlQueue.
     private var controlSocket: UnixSocket?
@@ -168,6 +172,8 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                     "has_snapshot": state.1,
                     "active_flows": state.2,
                     "running": state.3,
+                    "flow_limit": flowBudget.capacity,
+                    "flow_budget_in_use": flowBudget.inUse,
                 ]
             }
         }
@@ -312,11 +318,24 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
 
     // MARK: - Flow decisions
 
-    private func allocFlowId() -> String {
-        stateQueue.sync {
+    /// Reserve a flow id and one admission-budget slot. Returns nil when the
+    /// provider is at its bounded concurrent-flow capacity.
+    private func reserveFlowId() -> String? {
+        guard flowBudget.tryReserve() else { return nil }
+        return stateQueue.sync {
             let id = nextFlowId
             nextFlowId &+= 1
-            return "f\(id)"
+            let flowId = "f\(id)"
+            budgetedFlowIds.insert(flowId)
+            return flowId
+        }
+    }
+
+    /// Release a reservation that never became a registered relay.
+    private func releaseFlowReservation(_ id: String) {
+        let wasBudgeted = stateQueue.sync { budgetedFlowIds.remove(id) != nil }
+        if wasBudgeted {
+            flowBudget.release()
         }
     }
 
@@ -327,8 +346,12 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     }
 
     private func unregisterFlow(_ id: String) {
-        _ = stateQueue.sync {
+        let wasBudgeted = stateQueue.sync { () -> Bool in
             activeFlows.removeValue(forKey: id)
+            return budgetedFlowIds.remove(id) != nil
+        }
+        if wasBudgeted {
+            flowBudget.release()
         }
     }
 
@@ -432,7 +455,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             rejectFlow(tcpFlow, code: .refused)
             return true
         }
-        let flowId = allocFlowId()
+        guard let flowId = reserveFlowId() else {
+            logger.error("TCP flow rejected: provider flow budget exhausted")
+            rejectFlow(tcpFlow, code: .refused)
+            return true
+        }
         let meta = makeMeta(
             flowId: flowId,
             transport: "tcp",
@@ -466,7 +493,11 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             rejectFlow(flow, code: .refused)
             return true
         }
-        let flowId = allocFlowId()
+        guard let flowId = reserveFlowId() else {
+            logger.error("UDP flow rejected: provider flow budget exhausted")
+            rejectFlow(flow, code: .refused)
+            return true
+        }
         let meta = makeMeta(
             flowId: flowId,
             transport: "udp",
@@ -489,6 +520,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             if let openError {
                 let nsError = openError as NSError
                 self.logger.error("UDP flow \(flowId, privacy: .public) open failed: \(nsError.domain, privacy: .public) \(nsError.code) \(openError.localizedDescription, privacy: .public)")
+                self.releaseFlowReservation(flowId)
                 return
             }
             self.workQueue.async {
@@ -510,6 +542,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         flow.open(withLocalFlowEndpoint: nil) { [weak self] openError in
             guard let self else { return }
             if openError != nil {
+                self.releaseFlowReservation(flowId)
                 return
             }
             GatewayFlowConnection.open(path: path, token: token, op: "tcp_flow", meta: meta) {
@@ -517,11 +550,13 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 guard let self else { return }
                 switch result {
                 case .failure:
+                    self.releaseFlowReservation(flowId)
                     self.closeFlowAfterOpen(flow, code: .refused)
                 case .success(let (connection, reply)):
                     guard reply.ok, reply.decision == "tunnel" else {
                         connection.close()
                         let code: NEAppProxyFlowError.Code = (reply.decision == "reject") ? .refused : .hostUnreachable
+                        self.releaseFlowReservation(flowId)
                         self.closeFlowAfterOpen(flow, code: code)
                         return
                     }
@@ -552,12 +587,14 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             switch result {
             case .failure(let error):
                 self.logger.error("UDP flow \(flowId, privacy: .public) gateway handshake failed: \(error.localizedDescription, privacy: .public)")
+                self.releaseFlowReservation(flowId)
                 self.closeFlowAfterOpen(flow, code: .refused)
             case .success(let (connection, reply)):
                 self.logger.debug("UDP flow \(flowId, privacy: .public) gateway reply ok=\(reply.ok, privacy: .public) decision=\(reply.decision, privacy: .public)")
                 guard reply.ok, reply.decision == "tunnel" else {
                     connection.close()
                     let code: NEAppProxyFlowError.Code = (reply.decision == "reject") ? .refused : .hostUnreachable
+                    self.releaseFlowReservation(flowId)
                     self.closeFlowAfterOpen(flow, code: code)
                     return
                 }
@@ -861,6 +898,7 @@ final class UDPFlowRelay: FlowRelay {
     private func finish(error: Error?) {
         guard !closed else { return }
         closed = true
+        pendingWrites.removeAll()
         flow.closeReadWithError(error)
         flow.closeWriteWithError(error)
         connection.close()

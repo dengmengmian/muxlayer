@@ -69,8 +69,8 @@ pub use ssh::{
 pub use ssh_alias::{SshAliasConfig, SshAliasEntry};
 pub use supervisor::{SessionState, SessionView, SharedStatus};
 pub use system_proxy::{
-    AutoProxySetting, NetworkSetup, ProcessNetworkSetup, ProxySetting, SystemProxyEndpointView,
-    SystemProxyManager, SystemProxyRestoreOutcome, SystemProxySnapshot, SystemProxyState,
-    SystemProxyStatus,
+    process_start_identity, same_process_alive, AutoProxySetting, NetworkSetup,
+    ProcessNetworkSetup, ProxySetting, SystemProxyEndpointView, SystemProxyManager,
+    SystemProxyRestoreOutcome, SystemProxySnapshot, SystemProxyState, SystemProxyStatus,
 };
 pub use tun_broker::{HelperClient, HelperStatus};

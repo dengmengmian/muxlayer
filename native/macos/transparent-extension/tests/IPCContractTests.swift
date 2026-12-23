@@ -303,6 +303,23 @@ func testDatagramFrameEncodingMatchesGatewayWireFormat() throws {
     try check(message == "unsupported", "UDP error frame message mismatch: \(message)")
 }
 
+func testFlowBudgetBoundsAndReleases() throws {
+    let budget = FlowBudget(limit: 2)
+    try check(budget.tryReserve(), "first reservation should succeed")
+    try check(budget.tryReserve(), "second reservation should succeed")
+    try check(!budget.tryReserve(), "third reservation beyond the limit must fail closed")
+    try check(budget.inUse == 2, "in-use count should reflect both reservations")
+    budget.release()
+    try check(budget.tryReserve(), "a released slot should be reusable")
+    budget.release()
+    budget.release()
+    budget.release()
+    try check(budget.inUse == 0, "releases must be clamped and idempotent")
+    try check(FlowBudget.defaultLimit(softLimit: 256) == 192, "256 soft limit leaves descriptor headroom")
+    try check(FlowBudget.defaultLimit(softLimit: 10240) == 512, "high soft limits are capped at 512 flows")
+    try check(FlowBudget.defaultLimit(softLimit: 16) == 32, "low soft limits keep a minimum budget of 32")
+}
+
 final class Box<T> {
     var value: T?
 }
@@ -318,6 +335,7 @@ struct IPCContractTests {
             ("flow_admission_fails_closed_for_managed_dns_when_gateway_down", testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown),
             ("flow_admission_claims_dns_when_intercept_enabled", testFlowAdmissionClaimsDnsWhenInterceptEnabled),
             ("datagram_frame_encoding_matches_gateway_wire_format", testDatagramFrameEncodingMatchesGatewayWireFormat),
+            ("flow_budget_bounds_and_releases", testFlowBudgetBoundsAndReleases),
         ]
         var failed = 0
         for (name, body) in tests {

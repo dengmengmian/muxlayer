@@ -13,7 +13,7 @@
 //! The UI must explicitly ask for a forced takeover, and quitting restores the
 //! snapshot whenever the current settings are still ours.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,75 @@ use meshvia_gateway::snapshot::ProxyEndpoint;
 
 const SETTINGS_CACHE: Duration = Duration::from_secs(1);
 const JOURNAL_FILE: &str = "system-proxy-journal.json";
+const RECOVERY_LOCK_FILE: &str = "system-proxy-recovery.lock";
+const OWNERSHIP: &str = "muxlayer.product.system-proxy";
+
+/// Start timestamp (microseconds since epoch) for a running process, used to
+/// tell a reused PID apart from the process that created a journal.
+pub fn process_start_identity(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let pid = i32::try_from(pid).ok()?;
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let read = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        );
+        if read != size {
+            return None;
+        }
+        // pbi_status 5 is SZOMB (already exited, awaiting reap).
+        if info.pbi_status == 5 {
+            return None;
+        }
+        if info.pbi_pid != pid as u32 {
+            return None;
+        }
+        Some(
+            info.pbi_start_tvsec
+                .saturating_mul(1_000_000)
+                .saturating_add(info.pbi_start_tvusec),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// True when `pid` is still the exact process identified by `started_us`.
+/// A zero `started_us` (legacy callers) falls back to a liveness check.
+pub fn same_process_alive(pid: u32, started_us: u64) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    match process_start_identity(pid) {
+        Some(current) if started_us != 0 => current == started_us,
+        Some(_) => true,
+        None => {
+            if started_us != 0 {
+                return false;
+            }
+            std::process::Command::new("/bin/kill")
+                .arg("-0")
+                .arg(pid.to_string())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,11 +226,105 @@ fn proxy_matches(setting: &ProxySetting, target: &ProxyEndpoint) -> bool {
     setting.enabled && setting.host == target.host && setting.port == target.port
 }
 
+fn default_journal_stage() -> String {
+    "legacy".to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SystemProxyJournal {
     created_at_ms: u64,
     snapshot: SystemProxySnapshot,
     target: ProxyEndpoint,
+    #[serde(default)]
+    txn_id: String,
+    #[serde(default)]
+    ownership: String,
+    #[serde(default)]
+    owner_pid: u32,
+    #[serde(default)]
+    owner_started_us: u64,
+    #[serde(default = "default_journal_stage")]
+    stage: String,
+    #[serde(default)]
+    recovery_result: Option<String>,
+}
+
+fn new_journal(
+    snapshot: SystemProxySnapshot,
+    target: ProxyEndpoint,
+    stage: &str,
+) -> SystemProxyJournal {
+    let mut id_bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut id_bytes);
+    SystemProxyJournal {
+        created_at_ms: now_ms(),
+        snapshot,
+        target,
+        txn_id: format!("sp-{}", hex::encode(id_bytes)),
+        ownership: OWNERSHIP.to_owned(),
+        owner_pid: std::process::id(),
+        owner_started_us: process_start_identity(std::process::id()).unwrap_or(0),
+        stage: stage.to_owned(),
+        recovery_result: None,
+    }
+}
+
+struct RecoveryLock {
+    path: PathBuf,
+}
+
+impl RecoveryLock {
+    fn acquire(state_dir: &Path) -> Option<Self> {
+        let path = state_dir.join(RECOVERY_LOCK_FILE);
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                    }
+                    use std::io::Write as _;
+                    let pid = std::process::id();
+                    let started = process_start_identity(pid).unwrap_or(0);
+                    let _ = write!(file, "{pid}:{started}");
+                    return Some(Self { path });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| {
+                            let mut parts = text.trim().split(':');
+                            let pid = parts.next()?.parse::<u32>().ok()?;
+                            let started = parts
+                                .next()
+                                .and_then(|value| value.parse::<u64>().ok())
+                                .unwrap_or(0);
+                            Some((pid, started))
+                        })
+                        .map(|(pid, started)| !same_process_alive(pid, started))
+                        .unwrap_or(true);
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for RecoveryLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 #[derive(Clone)]
@@ -204,6 +367,14 @@ impl NetworkSetup for ProcessNetworkSetup {
     }
 }
 
+fn mesh_error_text(error: &MeshError) -> String {
+    error
+        .context
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("{:?}", error.code))
+}
+
 pub struct SystemProxyManager {
     state_dir: PathBuf,
     runner: Arc<dyn NetworkSetup>,
@@ -244,15 +415,69 @@ impl SystemProxyManager {
         let Some(journal) = self.load_journal() else {
             return;
         };
+        let Some(_lock) = RecoveryLock::acquire(&self.state_dir) else {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.applied = Some(AppliedProxy {
+                snapshot: journal.snapshot,
+                target: journal.target,
+            });
+            state.recovery_note =
+                Some("另一个恢复流程正在进行，已跳过后台恢复；请稍后在网络页检查。".to_owned());
+            self.invalidate_cache();
+            return;
+        };
         let note;
+        if journal.stage == "rollback_failed" && journal.ownership == OWNERSHIP {
+            match self
+                .restore(&journal.snapshot)
+                .and_then(|()| self.verify_snapshot(&journal.snapshot))
+            {
+                Ok(()) => {
+                    self.delete_journal();
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .recovery_note = Some("已回滚上次未完成的系统代理接管。".to_owned());
+                    self.invalidate_cache();
+                    return;
+                }
+                Err(error) => {
+                    let mut failed = journal.clone();
+                    failed.stage = "rollback_failed".to_owned();
+                    failed.recovery_result = Some(mesh_error_text(&error));
+                    let _ = self.write_journal(&failed);
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.last_error = Some(error);
+                    state.recovery_note =
+                        Some("上次未完成的系统代理接管回滚失败；请在网络页手动检查。".to_owned());
+                    self.invalidate_cache();
+                    return;
+                }
+            }
+        }
         match self.current_snapshot(true) {
             Ok(current) if current.matches_target(&journal.target) => {
-                match self.restore(&journal.snapshot) {
+                let mut recovering = journal.clone();
+                recovering.stage = "recovering".to_owned();
+                let _ = self.write_journal(&recovering);
+                match self
+                    .restore(&journal.snapshot)
+                    .and_then(|()| self.verify_snapshot(&journal.snapshot))
+                {
                     Ok(()) => {
                         self.delete_journal();
                         note = "上次退出时系统代理未恢复，现已恢复到接手前的设置。".to_owned();
                     }
                     Err(error) => {
+                        recovering.stage = "recovery_failed".to_owned();
+                        recovering.recovery_result = Some(mesh_error_text(&error));
+                        let _ = self.write_journal(&recovering);
                         let mut state = self
                             .state
                             .lock()
@@ -272,6 +497,11 @@ impl SystemProxyManager {
                 note = "上次退出时系统代理已恢复。".to_owned();
             }
             Ok(_) => {
+                let mut conflicted = journal.clone();
+                conflicted.stage = "conflict".to_owned();
+                conflicted.recovery_result =
+                    Some("当前系统代理已被其他应用修改，未自动覆盖。".to_owned());
+                let _ = self.write_journal(&conflicted);
                 let mut state = self
                     .state
                     .lock()
@@ -284,6 +514,10 @@ impl SystemProxyManager {
                     .to_owned();
             }
             Err(error) => {
+                let mut failed = journal.clone();
+                failed.stage = "recovery_failed".to_owned();
+                failed.recovery_result = Some(mesh_error_text(&error));
+                let _ = self.write_journal(&failed);
                 let mut state = self
                     .state
                     .lock()
@@ -431,11 +665,7 @@ impl SystemProxyManager {
                 state.last_error = Some(error.clone());
                 return Err(error);
             }
-            let journal = SystemProxyJournal {
-                created_at_ms: now_ms(),
-                snapshot: applied.snapshot.clone(),
-                target: target.clone(),
-            };
+            let journal = new_journal(applied.snapshot.clone(), target.clone(), "applied");
             if let Err(error) = self.write_journal(&journal) {
                 let _ = self.apply_target(&applied.snapshot, &applied.target);
                 state.last_error = Some(error.clone());
@@ -469,21 +699,21 @@ impl SystemProxyManager {
                 "现有系统代理包含无法读取的认证凭据，不能安全覆盖和恢复",
             ));
         }
-        let journal = SystemProxyJournal {
-            created_at_ms: now_ms(),
-            snapshot: current.clone(),
-            target: target.clone(),
-        };
+        let mut journal = new_journal(current.clone(), target.clone(), "prepared");
         self.write_journal(&journal)?;
         let applied = self.apply_target(&current, target);
         if let Err(error) = applied {
-            let _ = self.restore(&current);
-            self.delete_journal();
+            self.rollback_after_failed_apply(&mut journal, &current, &error);
             state.last_error = Some(error.clone());
             return Err(error);
         }
         match self.verify_target(target) {
             Ok(()) => {
+                journal.stage = "applied".to_owned();
+                if let Err(error) = self.write_journal(&journal) {
+                    // Values are already live; keep the journal for recovery.
+                    state.last_error = Some(error);
+                }
                 state.applied = Some(AppliedProxy {
                     snapshot: current,
                     target: target.clone(),
@@ -495,8 +725,7 @@ impl SystemProxyManager {
                 self.status(Some(target.clone())).into_result()
             }
             Err(error) => {
-                let _ = self.restore(&current);
-                self.delete_journal();
+                self.rollback_after_failed_apply(&mut journal, &current, &error);
                 state.last_error = Some(error.clone());
                 Err(error)
             }
@@ -622,6 +851,12 @@ impl SystemProxyManager {
             // A third party owns the settings now. Their configuration stays
             // exactly as written; the journal is kept as evidence for the UI.
             state.last_error = None;
+            if let Some(mut journal) = self.load_journal() {
+                journal.stage = "conflict".to_owned();
+                journal.recovery_result =
+                    Some("接管期间系统代理被其他应用修改；已保留其配置，未覆盖。".to_owned());
+                let _ = self.write_journal(&journal);
+            }
             return SystemProxyRestoreOutcome {
                 attempted: true,
                 restored: false,
@@ -645,6 +880,11 @@ impl SystemProxyManager {
                 }
             }
             Err(error) => {
+                if let Some(mut journal) = self.load_journal() {
+                    journal.stage = "recovery_failed".to_owned();
+                    journal.recovery_result = Some(mesh_error_text(&error));
+                    let _ = self.write_journal(&journal);
+                }
                 state.last_error = Some(error.clone());
                 self.invalidate_cache();
                 SystemProxyRestoreOutcome {
@@ -654,6 +894,32 @@ impl SystemProxyManager {
                     detail: "恢复系统代理失败，已保留恢复记录；请在网络页重试。".to_owned(),
                     error: Some(error),
                 }
+            }
+        }
+    }
+
+    /// Undo a partial takeover. The journal is removed only after the
+    /// snapshot is verified restored; if rollback itself fails it stays on
+    /// disk with a recovery_result for the next launch/watchdog recovery.
+    fn rollback_after_failed_apply(
+        &self,
+        journal: &mut SystemProxyJournal,
+        snapshot: &SystemProxySnapshot,
+        error: &MeshError,
+    ) {
+        match self
+            .restore(snapshot)
+            .and_then(|()| self.verify_snapshot(snapshot))
+        {
+            Ok(()) => self.delete_journal(),
+            Err(rollback_error) => {
+                journal.stage = "rollback_failed".to_owned();
+                journal.recovery_result = Some(format!(
+                    "apply failed: {}; rollback failed: {}",
+                    mesh_error_text(error),
+                    mesh_error_text(&rollback_error)
+                ));
+                let _ = self.write_journal(journal);
             }
         }
     }
@@ -1441,6 +1707,23 @@ mod tests {
         let manager = SystemProxyManager::with_runner(temp_dir("failure"), fake.clone());
         let error = manager.enable(&target(), false).unwrap_err();
         assert_eq!(error.code, ErrorCode::SystemProxyApplyFailed);
+        // The same command also fails during rollback, so the journal is kept
+        // with rollback_failed for recovery instead of claiming a clean undo.
+        assert!(manager.journal_path().exists());
+        let journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manager.journal_path()).unwrap()).unwrap();
+        assert_eq!(journal["stage"], "rollback_failed");
+        assert_eq!(journal["ownership"], OWNERSHIP);
+        assert!(!journal["txn_id"].as_str().unwrap_or("").is_empty());
+        assert_eq!(journal["owner_pid"], std::process::id());
+
+        // Once the platform write succeeds again, recovery rolls back the
+        // partial takeover from the retained journal.
+        *fake
+            .fail_command
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        manager.recover();
         assert!(fake.snapshot().matches_snapshot(&clean_snapshot()));
         assert!(!manager.journal_path().exists());
     }
@@ -1477,13 +1760,70 @@ mod tests {
     fn secrets_are_stored_in_the_platform_store_not_the_journal() {
         // The journal contains only settings and a loopback target. This test
         // documents the invariant with a realistic snapshot.
-        let journal = SystemProxyJournal {
-            created_at_ms: 1,
-            snapshot: clean_snapshot(),
-            target: target(),
-        };
+        let journal = new_journal(clean_snapshot(), target(), "test");
         let json = serde_json::to_string(&journal).unwrap();
         assert!(!json.to_ascii_lowercase().contains("password"));
         assert!(!json.contains("Bearer"));
+    }
+    #[test]
+    fn journal_records_transaction_identity_and_recovery_stage() {
+        let fake = FakeSetup::new(clean_snapshot());
+        let dir = temp_dir("journal-id");
+        let manager = SystemProxyManager::with_runner(&dir, fake.clone());
+        manager.enable(&target(), false).unwrap();
+        let journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manager.journal_path()).unwrap()).unwrap();
+        assert_eq!(journal["stage"], "applied");
+        assert_eq!(journal["ownership"], OWNERSHIP);
+        assert_eq!(journal["owner_pid"], std::process::id());
+        let started = journal["owner_started_us"].as_u64().unwrap_or(0);
+        if let Some(expected) = process_start_identity(std::process::id()) {
+            assert_eq!(started, expected);
+        }
+        assert!(journal["txn_id"].as_str().unwrap_or("").starts_with("sp-"));
+        assert_eq!(journal["snapshot"]["service"], clean_snapshot().service);
+        assert_eq!(journal["target"]["port"], target().port);
+        manager.shutdown();
+        assert!(!manager.journal_path().exists());
+    }
+
+    #[test]
+    fn a_live_recovery_lock_defers_concurrent_recovery() {
+        let fake = FakeSetup::new(clean_snapshot());
+        let dir = temp_dir("recovery-lock");
+        let manager = SystemProxyManager::with_runner(&dir, fake.clone());
+        manager.enable(&target(), false).unwrap();
+        // Simulate a crash: journal remains, proxy still points at target.
+        let lock_path = dir.join(RECOVERY_LOCK_FILE);
+        let pid = std::process::id();
+        let started = process_start_identity(pid).unwrap_or(0);
+        std::fs::write(&lock_path, format!("{pid}:{started}")).unwrap();
+
+        let second = SystemProxyManager::with_runner(&dir, fake.clone());
+        second.recover();
+        assert!(
+            second.journal_path().exists(),
+            "journal kept while lock is live"
+        );
+        assert!(fake.snapshot().matches_target(&target()));
+        assert!(second
+            .recovery_note()
+            .is_some_and(|note| note.contains("正在进行")));
+
+        // A stale lock from a dead owner is reclaimed and recovery proceeds.
+        std::fs::write(&lock_path, "999999:1").unwrap();
+        second.recover();
+        assert!(fake.snapshot().matches_snapshot(&clean_snapshot()));
+        assert!(!second.journal_path().exists());
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn process_identity_distinguishes_a_reused_pid() {
+        let pid = std::process::id();
+        let started = process_start_identity(pid).expect("current process identity");
+        assert!(same_process_alive(pid, started));
+        assert!(!same_process_alive(pid, started + 1));
+        assert!(!same_process_alive(999_999, started));
     }
 }

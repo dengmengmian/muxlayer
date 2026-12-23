@@ -648,6 +648,48 @@ describe("Proxy workspace", () => {
     ).toBeInTheDocument();
     expect(within(dialog).getByText("仅保留元数据（1）")).toBeInTheDocument();
   });
+
+  it("shows network recovery protection state and retries a pending restore", async () => {
+    const prof = profile();
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(prof, {
+        system_proxy: systemProxy({
+          state: "active",
+          owned: true,
+          pending_restore: true,
+          recovery_pending: true,
+          detail: "恢复失败",
+        }),
+      })
+    );
+    api.setSystemProxy.mockResolvedValue(systemProxy({}));
+    await open("proxy");
+    expect(await screen.findByText("网络恢复保护")).toBeInTheDocument();
+    expect(screen.getAllByText("需要处理").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复" }));
+    await waitFor(() =>
+      expect(api.setSystemProxy).toHaveBeenCalledWith(false, false)
+    );
+  });
+
+  it("reports recovery protection as ready while the system proxy is owned", async () => {
+    const prof = profile();
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(prof, {
+        system_proxy: systemProxy({
+          state: "active",
+          owned: true,
+          pending_restore: true,
+        }),
+      })
+    );
+    await open("proxy");
+    expect(await screen.findByText("网络恢复保护")).toBeInTheDocument();
+    expect(screen.getAllByText("就绪").length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: "重试恢复" })
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("Apps workspace", () => {

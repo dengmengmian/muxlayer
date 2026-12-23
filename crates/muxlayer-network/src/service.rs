@@ -753,10 +753,13 @@ fn spawn_proxy_watchdog_process(state_dir: &std::path::Path) {
         SPAWNED.store(false, Ordering::SeqCst);
         return;
     };
+    let pid = std::process::id();
+    let started = meshvia_desktop::process_start_identity(pid).unwrap_or(0);
     let spawned = std::process::Command::new(exe)
         .arg("--network-proxy-watchdog")
-        .arg(std::process::id().to_string())
+        .arg(pid.to_string())
         .arg(state_dir)
+        .arg(started.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -775,10 +778,14 @@ pub fn run_proxy_watchdog_if_requested() -> bool {
     }
     let parent = args.get(2).and_then(|value| value.parse::<u32>().ok());
     let state_dir = args.get(3).map(PathBuf::from);
+    let parent_started = args
+        .get(4)
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
     let (Some(parent), Some(state_dir)) = (parent, state_dir) else {
         return true;
     };
-    while process_alive(parent) {
+    while meshvia_desktop::same_process_alive(parent, parent_started) {
         std::thread::sleep(Duration::from_millis(100));
     }
     let manager = SystemProxyManager::new(&state_dir);
@@ -801,18 +808,6 @@ pub fn run_proxy_watchdog_if_requested() -> bool {
         let _ = file.write_all(line.as_bytes());
     }
     true
-}
-
-fn process_alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
 }
 
 fn app_policy_connection_view(
@@ -3012,6 +3007,12 @@ impl NetworkService {
             let status = self.apply_profile_to_runtime(&profile, true).await?;
             if let Some(target) = self.current_target(&status) {
                 if profile.inbound.system_proxy {
+                    // Arm the detached recovery watchdog before the manager can
+                    // write a journal or touch system settings, so a crash
+                    // during takeover is still recovered independently.
+                    if self.spawn_watchdog {
+                        spawn_proxy_watchdog_process(&self.state_dir);
+                    }
                     let manager = self.system_proxy.clone();
                     let target_for_task = target.clone();
                     let outcome = tokio::task::spawn_blocking(move || {
@@ -3030,8 +3031,6 @@ impl NetworkService {
                             "本地代理已启动，但系统代理未接管：{}",
                             mesh_error_text(&error)
                         ));
-                    } else if self.spawn_watchdog {
-                        spawn_proxy_watchdog_process(&self.state_dir);
                     }
                 }
             }
@@ -3221,6 +3220,10 @@ impl NetworkService {
             }
         } else {
             self.stop_transparent_bridge_inner().await;
+            // Stopping transparent takeover invalidates the synthetic
+            // addresses handed out while it was active. Clearing them makes
+            // cached stale Fake-IPs fail closed instead of egressing later.
+            self.runtime.clear_dns_state();
             self.persist_transparent_intent(false)?;
         }
         drop(_op);
@@ -3286,6 +3289,9 @@ impl NetworkService {
                     "请先启动本地代理，再接管系统代理",
                 ));
             };
+            if self.spawn_watchdog {
+                spawn_proxy_watchdog_process(&self.state_dir);
+            }
             let manager = self.system_proxy.clone();
             let target_task = target.clone();
             let result = tokio::task::spawn_blocking(move || manager.enable(&target_task, force))
@@ -3298,9 +3304,6 @@ impl NetworkService {
                     )
                 })?;
             result.map_err(NetworkError::from)?;
-            if self.spawn_watchdog {
-                spawn_proxy_watchdog_process(&self.state_dir);
-            }
         } else {
             let manager = self.system_proxy.clone();
             let result = tokio::task::spawn_blocking(move || manager.disable(force))

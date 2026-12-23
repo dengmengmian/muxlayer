@@ -46,6 +46,15 @@ const MAX_IDENTITY_TEXT: usize = 512;
 const MAX_UDP_TARGETS_PER_FLOW: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const UDP_IDLE: Duration = Duration::from_secs(120);
+/// Idle window for intercepted DNS UDP flows. The extension normally closes
+/// the IPC connection as soon as the app closes its socket; a shorter idle
+/// bound limits stale sessions when the close signal is delayed.
+const DNS_UDP_IDLE: Duration = Duration::from_secs(20);
+/// Process-wide in-flight transparent flow budget (TCP + UDP, including
+/// unmanaged traffic and DNS ingress). The per-app connection limits only
+/// apply to configured policies; this bound keeps descriptors/sessions from
+/// growing without limit under bursts of short-lived flows.
+pub const MAX_TRANSPARENT_FLOWS: usize = 512;
 const DATAGRAM_MAX_PAYLOAD: usize = 65_507;
 const DATAGRAM_HEADER_LEN: usize = 1 + 16 + 2;
 const MAX_DATAGRAM_BODY: usize = DATAGRAM_HEADER_LEN + DATAGRAM_MAX_PAYLOAD;
@@ -352,6 +361,8 @@ pub(crate) struct TransparentSelection {
     pub max_connections: Option<u32>,
     pub active_counter: Arc<AtomicU64>,
     pub accepted_counter: Option<Arc<AtomicU64>>,
+    pub global_active_counter: Arc<AtomicU64>,
+    pub global_max_connections: u32,
     pub dns: Option<DnsIngressContext>,
 }
 
@@ -815,6 +826,18 @@ where
     let Some(_guard) =
         ActiveFlowGuard::try_acquire(selection.active_counter.clone(), selection.max_connections)
     else {
+        let reply = fail_reply(
+            TransparentDecisionKind::FailClosed,
+            Some(&selection),
+            "max_connections_reached",
+            Some("max_connections".to_owned()),
+        );
+        return send_terminal_reply(&mut stream, &reply).await;
+    };
+    let Some(_global_guard) = ActiveFlowGuard::try_acquire(
+        selection.global_active_counter.clone(),
+        Some(selection.global_max_connections),
+    ) else {
         let reply = fail_reply(
             TransparentDecisionKind::FailClosed,
             Some(&selection),
@@ -1310,7 +1333,7 @@ where
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     let mut last_activity = tokio::time::Instant::now();
     let outcome: Result<(), MeshError> = loop {
-        let remaining = UDP_IDLE.saturating_sub(last_activity.elapsed());
+        let remaining = DNS_UDP_IDLE.saturating_sub(last_activity.elapsed());
         if remaining.is_zero() {
             break Ok(());
         }
@@ -1488,6 +1511,19 @@ where
     let Some(_guard) =
         ActiveFlowGuard::try_acquire(selection.active_counter.clone(), selection.max_connections)
     else {
+        let reply = fail_reply(
+            TransparentDecisionKind::FailClosed,
+            Some(&selection),
+            "max_connections_reached",
+            Some("max_connections".to_owned()),
+        );
+        let _ = write_json_line(&mut *writer.lock().await, &reply).await;
+        return Ok(());
+    };
+    let Some(_global_guard) = ActiveFlowGuard::try_acquire(
+        selection.global_active_counter.clone(),
+        Some(selection.global_max_connections),
+    ) else {
         let reply = fail_reply(
             TransparentDecisionKind::FailClosed,
             Some(&selection),

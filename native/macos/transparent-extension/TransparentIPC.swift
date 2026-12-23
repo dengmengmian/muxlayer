@@ -10,6 +10,7 @@
 //   marks as managed/blocked fail closed, while unlisted apps may fall back to
 //   the system stack only when a snapshot is present.
 
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
@@ -757,6 +758,57 @@ struct PlacementSnapshot: Codable {
         guard !keys.isEmpty, !list.isEmpty else { return false }
         let set = Set(list)
         return keys.contains { set.contains($0) }
+    }
+}
+
+
+/// Thread-safe admission budget for in-flight provider flows. Each active or
+/// handshaking flow holds one slot; the slot is returned when the relay
+/// finishes or the handshake fails, and new flows fail closed when the budget
+/// is exhausted instead of growing descriptors without bound.
+final class FlowBudget {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    var capacity: Int { limit }
+
+    var inUse: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return used
+    }
+
+    func tryReserve() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard used < limit else { return false }
+        used += 1
+        return true
+    }
+
+    func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        if used > 0 { used -= 1 }
+    }
+
+    /// Derive the budget from the extension's descriptor soft limit, keeping
+    /// headroom for the control socket, logs and NetworkExtension internals.
+    static func defaultLimit() -> Int {
+        var value = rlimit()
+        if getrlimit(RLIMIT_NOFILE, &value) == 0 {
+            return defaultLimit(softLimit: Int(value.rlim_cur))
+        }
+        return 64
+    }
+
+    static func defaultLimit(softLimit: Int) -> Int {
+        max(32, min(512, softLimit - 64))
     }
 }
 

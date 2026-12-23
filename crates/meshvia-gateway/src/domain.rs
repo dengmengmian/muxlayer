@@ -16,6 +16,10 @@ pub const DEFAULT_MAX_EVIDENCE_ENTRIES: usize = 8192;
 pub const DEFAULT_MAX_DOMAINS_PER_IP: usize = 16;
 pub const DEFAULT_MAX_IPS_PER_DOMAIN: usize = 32;
 pub const MAX_EVIDENCE_TTL_SECONDS: u32 = 86_400;
+/// Released fake-IP addresses stay unmapped for this long so stale browser or
+/// socket caches referencing them fail closed instead of reaching a different
+/// domain that happened to reuse the slot.
+pub const RELEASED_QUARANTINE_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +100,8 @@ struct FakeEntry {
 struct PersistedFakeState {
     version: u32,
     entries: Vec<PersistedFakeEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    released: Vec<PersistedFakeRelease>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,11 +111,20 @@ struct PersistedFakeEntry {
     expires_at_ms: u64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedFakeRelease {
+    address: String,
+    until_ms: u64,
+}
+
 pub struct FakeIpPool {
     max_entries: usize,
     entries: HashMap<IpAddr, FakeEntry>,
     by_domain_v4: HashMap<String, IpAddr>,
     by_domain_v6: HashMap<String, IpAddr>,
+    /// Quarantined addresses (address -> quarantine end) that must not be
+    /// reassigned to another domain while stale references may still exist.
+    released: HashMap<IpAddr, u64>,
     next_seq: u64,
 }
 
@@ -120,11 +135,12 @@ impl FakeIpPool {
             entries: HashMap::new(),
             by_domain_v4: HashMap::new(),
             by_domain_v6: HashMap::new(),
+            released: HashMap::new(),
             next_seq: 1,
         }
     }
 
-    fn remove_ip(&mut self, address: IpAddr) {
+    fn remove_ip(&mut self, address: IpAddr, now_ms: u64) {
         if let Some(entry) = self.entries.remove(&address) {
             let map = if address.is_ipv6() {
                 &mut self.by_domain_v6
@@ -134,6 +150,8 @@ impl FakeIpPool {
             if map.get(&entry.domain).copied() == Some(address) {
                 map.remove(&entry.domain);
             }
+            self.released
+                .insert(address, now_ms.saturating_add(RELEASED_QUARANTINE_MS));
         }
     }
 
@@ -145,11 +163,12 @@ impl FakeIpPool {
             .map(|(address, _)| *address)
             .collect();
         for address in expired {
-            self.remove_ip(address);
+            self.remove_ip(address, now_ms);
         }
+        self.released.retain(|_, until| *until > now_ms);
     }
 
-    fn evict_one(&mut self) -> bool {
+    fn evict_one(&mut self, now_ms: u64) -> bool {
         let Some(victim) = self
             .entries
             .iter()
@@ -158,8 +177,14 @@ impl FakeIpPool {
         else {
             return false;
         };
-        self.remove_ip(victim);
+        self.remove_ip(victim, now_ms);
         true
+    }
+
+    fn is_quarantined(&self, address: IpAddr, now_ms: u64) -> bool {
+        self.released
+            .get(&address)
+            .is_some_and(|until| *until > now_ms)
     }
 
     pub fn allocate(&mut self, domain: &str, ipv6: bool, ttl_seconds: u32, now_ms: u64) -> IpAddr {
@@ -178,11 +203,11 @@ impl FakeIpPool {
                     return address;
                 }
             }
-            self.remove_ip(address);
+            self.remove_ip(address, now_ms);
         }
         self.prune(now_ms);
         while self.entries.len() >= self.max_entries {
-            if !self.evict_one() {
+            if !self.evict_one(now_ms) {
                 break;
             }
         }
@@ -192,8 +217,33 @@ impl FakeIpPool {
             u128::from(FAKE_V4_CAPACITY)
         };
         let mut slot = u128::from(fnv1a64(&normalized)) % capacity + 1;
-        let start = slot;
-        loop {
+        for _ in 0..capacity {
+            let address = slot_ip(slot, ipv6);
+            if !self.entries.contains_key(&address) && !self.is_quarantined(address, now_ms) {
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                self.entries.insert(
+                    address,
+                    FakeEntry {
+                        domain: normalized.clone(),
+                        expires_at_ms,
+                        seq,
+                    },
+                );
+                if ipv6 {
+                    self.by_domain_v6.insert(normalized, address);
+                } else {
+                    self.by_domain_v4.insert(normalized, address);
+                }
+                return address;
+            }
+            slot = if slot >= capacity { 1 } else { slot + 1 };
+        }
+        // Every address is occupied or quarantined (practically unreachable
+        // with a bounded entry count); allow the oldest quarantined addresses
+        // to be reused instead of panicking.
+        self.released.clear();
+        for _ in 0..capacity {
             let address = slot_ip(slot, ipv6);
             if !self.entries.contains_key(&address) {
                 let seq = self.next_seq;
@@ -214,13 +264,6 @@ impl FakeIpPool {
                 return address;
             }
             slot = if slot >= capacity { 1 } else { slot + 1 };
-            if slot == start {
-                // Every slot is occupied; evict the oldest entry and retry.
-                if !self.evict_one() {
-                    break;
-                }
-                slot = u128::from(fnv1a64(&normalized)) % capacity + 1;
-            }
         }
         // Unreachable for a bounded pool unless capacity is zero; return a
         // deterministic slot address instead of panicking.
@@ -234,7 +277,7 @@ impl FakeIpPool {
             .map(|entry| entry.expires_at_ms <= now_ms)
             .unwrap_or(true);
         if expired {
-            self.remove_ip(address);
+            self.remove_ip(address, now_ms);
             return None;
         }
         self.entries.get(&address).map(|entry| entry.domain.clone())
@@ -267,6 +310,7 @@ impl FakeIpPool {
         self.entries.clear();
         self.by_domain_v4.clear();
         self.by_domain_v6.clear();
+        self.released.clear();
     }
 
     pub fn save_json(&mut self, now_ms: u64) -> String {
@@ -285,9 +329,20 @@ impl FakeIpPool {
                 .cmp(&right.domain)
                 .then_with(|| left.address.cmp(&right.address))
         });
+        let mut released: Vec<PersistedFakeRelease> = self
+            .released
+            .iter()
+            .filter(|(_, until)| **until > now_ms)
+            .map(|(address, until)| PersistedFakeRelease {
+                address: address.to_string(),
+                until_ms: *until,
+            })
+            .collect();
+        released.sort_by(|left, right| left.address.cmp(&right.address));
         serde_json::to_string(&PersistedFakeState {
             version: 1,
             entries,
+            released,
         })
         .unwrap_or_else(|_| "{\"version\":1,\"entries\":[]}".to_owned())
     }
@@ -299,6 +354,18 @@ impl FakeIpPool {
         };
         if state.version != 1 {
             return 0;
+        }
+        for released in state.released {
+            if released.until_ms <= now_ms {
+                continue;
+            }
+            let Ok(address) = released.address.parse::<IpAddr>() else {
+                continue;
+            };
+            if !Self::is_fake_ip(address) {
+                continue;
+            }
+            self.released.insert(address, released.until_ms);
         }
         let mut loaded = 0usize;
         for persisted in state.entries {
@@ -895,5 +962,69 @@ mod tests {
         assert_eq!(normalize_domain("1.2.3.4"), None);
         assert_eq!(normalize_domain("a b.test"), None);
         assert_eq!(normalize_domain("a.test/path"), None);
+    }
+    fn colliding_domains(count: usize) -> Vec<String> {
+        let mut slots: HashMap<u64, Vec<String>> = HashMap::new();
+        for index in 0..400_000u32 {
+            let domain = format!("q{index}.test");
+            let slot = fnv1a(&domain) % u64::from(FAKE_V4_CAPACITY);
+            let list = slots.entry(slot).or_default();
+            list.push(domain.clone());
+            if list.len() >= count {
+                return list.clone();
+            }
+        }
+        panic!("no {count}-way collision found");
+    }
+
+    #[test]
+    fn expired_or_evicted_fake_ip_is_quarantined_before_reassignment() {
+        let domains = colliding_domains(2);
+        // Expiry: the same deterministic slot must not be handed to a
+        // different domain while its stale reference can still be in use.
+        let mut pool = FakeIpPool::new(1);
+        let first = pool.allocate(&domains[0], false, 1, 1_000);
+        let second = pool.allocate(&domains[1], false, 60, 3_000);
+        assert_ne!(
+            first, second,
+            "expired address must not be reassigned immediately"
+        );
+        assert_eq!(pool.lookup(first, 3_000), None);
+        assert_eq!(
+            pool.lookup(second, 3_000).as_deref(),
+            Some(domains[1].as_str())
+        );
+
+        // Eviction while unexpired: a pool under pressure must not recycle an
+        // address that a live connection may still reference.
+        let mut pool = FakeIpPool::new(1);
+        let first = pool.allocate(&domains[0], false, 60, 1_000);
+        let second = pool.allocate(&domains[1], false, 60, 2_000);
+        assert_ne!(
+            first, second,
+            "evicted address must not be reassigned immediately"
+        );
+        assert_eq!(pool.lookup(first, 2_000), None);
+        assert_eq!(
+            pool.lookup(second, 2_000).as_deref(),
+            Some(domains[1].as_str())
+        );
+        assert!(FakeIpPool::is_fake_ip(first));
+    }
+
+    #[test]
+    fn quarantine_survives_persistence_and_expires() {
+        let domains = colliding_domains(3);
+        let t0 = 10_000u64;
+        let mut pool = FakeIpPool::new(1);
+        let old = pool.allocate(&domains[0], false, 60, t0);
+        let current = pool.allocate(&domains[1], false, 60, t0 + 1_000);
+        assert_ne!(old, current);
+        let json = pool.save_json(t0 + 2_000);
+        let mut restored = FakeIpPool::new(1);
+        assert_eq!(restored.load_json(&json, t0 + 3_000), 1);
+        let third = restored.allocate(&domains[2], false, 60, t0 + 4_000);
+        assert_ne!(third, old, "persisted quarantine must survive restart");
+        assert_eq!(restored.lookup(old, t0 + 4_000), None);
     }
 }

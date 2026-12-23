@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## [2.0.21] - 2026-12-23
+
+### Fixed / 修复
+
+- **透明代理短寿命 UDP 流程回收 / Transparent UDP flow cleanup** —— UDP and DNS ingress flows now share a bounded global in-flight budget (512), DNS UDP idle sessions close faster, and the system extension bounds concurrent flows from its descriptor limit. Closed, failed and disconnected flows release their slots immediately. 透明 UDP 与 DNS 入口流程共享全局在途上限（512），DNS UDP 空闲会话更快回收，系统扩展按描述符上限限制并发流程；关闭、失败或用户断开的流程会立即释放配额。
+- **Fake-IP 停止与重启安全 / Fake-IP stop and restart safety** —— Released Fake-IP addresses stay quarantined so they are never reassigned to another domain while stale caches might still reference them; turning the transparent proxy off clears mappings and persisted state (old Fake-IPs fail closed), while gateway restart restores valid mappings. 释放的 Fake-IP 进入隔离期，不会在旧缓存可能仍引用时分配给其他域名；关闭透明代理会清空内存与持久化映射（旧 Fake-IP 安全失败），网关重启仍恢复有效映射。
+- **系统代理事务与自动恢复 / System proxy transaction & recovery** —— Journals now record transaction id, owner process identity and stage, serialize concurrent recovery with a lock, retain rollback state on partial failures, and the watchdog distinguishes a reused PID. The recovery helper defaults to read-only diagnostics, restores only journal-owned settings across all services, never hardcodes proxy/DNS values, keeps third-party changes, and no longer kills MuxLayer processes. 事务日志记录事务 ID、进程启动身份与阶段，用锁串行化并发恢复，部分失败时保留回滚状态，看门狗能区分被复用的 PID；恢复脚本默认只读诊断，仅按日志恢复所有服务中属于事务的设置，不硬编码代理/DNS，不覆盖第三方修改，也不再强杀 MuxLayer 进程。
+- **网络中心恢复状态 / Network Center recovery status** —— The Proxy page shows a Network recovery protection status (Ready / Needs attention / Conflict / Not active) with a safe retry action for pending restores. 代理页展示“网络恢复保护”状态（就绪 / 需要处理 / 已冲突 / 未接管），并对待恢复记录提供安全的“重试恢复”入口。
+
 ## [2.0.15] - 2026-12-21
 
 ### Added / 新增

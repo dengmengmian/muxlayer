@@ -588,6 +588,38 @@ export const network: MessageTable = {
     "系统代理有待恢复记录",
     "System proxy restore pending",
   ],
+  "net.proxy.recovery_protection": [
+    "网络恢复保护",
+    "Network recovery protection",
+  ],
+  "net.proxy.recovery_protection_state.ready": ["就绪", "Ready"],
+  "net.proxy.recovery_protection_state.attention": [
+    "需要处理",
+    "Needs attention",
+  ],
+  "net.proxy.recovery_protection_state.conflict": ["已冲突", "Conflict"],
+  "net.proxy.recovery_protection_state.idle": ["未接管", "Not active"],
+  "net.proxy.recovery_protection_detail.ready": [
+    "网络配置事务已记录；退出或异常终止时只恢复仍由 MuxLayer 拥有的设置。",
+    "Network configuration transactions are journaled and restored on exit or abnormal termination only while MuxLayer still owns them.",
+  ],
+  "net.proxy.recovery_protection_detail.attention": [
+    "检测到未完成的网络配置恢复记录，请在当前网络下检查并重试。",
+    "An unfinished network configuration restore was detected; review and retry on the current network.",
+  ],
+  "net.proxy.recovery_protection_detail.conflict": [
+    "当前网络设置已被其他应用修改，MuxLayer 不会覆盖。",
+    "Another app changed the current network settings; MuxLayer will not overwrite them.",
+  ],
+  "net.proxy.recovery_protection_detail.idle": [
+    "未接管系统代理或透明代理，当前没有需要恢复的系统网络事务。",
+    "No system proxy or transparent takeover is active; there is no system network transaction to restore.",
+  ],
+  "net.proxy.recovery_retry": ["重试恢复", "Retry restore"],
+  "net.proxy.recovery_retry_done": [
+    "已执行恢复检查",
+    "Recovery check completed",
+  ],
 
   "net.apps.scope_short": [
     "应用策略通过专用本地代理入口生效：应用需指向该入口（复制启动环境或手动设置代理）。不遵循代理设置的应用不会被接管。",

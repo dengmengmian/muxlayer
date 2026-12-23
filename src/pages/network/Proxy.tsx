@@ -22,6 +22,7 @@ import type {
   ProxyNode,
   Subscription,
   SubscriptionPlanView,
+  SystemProxyStatus,
   Target,
 } from "@/types/network";
 import {
@@ -154,6 +155,23 @@ function formToNode(form: NodeForm, existing?: ProxyNode): ProxyNode {
   };
 }
 
+export function proxyRecoveryProtection(
+  systemProxy: SystemProxyStatus,
+  transparentLive: boolean
+): {
+  state: "ready" | "attention" | "conflict" | "idle";
+  tone: "live" | "bad" | "warn" | "neutral";
+} {
+  if (systemProxy.recovery_pending) return { state: "attention", tone: "bad" };
+  if (systemProxy.state === "overridden")
+    return { state: "conflict", tone: "warn" };
+  if (systemProxy.state === "failed")
+    return { state: "attention", tone: "bad" };
+  if (systemProxy.owned || transparentLive)
+    return { state: "ready", tone: "live" };
+  return { state: "idle", tone: "neutral" };
+}
+
 export function Proxy() {
   const { t } = useI18n();
   const localize = useLocalize();
@@ -273,6 +291,10 @@ export function Proxy() {
     transparentHost.connection_state === "connected";
   const transparentPermissionMissing =
     !transparentHost.embedded || !transparentHost.host_entitlement;
+  const recovery = proxyRecoveryProtection(
+    center.system_proxy,
+    transparentLive
+  );
   const nodes = profile.nodes
     .filter((node) => node.enabled)
     .map((node) => ({ id: node.id, label: node.label }));
@@ -706,6 +728,36 @@ export function Proxy() {
         {center.system_proxy.owned && center.system_proxy.recovery_pending && (
           <Notice tone="warn">{t("net.proxy.recovery_pending")}</Notice>
         )}
+        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
+          <span className="text-text-secondary">
+            {t("net.proxy.recovery_protection")}
+          </span>
+          <Tag tone={recovery.tone}>
+            {t(`net.proxy.recovery_protection_state.${recovery.state}`)}
+          </Tag>
+          <span className="min-w-0 flex-1 text-text-muted">
+            {t(`net.proxy.recovery_protection_detail.${recovery.state}`)}
+          </span>
+          {center.system_proxy.recovery_pending &&
+            center.system_proxy.state !== "overridden" && (
+              <Button
+                kind="ghost"
+                busy={submit.busy}
+                onClick={() =>
+                  void submit
+                    .run(
+                      () => networkApi.setSystemProxy(false, false),
+                      t("net.proxy.recovery_retry_done")
+                    )
+                    .then((ok) => {
+                      if (ok) refresh();
+                    })
+                }
+              >
+                {t("net.proxy.recovery_retry")}
+              </Button>
+            )}
+        </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
           <Link to="/network/apps" className="link">
             {t("net.proxy.app_ingress_link", {
