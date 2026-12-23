@@ -65,6 +65,10 @@ printf 'codesign %s\n' "$*" >> "$SIGN_LOG"
 if [[ "$1" == --verify ]]; then
   exit 0
 fi
+if [[ "$1" == -d ]]; then
+  echo "CDHash=0123456789abcdef0123456789abcdef01234567" >&2
+  exit 0
+fi
 # A --force signing call must have an existing embedded profile when signing a bundle.
 for arg in "$@"; do :; done
 if [[ "$*" == *"--entitlements"* ]]; then
@@ -180,6 +184,8 @@ assert m["extension"]["version"] == "2.0.16"
 assert m["extension"]["build"] == "2.0.16"
 assert len(m["host"]["sha256"]["binary"]) == 64
 assert len(m["extension"]["sha256"]["binary"]) == 64
+assert len(m["host"]["cdhash"]) == 40
+assert len(m["extension"]["cdhash"]) == 40
 assert m["notarization"]["status"] == "Accepted"
 PY
 

@@ -286,6 +286,20 @@ def git(*args):
     except Exception:
         return ""
 
+def cdhash(path):
+    try:
+        out = subprocess.check_output(
+            ["codesign", "-d", "--verbose=4", str(path)],
+            stderr=subprocess.STDOUT, text=True,
+        )
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("CDHash="):
+                return line.split("=", 1)[1].strip()
+    except Exception:
+        return None
+    return None
+
 with open(ext / "Contents/Info.plist", "rb") as handle:
     ext_plist = plistlib.load(handle)
 with open(app / "Contents/Info.plist", "rb") as handle:
@@ -306,6 +320,7 @@ manifest = {
         "version": host_plist.get("CFBundleShortVersionString"),
         "build": host_plist.get("CFBundleVersion"),
         "team_id": team,
+        "cdhash": cdhash(host_binary),
         "sha256": {
             "binary": sha256(host_binary),
             "sidecar": sha256(sidecar),
@@ -320,6 +335,7 @@ manifest = {
         "build": ext_plist.get("CFBundleVersion"),
         "team_id": team,
         "mach_service": mach_service,
+        "cdhash": cdhash(ext_binary),
         "sha256": {
             "binary": sha256(ext_binary),
             "info_plist": sha256(ext / "Contents/Info.plist"),
