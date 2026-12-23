@@ -5,14 +5,18 @@
 //! non-macOS targets they report `platform_unsupported` without side effects.
 
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 type HostCallback = extern "C" fn(*mut std::os::raw::c_void, *const std::os::raw::c_char);
 
+#[cfg(target_os = "macos")]
 struct ReplyState {
     sender: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Value>>>,
 }
 
+#[cfg(target_os = "macos")]
 extern "C" fn reply_trampoline(
     context: *mut std::os::raw::c_void,
     json_pointer: *const std::os::raw::c_char,

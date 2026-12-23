@@ -41,6 +41,7 @@ impl NetworkManager {
     /// Store a `muxlayer://install-config` URL received from the OS. The
     /// frontend consumes it through `network_take_pending_deeplink`, so cold
     /// starts (event before the webview is listening) are not lost.
+    #[cfg(target_os = "macos")]
     pub fn queue_deeplink(&self, raw: String) {
         if raw.len() > 4096 {
             return;
@@ -127,7 +128,9 @@ fn host_bundle_identifier() -> String {
         let executable = exe.to_string_lossy().into_owned();
         if let Some(bundle) = muxlayer_network::apps::app_bundle_path(&executable) {
             let plist = bundle.join("Contents/Info.plist");
-            if let Some(identifier) = muxlayer_network::apps::read_plist_string(&plist, "CFBundleIdentifier") {
+            if let Some(identifier) =
+                muxlayer_network::apps::read_plist_string(&plist, "CFBundleIdentifier")
+            {
                 if !identifier.trim().is_empty() {
                     return identifier;
                 }

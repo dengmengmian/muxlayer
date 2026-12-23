@@ -134,15 +134,16 @@ fn default_route_interface() -> Option<String> {
 }
 
 fn network_path_slot() -> &'static std::sync::Mutex<Option<String>> {
-    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-        std::sync::OnceLock::new();
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
     SLOT.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 pub async fn refresh_tray_blocking(app: &AppHandle) {
     let network = collect_network_state(app).await;
-    let current_interface =
-        tokio::task::spawn_blocking(default_route_interface).await.ok().flatten();
+    let current_interface = tokio::task::spawn_blocking(default_route_interface)
+        .await
+        .ok()
+        .flatten();
     let path_change = {
         let mut slot = network_path_slot()
             .lock()
@@ -469,9 +470,7 @@ fn build_menu(
             .build(app)?;
         target_builder = target_builder.item(&item);
     }
-    let target_submenu = target_builder
-        .enabled(net.available)
-        .build()?;
+    let target_submenu = target_builder.enabled(net.available).build()?;
 
     // ── Switch active submenu ──
     let mut switch_builder = SubmenuBuilder::new(
@@ -678,7 +677,14 @@ fn build_tooltip(snap: &Snapshot) -> String {
         if snap.network.connected {
             parts.push(format!("网络 · {}", snap.network.target_label));
         } else {
-            parts.push(if snap.zh { "网络未连接" } else { "Network off" }.to_owned());
+            parts.push(
+                if snap.zh {
+                    "网络未连接"
+                } else {
+                    "Network off"
+                }
+                .to_owned(),
+            );
         }
     }
     if let Some(ref n) = snap.active_provider_name {
@@ -772,6 +778,110 @@ pub fn handle_wake_toggle(app: &AppHandle, menu_id: &str) {
             eprintln!("[tray] wake toggle failed: {error}");
         }
         refresh_tray(&app_clone);
+    });
+}
+
+fn notify_network(app: &AppHandle, message: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title("MuxLayer 网络中心")
+        .body(message)
+        .show()
+    {
+        eprintln!("[tray] network notification failed: {error}; message={message}");
+    }
+}
+
+/// Tray connect/disconnect and system-proxy toggle. Runs on the same
+/// NetworkService used by the UI, then rebuilds the tray from real state.
+pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
+    let app = app.clone();
+    let menu_id = menu_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let Some(manager) = app.try_state::<NetworkManager>() else {
+            return;
+        };
+        let Ok(service) = manager.service() else {
+            notify_network(&app, "网络服务未初始化");
+            return;
+        };
+        let result: Result<Option<String>, String> = async {
+            let view = service
+                .proxy_center()
+                .await
+                .map_err(|error| error.message)?;
+            let connected = view.gateway.state == GatewayState::Running;
+            if menu_id == "network_toggle_connected" {
+                if connected {
+                    service
+                        .set_connected(false, false)
+                        .await
+                        .map_err(|error| error.message)?;
+                    Ok(None)
+                } else {
+                    let outcome = service
+                        .set_connected(true, false)
+                        .await
+                        .map_err(|error| error.message)?;
+                    Ok(outcome.warnings.first().cloned())
+                }
+            } else if menu_id == "network_toggle_system_proxy" {
+                let enabled = !view.system_proxy.owned;
+                service
+                    .set_system_proxy(enabled, false)
+                    .await
+                    .map_err(|error| error.message)?;
+                Ok(None)
+            } else {
+                Err("未知的网络托盘操作".to_owned())
+            }
+        }
+        .await;
+        match result {
+            Ok(Some(warning)) => notify_network(&app, &warning),
+            Ok(None) => {}
+            Err(message) => notify_network(&app, &message),
+        }
+        refresh_tray_blocking(&app).await;
+    });
+}
+
+/// Quick switch the active profile's default exit to a node/group/direct.
+pub fn handle_network_target(app: &AppHandle, selection: &str) {
+    let target = if selection == "direct" {
+        Some(Target::Direct)
+    } else if let Some(id) = selection.strip_prefix("group:") {
+        (!id.is_empty()).then(|| Target::Group { id: id.to_owned() })
+    } else if let Some(id) = selection.strip_prefix("outbound:") {
+        (!id.is_empty()).then(|| Target::Outbound { id: id.to_owned() })
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(manager) = app.try_state::<NetworkManager>() else {
+            return;
+        };
+        let Ok(service) = manager.service() else {
+            return;
+        };
+        let result = match service.get_active_profile() {
+            Ok(mut profile) => {
+                profile.runtime.default_target = target;
+                profile.updated_at_ms = muxlayer_network::util::now_ms();
+                service.save_profile(profile).await.map(|_| ())
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            notify_network(&app, &format!("切换网络出口失败：{}", error.message));
+        }
+        refresh_tray_blocking(&app).await;
     });
 }
 
@@ -887,107 +997,4 @@ mod tests {
         );
         assert_eq!(wake_toggle_for_menu_id("show", true, false, false), None);
     }
-
 }
-
-fn notify_network(app: &AppHandle, message: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    if let Err(error) = app
-        .notification()
-        .builder()
-        .title("MuxLayer 网络中心")
-        .body(message)
-        .show()
-    {
-        eprintln!("[tray] network notification failed: {error}; message={message}");
-    }
-}
-
-/// Tray connect/disconnect and system-proxy toggle. Runs on the same
-/// NetworkService used by the UI, then rebuilds the tray from real state.
-pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
-    let app = app.clone();
-    let menu_id = menu_id.to_owned();
-    tauri::async_runtime::spawn(async move {
-        let Some(manager) = app.try_state::<NetworkManager>() else {
-            return;
-        };
-        let Ok(service) = manager.service() else {
-            notify_network(&app, "网络服务未初始化");
-            return;
-        };
-        let result: Result<Option<String>, String> = async {
-            let view = service.proxy_center().await.map_err(|error| error.message)?;
-            let connected = view.gateway.state == GatewayState::Running;
-            if menu_id == "network_toggle_connected" {
-                if connected {
-                    service
-                        .set_connected(false, false)
-                        .await
-                        .map_err(|error| error.message)?;
-                    Ok(None)
-                } else {
-                    let outcome = service
-                        .set_connected(true, false)
-                        .await
-                        .map_err(|error| error.message)?;
-                    Ok(outcome.warnings.first().cloned())
-                }
-            } else if menu_id == "network_toggle_system_proxy" {
-                let enabled = !view.system_proxy.owned;
-                service
-                    .set_system_proxy(enabled, false)
-                    .await
-                    .map_err(|error| error.message)?;
-                Ok(None)
-            } else {
-                Err("未知的网络托盘操作".to_owned())
-            }
-        }
-        .await;
-        match result {
-            Ok(Some(warning)) => notify_network(&app, &warning),
-            Ok(None) => {}
-            Err(message) => notify_network(&app, &message),
-        }
-        refresh_tray_blocking(&app).await;
-    });
-}
-
-/// Quick switch the active profile's default exit to a node/group/direct.
-pub fn handle_network_target(app: &AppHandle, selection: &str) {
-    let target = if selection == "direct" {
-        Some(Target::Direct)
-    } else if let Some(id) = selection.strip_prefix("group:") {
-        (!id.is_empty()).then(|| Target::Group { id: id.to_owned() })
-    } else if let Some(id) = selection.strip_prefix("outbound:") {
-        (!id.is_empty()).then(|| Target::Outbound { id: id.to_owned() })
-    } else {
-        None
-    };
-    let Some(target) = target else {
-        return;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let Some(manager) = app.try_state::<NetworkManager>() else {
-            return;
-        };
-        let Ok(service) = manager.service() else {
-            return;
-        };
-        let result = match service.get_active_profile() {
-            Ok(mut profile) => {
-                profile.runtime.default_target = target;
-                profile.updated_at_ms = muxlayer_network::util::now_ms();
-                service.save_profile(profile).await.map(|_| ())
-            }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            notify_network(&app, &format!("切换网络出口失败：{}", error.message));
-        }
-        refresh_tray_blocking(&app).await;
-    });
-}
-
