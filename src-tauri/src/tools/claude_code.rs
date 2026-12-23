@@ -882,13 +882,106 @@ mod tests {
         );
         assert_eq!(
             cmd,
-            "cat > '/Users/Jane Doe/.claude/.agentgate-cc-notify.tmp' && mv '/Users/Jane Doe/.claude/.agentgate-cc-notify.tmp' '/Users/Jane Doe/.claude/agentgate-cc-notify.json'"
+            "t='/Users/Jane Doe/.claude/.agentgate-cc-notify.tmp'; f=\"${t}.$$\"; cat > \"$f\" && mv -f \"$f\" '/Users/Jane Doe/.claude/agentgate-cc-notify.json'"
         );
         let tricky = cc_hook_command(
             std::path::Path::new("/tmp/it's/a.tmp"),
             std::path::Path::new("/tmp/it's/agentgate-cc-notify.json"),
         );
         assert!(tricky.contains("'/tmp/it'\\''s/a.tmp'"), "got {tricky}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cc_hook_command_isolates_concurrent_processes() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "agentgate-cc-hook-race-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(".agentgate-cc-notify.tmp");
+        let target = dir.join("agentgate-cc-notify.json");
+        let cmd = cc_hook_command(&tmp, &target);
+
+        // First hook blocks inside `cat` with its stdin still open.
+        let mut first = Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        loop {
+            let created = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".agentgate-cc-notify.tmp")
+                });
+            if created {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "first hook never created its temporary file"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut second = Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        second
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{\"n\":2}")
+            .unwrap();
+        let second_out = second.wait_with_output().unwrap();
+
+        first
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{\"n\":1}")
+            .unwrap();
+        let first_out = first.wait_with_output().unwrap();
+
+        assert!(
+            second_out.status.success(),
+            "second hook failed: {}",
+            String::from_utf8_lossy(&second_out.stderr)
+        );
+        assert!(
+            first_out.status.success(),
+            "concurrent hook failed: {}",
+            String::from_utf8_lossy(&first_out.stderr)
+        );
+        let content = std::fs::read_to_string(&target).unwrap();
+        assert!(
+            content == "{\"n\":1}" || content == "{\"n\":2}",
+            "unexpected mailbox content: {content}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "agentgate-cc-notify.json")
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
