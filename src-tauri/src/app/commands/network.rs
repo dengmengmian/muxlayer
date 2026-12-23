@@ -313,6 +313,37 @@ pub async fn network_delete_subscription(
     json(&saved)
 }
 
+async fn start_transparent_host_from_status(
+    service_instance: &muxlayer_network::service::NetworkService,
+    status: &muxlayer_network::service::TransparentStatus,
+) {
+    if !status.enabled || !status.bridge_running {
+        return;
+    }
+    let Some(bridge) = status.bridge.clone() else {
+        return;
+    };
+    let token = match std::fs::read_to_string(&bridge.token_path) {
+        Ok(token) => token,
+        Err(error) => {
+            eprintln!("[transparent] restore token read failed: {error}");
+            return;
+        }
+    };
+    let Ok(profile) = service_instance.get_active_profile() else {
+        return;
+    };
+    let options = serde_json::json!({
+        "socketPath": bridge.socket_path,
+        "token": token,
+        "snapshot": crate::app::network::NetworkManager::policy_snapshot(&profile),
+    });
+    let started = crate::app::transparent_host::start("", &options).await;
+    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        eprintln!("[transparent] restore start failed: {started}");
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn network_set_connected(
@@ -320,10 +351,23 @@ pub async fn network_set_connected(
     force_proxy: bool,
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
-    let outcome = service(&state)?
+    let service_instance = service(&state)?;
+    let outcome = service_instance
         .set_connected(enabled, force_proxy)
         .await
         .map_err(to_app)?;
+    if enabled {
+        match service_instance.transparent_status().await {
+            Ok(status) if status.enabled && status.bridge_running => {
+                start_transparent_host_from_status(&service_instance, &status).await;
+            }
+            _ => {
+                let _ = crate::app::transparent_host::stop("").await;
+            }
+        }
+    } else {
+        let _ = crate::app::transparent_host::stop("").await;
+    }
     json(&outcome)
 }
 

@@ -3784,11 +3784,23 @@ impl NetworkService {
             .into_iter()
             .map(|(ip, domain)| (ip, DnsHint { domain }))
             .collect();
+        // While the transparent App Proxy system extension is routing system
+        // traffic, `nettop` can block inside NetworkStatistics. Skip only the
+        // traffic pass; netstat/lsof observation stays available.
+        let transparent_active = self.transparent_bridge_status().running
+            || self
+                .store
+                .load()
+                .ok()
+                .and_then(|config| config.active().map(|p| p.inbound.transparent_enabled))
+                .unwrap_or(false);
         let mut observer = self
             .observer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let snapshot = observer.observer.sample(&hints);
+        let snapshot = observer
+            .observer
+            .sample_with_options(&hints, transparent_active);
         observer.latest = snapshot.clone();
         observer.last_sampled_ms = snapshot.sampled_at_ms;
         snapshot

@@ -12,7 +12,10 @@
 //! connections never claim a matched gateway rule or a verified public exit.
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::net::IpAddr;
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -534,6 +537,65 @@ pub struct DnsHint {
     pub domain: String,
 }
 
+const OBSERVER_COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug)]
+struct BoundedOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+}
+
+/// Run a read-only observation command with a hard deadline. `nettop` and
+/// occasionally `lsof` can block while a Network Extension is active; a
+/// stuck child must never hold the observer lock or the UI forever.
+fn run_bounded(program: &str, args: &[&str], timeout: Duration) -> Result<BoundedOutput, String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe unavailable".to_owned())?;
+    let reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buffer);
+        buffer
+    });
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                let _ = child.kill();
+                return Err(error.to_string());
+            }
+        }
+    };
+    let stdout = reader.join().unwrap_or_default();
+    if timed_out {
+        return Err(format!(
+            "{program} timed out after {}ms",
+            OBSERVER_COMMAND_TIMEOUT.as_millis()
+        ));
+    }
+    match status {
+        Some(status) => Ok(BoundedOutput { status, stdout }),
+        None => Err(format!("{program} did not exit")),
+    }
+}
+
 pub struct SystemObserver {
     app_cache: BundleIdCache,
     tracker: ProcessTrafficTracker,
@@ -556,6 +618,17 @@ impl SystemObserver {
     /// Sample the whole system. `dns_hints` maps a recently resolved IP to its
     /// domain with evidence from the DNS runtime cache.
     pub fn sample(&mut self, dns_hints: &BTreeMap<IpAddr, DnsHint>) -> ObservationSnapshot {
+        self.sample_with_options(dns_hints, false)
+    }
+
+    /// Sample with explicit control over the `nettop` traffic pass. While the
+    /// transparent proxy system extension is active macOS `NetworkStatistics`
+    /// can stall `nettop`; the observer then skips it and says so.
+    pub fn sample_with_options(
+        &mut self,
+        dns_hints: &BTreeMap<IpAddr, DnsHint>,
+        skip_nettop: bool,
+    ) -> ObservationSnapshot {
         let sampled_at = now_ms();
         let inventory_started_at = sampled_at;
         let mut limitations = Vec::new();
@@ -575,10 +648,11 @@ impl SystemObserver {
 
         let mut netstat_rows: Vec<NetstatConnection> = Vec::new();
         for (transport, flag) in [(Transport::Tcp, "tcp"), (Transport::Udp, "udp")] {
-            let output = std::process::Command::new("/usr/sbin/netstat")
-                .args(["-anv", "-p", flag])
-                .output();
-            match output {
+            match run_bounded(
+                "/usr/sbin/netstat",
+                &["-anv", "-p", flag],
+                OBSERVER_COMMAND_TIMEOUT,
+            ) {
                 Ok(output) if output.status.success() => {
                     let text = String::from_utf8_lossy(&output.stdout);
                     netstat_rows.extend(parse_netstat_output(&text, transport));
@@ -609,10 +683,11 @@ impl SystemObserver {
                 Transport::Tcp => "TCP",
                 Transport::Udp => "UDP",
             };
-            match std::process::Command::new("/usr/sbin/lsof")
-                .args(["-nP", "-F", "pcnTt", "-i", lsof_flag])
-                .output()
-            {
+            match run_bounded(
+                "/usr/sbin/lsof",
+                &["-nP", "-F", "pcnTt", "-i", lsof_flag],
+                OBSERVER_COMMAND_TIMEOUT,
+            ) {
                 Ok(output) if output.status.success() || !output.stdout.is_empty() => {
                     let text = String::from_utf8_lossy(&output.stdout);
                     let rows = parse_lsof_output(&text, transport);
@@ -644,21 +719,29 @@ impl SystemObserver {
         limitations.push("系统观测约每 2 秒采样一次，持续时间很短的连接可能未被采集".to_owned());
 
         let mut traffic = Vec::new();
-        let traffic_samples = match std::process::Command::new("/usr/bin/nettop")
-            .args(["-P", "-L", "1", "-n", "-x"])
-            .output()
-        {
-            Ok(output) if output.status.success() => {
-                let text = String::from_utf8_lossy(&output.stdout);
-                parse_nettop_processes(&text)
-            }
-            Ok(output) => {
-                limitations.push(format!("nettop 返回失败状态：{}", output.status));
-                Vec::new()
-            }
-            Err(error) => {
-                limitations.push(format!("nettop 不可用：{error}"));
-                Vec::new()
+        let traffic_samples = if skip_nettop {
+            limitations.push(
+                "透明应用代理运行期间跳过了 nettop 流量采样（系统 NetworkStatistics 采样在 App Proxy 扩展接管时会阻塞）；连接枚举仍来自 netstat/lsof".to_owned(),
+            );
+            Vec::new()
+        } else {
+            match run_bounded(
+                "/usr/bin/nettop",
+                &["-P", "-L", "1", "-n", "-x"],
+                OBSERVER_COMMAND_TIMEOUT,
+            ) {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    parse_nettop_processes(&text)
+                }
+                Ok(output) => {
+                    limitations.push(format!("nettop 返回失败状态：{}", output.status));
+                    Vec::new()
+                }
+                Err(error) => {
+                    limitations.push(format!("nettop 不可用：{error}"));
+                    Vec::new()
+                }
             }
         };
         if !traffic_samples.is_empty() {
@@ -1109,5 +1192,18 @@ time,,interface,state,bytes_in,bytes_out,rx_dupe
         assert!(!process_started_after_inventory(Some(500), 1_000, 5));
         assert!(!process_started_after_inventory(None, 1_000, 5));
         assert!(!process_started_after_inventory(Some(2_000), 1_000, 0));
+    }
+
+    #[test]
+    fn bounded_command_is_killed_at_the_deadline() {
+        let started = Instant::now();
+        let result = run_bounded("/bin/sleep", &["5"], Duration::from_millis(80));
+        assert!(result.is_err(), "a hung observer command must fail");
+        assert!(result.unwrap_err().contains("timed out"));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout must return promptly, took {:?}",
+            started.elapsed()
+        );
     }
 }

@@ -84,6 +84,7 @@ mod imp {
             callback: HostCallback,
             context: *mut c_void,
         );
+        fn mux_transparent_host_stop_cached(extension_id: *const c_char);
         fn mux_transparent_host_send_message(
             extension_id: *const c_char,
             message_json: *const c_char,
@@ -155,6 +156,13 @@ mod imp {
         .await
     }
 
+    /// Best-effort synchronous stop for process exit paths where no async
+    /// main-loop reply can be awaited. Safe when no tunnel exists.
+    pub fn stop_cached(extension_id: &str) {
+        let extension_id = c_string(extension_id);
+        unsafe { mux_transparent_host_stop_cached(extension_id.as_ptr()) }
+    }
+
     pub async fn remove(extension_id: &str) -> Value {
         let extension_id = c_string(extension_id);
         await_reply(|callback, context| unsafe {
@@ -215,6 +223,8 @@ mod imp {
         json!({"ok": false, "error": "platform_unsupported"})
     }
 
+    pub fn stop_cached(_extension_id: &str) {}
+
     pub async fn remove(_extension_id: &str) -> Value {
         json!({"ok": false, "error": "platform_unsupported"})
     }
@@ -224,4 +234,4 @@ mod imp {
     }
 }
 
-pub use imp::{activate, deactivate, remove, send_message, start, status, stop};
+pub use imp::{activate, deactivate, remove, send_message, start, status, stop, stop_cached};

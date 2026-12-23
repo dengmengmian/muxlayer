@@ -1100,6 +1100,7 @@ pub fn run() {
                 _event,
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
+                crate::app::transparent_host::stop_cached("");
                 if let Some(network) = _app.try_state::<app::network::NetworkManager>() {
                     if let Ok(service) = network.service() {
                         let report = service.shutdown_cleanup_blocking();

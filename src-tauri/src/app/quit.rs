@@ -62,6 +62,11 @@ pub fn quit_now(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         // 先恢复网络中心接管的系统代理并停止本地监听,再退出。失败不阻塞退出,
         // 恢复 journal 保留给下次启动恢复。
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            crate::app::transparent_host::stop(""),
+        )
+        .await;
         if let Some(network) = app.try_state::<crate::app::network::NetworkManager>() {
             if let Ok(service) = network.service() {
                 let _ = service.shutdown_cleanup().await;

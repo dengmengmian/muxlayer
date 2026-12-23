@@ -18,6 +18,18 @@ static NSString *gActivationState = @"unknown";
 static NSString *gLastError = nil;
 static id gRequestDelegate = nil;
 static OSSystemExtensionRequest *gActiveRequest = nil;
+static NETransparentProxyManager *gLastManager = nil;
+
+static void mux_debug(NSString *format, ...) {
+    if (!getenv("MUXLAYER_TRANSPARENT_HOST_DEBUG")) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    fprintf(stderr, "[transparent-host] %s\n", message.UTF8String ?: "");
+}
 
 static void mux_reply(MuxTransparentCallback callback, void *context, NSDictionary *payload) {
     if (!callback) {
@@ -158,6 +170,7 @@ static void mux_find_manager(NSString *extensionId,
                 break;
             }
         }
+        gLastManager = match;
         completion(match, nil);
     }];
 }
@@ -355,6 +368,47 @@ void mux_transparent_host_deactivate(const char *extension_id,
     mux_submit_request(extensionId, @"deactivate", callback, context);
 }
 
+static void mux_start_tunnel_with_options(NETunnelProviderSession *session,
+                                          NSDictionary *options,
+                                          MuxTransparentCallback callback,
+                                          void *context,
+                                          int attempt) {
+    NEVPNStatus status = session.status;
+    if (status == NEVPNStatusConnected || status == NEVPNStatusConnecting ||
+        status == NEVPNStatusReasserting || status == NEVPNStatusDisconnecting) {
+        if (attempt >= 24) {
+            mux_debug(@"start tunnel stalled; previous status=%ld", (long)status);
+            mux_reply(callback, context, @{
+                @"ok": @NO,
+                @"state": @"start_failed",
+                @"error": @"tunnel_start_timeout",
+                @"connection_state": mux_connection_state_name(status),
+            });
+            return;
+        }
+        mux_debug(@"restarting existing tunnel status=%ld attempt=%d", (long)status, attempt);
+        [session stopTunnel];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+            mux_start_tunnel_with_options(session, options, callback, context, attempt + 1);
+        });
+        return;
+    }
+    NSError *startError = nil;
+    BOOL started = [session startTunnelWithOptions:options andReturnError:&startError];
+    if (!started) {
+        mux_debug(@"start tunnel failed: %@ %ld %@", startError.domain, (long)startError.code, startError.localizedDescription);
+        mux_reply(callback, context, mux_error_payload(startError, @"tunnel_start_failed"));
+        return;
+    }
+    mux_debug(@"start tunnel ok status=%ld", (long)session.status);
+    mux_reply(callback, context, @{
+        @"ok": @YES,
+        @"state": @"starting",
+        @"connection_state": mux_connection_state_name(session.status),
+    });
+}
+
 void mux_transparent_host_start(const char *extension_id, const char *options_json,
                                 MuxTransparentCallback callback, void *context) {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
@@ -376,12 +430,15 @@ void mux_transparent_host_start(const char *extension_id, const char *options_js
     if (executablePath.length > 0) {
         options[@"hostExecutablePath"] = executablePath;
     }
+    mux_debug(@"start extension=%@ existing_options_keys=%@", extensionId, options.allKeys);
     mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable manager, NSError *_Nullable error) {
         if (error) {
+            mux_debug(@"load preferences failed: %@ %ld %@", error.domain, (long)error.code, error.localizedDescription);
             mux_reply(callback, context, mux_error_payload(error, @"preferences_load_failed"));
             return;
         }
         NETransparentProxyManager *target = manager;
+        mux_debug(@"load preferences found=%@", manager ? @"yes" : @"no");
         if (!target) {
             target = [[NETransparentProxyManager alloc] init];
             target.localizedDescription = @"MuxLayer Transparent Proxy";
@@ -394,21 +451,13 @@ void mux_transparent_host_start(const char *extension_id, const char *options_js
         target.enabled = YES;
         [target saveToPreferencesWithCompletionHandler:^(NSError *_Nullable saveError) {
             if (saveError) {
+                mux_debug(@"save preferences failed: %@ %ld %@", saveError.domain, (long)saveError.code, saveError.localizedDescription);
                 mux_reply(callback, context, mux_error_payload(saveError, @"preferences_save_failed"));
                 return;
             }
+            mux_debug(@"save preferences ok; connection class=%@", NSStringFromClass([target.connection class]));
             NETunnelProviderSession *session = (NETunnelProviderSession *)target.connection;
-            NSError *startError = nil;
-            BOOL started = [session startTunnelWithOptions:options andReturnError:&startError];
-            if (!started) {
-                mux_reply(callback, context, mux_error_payload(startError, @"tunnel_start_failed"));
-                return;
-            }
-            mux_reply(callback, context, @{
-                @"ok": @YES,
-                @"state": @"starting",
-                @"connection_state": mux_connection_state_name(target.connection.status),
-            });
+            mux_start_tunnel_with_options(session, options, callback, context, 0);
         }];
     });
 }
@@ -431,6 +480,22 @@ void mux_transparent_host_stop(const char *extension_id,
             @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
         });
     });
+}
+
+void mux_transparent_host_stop_cached(const char *extension_id) {
+    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+    NSString *extensionId = mux_extension_id(requested);
+    NETransparentProxyManager *manager = gLastManager;
+    if (!manager) {
+        return;
+    }
+    NEVPNProtocol *protocol = manager.protocolConfiguration;
+    if (![protocol isKindOfClass:[NETunnelProviderProtocol class]] ||
+        ![((NETunnelProviderProtocol *)protocol).providerBundleIdentifier isEqualToString:extensionId]) {
+        return;
+    }
+    [(NETunnelProviderSession *)manager.connection stopTunnel];
+    mux_debug(@"stop tunnel requested from cached manager");
 }
 
 void mux_transparent_host_remove(const char *extension_id,
