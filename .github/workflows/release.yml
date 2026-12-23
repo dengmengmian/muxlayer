@@ -1,7 +1,12 @@
 name: Release
 
 on:
-  workflow_dispatch: {} # Verify both signed Mac packages without creating a release.
+  workflow_dispatch:
+    inputs:
+      intel_runner:
+        description: Cross-compile Apple Silicon on Intel when ARM runners are unavailable
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -150,15 +155,19 @@ jobs:
         include: >-
           ${{ fromJSON(format('[
             {{"platform":"macos-15","rust_target":"aarch64-apple-darwin"}},
-            {{"platform":"macos-15","rust_target":"x86_64-apple-darwin"}}
+            {{"platform":"macos-15-intel","rust_target":"x86_64-apple-darwin"}}
             {0}
           ]', github.event_name == 'push' &&
             ',{"platform":"ubuntu-22.04","args":"--bundles appimage,deb","rust_target":""},
              {"platform":"windows-2022","args":"--bundles nsis","rust_target":""}' || '')) }}
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ inputs.intel_runner && 'macos-15-intel' || matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check network extension packaging
+        if: runner.os == 'macOS'
+        run: bash scripts/test-macos-transparent-signing.sh
 
       - name: Validate Developer ID before compilation
         if: runner.os == 'macOS'

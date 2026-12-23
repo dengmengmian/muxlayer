@@ -28,6 +28,16 @@ ext="$app/Contents/Library/SystemExtensions/$id.transparent.systemextension"
 cmp "$tmp/host.profile" "$app/Contents/embedded.provisionprofile"
 cmp "$tmp/extension.profile" "$ext/Contents/embedded.provisionprofile"
 test "$(plutil -extract CFBundleIdentifier raw "$ext/Contents/Info.plist")" = "$id.transparent"
+python3 - "$ext/Contents/Info.plist" "$tmp/out/TransparentProxy.entitlements" <<'CHECK'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    service = plistlib.load(f)["NetworkExtension"]["NEMachServiceName"]
+with open(sys.argv[2], "rb") as f:
+    groups = plistlib.load(f).get("com.apple.security.application-groups", [])
+assert any(g.startswith("2X563CM9Y5.") and service.startswith(g + ".") for g in groups), (
+    f"NEMachServiceName {service} has no matching team-prefixed App Group: {groups}"
+)
+CHECK
 test "$(tail -1 "$SIGN_LOG")" = "$app"
 
 # The Intel release must not contain an arm64-only provider.

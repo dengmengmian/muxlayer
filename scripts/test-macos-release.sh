@@ -34,3 +34,8 @@ assert "if: github.event_name == 'push'" in workflow.split('\n  preflight:\n')[1
 assert 'Validate Developer ID before compilation' in build
 assert build.index('Validate Developer ID before compilation') < build.index('Build frontend')
 PY
+# Run the Mach service and CPU checks before packaging release artifacts.
+grep -q 'bash scripts/test-macos-transparent-signing.sh' .github/workflows/release.yml || {
+  echo "Missing network extension packaging check in release workflow" >&2
+  exit 1
+}

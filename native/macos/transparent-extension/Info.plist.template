@@ -32,7 +32,7 @@
       <string>MuxLayerTransparent.TransparentProxyProvider</string>
     </dict>
     <key>NEMachServiceName</key>
-    <string>__TEAM_ID__.__EXTENSION_BUNDLE_ID__</string>
+    <string>__TEAM_ID__.__EXTENSION_BUNDLE_ID__.provider</string>
   </dict>
 </dict>
 </plist>
