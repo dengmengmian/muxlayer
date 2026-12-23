@@ -395,6 +395,7 @@ fn rule(id: &str, kind: RuleKind, value: &str, target: Target) -> Rule {
         kind,
         value: value.to_owned(),
         target,
+        no_resolve: false,
         enabled: true,
     }
 }

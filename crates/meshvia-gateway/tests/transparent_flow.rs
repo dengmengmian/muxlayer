@@ -305,6 +305,7 @@ async fn harness() -> Harness {
                 target: RuleTarget::Outbound {
                     id: ob_a.id.clone(),
                 },
+                no_resolve: false,
             },
             GatewayRuleConfig {
                 id: "process_rule".to_owned(),
@@ -313,6 +314,7 @@ async fn harness() -> Harness {
                 target: RuleTarget::Outbound {
                     id: ob_b.id.clone(),
                 },
+                no_resolve: false,
             },
         ],
         default_target: RuleTarget::Direct,
@@ -346,6 +348,7 @@ async fn harness() -> Harness {
                         kind: GatewayRuleKind::DomainSuffix,
                         value: "direct.example".to_owned(),
                         target: RuleTarget::Direct,
+                        no_resolve: false,
                     }],
                     fallback: Some(RuleTarget::Outbound {
                         id: ob_b.id.clone(),

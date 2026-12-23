@@ -130,6 +130,17 @@ pub trait IngressRouter: Send + Sync {
         self.route(target).await
     }
 
+    /// Route with both process names and executable paths (PROCESS-PATH).
+    /// Routers implementing only names inherit `route_with_identity`.
+    async fn route_with_process(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        _process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_with_identity(target, process_names).await
+    }
+
     /// Whether any route this router can produce has a UDP data plane. The
     /// ingress uses this to refuse an association up front when every possible
     /// exit is TCP-only; per-target failures are still recorded after that.

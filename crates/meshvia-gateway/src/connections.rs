@@ -312,6 +312,8 @@ pub struct LocalProcess {
     pub pid: u32,
     pub name: String,
     pub app_label: Option<String>,
+    /// Full executable path (`ps -o comm=`), used by PROCESS-PATH rules.
+    pub executable_path: Option<String>,
 }
 
 #[async_trait]
@@ -463,7 +465,11 @@ impl ConnectionTracker {
         tokio::spawn(async move {
             if let Some(process) = lookup.lookup(meta.source).await {
                 async_handle.set_app_name(process.app_label.as_deref().unwrap_or(&process.name));
-                async_handle.set_process_identity(Some(&process.name), Some(process.pid), None);
+                async_handle.set_process_identity(
+                    Some(&process.name),
+                    Some(process.pid),
+                    process.executable_path.as_deref(),
+                );
             }
         });
         handle
@@ -1035,6 +1041,9 @@ mod tests {
                     pid: 501,
                     name: "Safari".to_owned(),
                     app_label: Some("Safari".to_owned()),
+                    executable_path: Some(
+                        "/Applications/Safari.app/Contents/MacOS/Safari".to_owned(),
+                    ),
                 })
             }
         }

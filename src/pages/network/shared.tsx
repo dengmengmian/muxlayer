@@ -366,6 +366,7 @@ export const RULE_KINDS = [
   "ip_cidr",
   "port",
   "process_name",
+  "process_path",
   "rule_set",
 ] as const;
 
@@ -383,6 +384,8 @@ export function ruleKindLabel(kind: string): string {
       return "PORT";
     case "process_name":
       return "PROCESS-NAME";
+    case "process_path":
+      return "PROCESS-PATH";
     case "rule_set":
       return "RULE-SET";
     default:
@@ -412,7 +415,9 @@ export function RuleEditor({
   const { t } = useI18n();
   // rule_set 必须有可选规则集，否则先隐藏该选项，避免产生必然阻断的规则。
   const availableKinds = RULE_KINDS.filter((kind) => {
-    if (kind === "process_name") return showProcessName;
+    if (kind === "process_name" || kind === "process_path") {
+      return showProcessName;
+    }
     if (kind === "rule_set") return ruleSets.length > 0;
     return true;
   });

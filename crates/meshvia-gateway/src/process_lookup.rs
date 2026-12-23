@@ -137,10 +137,12 @@ async fn lookup_port(port: u16, self_pid: u32) -> Option<LocalProcess> {
     let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let name = process_name(&path)?;
     let app_label = outer_app_label(&path);
+    let executable_path = path.starts_with('/').then(|| path.clone());
     Some(LocalProcess {
         pid,
         name,
         app_label,
+        executable_path,
     })
 }
 

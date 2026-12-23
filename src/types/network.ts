@@ -45,6 +45,7 @@ export interface Rule {
   kind: string;
   value: string;
   target: Target;
+  no_resolve?: boolean;
   enabled: boolean;
 }
 

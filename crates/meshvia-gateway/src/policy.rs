@@ -23,6 +23,7 @@ pub const MAX_GROUPS: usize = 64;
 pub const MAX_RULE_ID: usize = 64;
 const MAX_DOMAIN: usize = 253;
 const MAX_RULE_VALUE: usize = 256;
+const MAX_PROCESS_PATH: usize = 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +57,7 @@ pub enum GatewayRuleKind {
     Port,
     RuleSet,
     ProcessName,
+    ProcessPath,
 }
 
 impl GatewayRuleKind {
@@ -68,6 +70,7 @@ impl GatewayRuleKind {
             Self::Port => "port",
             Self::RuleSet => "rule_set",
             Self::ProcessName => "process_name",
+            Self::ProcessPath => "process_path",
         }
     }
 
@@ -80,6 +83,7 @@ impl GatewayRuleKind {
             Self::Port => "PORT",
             Self::RuleSet => "RULE-SET",
             Self::ProcessName => "PROCESS-NAME",
+            Self::ProcessPath => "PROCESS-PATH",
         }
     }
 }
@@ -108,6 +112,10 @@ pub struct GatewayRuleConfig {
     pub kind: GatewayRuleKind,
     pub value: String,
     pub target: RuleTarget,
+    /// Clash `no-resolve`: an IP rule that is skipped for a hostname target
+    /// instead of triggering DNS resolution. Ignored/false for other kinds.
+    #[serde(default)]
+    pub no_resolve: bool,
 }
 
 impl GatewayRuleConfig {
@@ -145,17 +153,44 @@ impl GatewayRuleConfig {
                 }
                 Ok(name.to_owned())
             }
+            GatewayRuleKind::ProcessPath => {
+                let path = self.value.trim();
+                if path.is_empty()
+                    || path.len() > MAX_PROCESS_PATH
+                    || !path.starts_with('/')
+                    || path.contains("..")
+                    || path.chars().any(|c| c.is_control() || c == '\0')
+                {
+                    return Err(invalid("进程路径无效（需为绝对路径）"));
+                }
+                Ok(path.to_owned())
+            }
         }
     }
 
     pub fn validate(&self, outbound_ids: &BTreeSet<String>) -> Result<(), MeshError> {
         valid_rule_id(&self.id)?;
-        if self.value.trim().is_empty() || self.value.chars().count() > MAX_RULE_VALUE {
-            return Err(invalid("rule value must be 1..=256 characters"));
+        let value_limit = if self.kind == GatewayRuleKind::ProcessPath {
+            MAX_PROCESS_PATH
+        } else {
+            MAX_RULE_VALUE
+        };
+        if self.value.trim().is_empty() || self.value.chars().count() > value_limit {
+            return Err(invalid(format!(
+                "rule value must be 1..={value_limit} characters"
+            )));
         }
         let normalized = self.normalized_value()?;
-        if normalized.chars().count() > MAX_RULE_VALUE {
+        if normalized.chars().count() > value_limit {
             return Err(invalid("normalized rule value is too long"));
+        }
+        if self.no_resolve
+            && !matches!(
+                self.kind,
+                GatewayRuleKind::IpCidr | GatewayRuleKind::RuleSet
+            )
+        {
+            return Err(invalid("no-resolve is only valid for IP rules"));
         }
         match &self.target {
             // Group membership is validated by CompiledPolicy::compile_with_extensions.
@@ -504,6 +539,8 @@ pub struct CompiledRule {
     ports: Option<(u16, u16)>,
     rule_set: Option<String>,
     process_name: Option<String>,
+    process_path: Option<String>,
+    no_resolve: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -757,11 +794,11 @@ impl CompiledPolicy {
             }
             let normalized = rule.normalized_value()?;
             let target = resolve_target(&rule.target, outbounds, &default_exit, &compiled_groups)?;
-            let (domain, cidr, ports, rule_set, process_name) = match rule.kind {
+            let (domain, cidr, ports, rule_set, process_name, process_path) = match rule.kind {
                 GatewayRuleKind::Domain
                 | GatewayRuleKind::DomainSuffix
                 | GatewayRuleKind::DomainKeyword => {
-                    (Some(normalized.clone()), None, None, None, None)
+                    (Some(normalized.clone()), None, None, None, None, None)
                 }
                 GatewayRuleKind::IpCidr => (
                     None,
@@ -769,17 +806,28 @@ impl CompiledPolicy {
                     None,
                     None,
                     None,
+                    None,
                 ),
-                GatewayRuleKind::Port => {
-                    (None, None, Some(parse_port_range(&normalized)?), None, None)
-                }
+                GatewayRuleKind::Port => (
+                    None,
+                    None,
+                    Some(parse_port_range(&normalized)?),
+                    None,
+                    None,
+                    None,
+                ),
                 GatewayRuleKind::RuleSet => {
                     if !compiled_sets.contains_key(&normalized) {
                         return Err(invalid("规则引用的规则集不存在"));
                     }
-                    (None, None, None, Some(normalized.clone()), None)
+                    (None, None, None, Some(normalized.clone()), None, None)
                 }
-                GatewayRuleKind::ProcessName => (None, None, None, None, Some(normalized.clone())),
+                GatewayRuleKind::ProcessName => {
+                    (None, None, None, None, Some(normalized.clone()), None)
+                }
+                GatewayRuleKind::ProcessPath => {
+                    (None, None, None, None, None, Some(normalized.clone()))
+                }
             };
             compiled.push(CompiledRule {
                 id: rule.id.clone(),
@@ -792,6 +840,8 @@ impl CompiledPolicy {
                 ports,
                 rule_set,
                 process_name,
+                process_path,
+                no_resolve: rule.no_resolve,
             });
         }
         validate_target_with_groups(default_target, &ids, &group_ids)?;
@@ -806,6 +856,8 @@ impl CompiledPolicy {
             ports: None,
             rule_set: None,
             process_name: None,
+            process_path: None,
+            no_resolve: false,
         };
         Ok(Self {
             mode,
@@ -831,6 +883,19 @@ impl CompiledPolicy {
         target: &ProxyTarget,
         resolved: &[IpAddr],
         process_names: &[String],
+    ) -> PolicyDecision {
+        self.decide_with_identity(target, resolved, process_names, &[])
+    }
+
+    /// Decide one target with the observed local process names and executable
+    /// paths. `PROCESS-NAME` matches names; `PROCESS-PATH` matches the exact
+    /// executable path. Unknown process identity never matches a process rule.
+    pub fn decide_with_identity(
+        &self,
+        target: &ProxyTarget,
+        resolved: &[IpAddr],
+        process_names: &[String],
+        process_paths: &[String],
     ) -> PolicyDecision {
         if self.mode == GatewayMode::Direct {
             return PolicyDecision::Matched {
@@ -864,17 +929,21 @@ impl CompiledPolicy {
                             .unwrap_or(false)
                 }
                 Some(GatewayRuleKind::IpCidr) => {
-                    let cidr = rule.cidr.expect("compiled CIDR rule has a CIDR");
-                    match literal {
-                        Some(address) => cidr.contains(address),
-                        None => {
-                            if resolved.is_empty() {
-                                return PolicyDecision::NeedDns;
+                    if literal.is_none() && rule.no_resolve {
+                        false
+                    } else {
+                        let cidr = rule.cidr.expect("compiled CIDR rule has a CIDR");
+                        match literal {
+                            Some(address) => cidr.contains(address),
+                            None => {
+                                if resolved.is_empty() {
+                                    return PolicyDecision::NeedDns;
+                                }
+                                resolved
+                                    .iter()
+                                    .copied()
+                                    .any(|address| cidr.contains(address))
                             }
-                            resolved
-                                .iter()
-                                .copied()
-                                .any(|address| cidr.contains(address))
                         }
                     }
                 }
@@ -900,18 +969,24 @@ impl CompiledPolicy {
                             GatewayRuleSetKind::Domain => {
                                 literal.is_none() && set.contains_domain(&host)
                             }
-                            GatewayRuleSetKind::IpCidr => match literal {
-                                Some(address) => set.contains_ip(address),
-                                None => {
-                                    if resolved.is_empty() {
-                                        return PolicyDecision::NeedDns;
+                            GatewayRuleSetKind::IpCidr => {
+                                if literal.is_none() && rule.no_resolve {
+                                    false
+                                } else {
+                                    match literal {
+                                        Some(address) => set.contains_ip(address),
+                                        None => {
+                                            if resolved.is_empty() {
+                                                return PolicyDecision::NeedDns;
+                                            }
+                                            resolved
+                                                .iter()
+                                                .copied()
+                                                .any(|address| set.contains_ip(address))
+                                        }
                                     }
-                                    resolved
-                                        .iter()
-                                        .copied()
-                                        .any(|address| set.contains_ip(address))
                                 }
-                            },
+                            }
                         },
                         None => false,
                     }
@@ -920,6 +995,10 @@ impl CompiledPolicy {
                     .process_name
                     .as_deref()
                     .is_some_and(|name| process_names.iter().any(|observed| observed == name)),
+                Some(GatewayRuleKind::ProcessPath) => rule
+                    .process_path
+                    .as_deref()
+                    .is_some_and(|path| process_paths.iter().any(|observed| observed == path)),
                 None => false,
             };
             if matched {
@@ -1042,6 +1121,7 @@ mod tests {
             kind,
             value: value.to_owned(),
             target,
+            no_resolve: false,
         }
     }
 
@@ -1602,5 +1682,103 @@ mod tests {
             PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "d1"),
             other => panic!("unexpected decision {other:?}"),
         }
+    }
+
+    #[test]
+    fn process_path_rule_matches_the_exact_executable_path_only() {
+        let compiled = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[rule(
+                "path1",
+                GatewayRuleKind::ProcessPath,
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                RuleTarget::Reject,
+            )],
+            &RuleTarget::Direct,
+            None,
+            &outbounds(),
+        )
+        .unwrap();
+        let target = target("example.com");
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned();
+        match compiled.decide_with_identity(&target, &[], &[], std::slice::from_ref(&chrome)) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "path1"),
+            other => panic!("unexpected decision {other:?}"),
+        }
+        // Same basename under another path, or an unknown identity, never
+        // matches.
+        let helper = "/Applications/Google Chrome.app/Contents/Frameworks/Helper".to_owned();
+        match compiled.decide_with_identity(&target, &[], &[], &[helper]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, DEFAULT_RULE_ID),
+            other => panic!("unexpected decision {other:?}"),
+        }
+        match compiled.decide(&target, &[]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, DEFAULT_RULE_ID),
+            other => panic!("unexpected decision {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_resolve_skips_ip_rules_for_domains_without_asking_for_dns() {
+        let mut skip_ip = rule(
+            "ip1",
+            GatewayRuleKind::IpCidr,
+            "203.0.113.0/24",
+            RuleTarget::Reject,
+        );
+        skip_ip.no_resolve = true;
+        let compiled = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[
+                skip_ip,
+                rule(
+                    "d1",
+                    GatewayRuleKind::DomainSuffix,
+                    "example.com",
+                    RuleTarget::Direct,
+                ),
+            ],
+            &RuleTarget::DefaultExit,
+            None,
+            &outbounds(),
+        )
+        .unwrap();
+        match compiled.decide(&target("www.example.com"), &[]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "d1"),
+            other => panic!("unexpected decision {other:?}"),
+        }
+        // Literal IP targets still match the no-resolve rule.
+        match compiled.decide(&target("203.0.113.10"), &[]) {
+            PolicyDecision::Matched { rule_id, .. } => assert_eq!(rule_id, "ip1"),
+            other => panic!("unexpected decision {other:?}"),
+        }
+        // Without no-resolve the same rule asks for DNS resolution instead of
+        // silently skipping the IP rule.
+        let dns_rule = rule(
+            "ip2",
+            GatewayRuleKind::IpCidr,
+            "203.0.113.0/24",
+            RuleTarget::Reject,
+        );
+        let compiled = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[
+                dns_rule,
+                rule(
+                    "d1",
+                    GatewayRuleKind::DomainSuffix,
+                    "example.com",
+                    RuleTarget::Direct,
+                ),
+            ],
+            &RuleTarget::DefaultExit,
+            None,
+            &outbounds(),
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.decide(&target("www.example.com"), &[]),
+            PolicyDecision::NeedDns
+        );
     }
 }

@@ -127,6 +127,7 @@ fn map_rules(
             RuleKind::Port => GatewayRuleKind::Port,
             RuleKind::RuleSet => GatewayRuleKind::RuleSet,
             RuleKind::ProcessName => GatewayRuleKind::ProcessName,
+            RuleKind::ProcessPath => GatewayRuleKind::ProcessPath,
         };
         let value = match rule.normalized_value() {
             Ok(value) => value,
@@ -150,6 +151,8 @@ fn map_rules(
             kind,
             value,
             target,
+            no_resolve: rule.no_resolve
+                && matches!(rule.kind, RuleKind::IpCidr | RuleKind::RuleSet),
         });
     }
     out
@@ -485,6 +488,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
                 kind: GatewayRuleKind::DomainSuffix,
                 value: host,
                 target: mapped,
+                no_resolve: false,
             });
         }
         let policy = if rules.is_empty() {
@@ -797,6 +801,7 @@ mod tests {
             target: Target::Outbound {
                 id: "node_a".to_owned(),
             },
+            no_resolve: false,
             enabled: true,
         });
         profile.rules.push(Rule {
@@ -804,6 +809,7 @@ mod tests {
             kind: RuleKind::RuleSet,
             value: "rs_ads".to_owned(),
             target: Target::Reject,
+            no_resolve: false,
             enabled: true,
         });
         profile.runtime.default_target = Target::Group {

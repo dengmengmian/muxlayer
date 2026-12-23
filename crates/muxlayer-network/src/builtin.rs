@@ -173,18 +173,21 @@ pub fn smart_direct_rules() -> Vec<GatewayRuleConfig> {
             kind: GatewayRuleKind::RuleSet,
             value: BUILTIN_PRIVATE_CIDR.to_owned(),
             target: RuleTarget::Direct,
+            no_resolve: false,
         },
         GatewayRuleConfig {
             id: "smart_cn_domains".to_owned(),
             kind: GatewayRuleKind::RuleSet,
             value: BUILTIN_CN_DOMAINS.to_owned(),
             target: RuleTarget::Direct,
+            no_resolve: false,
         },
         GatewayRuleConfig {
             id: "smart_cn_cidr".to_owned(),
             kind: GatewayRuleKind::RuleSet,
             value: BUILTIN_CN_CIDR.to_owned(),
             target: RuleTarget::Direct,
+            no_resolve: false,
         },
     ]
 }

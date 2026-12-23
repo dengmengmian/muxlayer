@@ -245,6 +245,7 @@ async fn app_ingresses_apply_fixed_direct_block_custom_and_inherited_policies() 
             kind: GatewayRuleKind::Port,
             value: echo.addr.port().to_string(),
             target: target_outbound(&ob_a.id),
+            no_resolve: false,
         }],
         default_target: RuleTarget::Direct,
         app_ingresses: vec![
@@ -273,6 +274,7 @@ async fn app_ingresses_apply_fixed_direct_block_custom_and_inherited_policies() 
                         kind: GatewayRuleKind::Port,
                         value: echo.addr.port().to_string(),
                         target: target_outbound(&ob_b.id),
+                        no_resolve: false,
                     }],
                     fallback: None,
                 },
@@ -294,6 +296,7 @@ async fn app_ingresses_apply_fixed_direct_block_custom_and_inherited_policies() 
                         kind: GatewayRuleKind::Port,
                         value: "1".to_owned(),
                         target: target_outbound(&ob_b.id),
+                        no_resolve: false,
                     }],
                     fallback: None,
                 },
@@ -458,6 +461,7 @@ async fn policy_groups_select_fallback_url_test_and_load_balance() {
             target: RuleTarget::Group {
                 id: "grp_select".to_owned(),
             },
+            no_resolve: false,
         }],
         ..GatewayConfig::default()
     };
@@ -495,6 +499,7 @@ async fn policy_groups_select_fallback_url_test_and_load_balance() {
             target: RuleTarget::Group {
                 id: "grp_fallback".to_owned(),
             },
+            no_resolve: false,
         }],
         ..GatewayConfig::default()
     };
@@ -784,6 +789,7 @@ async fn rule_sets_work_end_to_end_and_invalid_ingress_config_is_rejected() {
             kind: GatewayRuleKind::RuleSet,
             value: "local_net".to_owned(),
             target: target_outbound(&ob.id),
+            no_resolve: false,
         }],
         default_target: RuleTarget::Direct,
         ..GatewayConfig::default()

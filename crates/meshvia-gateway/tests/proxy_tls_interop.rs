@@ -491,6 +491,7 @@ async fn gateway_runtime_routes_through_trojan_outbound() {
             target: meshvia_gateway::policy::RuleTarget::Outbound {
                 id: outbound.id.clone(),
             },
+            no_resolve: false,
         }],
         default_target: meshvia_gateway::policy::RuleTarget::Direct,
         outbounds: vec![outbound],

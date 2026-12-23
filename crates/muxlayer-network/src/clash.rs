@@ -95,7 +95,6 @@ struct ImportContext {
     pending_secrets: Vec<PendingSecret>,
     unsupported_nodes: Vec<String>,
     unsupported_sections: Vec<String>,
-    no_resolve_count: usize,
     existing_by_key: std::collections::BTreeMap<String, ProxyNode>,
     subscription_id: Option<String>,
 }
@@ -872,16 +871,6 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
         );
         default_target = Some(Target::Direct);
     }
-    if ctx.no_resolve_count > 0 {
-        ctx.warning(
-            "no_resolve_ignored",
-            "rules",
-            format!(
-                "共有 {} 条 IP 规则带 no-resolve 参数：原生引擎命中 IP 规则时会按需解析域名（行为差异）",
-                ctx.no_resolve_count
-            ),
-        );
-    }
     profile.runtime.default_target = default_target.unwrap_or(Target::Direct);
 
     // ── mode / ports / security flags ──────────────────────────
@@ -1589,6 +1578,22 @@ fn convert_rule_line(
     let value = parts[1];
     let target_text = parts[2];
     if kind_token == "RULE-SET" {
+        let mut no_resolve = false;
+        for param in &parts[3..] {
+            if param.is_empty() {
+                continue;
+            }
+            if param.eq_ignore_ascii_case("no-resolve") {
+                no_resolve = true;
+            } else {
+                ctx.blocking(
+                    "rule_param_unsupported",
+                    field,
+                    format!("规则参数 {param} 在 M1 不支持"),
+                );
+                return RuleConversion::Ignored;
+            }
+        }
         let target = match resolve_rule_target(
             target_text,
             name_to_node,
@@ -1612,6 +1617,7 @@ fn convert_rule_line(
                 kind: RuleKind::RuleSet,
                 value: set.id.clone(),
                 target,
+                no_resolve,
                 enabled: true,
             });
         }
@@ -1639,11 +1645,16 @@ fn convert_rule_line(
                 if normalize_rule_value(sub_kind, sub_parts[1]).is_err() {
                     continue;
                 }
+                let entry_no_resolve = sub_parts[2..]
+                    .iter()
+                    .any(|param| param.eq_ignore_ascii_case("no-resolve"))
+                    || (no_resolve && sub_kind == RuleKind::IpCidr);
                 expanded.push(Rule {
                     id: generate_id("rule"),
                     kind: sub_kind,
                     value: sub_parts[1].to_owned(),
                     target: target.clone(),
+                    no_resolve: entry_no_resolve && matches!(sub_kind, RuleKind::IpCidr),
                     enabled: true,
                 });
             }
@@ -1664,6 +1675,7 @@ fn convert_rule_line(
         "DOMAIN-KEYWORD" => Some(RuleKind::DomainKeyword),
         "IP-CIDR" | "IP-CIDR6" => Some(RuleKind::IpCidr),
         "PROCESS-NAME" => Some(RuleKind::ProcessName),
+        "PROCESS-PATH" => Some(RuleKind::ProcessPath),
         "DST-PORT" => {
             mapped_rule_set = None;
             Some(RuleKind::Port)
@@ -1727,12 +1739,13 @@ fn convert_rule_line(
             return RuleConversion::Ignored;
         }
     };
+    let mut no_resolve_param = false;
     for param in &parts[3..] {
         if param.is_empty() {
             continue;
         }
         if param.eq_ignore_ascii_case("no-resolve") {
-            ctx.no_resolve_count += 1;
+            no_resolve_param = true;
         } else {
             ctx.blocking(
                 "rule_param_unsupported",
@@ -1743,7 +1756,7 @@ fn convert_rule_line(
         }
     }
     let kind = kind.expect("matched above");
-    if kind == RuleKind::ProcessName {
+    if matches!(kind, RuleKind::ProcessName | RuleKind::ProcessPath) {
         let target = match resolve_rule_target(
             target_text,
             name_to_node,
@@ -1773,12 +1786,24 @@ fn convert_rule_line(
         // never promoted into a higher-priority per-app ingress policy.
         return RuleConversion::Rule(Rule {
             id: generate_id("rule"),
-            kind: RuleKind::ProcessName,
+            kind,
             value: normalized,
             target,
+            no_resolve: false,
             enabled: true,
         });
     }
+    if no_resolve_param && !matches!(kind, RuleKind::IpCidr | RuleKind::RuleSet) {
+        ctx.info(
+            "rule_no_resolve_ignored",
+            field,
+            format!(
+                "规则 {} 的 no-resolve 仅对 IP 类规则有效，已忽略",
+                truncate(line)
+            ),
+        );
+    }
+    let no_resolve = no_resolve_param && matches!(kind, RuleKind::IpCidr | RuleKind::RuleSet);
     let normalized_value = mapped_rule_set.as_deref().unwrap_or(value);
     let normalized = match normalize_rule_value(kind, normalized_value) {
         Ok(value) => value,
@@ -1791,7 +1816,12 @@ fn convert_rule_line(
             return RuleConversion::Ignored;
         }
     };
-    if normalized.chars().count() > MAX_RULE_VALUE_LEN {
+    let value_len_limit = if kind == RuleKind::ProcessPath {
+        crate::config::MAX_PROCESS_PATH_LEN
+    } else {
+        MAX_RULE_VALUE_LEN
+    };
+    if normalized.chars().count() > value_len_limit {
         ctx.blocking("invalid_rule", field, "规则值过长");
         return RuleConversion::Ignored;
     }
@@ -1813,6 +1843,7 @@ fn convert_rule_line(
         kind,
         value: normalized,
         target,
+        no_resolve,
         enabled: true,
     })
 }
@@ -2821,7 +2852,14 @@ rules:
         assert!(values.contains(&crate::builtin::BUILTIN_CN_CIDR));
         assert!(values.contains(&crate::builtin::BUILTIN_CN_DOMAINS));
         assert!(values.contains(&crate::builtin::BUILTIN_PRIVATE_CIDR));
-        assert!(bundle
+        let private_rule = bundle
+            .profile
+            .rules
+            .iter()
+            .find(|rule| rule.value == crate::builtin::BUILTIN_PRIVATE_CIDR)
+            .expect("GEOIP,PRIVATE rule present");
+        assert!(private_rule.no_resolve);
+        assert!(!bundle
             .report
             .issues
             .iter()
@@ -3298,5 +3336,52 @@ rules:
             via_uri.profile.nodes[0].method.as_deref(),
             Some("2022-blake3-aes-128-gcm")
         );
+    }
+
+    #[test]
+    fn process_path_and_no_resolve_are_converted_not_dropped() {
+        let yaml = "proxies:\n  - name: node1\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\nrule-providers:\n  lan:\n    type: inline\n    behavior: ipcidr\n    payload:\n      - 192.168.0.0/16\nrules:\n  - PROCESS-PATH,/Applications/Google Chrome.app/Contents/MacOS/Google Chrome,node1\n  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n  - RULE-SET,lan,DIRECT,no-resolve\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - MATCH,DIRECT\n";
+        let bundle = import_clash_yaml(yaml, &opts("process-path")).unwrap();
+        assert!(!bundle.report.has_blocking(), "{:?}", bundle.report.issues);
+        let path_rule = bundle
+            .profile
+            .rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::ProcessPath)
+            .expect("PROCESS-PATH rule imported");
+        assert_eq!(
+            path_rule.value,
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        );
+        assert_eq!(
+            path_rule.target,
+            Target::Outbound {
+                id: bundle.profile.nodes[0].id.clone()
+            }
+        );
+        let ip_rule = bundle
+            .profile
+            .rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::IpCidr)
+            .expect("IP-CIDR rule imported");
+        assert!(ip_rule.no_resolve);
+        let set_rule = bundle
+            .profile
+            .rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::RuleSet)
+            .expect("RULE-SET rule imported");
+        assert!(set_rule.no_resolve);
+        let domain_rule = bundle
+            .profile
+            .rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::DomainSuffix)
+            .expect("domain rule imported");
+        assert!(!domain_rule.no_resolve);
+        assert!(!bundle.report.issues.iter().any(|issue| {
+            issue.code == "no_resolve_ignored" || issue.code == "rule_param_unsupported"
+        }));
     }
 }

@@ -524,7 +524,11 @@ pub(crate) async fn evaluate(
     };
     match selection
         .router
-        .route_with_identity(target, &identity.process_names)
+        .route_with_process(
+            target,
+            &identity.process_names,
+            &identity.executable_path.iter().cloned().collect::<Vec<_>>(),
+        )
         .await
     {
         Ok(decision) => {
@@ -758,9 +762,14 @@ where
     apply_identity_to_handle(&handle, &identity);
 
     let cancel = handle.cancel_token();
+    let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
     let routed = tokio::select! {
         _ = cancel.cancelled() => None,
-        routed = selection.router.route_with_identity(&target, &identity.process_names) => Some(routed),
+        routed = selection.router.route_with_process(
+            &target,
+            &identity.process_names,
+            &process_paths,
+        ) => Some(routed),
     };
     let decision = match routed {
         None => {
@@ -974,9 +983,14 @@ where
     );
     apply_identity_to_handle(&initial_handle, &identity);
     let routed_cancel = initial_handle.cancel_token();
+    let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
     let routed = tokio::select! {
         _ = routed_cancel.cancelled() => None,
-        routed = selection.router.route_with_identity(&target, &identity.process_names) => Some(routed),
+        routed = selection.router.route_with_process(
+            &target,
+            &identity.process_names,
+            &process_paths,
+        ) => Some(routed),
     };
     let decision = match routed {
         None => {
@@ -1260,7 +1274,11 @@ where
         apply_identity_to_handle(&handle, &identity);
         let routed = selection
             .router
-            .route_with_identity(&datagram_target, &identity.process_names)
+            .route_with_process(
+                &datagram_target,
+                &identity.process_names,
+                &identity.executable_path.iter().cloned().collect::<Vec<_>>(),
+            )
             .await;
         let decision = match routed {
             Err(failure) => {

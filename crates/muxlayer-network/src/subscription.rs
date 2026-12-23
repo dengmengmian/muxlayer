@@ -1071,6 +1071,7 @@ mod tests {
             kind: RuleKind::DomainSuffix,
             value: "example.com".to_owned(),
             target: Target::Direct,
+            no_resolve: false,
             enabled: true,
         });
         let yaml = payload(&[("节点 1", 1080), ("节点 2", 1081)]);

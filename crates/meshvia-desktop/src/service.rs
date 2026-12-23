@@ -2922,6 +2922,7 @@ impl DesktopService {
             kind,
             value,
             target,
+            no_resolve: false,
         });
         self.set_gateway_config(gateway).await
     }

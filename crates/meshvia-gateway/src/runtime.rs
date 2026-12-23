@@ -1251,12 +1251,12 @@ impl GatewayRouting {
         })
     }
 
-    async fn process_names_for(&self, source: Option<SocketAddr>) -> Vec<String> {
+    async fn process_identity_for(&self, source: Option<SocketAddr>) -> (Vec<String>, Vec<String>) {
         let Some(source) = source else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let Some(process) = self.process_lookup.lookup(source).await else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut names = vec![process.name];
         if let Some(label) = process.app_label {
@@ -1264,7 +1264,8 @@ impl GatewayRouting {
                 names.push(label);
             }
         }
-        names
+        let paths = process.executable_path.into_iter().collect();
+        (names, paths)
     }
 
     async fn route_for_context(
@@ -1272,19 +1273,21 @@ impl GatewayRouting {
         target: &ProxyTarget,
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
-        let process_names = self.process_names_for(source).await;
-        self.route_for_process_names(target, &process_names).await
+        let (process_names, process_paths) = self.process_identity_for(source).await;
+        self.route_for_process_names(target, &process_names, &process_paths)
+            .await
     }
 
-    /// Route with process names supplied by a platform ingress (the
+    /// Route with process identity supplied by a platform ingress (the
     /// transparent proxy knows the originating process identity directly).
     async fn route_for_process_names(
         &self,
         target: &ProxyTarget,
         process_names: &[String],
+        process_paths: &[String],
     ) -> Result<RouteDecision, RouteFailure> {
         let (rule_id, rule_label, target, resolved_ips) = self
-            .route_with_policy(&self.policy, target, process_names)
+            .route_with_policy(&self.policy, target, process_names, process_paths)
             .await?;
         let rule = RuleRef {
             id: rule_id,
@@ -1298,12 +1301,13 @@ impl GatewayRouting {
         policy: &CompiledPolicy,
         target: &ProxyTarget,
         process_names: &[String],
+        process_paths: &[String],
     ) -> Result<(String, String, CompiledTarget, Vec<IpAddr>), RouteFailure> {
         let mut resolved: Vec<IpAddr> = Vec::new();
         let mut attempts = 0;
         loop {
             attempts += 1;
-            match policy.decide_with_process(target, &resolved, process_names) {
+            match policy.decide_with_identity(target, &resolved, process_names, process_paths) {
                 PolicyDecision::Matched {
                     rule_id,
                     rule_label,
@@ -1370,7 +1374,18 @@ impl IngressRouter for GatewayRouting {
         target: &ProxyTarget,
         process_names: &[String],
     ) -> Result<RouteDecision, RouteFailure> {
-        self.route_for_process_names(target, process_names).await
+        self.route_for_process_names(target, process_names, &[])
+            .await
+    }
+
+    async fn route_with_process(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_for_process_names(target, process_names, process_paths)
+            .await
     }
 
     fn udp_capable(&self) -> bool {
@@ -1522,19 +1537,21 @@ impl AppGatewayRouting {
         target: &ProxyTarget,
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
-        let process_names = self.base.process_names_for(source).await;
-        self.route_context_with_names(target, &process_names).await
+        let (process_names, process_paths) = self.base.process_identity_for(source).await;
+        self.route_context_with_names(target, &process_names, &process_paths)
+            .await
     }
 
     async fn route_context_with_names(
         &self,
         target: &ProxyTarget,
         process_names: &[String],
+        process_paths: &[String],
     ) -> Result<RouteDecision, RouteFailure> {
         match &self.policy {
             AppRoutingPolicy::Inherit => {
                 self.base
-                    .route_for_process_names(target, process_names)
+                    .route_for_process_names(target, process_names, process_paths)
                     .await
             }
             AppRoutingPolicy::Fixed(fixed) => {
@@ -1550,12 +1567,12 @@ impl AppGatewayRouting {
             } => {
                 let (rule_id, rule_label, compiled_target, resolved_ips) = self
                     .base
-                    .route_with_policy(policy, target, process_names)
+                    .route_with_policy(policy, target, process_names, process_paths)
                     .await?;
                 if rule_id == DEFAULT_RULE_ID && !*has_fallback {
                     return self
                         .base
-                        .route_for_process_names(target, process_names)
+                        .route_for_process_names(target, process_names, process_paths)
                         .await;
                 }
                 let rule = if rule_id == DEFAULT_RULE_ID {
@@ -1592,7 +1609,18 @@ impl IngressRouter for AppGatewayRouting {
         target: &ProxyTarget,
         process_names: &[String],
     ) -> Result<RouteDecision, RouteFailure> {
-        self.route_context_with_names(target, process_names).await
+        self.route_context_with_names(target, process_names, &[])
+            .await
+    }
+
+    async fn route_with_process(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        self.route_context_with_names(target, process_names, process_paths)
+            .await
     }
 
     fn udp_capable(&self) -> bool {
@@ -3715,6 +3743,7 @@ mod tests {
                     kind: crate::policy::GatewayRuleKind::ProcessName,
                     value: "curl".to_owned(),
                     target: RuleTarget::Reject,
+                    no_resolve: false,
                 }],
                 ..GatewayConfig::default()
             })
@@ -3777,12 +3806,14 @@ mod tests {
                 kind: crate::policy::GatewayRuleKind::IpCidr,
                 value: "127.0.0.1/32".to_owned(),
                 target: RuleTarget::Direct,
+                no_resolve: false,
             },
             GatewayRuleConfig {
                 id: "r-reject".to_owned(),
                 kind: crate::policy::GatewayRuleKind::IpCidr,
                 value: "203.0.113.0/24".to_owned(),
                 target: RuleTarget::Reject,
+                no_resolve: false,
             },
         ];
         let runtime = GatewayRuntime::new(
@@ -4196,5 +4227,61 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "meshvia");
         runtime.stop().await.unwrap();
         cancel.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn process_path_rule_matches_real_client_executable_path() {
+        let http = spawn_http_target().await;
+        let runtime = GatewayRuntime::new(
+            Arc::new(StaticSecrets::default()),
+            GatewayOptions::default(),
+        );
+        let status = runtime
+            .apply(GatewayConfig {
+                enabled: true,
+                listen_port: 0,
+                default_outbound: None,
+                outbounds: Vec::new(),
+                rules: vec![GatewayRuleConfig {
+                    id: "r-curl-path".to_owned(),
+                    kind: crate::policy::GatewayRuleKind::ProcessPath,
+                    value: "/usr/bin/curl".to_owned(),
+                    target: RuleTarget::Reject,
+                    no_resolve: false,
+                }],
+                ..GatewayConfig::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.state, GatewayState::Running);
+        let listen = status.listen.unwrap();
+        let output = tokio::process::Command::new("/usr/bin/curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "10",
+                "--noproxy",
+                "",
+                "-x",
+                &format!("http://{listen}"),
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                &format!("http://{http}/"),
+            ])
+            .output()
+            .await
+            .expect("spawn curl");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "403");
+        let rejected = wait_for_connection(&runtime, |connection| {
+            connection.rule_id.as_deref() == Some("r-curl-path")
+        })
+        .await;
+        assert_eq!(
+            rejected.rule_label.as_deref(),
+            Some("PROCESS-PATH /usr/bin/curl")
+        );
+        runtime.stop().await.unwrap();
     }
 }

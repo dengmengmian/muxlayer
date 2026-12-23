@@ -395,6 +395,7 @@ mod tests {
             target: Target::Outbound {
                 id: "missing".to_owned(),
             },
+            no_resolve: false,
             enabled: true,
         });
         let error = store.save(&invalid).unwrap_err();

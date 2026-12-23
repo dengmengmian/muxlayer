@@ -308,6 +308,7 @@ fn build_profile(proxy_addr: SocketAddr, echo_port: u16) -> Profile {
         target: Target::Outbound {
             id: "node_proxy".to_owned(),
         },
+        no_resolve: false,
         enabled: true,
     }];
     let runtime = RuntimeConfig::default();

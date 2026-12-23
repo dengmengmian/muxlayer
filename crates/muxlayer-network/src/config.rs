@@ -22,6 +22,8 @@ pub const MAX_APP_POLICIES: usize = 256;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 pub const MAX_NAME_LEN: usize = 64;
 pub const MAX_RULE_VALUE_LEN: usize = 256;
+/// Executable paths are longer than domain rules (macOS app bundles are deep).
+pub const MAX_PROCESS_PATH_LEN: usize = 1024;
 pub const MAX_PROBE_URL_LEN: usize = 512;
 pub const MAX_ID_LEN: usize = 64;
 pub const MAX_PORT: u16 = 65_535;
@@ -978,17 +980,29 @@ fn validate_rules(
                 "规则 id 重复",
             ));
         }
-        if rule.value.trim().is_empty() || rule.value.chars().count() > MAX_RULE_VALUE_LEN {
+        let max_len = if rule.kind == RuleKind::ProcessPath {
+            MAX_PROCESS_PATH_LEN
+        } else {
+            MAX_RULE_VALUE_LEN
+        };
+        if rule.value.trim().is_empty() || rule.value.chars().count() > max_len {
             issues.push(ConfigIssue::blocking(
                 "invalid_rule_value",
                 format!("{rule_field}.value"),
-                "规则值需为 1..=256 个字符",
+                format!("规则值需为 1..={max_len} 个字符"),
             ));
         } else if let Err(message) = normalize_rule_value(rule.kind, &rule.value) {
             issues.push(ConfigIssue::blocking(
                 "invalid_rule_value",
                 format!("{rule_field}.value"),
                 message,
+            ));
+        }
+        if rule.no_resolve && !matches!(rule.kind, RuleKind::IpCidr | RuleKind::RuleSet) {
+            issues.push(ConfigIssue::warning(
+                "rule_no_resolve_ignored",
+                format!("{rule_field}.no_resolve"),
+                "no-resolve 仅对 IP 类规则有意义，该规则会忽略此标记",
             ));
         }
         if rule.kind == RuleKind::RuleSet
@@ -1438,6 +1452,7 @@ pub enum RuleKind {
     IpCidr,
     Port,
     ProcessName,
+    ProcessPath,
     RuleSet,
 }
 
@@ -1450,6 +1465,7 @@ impl RuleKind {
             Self::IpCidr => "IP-CIDR",
             Self::Port => "PORT",
             Self::ProcessName => "PROCESS-NAME",
+            Self::ProcessPath => "PROCESS-PATH",
             Self::RuleSet => "RULE-SET",
         }
     }
@@ -1462,6 +1478,7 @@ impl RuleKind {
             "ip_cidr" => Some(Self::IpCidr),
             "port" => Some(Self::Port),
             "process_name" => Some(Self::ProcessName),
+            "process_path" => Some(Self::ProcessPath),
             "rule_set" => Some(Self::RuleSet),
             _ => None,
         }
@@ -1505,6 +1522,11 @@ pub struct Rule {
     pub kind: RuleKind,
     pub value: String,
     pub target: Target,
+    /// Clash `no-resolve`: an IP rule that must not trigger DNS resolution to
+    /// match a hostname target. Without it, a domain connection whose first IP
+    /// rule needs addresses resolves once and evaluates the IP rules.
+    #[serde(default)]
+    pub no_resolve: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
 }
@@ -1591,6 +1613,18 @@ pub fn normalize_rule_value(kind: RuleKind, value: &str) -> Result<String, Strin
                 return Err("进程名称无效".to_owned());
             }
             Ok(name.to_owned())
+        }
+        RuleKind::ProcessPath => {
+            let path = value.trim();
+            if path.is_empty()
+                || path.len() > MAX_PROCESS_PATH_LEN
+                || !path.starts_with('/')
+                || path.contains("..")
+                || path.chars().any(|c| c.is_control() || c == '\0')
+            {
+                return Err("进程路径无效（需为绝对路径）".to_owned());
+            }
+            Ok(path.to_owned())
         }
         RuleKind::RuleSet => {
             let id = value.trim();
@@ -2387,6 +2421,7 @@ mod tests {
             target: Target::Outbound {
                 id: "missing".to_owned(),
             },
+            no_resolve: false,
             enabled: true,
         });
         let codes: Vec<String> = profile
