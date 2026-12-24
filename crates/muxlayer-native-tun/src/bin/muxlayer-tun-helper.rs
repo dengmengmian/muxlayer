@@ -681,14 +681,10 @@ mod imp {
                 return ExitCode::from(1);
             }
         };
-        let listener = match prepare_socket(&args.socket, args.uid, args.gid) {
-            Ok(listener) => listener,
-            Err(error) => {
-                eprintln!("muxlayer-tun-helper: {error}");
-                return ExitCode::from(1);
-            }
-        };
-        let socket_for_cleanup = args.socket.clone();
+        // The UnixListener is converted into a Tokio listener inside
+        // prepare_socket, which requires an active reactor. Build the runtime
+        // first and enter it while preparing the socket; doing this after
+        // prepare_socket made the LaunchDaemon panic and crash-loop.
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -699,6 +695,17 @@ mod imp {
                 return ExitCode::from(1);
             }
         };
+        let listener = {
+            let _enter = runtime.enter();
+            match prepare_socket(&args.socket, args.uid, args.gid) {
+                Ok(listener) => listener,
+                Err(error) => {
+                    eprintln!("muxlayer-tun-helper: {error}");
+                    return ExitCode::from(1);
+                }
+            }
+        };
+        let socket_for_cleanup = args.socket.clone();
         runtime.block_on(async move {
             let pid = std::process::id();
             let manager = Arc::new(mac_session_manager(
