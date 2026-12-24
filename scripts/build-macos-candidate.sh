@@ -8,6 +8,8 @@
 #
 # Inputs (environment):
 #   MUXLAYER_HOST_PROFILE / MUXLAYER_EXTENSION_PROFILE   profile paths (or *_BASE64)
+#   MUXLAYER_TUN_EXTENSION_PROFILE                      optional Packet Tunnel profile (or *_BASE64);
+#                                                        when present the TUN extension is built/embedded too
 #   MUXLAYER_SIGN_IDENTITY                              Developer ID Application identity
 #   MUXLAYER_APPLE_TEAM_ID                              Team ID (default 2X563CM9Y5)
 #   MUXLAYER_NOTARY_KEYCHAIN_PROFILE                    local notarytool keychain profile
@@ -69,6 +71,11 @@ HOST_BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$SOURCE_APP/Contents/I
 HOST_VERSION="$(plutil -extract CFBundleShortVersionString raw "$SOURCE_APP/Contents/Info.plist")"
 HOST_BUILD="$(plutil -extract CFBundleVersion raw "$SOURCE_APP/Contents/Info.plist")"
 EXTENSION_BUNDLE_ID="${MUXLAYER_EXTENSION_BUNDLE_ID:-${HOST_BUNDLE_ID}.transparent}"
+TUN_EXTENSION_BUNDLE_ID="${MUXLAYER_TUN_EXTENSION_BUNDLE_ID:-${HOST_BUNDLE_ID}.tun}"
+INCLUDE_TUN=0
+if [[ -n "${MUXLAYER_TUN_EXTENSION_PROFILE:-}" || -n "${MUXLAYER_TUN_EXTENSION_PROFILE_BASE64:-}" ]]; then
+  INCLUDE_TUN=1
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/muxlayer-candidate.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -90,10 +97,14 @@ resolve_profile() {
 
 HOST_PROFILE="$tmp/host.provisionprofile"
 EXTENSION_PROFILE="$tmp/extension.provisionprofile"
+TUN_PROFILE="$tmp/tun.provisionprofile"
 resolve_profile MUXLAYER_HOST_PROFILE MUXLAYER_HOST_PROFILE_BASE64 "$HOST_PROFILE"
 resolve_profile MUXLAYER_EXTENSION_PROFILE MUXLAYER_EXTENSION_PROFILE_BASE64 "$EXTENSION_PROFILE"
+if [[ "$INCLUDE_TUN" -eq 1 ]]; then
+  resolve_profile MUXLAYER_TUN_EXTENSION_PROFILE MUXLAYER_TUN_EXTENSION_PROFILE_BASE64 "$TUN_PROFILE"
+fi
 
-# Decode and validate both profiles before touching the app or calling codesign.
+# Decode and validate profiles before touching the app or calling codesign.
 security cms -D -i "$HOST_PROFILE" > "$tmp/host.plist" || {
   echo "Invalid provisioning profile: host" >&2
   exit 1
@@ -102,22 +113,31 @@ security cms -D -i "$EXTENSION_PROFILE" > "$tmp/extension.plist" || {
   echo "Invalid provisioning profile: extension" >&2
   exit 1
 }
+if [[ "$INCLUDE_TUN" -eq 1 ]]; then
+  security cms -D -i "$TUN_PROFILE" > "$tmp/tun.plist" || {
+    echo "Invalid provisioning profile: tun" >&2
+    exit 1
+  }
+fi
 GROUP_ID="$TEAM_ID.$EXTENSION_BUNDLE_ID"
-python3 - "$tmp" "$TEAM_ID" "$HOST_BUNDLE_ID" "$EXTENSION_BUNDLE_ID" <<'PY'
+python3 - "$tmp" "$TEAM_ID" "$HOST_BUNDLE_ID" "$EXTENSION_BUNDLE_ID" "$TUN_EXTENSION_BUNDLE_ID" "$INCLUDE_TUN" <<'PY'
 import datetime, pathlib, plistlib, sys
 root = pathlib.Path(sys.argv[1])
-team, host_id, ext_id = sys.argv[2:5]
+team, host_id, ext_id, tun_id = sys.argv[2:6]
+include_tun = sys.argv[6] == "1"
 now = datetime.datetime.utcnow()
-for part, suffix in (("host", ""), ("extension", ".transparent")):
+parts = [("host", ""), ("extension", ".transparent")]
+if include_tun:
+    parts.append(("tun", ".tun"))
+for part, suffix in parts:
     path = root / (part + ".plist")
     try:
         profile = plistlib.loads(path.read_bytes())
     except Exception as error:
         sys.exit(f"Invalid provisioning profile: {part} ({error})")
     e = profile.get("Entitlements") or {}
-    expected_id = team + "." + host_id + suffix
+    expected_id = (team + "." + tun_id) if part == "tun" else (team + "." + host_id + suffix)
     network = e.get("com.apple.developer.networking.networkextension")
-    groups = e.get("com.apple.security.application-groups") or []
     problems = []
     if profile.get("ExpirationDate", now) <= now:
         problems.append("expired")
@@ -129,8 +149,18 @@ for part, suffix in (("host", ""), ("extension", ".transparent")):
         problems.append("team identifier mismatch")
     if e.get("com.apple.application-identifier") != expected_id:
         problems.append("application identifier mismatch")
-    if not isinstance(network, list) or "app-proxy-provider-systemextension" not in network:
-        problems.append("missing app-proxy-provider-systemextension")
+    required = []
+    if part in ("host", "extension"):
+        required.append("app-proxy-provider-systemextension")
+    if part == "host" and include_tun:
+        required.append("packet-tunnel-provider-systemextension")
+    if part == "tun":
+        required.append("packet-tunnel-provider-systemextension")
+    if not isinstance(network, list):
+        network = []
+    for capability in required:
+        if capability not in network:
+            problems.append("missing " + capability)
     if part == "host" and e.get("com.apple.developer.system-extension.install") is not True:
         problems.append("missing system-extension.install")
     # App Groups are requested through the extension's signed entitlements;
@@ -238,6 +268,38 @@ MACH_SERVICE="$(plutil -extract NetworkExtension.NEMachServiceName raw "$EXTENSI
   exit 1
 }
 
+TUN_PATH="$STAGING/Contents/Library/SystemExtensions/$TUN_EXTENSION_BUNDLE_ID.systemextension"
+TUN_BINARY="$TUN_PATH/Contents/MacOS/TunProvider"
+TUN_MACH_SERVICE=""
+if [[ "$INCLUDE_TUN" -eq 1 ]]; then
+  MUXLAYER_TUN_EXTENSION_PROFILE="$TUN_PROFILE" \
+  MUXLAYER_TUN_EXTENSION_BUNDLE_ID="$TUN_EXTENSION_BUNDLE_ID" \
+  MUXLAYER_HOST_APP= MUXLAYER_HOST_PROFILE= \
+    bash scripts/build-macos-tun-extension.sh "$tmp/tun-extension-build" > "$tmp/tun-extension-build.log"
+  TUN_BUILT="$tmp/tun-extension-build/$TUN_EXTENSION_BUNDLE_ID.systemextension"
+  [[ -d "$TUN_BUILT" ]] || { echo "Built TUN extension bundle is missing" >&2; exit 1; }
+  ditto "$TUN_BUILT" "$TUN_PATH"
+  [[ -x "$TUN_BINARY" ]] || { echo "Built TUN extension is missing its executable" >&2; exit 1; }
+  [[ -s "$TUN_PATH/Contents/embedded.provisionprofile" ]] || { echo "TUN extension profile was not embedded" >&2; exit 1; }
+  cmp -s "$TUN_PROFILE" "$TUN_PATH/Contents/embedded.provisionprofile" || { echo "TUN extension profile copy mismatch" >&2; exit 1; }
+  TUN_VERSION="$(plutil -extract CFBundleShortVersionString raw "$TUN_PATH/Contents/Info.plist")"
+  TUN_BUILD="$(plutil -extract CFBundleVersion raw "$TUN_PATH/Contents/Info.plist")"
+  TUN_MACH_SERVICE="$(plutil -extract NetworkExtension.NEMachServiceName raw "$TUN_PATH/Contents/Info.plist")"
+  [[ "$TUN_VERSION" == "$HOST_VERSION" && "$TUN_BUILD" == "$HOST_BUILD" ]] || {
+    echo "TUN extension version $TUN_VERSION/$TUN_BUILD does not match host $HOST_VERSION/$HOST_BUILD" >&2
+    exit 1
+  }
+  [[ "$TUN_MACH_SERVICE" == "$TEAM_ID.$TUN_EXTENSION_BUNDLE_ID.provider" ]] || {
+    echo "Unexpected TUN NEMachServiceName: $TUN_MACH_SERVICE" >&2
+    exit 1
+  }
+  # The host profile must seal both network-extension capabilities once the
+  # Packet Tunnel extension is embedded.
+  timestamp_sign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    --entitlements "$ROOT/packaging/macos/tun/MuxLayer-NetworkExtensions.entitlements.template" "$STAGING"
+  codesign --verify --deep --strict --verbose=2 "$STAGING"
+fi
+
 codesign --verify --deep --strict --verbose=2 "$STAGING" > "$tmp/codesign-verify.log" 2>&1
 
 # Notarize, staple and verify the staged app. Nothing may modify the signed
@@ -266,11 +328,14 @@ fi
 mkdir -p "$(dirname "$MANIFEST")"
 
 python3 - "$OUTPUT_APP" "$MANIFEST" "$TEAM_ID" "$HOST_BUNDLE_ID" "$EXTENSION_BUNDLE_ID" \
-  "$HOST_VERSION" "$HOST_BUILD" "$NOTARY_STATUS" "$NOTARY_ID" "$NOTARY_METHOD" "$MACH_SERVICE" <<'PY'
+  "$HOST_VERSION" "$HOST_BUILD" "$NOTARY_STATUS" "$NOTARY_ID" "$NOTARY_METHOD" "$MACH_SERVICE" \
+  "$TUN_EXTENSION_BUNDLE_ID" "$INCLUDE_TUN" "$TUN_MACH_SERVICE" <<'PY'
 import datetime, hashlib, json, pathlib, plistlib, subprocess, sys
 
 (app_path, manifest_path, team, host_id, ext_id, version, build,
- notary_status, notary_id, notary_method, mach_service) = sys.argv[1:12]
+ notary_status, notary_id, notary_method, mach_service,
+ tun_id, include_tun, tun_mach_service) = sys.argv[1:15]
+include_tun = include_tun == "1"
 app = pathlib.Path(app_path)
 ext = app / "Contents/Library/SystemExtensions" / (ext_id + ".systemextension")
 host_binary = app / "Contents/MacOS/MuxLayer"
@@ -349,6 +414,25 @@ manifest = {
         "stapled": True,
     },
 }
+if include_tun:
+    tun = app / "Contents/Library/SystemExtensions" / (tun_id + ".systemextension")
+    tun_binary = tun / "Contents/MacOS/TunProvider"
+    with open(tun / "Contents/Info.plist", "rb") as handle:
+        tun_plist = plistlib.load(handle)
+    manifest["tun_extension"] = {
+        "path": str(tun),
+        "bundle_id": tun_id,
+        "version": tun_plist.get("CFBundleShortVersionString"),
+        "build": tun_plist.get("CFBundleVersion"),
+        "team_id": team,
+        "mach_service": tun_mach_service,
+        "cdhash": cdhash(tun_binary),
+        "sha256": {
+            "binary": sha256(tun_binary),
+            "info_plist": sha256(tun / "Contents/Info.plist"),
+            "embedded_profile": sha256(tun / "Contents/embedded.provisionprofile"),
+        },
+    }
 pathlib.Path(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 
