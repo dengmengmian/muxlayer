@@ -36,8 +36,8 @@ mod imp {
         ProcessIdentity, HELPER_INSTALL_PATH,
     };
     use muxlayer_native_tun::protocol::{
-        read_control_line, read_packet_frame, validate_ip_packet, write_control_line,
-        write_packet_frame, HelperReply, HelperRequest, OpenInfo,
+        parse_helper_request, read_control_line, read_packet_frame, validate_ip_packet,
+        write_control_line, write_packet_frame, HelperReply, HelperRequest, OpenInfo,
     };
     use muxlayer_native_tun::session::{OpenedSession, PacketIo, SessionManager};
     use muxlayer_native_tun::watchdog;
@@ -432,7 +432,7 @@ mod imp {
                     return;
                 }
             };
-            let request: HelperRequest = match serde_json::from_slice(&line) {
+            let request: HelperRequest = match parse_helper_request(&line) {
                 Ok(request) => request,
                 Err(error) => {
                     reject(

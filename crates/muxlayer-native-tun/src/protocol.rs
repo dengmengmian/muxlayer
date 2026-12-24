@@ -22,13 +22,59 @@ pub const MAX_CONTROL_LINE: usize = 16 * 1024;
 pub const MAX_PACKET_FRAME: usize = 65_535;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HelperRequest {
     Status,
     Open {
         config: NativeTunConfig,
         token: String,
     },
+}
+
+/// Parses a helper control line with a strict top-level field whitelist.
+/// Internally tagged serde enums do not reliably reject extra fields, so the
+/// privileged helper uses this wrapper before dispatching any request.
+pub fn parse_helper_request(bytes: &[u8]) -> Result<HelperRequest, MeshError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::InvalidFrame,
+            format!("invalid helper request JSON: {error}"),
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        MeshError::with_context(
+            ErrorCode::InvalidFrame,
+            "helper request must be a JSON object",
+        )
+    })?;
+    let op = object
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            MeshError::with_context(ErrorCode::InvalidFrame, "helper request has no string op")
+        })?;
+    let allowed: &[&str] = match op {
+        "status" => &["op"],
+        "open" => &["op", "config", "token"],
+        _ => {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidFrame,
+                format!("unknown helper request op {op:?}"),
+            ))
+        }
+    };
+    if object.len() != allowed.len() || !object.keys().all(|key| allowed.contains(&key.as_str())) {
+        return Err(MeshError::with_context(
+            ErrorCode::InvalidFrame,
+            format!("helper request {op:?} has unexpected or missing fields"),
+        ));
+    }
+    serde_json::from_value(value).map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::InvalidFrame,
+            format!("invalid helper request: {error}"),
+        )
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -355,6 +401,22 @@ mod tests {
             reply.token.as_deref(),
             Some("0123456789abcdef0123456789abcdef")
         );
+    }
+
+    #[test]
+    fn unknown_malformed_and_wrong_schema_requests_are_rejected() {
+        for payload in [
+            &br#"{"op":"shell","command":"id"}"#[..],
+            &br#"{"op":"open","token":"x","config":null}"#[..],
+            &br#"{"op":"status","extra":true}"#[..],
+            &br#"[]"#[..],
+        ] {
+            assert!(
+                parse_helper_request(payload).is_err(),
+                "payload should be rejected: {:?}",
+                String::from_utf8_lossy(payload)
+            );
+        }
     }
 
     #[tokio::test]

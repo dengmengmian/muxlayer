@@ -73,6 +73,7 @@ impl NativeTunAddress {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NativeTunConfig {
     pub version: u16,
     /// Unique identifier for this session; also written to the journal so a

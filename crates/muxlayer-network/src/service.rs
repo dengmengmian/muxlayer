@@ -892,6 +892,8 @@ fn app_policy_connection_view(
 ///   Explicit conflict (refuse)
 /// - specific routes on a third-party utun: Partial conflict (refuse; cannot
 ///   prove a full split-default takeover is safe without excluding its traffic)
+/// - third-party utun scoped DNS resolver: Partial conflict (DNS ownership is
+///   not proven safe alongside the session resolver)
 /// - VPN provider process running without route proof: Unconfirmed (refuse and
 ///   ask the user to inspect rather than stopping the provider)
 fn classify_tun_environment(
@@ -901,6 +903,7 @@ fn classify_tun_environment(
     utun_route_interfaces: &[String],
     split_default_utuns: &[String],
     address_overlap: &[String],
+    utun_dns_interfaces: &[String],
 ) -> EnvironmentOwnership {
     let mut ownership = EnvironmentOwnership::default();
     if let Some(owner) = default_utun_owner {
@@ -930,6 +933,13 @@ fn classify_tun_environment(
         ownership.conflict = TunConflictKind::Partial(format!(
             "third_party_utun_routes:{}",
             utun_route_interfaces.join(",")
+        ));
+        return ownership;
+    }
+    if !utun_dns_interfaces.is_empty() {
+        ownership.conflict = TunConflictKind::Partial(format!(
+            "third_party_utun_dns_resolver:{}",
+            utun_dns_interfaces.join(",")
         ));
         return ownership;
     }
@@ -3687,6 +3697,13 @@ impl NetworkService {
             .vpn_providers
             .iter()
             .any(|provider| provider.running);
+        let utun_dns_interfaces: Vec<String> = snapshot
+            .dns_resolvers
+            .iter()
+            .filter_map(|resolver| resolver.interface.as_deref())
+            .filter(|interface| is_utun(interface))
+            .map(str::to_owned)
+            .collect();
         Ok(classify_tun_environment(
             &active_utuns,
             vpn_provider_running,
@@ -3694,6 +3711,7 @@ impl NetworkService {
             &utun_route_interfaces,
             &split_default_utuns,
             &address_overlap,
+            &utun_dns_interfaces,
         ))
     }
 
@@ -6124,14 +6142,21 @@ mod tun_conflict_classifier_tests {
 
     #[test]
     fn classifier_allows_dormant_utun_and_blocks_actual_overlaps() {
-        let clean = classify_tun_environment(&[], false, None, &[], &[], &[]);
+        let clean = classify_tun_environment(&[], false, None, &[], &[], &[], &[]);
         assert_eq!(clean.conflict, TunConflictKind::NoConflict);
         // A bare/dormant utun must not block all TUN starts.
-        let dormant = classify_tun_environment(&["utun7"], false, None, &[], &[], &[]);
+        let dormant = classify_tun_environment(&["utun7"], false, None, &[], &[], &[], &[]);
         assert_eq!(dormant.conflict, TunConflictKind::NoConflict);
         // A specific mesh route is partial conflict (refused with actionable reason).
-        let partial =
-            classify_tun_environment(&["utun7"], false, None, &["utun7".to_owned()], &[], &[]);
+        let partial = classify_tun_environment(
+            &["utun7"],
+            false,
+            None,
+            &["utun7".to_owned()],
+            &[],
+            &[],
+            &[],
+        );
         assert!(matches!(partial.conflict, TunConflictKind::Partial(_)));
         // Split-default/default routes are explicit conflicts.
         let explicit = classify_tun_environment(
@@ -6141,6 +6166,7 @@ mod tun_conflict_classifier_tests {
             &["utun7".to_owned()],
             &["utun7".to_owned()],
             &[],
+            &[],
         );
         assert!(matches!(explicit.conflict, TunConflictKind::Explicit(_)));
         assert!(explicit.conflicting_routes);
@@ -6149,6 +6175,7 @@ mod tun_conflict_classifier_tests {
             true,
             Some("utun7"),
             &["utun7".to_owned()],
+            &[],
             &[],
             &[],
         );
@@ -6161,11 +6188,29 @@ mod tun_conflict_classifier_tests {
             TunConflictKind::Explicit(_)
         ));
         // Overlapping tunnel address space is explicit even without matching routes.
-        let overlap =
-            classify_tun_environment(&["utun8"], false, None, &[], &[], &["utun8".to_owned()]);
+        let overlap = classify_tun_environment(
+            &["utun8"],
+            false,
+            None,
+            &[],
+            &[],
+            &["utun8".to_owned()],
+            &[],
+        );
         assert!(matches!(overlap.conflict, TunConflictKind::Explicit(_)));
         // Active VPN provider without route proof is unconfirmed, not silently allowed.
-        let provider = classify_tun_environment(&[], true, None, &[], &[], &[]);
+        let provider = classify_tun_environment(&[], true, None, &[], &[], &[], &[]);
         assert!(matches!(provider.conflict, TunConflictKind::Unconfirmed(_)));
+        // A third-party utun scoped DNS resolver is a partial conflict, not ignored.
+        let dns = classify_tun_environment(
+            &["utun10"],
+            false,
+            None,
+            &[],
+            &[],
+            &[],
+            &["utun10".to_owned()],
+        );
+        assert!(matches!(dns.conflict, TunConflictKind::Partial(_)));
     }
 }
