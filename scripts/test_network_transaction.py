@@ -335,6 +335,111 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.read_state(), before)
 
+    def wait_until(self, predicate, timeout=8.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return predicate()
+
+    def begin_with(self, *extra):
+        proc = self.run_tool(
+            "begin", "--journal-dir", str(self.journal_dir), *extra,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        return pathlib.Path(payload["journal"])
+
+    def test_watchdog_restores_when_heartbeat_stalls_even_if_owner_alive(self):
+        before = copy.deepcopy(self.read_state())
+        # The calling test process is the owner and stays alive throughout;
+        # only the heartbeat stops, which must still trigger recovery.
+        journal_path = self.begin_with("--heartbeat-timeout", "1", "--max-duration", "60")
+        self.assertNotEqual(self.read_state(), before)
+        restored = self.wait_until(lambda: self.read_state() == before, timeout=8.0)
+        self.assertTrue(restored, f"heartbeat timeout did not restore: {self.read_state()}")
+        self.assertTrue(
+            self.wait_until(lambda: not journal_path.exists(), timeout=3.0),
+            "restored journal must be removed",
+        )
+
+    def test_watchdog_absolute_timeout_restores_even_with_heartbeats(self):
+        before = copy.deepcopy(self.read_state())
+        journal_path = self.begin_with("--heartbeat-timeout", "60", "--max-duration", "1")
+        # Keep the heartbeat fresh while the absolute deadline passes.
+        deadline = time.time() + 2.5
+        while time.time() < deadline and journal_path.exists():
+            self.run_tool("heartbeat", "--journal", str(journal_path))
+            time.sleep(0.2)
+        restored = self.wait_until(lambda: self.read_state() == before, timeout=6.0)
+        self.assertTrue(restored, f"absolute timeout did not restore: {self.read_state()}")
+        self.assertFalse(journal_path.exists())
+
+    def test_heartbeat_command_extends_transaction_until_it_stops(self):
+        before = copy.deepcopy(self.read_state())
+        journal_path = self.begin_with("--heartbeat-timeout", "1", "--max-duration", "60")
+        for _ in range(6):
+            proc = self.run_tool("heartbeat", "--journal", str(journal_path))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertNotEqual(self.read_state(), before, "heartbeat must keep transaction applied")
+            time.sleep(0.3)
+        restored = self.wait_until(lambda: self.read_state() == before, timeout=8.0)
+        self.assertTrue(restored, "transaction must restore after heartbeat stops")
+
+    def test_heartbeat_missing_journal_is_reported_without_side_effect(self):
+        state_before = self.read_state()
+        proc = self.run_tool("heartbeat", "--journal", str(self.tmp / "missing.json"))
+        self.assertEqual(proc.returncode, 2)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(self.read_state(), state_before)
+
+    def test_run_refreshes_heartbeat_while_child_runs(self):
+        before = copy.deepcopy(self.read_state())
+        during = self.tmp / "during.json"
+        code = (
+            "import json,pathlib,time;time.sleep(1.8);"
+            f"s=json.loads(pathlib.Path({str(self.state_path)!r}).read_text());"
+            f"pathlib.Path({str(during)!r}).write_text(json.dumps(s))"
+        )
+        proc = self.run_tool(
+            "run", "--journal-dir", str(self.journal_dir),
+            "--heartbeat-timeout", "1", "--max-duration", "60",
+            "--", sys.executable, "-c", code,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        mid = json.loads(during.read_text())
+        for name in ("Wi-Fi", "USB LAN"):
+            self.assertFalse(mid["services"][name]["web"]["enabled"], (name, "run must keep heartbeat alive"))
+        self.assertEqual(self.read_state(), before)
+        self.assertEqual(list(self.journal_dir.glob("txn-*.json")), [])
+
+    def test_invalid_journal_is_rejected_without_changing_state(self):
+        before = copy.deepcopy(self.read_state())
+        bad = self.tmp / "bad-journal.json"
+        bad.write_text("{not json")
+        proc = self.run_tool("restore", "--journal", str(bad))
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.read_state(), before)
+        self.assertTrue(bad.exists(), "invalid journal must be kept for inspection")
+
+    def test_restore_txn_id_filter_leaves_other_journals_untouched(self):
+        before = copy.deepcopy(self.read_state())
+        journal_path = self.begin()
+        journal = json.loads(journal_path.read_text())
+        other = self.run_tool("restore", "--journal", str(journal_path), "--txn-id", "someone-else")
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+        self.assertTrue(journal_path.exists())
+        self.assertNotEqual(self.read_state(), before)
+        matched = self.run_tool("restore", "--journal", str(journal_path), "--txn-id", journal["txn_id"])
+        self.assertEqual(matched.returncode, 0, matched.stdout + matched.stderr)
+        self.assertEqual(self.read_state(), before)
+        self.assertFalse(journal_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

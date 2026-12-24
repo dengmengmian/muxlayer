@@ -72,6 +72,7 @@ pub fn quit_now(app: &AppHandle) {
             crate::app::transparent_host::tun_stop(""),
         )
         .await;
+        #[cfg(debug_assertions)]
         if crate::app::dev_tun::enabled() {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),

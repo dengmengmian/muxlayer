@@ -66,7 +66,7 @@ class RecoverNetworkTests(unittest.TestCase):
 
     def test_apply_without_journals_does_not_guess_or_change_anything(self):
         before = copy.deepcopy(self.read_state())
-        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir), "--skip-connectivity-check")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("No journals found", proc.stdout)
         self.assertEqual(self.read_state(), before)
@@ -79,7 +79,7 @@ class RecoverNetworkTests(unittest.TestCase):
         )
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
         self.assertNotEqual(self.read_state(), before, "transaction should have changed the state")
-        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir), "--skip-connectivity-check")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.read_state(), before)
         self.assertEqual(list(self.txn_dir.glob("txn-*.json")), [])
@@ -121,7 +121,7 @@ class RecoverNetworkTests(unittest.TestCase):
         conflicted = copy.deepcopy(state)
         conflicted["services"]["Wi-Fi"]["web"]["port"] = 9999
         self.write_state(conflicted)
-        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir), "--skip-connectivity-check")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("conflict", proc.stdout + proc.stderr)
         self.assertEqual(self.read_state()["services"]["Wi-Fi"]["web"]["port"], 9999)
@@ -129,7 +129,7 @@ class RecoverNetworkTests(unittest.TestCase):
 
         # Back to our target values: recovery restores and removes the journal.
         self.write_state(state)
-        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir), "--skip-connectivity-check")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         after = self.read_state()["services"]["Wi-Fi"]
         for field in ("web", "secure_web", "socks"):
@@ -180,6 +180,61 @@ class RecoverNetworkTests(unittest.TestCase):
         )
         self.assertEqual(guarded.returncode, 2)
         self.assertEqual(self.read_state(), changed)
+
+
+    def test_apply_prints_connectivity_check_after_successful_restore(self):
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "curl"
+        stub.write_text("#!/usr/bin/env bash\necho '200 0.012'\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env.get('PATH', '')}"
+        self.run_tool("begin", "--journal-dir", str(self.txn_dir), "--owner-pid", str(os.getpid()))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("[connectivity]", proc.stdout)
+        self.assertIn("OK", proc.stdout)
+
+    def test_apply_reports_connectivity_failure(self):
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "curl"
+        stub.write_text("#!/usr/bin/env bash\necho '000 0.001'\nexit 7\n")
+        stub.chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env.get('PATH', '')}"
+        self.run_tool("begin", "--journal-dir", str(self.txn_dir), "--owner-pid", str(os.getpid()))
+        proc = self.run_script("--apply", "--state-dir", str(self.state_dir))
+        self.assertNotEqual(proc.returncode, 0, "connectivity failure must be reported")
+        self.assertIn("[connectivity]", proc.stdout)
+        self.assertIn("FAILED", proc.stdout)
+
+    def test_apply_txn_id_filter_only_restores_matching_journal(self):
+        before = copy.deepcopy(self.read_state())
+        started = self.run_tool("begin", "--journal-dir", str(self.txn_dir), "--owner-pid", str(os.getpid()))
+        journal_path = pathlib.Path(json.loads(started.stdout)["journal"])
+        txn_id = json.loads(journal_path.read_text())["txn_id"]
+        mismatched = self.run_script(
+            "--apply", "--state-dir", str(self.state_dir), "--txn-id", "other-round",
+        )
+        self.assertEqual(mismatched.returncode, 0, mismatched.stdout + mismatched.stderr)
+        self.assertTrue(journal_path.exists(), "non-matching journal must be kept")
+        self.assertNotEqual(self.read_state(), before)
+        matched = self.run_script(
+            "--apply", "--state-dir", str(self.state_dir), "--txn-id", txn_id,
+            "--skip-connectivity-check",
+        )
+        self.assertEqual(matched.returncode, 0, matched.stdout + matched.stderr)
+        self.assertEqual(self.read_state(), before)
+        self.assertFalse(journal_path.exists())
+
+    def test_preflight_is_read_only_and_reports_checks(self):
+        before = copy.deepcopy(self.read_state())
+        proc = self.run_script("--preflight", "--state-dir", str(self.state_dir))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("preflight", proc.stdout.lower())
+        self.assertIn("networksetup", proc.stdout)
+        self.assertIn("python3", proc.stdout)
+        self.assertEqual(self.read_state(), before)
 
 
 if __name__ == "__main__":

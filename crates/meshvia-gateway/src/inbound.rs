@@ -990,6 +990,42 @@ pub struct InboundServer {
     rate: Option<Arc<RateController>>,
 }
 
+/// Bind a loopback ingress listener once with `SO_REUSEADDR` so a
+/// deterministic app ingress port can be re-bound after a restart even while
+/// recently closed connections still sit in `TIME_WAIT`.
+async fn bind_ingress_listener_once(bind: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = if bind.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(bind)?;
+    socket.listen(1024)
+}
+
+/// Production ingress bind: keep retrying briefly on `EADDRINUSE`.
+///
+/// `SO_REUSEADDR` covers `TIME_WAIT`, but on macOS a socket the previous
+/// process just actively closed can still be in `FIN_WAIT_1/CLOSING` for a
+/// few milliseconds while the loopback ACK is processed. A bounded retry
+/// (<= 45ms) lets an immediate deterministic-port restart succeed; a port
+/// genuinely held by another live listener still fails closed.
+async fn bind_ingress_listener(bind: SocketAddr) -> std::io::Result<TcpListener> {
+    let mut attempt = 0;
+    loop {
+        match bind_ingress_listener_once(bind).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempt < 9 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 impl InboundServer {
     pub async fn bind(
         bind: SocketAddr,
@@ -1059,7 +1095,7 @@ impl InboundServer {
                 "max_connections must be 1..=1024",
             ));
         }
-        let listener = TcpListener::bind(bind).await.map_err(|error| {
+        let listener = bind_ingress_listener(bind).await.map_err(|error| {
             MeshError::with_context(
                 ErrorCode::PlatformIo,
                 format!("binding proxy ingress {bind} failed: {error}"),
@@ -3639,9 +3675,20 @@ mod lifecycle_tests {
     /// the deterministic app ingress can fail with EADDRINUSE.
     #[tokio::test]
     async fn stop_drains_accepted_connections_before_listener_port_is_reusable() {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = probe.local_addr().unwrap();
-        drop(probe);
+        // Choose a port outside the OS ephemeral range: requesting `:0` here
+        // would let the kernel hand the same port to another test running in
+        // parallel between iterations, producing a spurious EADDRINUSE.
+        let mut address = None;
+        let start = 20_000 + (std::process::id() % 5_000) as u16;
+        for offset in 0..500u16 {
+            let candidate: SocketAddr = format!("127.0.0.1:{}", start + offset).parse().unwrap();
+            if let Ok(probe) = bind_ingress_listener_once(candidate).await {
+                drop(probe);
+                address = Some(candidate);
+                break;
+            }
+        }
+        let address = address.expect("a free non-ephemeral loopback port for the lifecycle test");
         let outbound: Arc<dyn InboundOutbound> = Arc::new(DirectOutbound::new(
             OutboundId::parse("ob_lifecycle").unwrap(),
         ));
@@ -3676,9 +3723,11 @@ mod lifecycle_tests {
                 "iteration {iteration}: stop returned before accepted connection closed"
             );
             drop(client);
-            let rebound = TcpListener::bind(address).await.unwrap_or_else(|error| {
-                panic!("iteration {iteration}: port not reusable: {error}")
-            });
+            let rebound = bind_ingress_listener(address)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("iteration {iteration}: port not reusable: {error}")
+                });
             drop(rebound);
         }
     }

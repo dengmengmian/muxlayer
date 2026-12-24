@@ -1463,3 +1463,959 @@ async fn authenticated_bridge_tun_session_exchanges_raw_packets() {
         "TUN outbound bypass must clear after session close"
     );
 }
+
+// ── Debug TUN simulator end-to-end packet flow ─────────────────────
+
+#[cfg(test)]
+mod dev_tun_sim_e2e {
+    use super::*;
+    use async_trait::async_trait;
+    use std::collections::{HashMap, VecDeque};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::time::Duration;
+
+    use meshvia_gateway::connections::ConnectionStatus;
+    use meshvia_gateway::dns_wire::{build_question_response, parse_query};
+    use meshvia_gateway::domain::FakeIpPool;
+    use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
+    use meshvia_types::{ErrorCode, MeshError};
+    use muxlayer_network::config::{Rule, RuleKind, Target};
+    use smoltcp::iface::{Config as SmolConfig, Interface, SocketHandle, SocketSet};
+    use smoltcp::phy::{
+        ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken,
+    };
+    use smoltcp::socket::{tcp, udp, udp::UdpMetadata};
+    use smoltcp::time::Instant as SmolInstant;
+    use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv6Address};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+
+    const PEER_V4: Ipv4Addr = Ipv4Addr::new(10, 255, 0, 2);
+    const PEER_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xffff, 0, 0, 0, 0, 2);
+
+    fn test_v4(address: Ipv4Addr) -> Ipv4Address {
+        let octets = address.octets();
+        Ipv4Address::new(octets[0], octets[1], octets[2], octets[3])
+    }
+
+    fn test_v6(address: Ipv6Addr) -> Ipv6Address {
+        let octets = address.octets();
+        Ipv6Address::new(
+            u16::from_be_bytes([octets[0], octets[1]]),
+            u16::from_be_bytes([octets[2], octets[3]]),
+            u16::from_be_bytes([octets[4], octets[5]]),
+            u16::from_be_bytes([octets[6], octets[7]]),
+            u16::from_be_bytes([octets[8], octets[9]]),
+            u16::from_be_bytes([octets[10], octets[11]]),
+            u16::from_be_bytes([octets[12], octets[13]]),
+            u16::from_be_bytes([octets[14], octets[15]]),
+        )
+    }
+
+    fn test_ip(address: IpAddr) -> IpAddress {
+        match address {
+            IpAddr::V4(value) => IpAddress::Ipv4(test_v4(value)),
+            IpAddr::V6(value) => IpAddress::Ipv6(test_v6(value)),
+        }
+    }
+
+    struct PeerDevice {
+        rx: VecDeque<Vec<u8>>,
+        tx: VecDeque<Vec<u8>>,
+        mtu: usize,
+    }
+
+    struct PeerRx(Vec<u8>);
+
+    impl RxToken for PeerRx {
+        fn consume<R, F>(self, f: F) -> R
+        where
+            F: FnOnce(&[u8]) -> R,
+        {
+            f(&self.0)
+        }
+    }
+
+    struct PeerTx<'a>(&'a mut VecDeque<Vec<u8>>);
+
+    impl TxToken for PeerTx<'_> {
+        fn consume<R, F>(self, len: usize, f: F) -> R
+        where
+            F: FnOnce(&mut [u8]) -> R,
+        {
+            let mut buffer = vec![0u8; len];
+            let result = f(&mut buffer);
+            if len > 0 && self.0.len() < 4096 {
+                self.0.push_back(buffer);
+            }
+            result
+        }
+    }
+
+    impl Device for PeerDevice {
+        type RxToken<'a> = PeerRx;
+        type TxToken<'a> = PeerTx<'a>;
+
+        fn receive(
+            &mut self,
+            _timestamp: SmolInstant,
+        ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+            let packet = self.rx.pop_front()?;
+            Some((PeerRx(packet), PeerTx(&mut self.tx)))
+        }
+
+        fn transmit(&mut self, _timestamp: SmolInstant) -> Option<Self::TxToken<'_>> {
+            if self.tx.len() >= 4096 {
+                return None;
+            }
+            Some(PeerTx(&mut self.tx))
+        }
+
+        #[allow(clippy::field_reassign_with_default)]
+        fn capabilities(&self) -> DeviceCapabilities {
+            let mut capabilities = DeviceCapabilities::default();
+            capabilities.medium = Medium::Ip;
+            capabilities.max_transmission_unit = self.mtu;
+            capabilities.checksum = ChecksumCapabilities::default();
+            capabilities
+        }
+    }
+
+    struct PeerStack {
+        iface: Interface,
+        device: PeerDevice,
+        sockets: SocketSet<'static>,
+        next_port: u16,
+    }
+
+    impl PeerStack {
+        fn new() -> Self {
+            let mut device = PeerDevice {
+                rx: VecDeque::new(),
+                tx: VecDeque::new(),
+                mtu: 1500,
+            };
+            let mut config = SmolConfig::new(HardwareAddress::Ip);
+            config.random_seed = 0x5eed_1234;
+            let mut iface = Interface::new(config, &mut device, SmolInstant::now());
+            iface.update_ip_addrs(|addresses| {
+                addresses
+                    .push(IpCidr::new(IpAddress::Ipv4(test_v4(PEER_V4)), 32))
+                    .unwrap();
+                addresses
+                    .push(IpCidr::new(IpAddress::Ipv6(test_v6(PEER_V6)), 128))
+                    .unwrap();
+            });
+            iface
+                .routes_mut()
+                .add_default_ipv4_route(test_v4(PEER_V4))
+                .unwrap();
+            iface
+                .routes_mut()
+                .add_default_ipv6_route(test_v6(PEER_V6))
+                .unwrap();
+            Self {
+                iface,
+                device,
+                sockets: SocketSet::new(Vec::new()),
+                next_port: 40_000,
+            }
+        }
+
+        fn alloc_port(&mut self) -> u16 {
+            let port = self.next_port;
+            self.next_port = if self.next_port >= 60_000 {
+                40_001
+            } else {
+                self.next_port + 1
+            };
+            port
+        }
+
+        fn tcp_connect(&mut self, remote: SocketAddr, buffer_bytes: usize) -> SocketHandle {
+            let mut socket = tcp::Socket::new(
+                tcp::SocketBuffer::new(vec![0u8; buffer_bytes]),
+                tcp::SocketBuffer::new(vec![0u8; buffer_bytes]),
+            );
+            socket.set_nagle_enabled(false);
+            let local_port = self.alloc_port();
+            let endpoint = IpEndpoint {
+                addr: test_ip(remote.ip()),
+                port: remote.port(),
+            };
+            socket
+                .connect(self.iface.context(), endpoint, local_port)
+                .expect("peer TCP connect");
+            self.sockets.add(socket)
+        }
+
+        fn tcp(&mut self, handle: SocketHandle) -> &mut tcp::Socket<'static> {
+            self.sockets.get_mut::<tcp::Socket>(handle)
+        }
+
+        fn udp_bind(&mut self, port: u16, buffer_bytes: usize) -> SocketHandle {
+            let rx_buffer = udp::PacketBuffer::new(
+                (0..128)
+                    .map(|_| udp::PacketMetadata::EMPTY)
+                    .collect::<Vec<_>>(),
+                vec![0u8; buffer_bytes],
+            );
+            let tx_buffer = udp::PacketBuffer::new(
+                (0..128)
+                    .map(|_| udp::PacketMetadata::EMPTY)
+                    .collect::<Vec<_>>(),
+                vec![0u8; buffer_bytes],
+            );
+            let mut socket = udp::Socket::new(rx_buffer, tx_buffer);
+            socket.bind(port).expect("peer UDP bind");
+            self.sockets.add(socket)
+        }
+
+        fn udp(&mut self, handle: SocketHandle) -> &mut udp::Socket<'static> {
+            self.sockets.get_mut::<udp::Socket>(handle)
+        }
+
+        fn poll(&mut self) -> Vec<Vec<u8>> {
+            let _ = self
+                .iface
+                .poll(SmolInstant::now(), &mut self.device, &mut self.sockets);
+            self.device.tx.drain(..).collect()
+        }
+
+        fn push_incoming(&mut self, packets: impl IntoIterator<Item = Vec<u8>>) {
+            for packet in packets {
+                if self.device.rx.len() < 4096 {
+                    self.device.rx.push_back(packet);
+                }
+            }
+        }
+    }
+
+    /// A CONNECT proxy that forwards every authority to the controlled echo
+    /// backend, so Fake-IP domain targets are reachable without real DNS.
+    struct MappingProxy {
+        addr: SocketAddr,
+        authorities: Arc<Mutex<Vec<String>>>,
+        cancel: CancellationToken,
+    }
+
+    impl Drop for MappingProxy {
+        fn drop(&mut self) {
+            self.cancel.cancel();
+        }
+    }
+
+    async fn spawn_mapping_proxy(backend: SocketAddr) -> MappingProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let authorities = Arc::new(Mutex::new(Vec::new()));
+        let record = authorities.clone();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    incoming = listener.accept() => {
+                        let Ok((mut stream, _)) = incoming else { break };
+                        let record = record.clone();
+                        tokio::spawn(async move {
+                            let mut head = Vec::new();
+                            let mut byte = [0u8; 1];
+                            while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+                                if stream.read_exact(&mut byte).await.is_err() { return; }
+                                head.push(byte[0]);
+                            }
+                            let text = String::from_utf8_lossy(&head);
+                            let first = text.lines().next().unwrap_or("");
+                            if !first.starts_with("CONNECT ") { return; }
+                            let Some(authority) = first.split_whitespace().nth(1) else { return; };
+                            record.lock().unwrap().push(authority.to_owned());
+                            let Ok(mut upstream) = TcpStream::connect(backend).await else { return; };
+                            if stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_err() { return; }
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                        });
+                    }
+                }
+            }
+        });
+        MappingProxy {
+            addr,
+            authorities,
+            cancel,
+        }
+    }
+
+    async fn spawn_tcp_echo_on(bind: &str) -> TestServer {
+        let listener = TcpListener::bind(bind).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    incoming = listener.accept() => {
+                        let Ok((mut stream, _)) = incoming else { break };
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        tokio::spawn(async move {
+                            let mut buffer = [0u8; 16 * 1024];
+                            while let Ok(read) = stream.read(&mut buffer).await {
+                                if read == 0 { break; }
+                                if stream.write_all(&buffer[..read]).await.is_err() { break; }
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        TestServer {
+            addr,
+            hits,
+            cancel,
+            task,
+        }
+    }
+
+    async fn spawn_udp_echo_on(bind: &str) -> (SocketAddr, Arc<AtomicUsize>, CancellationToken) {
+        let socket = UdpSocket::bind(bind).await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 65_507];
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    received = socket.recv_from(&mut buffer) => {
+                        let Ok((read, source)) = received else { break };
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let _ = socket.send_to(&buffer[..read], source).await;
+                    }
+                }
+            }
+        });
+        (addr, hits, cancel)
+    }
+
+    #[derive(Default)]
+    struct TestResolver {
+        records: Mutex<HashMap<String, DnsRecordResult>>,
+        resolve_calls: Mutex<Vec<String>>,
+    }
+
+    impl TestResolver {
+        fn record(&self, host: &str, address: &str, ttl: u32) {
+            let address: IpAddr = address.parse().unwrap();
+            self.records.lock().unwrap().insert(
+                host.to_owned(),
+                DnsRecordResult {
+                    rcode: 0,
+                    addresses: vec![address],
+                    cname_chain: Vec::new(),
+                    ttl_seconds: ttl,
+                    cached: false,
+                },
+            );
+        }
+    }
+
+    #[async_trait]
+    impl HostResolver for TestResolver {
+        async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, MeshError> {
+            if let Ok(address) = host.parse::<IpAddr>() {
+                return Ok(vec![address]);
+            }
+            self.records
+                .lock()
+                .unwrap()
+                .get(host)
+                .map(|record| record.addresses.clone())
+                .ok_or_else(|| {
+                    MeshError::with_context(ErrorCode::DnsResolutionFailed, "test resolver miss")
+                })
+        }
+
+        async fn resolve_dns(
+            &self,
+            host: &str,
+            _qtype: u16,
+            _upstream_hint: Option<SocketAddr>,
+            _prefer_tcp: bool,
+        ) -> Result<DnsRecordResult, MeshError> {
+            self.resolve_calls.lock().unwrap().push(host.to_owned());
+            Ok(self
+                .records
+                .lock()
+                .unwrap()
+                .get(host)
+                .cloned()
+                .unwrap_or(DnsRecordResult {
+                    rcode: 3,
+                    addresses: Vec::new(),
+                    cname_chain: Vec::new(),
+                    ttl_seconds: 60,
+                    cached: false,
+                }))
+        }
+
+        async fn forward_dns(
+            &self,
+            query: &[u8],
+            _host: &str,
+            _upstream_hint: Option<SocketAddr>,
+            _prefer_tcp: bool,
+        ) -> Result<Vec<u8>, MeshError> {
+            let question = parse_query(query).map_err(|_| {
+                MeshError::with_context(ErrorCode::DnsResolutionFailed, "invalid DNS query")
+            })?;
+            Ok(build_question_response(&question, 0, &[], false))
+        }
+
+        fn is_local_domain(&self, _host: &str) -> bool {
+            false
+        }
+    }
+
+    struct BridgePeer {
+        peer: PeerStack,
+        rx: mpsc::Receiver<Vec<u8>>,
+        tx: mpsc::Sender<Vec<u8>>,
+        reader: tokio::task::JoinHandle<()>,
+        writer: tokio::task::JoinHandle<()>,
+    }
+
+    impl BridgePeer {
+        async fn connect(socket_path: &Path, token: &str) -> Self {
+            let mut stream = UnixStream::connect(socket_path).await.unwrap();
+            write_line(
+                &mut stream,
+                &TransparentHello {
+                    version: TRANSPARENT_IPC_VERSION,
+                    token: token.to_owned(),
+                    client: "muxlayer-dev-tun-sim".to_owned(),
+                },
+            )
+            .await;
+            let line = read_line(&mut stream).await.expect("dev sim auth reply");
+            let auth: TransparentAuthReply = serde_json::from_slice(&line).unwrap();
+            assert!(auth.ok, "dev simulator bridge auth rejected");
+            assert!(auth.gateway_available, "gateway must be available");
+            write_line(&mut stream, &TransparentRequest::TunSession).await;
+            let line = read_line(&mut stream).await.expect("tun_session ack");
+            let ack: TunSessionReply = serde_json::from_slice(&line).unwrap();
+            assert!(ack.ok, "tun_session rejected: {:?}", ack.error);
+
+            let (mut read_half, mut write_half) = tokio::io::split(stream);
+            let (tx, rx) = mpsc::channel::<Vec<u8>>(1024);
+            let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(1024);
+            let reader = tokio::spawn(async move {
+                loop {
+                    let mut length = [0u8; 4];
+                    if read_half.read_exact(&mut length).await.is_err() {
+                        break;
+                    }
+                    let length = u32::from_be_bytes(length) as usize;
+                    if length == 0 || length > 65_535 {
+                        break;
+                    }
+                    let mut packet = vec![0u8; length];
+                    if read_half.read_exact(&mut packet).await.is_err() {
+                        break;
+                    }
+                    if tx.send(packet).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let writer = tokio::spawn(async move {
+                while let Some(packet) = out_rx.recv().await {
+                    if write_half
+                        .write_all(&(packet.len() as u32).to_be_bytes())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if write_half.write_all(&packet).await.is_err() {
+                        break;
+                    }
+                    if write_half.flush().await.is_err() {
+                        break;
+                    }
+                }
+                let _ = write_half.shutdown().await;
+            });
+            Self {
+                peer: PeerStack::new(),
+                rx,
+                tx: out_tx,
+                reader,
+                writer,
+            }
+        }
+
+        async fn pump_until(
+            &mut self,
+            timeout: Duration,
+            mut condition: impl FnMut(&mut PeerStack) -> bool,
+        ) -> bool {
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                while let Ok(packet) = self.rx.try_recv() {
+                    self.peer.push_incoming([packet]);
+                }
+                let outgoing = self.peer.poll();
+                for packet in outgoing {
+                    match self.tx.try_send(packet) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(packet)) => {
+                            let _ = self.tx.send(packet).await;
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
+                }
+                if condition(&mut self.peer) {
+                    return true;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+
+        fn send_udp(&mut self, handle: SocketHandle, target: SocketAddr, payload: &[u8]) {
+            self.peer
+                .udp(handle)
+                .send_slice(
+                    payload,
+                    UdpMetadata::from(IpEndpoint {
+                        addr: test_ip(target.ip()),
+                        port: target.port(),
+                    }),
+                )
+                .expect("peer UDP send");
+        }
+
+        async fn close(self) {
+            // Dropping the writer sender shuts down the framed stream; the
+            // bridge then ends the TUN session and releases its bypass state.
+            drop(self.tx);
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.writer).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.reader).await;
+        }
+    }
+
+    fn tcp_echo_roundtrip(
+        handle: SocketHandle,
+        payload: &[u8],
+    ) -> impl FnMut(&mut PeerStack) -> bool {
+        let mut received = Vec::new();
+        let payload = payload.to_vec();
+        move |peer: &mut PeerStack| {
+            let socket = peer.tcp(handle);
+            let mut buffer = [0u8; 1024];
+            while socket.can_recv() {
+                let Ok(count) = socket.recv_slice(&mut buffer) else {
+                    break;
+                };
+                if count == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buffer[..count]);
+            }
+            received == payload[..]
+        }
+    }
+
+    fn rule(id: &str, kind: RuleKind, value: String, target: Target) -> Rule {
+        Rule {
+            id: id.to_owned(),
+            kind,
+            value,
+            target,
+            no_resolve: false,
+            enabled: true,
+        }
+    }
+
+    fn dns_query_bytes(id: u16, name: &str, qtype: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(&0x0100u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        for label in name.split('.') {
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out.extend_from_slice(&qtype.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out
+    }
+
+    fn parse_first_a_address(response: &[u8]) -> Option<IpAddr> {
+        if response.len() < 12 {
+            return None;
+        }
+        let qdcount = usize::from(u16::from_be_bytes([response[4], response[5]]));
+        let ancount = usize::from(u16::from_be_bytes([response[6], response[7]]));
+        let mut pos = 12usize;
+        for _ in 0..qdcount {
+            while pos < response.len() && response[pos] != 0 {
+                if response[pos] & 0xc0 == 0xc0 {
+                    pos += 2;
+                    break;
+                }
+                pos += usize::from(response[pos]) + 1;
+            }
+            if pos < response.len() && response[pos] == 0 {
+                pos += 1;
+            }
+            pos += 4;
+        }
+        for _ in 0..ancount {
+            if pos + 2 > response.len() {
+                return None;
+            }
+            if response[pos] & 0xc0 == 0xc0 {
+                pos += 2;
+            } else {
+                while pos < response.len() && response[pos] != 0 {
+                    pos += usize::from(response[pos]) + 1;
+                }
+                pos += 1;
+            }
+            if pos + 10 > response.len() {
+                return None;
+            }
+            let rtype = u16::from_be_bytes([response[pos], response[pos + 1]]);
+            let rdlen = usize::from(u16::from_be_bytes([response[pos + 8], response[pos + 9]]));
+            pos += 10;
+            if pos + rdlen > response.len() {
+                return None;
+            }
+            if rtype == 1 && rdlen == 4 {
+                return Some(IpAddr::V4(Ipv4Addr::new(
+                    response[pos],
+                    response[pos + 1],
+                    response[pos + 2],
+                    response[pos + 3],
+                )));
+            }
+            pos += rdlen;
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn dev_simulator_authenticated_bridge_full_packet_e2e() {
+        let _serialized = serialize_services().await;
+        let dir = temp_dir("dev-tun-e2e");
+        let direct_echo = spawn_tcp_echo_on("127.0.0.1:0").await;
+        let proxy_echo = spawn_tcp_echo_on("127.0.0.1:0").await;
+        let proxy = spawn_mapping_proxy(proxy_echo.addr).await;
+        let (udp_addr, udp_hits, _udp_cancel) = spawn_udp_echo_on("127.0.0.1:0").await;
+        let v6_echo = spawn_tcp_echo_on("[::1]:0").await;
+        let (v6_udp_addr, v6_udp_hits, _v6_udp_cancel) = spawn_udp_echo_on("[::1]:0").await;
+        let reject_port = {
+            let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = probe.local_addr().unwrap().port();
+            drop(probe);
+            port
+        };
+
+        let service = open_service(&dir).await;
+        let mut profile = build_profile(proxy.addr, proxy_echo.addr.port());
+        profile.inbound.transparent_enabled = true;
+        profile.dns.fake_ip = true;
+        profile.rules = vec![
+            rule(
+                "rule_fake_domain",
+                RuleKind::DomainSuffix,
+                "fake-a.test".to_owned(),
+                Target::Outbound {
+                    id: "node_proxy".to_owned(),
+                },
+            ),
+            rule(
+                "rule_direct_tcp",
+                RuleKind::Port,
+                direct_echo.addr.port().to_string(),
+                Target::Direct,
+            ),
+            rule(
+                "rule_proxy_tcp",
+                RuleKind::Port,
+                proxy_echo.addr.port().to_string(),
+                Target::Outbound {
+                    id: "node_proxy".to_owned(),
+                },
+            ),
+            rule(
+                "rule_direct_udp",
+                RuleKind::Port,
+                udp_addr.port().to_string(),
+                Target::Direct,
+            ),
+            rule(
+                "rule_v6_tcp",
+                RuleKind::Port,
+                v6_echo.addr.port().to_string(),
+                Target::Direct,
+            ),
+            rule(
+                "rule_v6_udp",
+                RuleKind::Port,
+                v6_udp_addr.port().to_string(),
+                Target::Direct,
+            ),
+            rule(
+                "rule_reject",
+                RuleKind::Port,
+                reject_port.to_string(),
+                Target::Reject,
+            ),
+        ];
+        let resolver = Arc::new(TestResolver::default());
+        resolver.record("fake-a.test", "203.0.113.9", 60);
+        service.save_profile(profile).await.unwrap();
+        service.set_connected(true, true).await.unwrap();
+        service.runtime().set_host_resolver(resolver.clone());
+        let bridge = service.start_transparent_bridge().await.unwrap();
+        let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+        let mut sim = BridgePeer::connect(Path::new(&bridge.socket_path), &token).await;
+
+        // 1) IPv4 TCP through DIRECT.
+        let direct_handle = sim.peer.tcp_connect(direct_echo.addr, 16 * 1024);
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| peer
+                .tcp(direct_handle)
+                .may_send())
+                .await,
+            "IPv4 DIRECT TCP handshake"
+        );
+        sim.peer
+            .tcp(direct_handle)
+            .send_slice(b"direct-e2e")
+            .unwrap();
+        assert!(
+            sim.pump_until(
+                Duration::from_secs(3),
+                tcp_echo_roundtrip(direct_handle, b"direct-e2e"),
+            )
+            .await,
+            "IPv4 DIRECT TCP echo through the authenticated bridge"
+        );
+        assert_eq!(direct_echo.hits.load(Ordering::SeqCst), 1);
+
+        // 2) IPv4 TCP through the native HTTP CONNECT proxy outbound.
+        let proxy_handle = sim.peer.tcp_connect(proxy_echo.addr, 16 * 1024);
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| peer
+                .tcp(proxy_handle)
+                .may_send())
+                .await,
+            "IPv4 proxy TCP handshake"
+        );
+        sim.peer.tcp(proxy_handle).send_slice(b"proxy-e2e").unwrap();
+        assert!(
+            sim.pump_until(
+                Duration::from_secs(3),
+                tcp_echo_roundtrip(proxy_handle, b"proxy-e2e"),
+            )
+            .await,
+            "IPv4 proxied TCP echo through the authenticated bridge"
+        );
+        assert_eq!(
+            proxy.authorities.lock().unwrap().as_slice(),
+            [proxy_echo.addr.to_string()]
+        );
+        assert_eq!(proxy_echo.hits.load(Ordering::SeqCst), 1);
+
+        // 3) IPv4 UDP through DIRECT.
+        let udp_handle = sim.peer.udp_bind(46_000, 64 * 1024);
+        sim.send_udp(udp_handle, udp_addr, b"udp-e2e");
+        let mut udp_reply = Vec::new();
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| {
+                let socket = peer.udp(udp_handle);
+                let mut buffer = [0u8; 2048];
+                while let Ok((count, _)) = socket.recv_slice(&mut buffer) {
+                    udp_reply.extend_from_slice(&buffer[..count]);
+                }
+                udp_reply == b"udp-e2e"
+            })
+            .await,
+            "IPv4 UDP echo through the authenticated bridge"
+        );
+        assert_eq!(udp_hits.load(Ordering::SeqCst), 1);
+
+        // 4) IPv6 TCP and UDP through DIRECT.
+        let v6_tcp = sim.peer.tcp_connect(v6_echo.addr, 16 * 1024);
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| peer.tcp(v6_tcp).may_send())
+                .await,
+            "IPv6 DIRECT TCP handshake"
+        );
+        sim.peer.tcp(v6_tcp).send_slice(b"v6-tcp-e2e").unwrap();
+        assert!(
+            sim.pump_until(
+                Duration::from_secs(3),
+                tcp_echo_roundtrip(v6_tcp, b"v6-tcp-e2e"),
+            )
+            .await,
+            "IPv6 DIRECT TCP echo through the authenticated bridge"
+        );
+        assert_eq!(v6_echo.hits.load(Ordering::SeqCst), 1);
+
+        let v6_udp = sim.peer.udp_bind(46_001, 64 * 1024);
+        sim.send_udp(v6_udp, v6_udp_addr, b"v6-udp-e2e");
+        let mut v6_udp_reply = Vec::new();
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| {
+                let socket = peer.udp(v6_udp);
+                let mut buffer = [0u8; 2048];
+                while let Ok((count, _)) = socket.recv_slice(&mut buffer) {
+                    v6_udp_reply.extend_from_slice(&buffer[..count]);
+                }
+                v6_udp_reply == b"v6-udp-e2e"
+            })
+            .await,
+            "IPv6 UDP echo through the authenticated bridge"
+        );
+        assert_eq!(v6_udp_hits.load(Ordering::SeqCst), 1);
+
+        // 5) REJECT resets the flow without touching a listener.
+        let reject_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), reject_port);
+        let reject_handle = sim.peer.tcp_connect(reject_target, 4096);
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| matches!(
+                peer.tcp(reject_handle).state(),
+                tcp::State::Closed
+            ))
+            .await,
+            "REJECT must reset the client flow"
+        );
+
+        // 6) DNS over UDP with Fake-IP attribution and domain rule routing.
+        let dns_handle = sim.peer.udp_bind(53_000, 64 * 1024);
+        let dns_server = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 53)), 53);
+        sim.send_udp(
+            dns_handle,
+            dns_server,
+            &dns_query_bytes(7, "fake-a.test", 1),
+        );
+        let mut dns_answer: Option<IpAddr> = None;
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| {
+                let socket = peer.udp(dns_handle);
+                let mut buffer = [0u8; 2048];
+                while let Ok((count, _)) = socket.recv_slice(&mut buffer) {
+                    if let Some(address) = parse_first_a_address(&buffer[..count]) {
+                        dns_answer = Some(address);
+                    }
+                }
+                dns_answer.is_some()
+            })
+            .await,
+            "Fake-IP DNS answer through the authenticated bridge"
+        );
+        let fake_ip = dns_answer.expect("Fake-IP answer");
+        assert!(
+            FakeIpPool::is_fake_ip(fake_ip),
+            "expected a Fake-IP address, got {fake_ip}"
+        );
+        assert!(
+            resolver.resolve_calls.lock().unwrap().is_empty(),
+            "proxied Fake-IP domains must not resolve through local DNS"
+        );
+
+        let fake_handle = sim
+            .peer
+            .tcp_connect(SocketAddr::new(fake_ip, 80), 16 * 1024);
+        assert!(
+            sim.pump_until(Duration::from_secs(3), |peer| peer
+                .tcp(fake_handle)
+                .may_send())
+                .await,
+            "Fake-IP TCP handshake"
+        );
+        sim.peer.tcp(fake_handle).send_slice(b"fake-e2e").unwrap();
+        assert!(
+            sim.pump_until(
+                Duration::from_secs(3),
+                tcp_echo_roundtrip(fake_handle, b"fake-e2e"),
+            )
+            .await,
+            "Fake-IP domain echo through the proxy outbound"
+        );
+        assert!(
+            proxy
+                .authorities
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|value| value == "fake-a.test:80"),
+            "proxy must receive the attributed domain authority"
+        );
+
+        // Connection tracking: TUN flows are recorded with global rules and
+        // never invent application identity.
+        let snapshot = service.runtime().connections();
+        let direct_record = snapshot
+            .connections
+            .iter()
+            .find(|record| record.rule_id.as_deref() == Some("rule_direct_tcp"))
+            .expect("DIRECT connection record");
+        assert_eq!(direct_record.ingress, "tun");
+        assert_eq!(direct_record.protocol.as_str(), "tun_tcp");
+        assert_eq!(direct_record.target_port, direct_echo.addr.port());
+        assert!(direct_record.app_name.is_none());
+        let reject_record = snapshot
+            .connections
+            .iter()
+            .find(|record| record.rule_id.as_deref() == Some("rule_reject"))
+            .expect("REJECT connection record");
+        assert_eq!(reject_record.status, ConnectionStatus::Rejected);
+        let fake_record = snapshot
+            .connections
+            .iter()
+            .find(|record| record.domain.as_deref() == Some("fake-a.test"))
+            .expect("Fake-IP connection attributed to its domain");
+        assert_eq!(fake_record.ingress, "tun");
+        assert_eq!(fake_record.domain_evidence.as_deref(), Some("fake_ip"));
+        assert_eq!(fake_record.rule_id.as_deref(), Some("rule_fake_domain"));
+        assert!(
+            snapshot
+                .connections
+                .iter()
+                .any(|record| record.protocol.as_str() == "tun_udp"),
+            "UDP flows are visible in the connection tracker"
+        );
+
+        // Closing the simulator session ends the TUN session and releases the
+        // bypass binding; the bridge socket remains owned by the service.
+        sim.close().await;
+        let cleared = tokio::time::timeout(Duration::from_secs(3), async {
+            while meshvia_connect::platform::outbound_bypass_interface().is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            cleared.is_ok(),
+            "TUN outbound bypass must clear after session close"
+        );
+
+        service.set_connected(false, false).await.unwrap();
+    }
+}

@@ -12,25 +12,39 @@
 //! control plane, bridge, mode ownership and UI can be exercised locally
 //! without a Developer ID provisioning profile. Production builds ignore the
 //! environment variable.
+//!
+//! Release builds compile only the fail-closed stubs at the bottom of this
+//! file: the simulator implementation and the local-bridge code-signature
+//! downgrade are excluded with `#[cfg(debug_assertions)]` at compile time,
+//! not merely disabled by a runtime check.
 
+#[cfg(debug_assertions)]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(debug_assertions)]
 use serde_json::{json, Value};
+#[cfg(debug_assertions)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(debug_assertions)]
 use tokio::net::UnixStream;
+#[cfg(debug_assertions)]
 use tokio::sync::oneshot;
+#[cfg(debug_assertions)]
 use tokio::time::{timeout, Duration};
 
+#[cfg(debug_assertions)]
 struct Active {
     cancel: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(debug_assertions)]
 fn slot() -> &'static Mutex<Option<Active>> {
     static SLOT: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(debug_assertions)]
 fn flag(name: &str) -> bool {
     std::env::var(name)
         .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
@@ -38,17 +52,19 @@ fn flag(name: &str) -> bool {
 }
 
 /// True only in debug builds explicitly opted into the local simulator.
+#[cfg(debug_assertions)]
 pub fn enabled() -> bool {
-    cfg!(debug_assertions) && flag("MUXLAYER_DEV_TUN_SIM")
+    flag("MUXLAYER_DEV_TUN_SIM")
 }
 
 /// Whether the local bridge should drop its code-signature peer requirement
 /// for same-UID development clients. Never true in release builds.
+#[cfg(debug_assertions)]
 pub fn local_bridge_auth_enabled() -> bool {
-    cfg!(debug_assertions)
-        && (flag("MUXLAYER_DEV_TUN_SIM") || flag("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH"))
+    flag("MUXLAYER_DEV_TUN_SIM") || flag("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH")
 }
 
+#[cfg(debug_assertions)]
 pub fn status() -> Value {
     if !enabled() {
         return json!({
@@ -84,6 +100,7 @@ pub fn status() -> Value {
     })
 }
 
+#[cfg(debug_assertions)]
 pub async fn activate() -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -96,6 +113,7 @@ pub async fn activate() -> Value {
     })
 }
 
+#[cfg(debug_assertions)]
 async fn read_json_line(stream: &mut UnixStream) -> Result<Value, String> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
@@ -115,6 +133,7 @@ async fn read_json_line(stream: &mut UnixStream) -> Result<Value, String> {
     serde_json::from_slice(&line).map_err(|error| format!("bridge_invalid_json: {error}"))
 }
 
+#[cfg(debug_assertions)]
 async fn write_json_line(stream: &mut UnixStream, value: &Value) -> Result<(), String> {
     let mut bytes =
         serde_json::to_vec(value).map_err(|error| format!("bridge_encode_failed: {error}"))?;
@@ -125,6 +144,7 @@ async fn write_json_line(stream: &mut UnixStream, value: &Value) -> Result<(), S
         .map_err(|error| format!("bridge_write_failed: {error}"))
 }
 
+#[cfg(debug_assertions)]
 async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, String> {
     let mut stream = UnixStream::connect(socket_path)
         .await
@@ -159,6 +179,7 @@ async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, S
     Ok(stream)
 }
 
+#[cfg(debug_assertions)]
 async fn stop_existing() {
     let active = slot()
         .lock()
@@ -178,6 +199,7 @@ async fn stop_existing() {
     }
 }
 
+#[cfg(debug_assertions)]
 pub async fn start(options: &Value) -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -241,6 +263,7 @@ pub async fn start(options: &Value) -> Value {
     })
 }
 
+#[cfg(debug_assertions)]
 pub async fn stop() -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -254,7 +277,7 @@ pub async fn stop() -> Value {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
     use serial_test::serial;
@@ -263,9 +286,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[serial(env)]
     async fn simulator_completes_authenticated_tun_session_and_stops() {
-        if !cfg!(debug_assertions) {
-            return;
-        }
         let socket = std::env::temp_dir().join(format!(
             "muxlayer-dev-tun-{}-{}.sock",
             std::process::id(),
@@ -320,4 +340,155 @@ mod tests {
         std::env::remove_var("MUXLAYER_DEV_TUN_SIM");
         let _ = std::fs::remove_file(&server_socket);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial(env)]
+    async fn simulator_reports_disconnected_when_bridge_drops_and_cleans_up() {
+        let socket = std::env::temp_dir().join(format!(
+            "muxlayer-dev-tun-drop-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server_socket = socket.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _hello = read_json_line(&mut stream).await.unwrap();
+            write_json_line(
+                &mut stream,
+                &json!({"ok": true, "protocol_version": 1, "gateway_available": true}),
+            )
+            .await
+            .unwrap();
+            let _session = read_json_line(&mut stream).await.unwrap();
+            write_json_line(&mut stream, &json!({"ok": true}))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Abruptly drop the bridge connection like a crashed gateway.
+            drop(stream);
+        });
+
+        std::env::set_var("MUXLAYER_DEV_TUN_SIM", "1");
+        let started = start(&json!({
+            "socketPath": socket.to_string_lossy(),
+            "token": "dev-token",
+        }))
+        .await;
+        assert_eq!(started["ok"], true, "{started}");
+        server.await.unwrap();
+        let mut disconnected = false;
+        for _ in 0..50 {
+            let status = self::status();
+            if status["connection_state"] == "disconnected" {
+                disconnected = true;
+                assert_eq!(status["configured"], false);
+                assert_eq!(status["enabled"], false);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            disconnected,
+            "dropped bridge must clear the simulator session"
+        );
+        let stopped = stop().await;
+        assert_eq!(stopped["ok"], true);
+        assert_eq!(stopped["connection_state"], "disconnected");
+        assert_eq!(self::status()["connection_state"], "disconnected");
+        std::env::remove_var("MUXLAYER_DEV_TUN_SIM");
+        let _ = std::fs::remove_file(&server_socket);
+    }
 }
+
+#[cfg(not(debug_assertions))]
+#[allow(dead_code)]
+mod release {
+    use serde_json::{json, Value};
+
+    fn disabled_status() -> Value {
+        json!({
+            "ok": false,
+            "error": "dev_sim_disabled",
+            "provider": "packet_tunnel",
+            "simulated": false,
+            "embedded": false,
+            "host_entitlement": false,
+            "system_extension_install_entitlement": false,
+            "activation_state": "disabled",
+            "configured": false,
+            "enabled": false,
+            "connection_state": "unconfigured",
+        })
+    }
+
+    pub fn enabled() -> bool {
+        false
+    }
+
+    pub fn local_bridge_auth_enabled() -> bool {
+        false
+    }
+
+    pub fn status() -> Value {
+        disabled_status()
+    }
+
+    pub async fn activate() -> Value {
+        json!({"ok": false, "error": "dev_sim_disabled"})
+    }
+
+    pub async fn start(_options: &Value) -> Value {
+        json!({"ok": false, "error": "dev_sim_disabled", "simulated": false})
+    }
+
+    pub async fn stop() -> Value {
+        json!({"ok": false, "error": "dev_sim_disabled", "simulated": false})
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serial_test::serial;
+
+        #[test]
+        #[serial(env)]
+        fn release_build_ignores_dev_env_flags_and_never_lowers_bridge_auth() {
+            std::env::set_var("MUXLAYER_DEV_TUN_SIM", "1");
+            std::env::set_var("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH", "1");
+            assert!(!enabled(), "release build must ignore MUXLAYER_DEV_TUN_SIM");
+            assert!(
+                !local_bridge_auth_enabled(),
+                "release build must never drop the bridge signature requirement"
+            );
+            let status = status();
+            assert_eq!(status["ok"], false);
+            assert_eq!(status["error"], "dev_sim_disabled");
+            assert_eq!(status["simulated"], false);
+            std::env::remove_var("MUXLAYER_DEV_TUN_SIM");
+            std::env::remove_var("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[serial(env)]
+        async fn release_build_rejects_simulator_activate_start_and_stop() {
+            std::env::set_var("MUXLAYER_DEV_TUN_SIM", "1");
+            std::env::set_var("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH", "1");
+            assert_eq!(activate().await["ok"], false);
+            let started = start(&json!({"socketPath": "/tmp/never", "token": "dev"})).await;
+            assert_eq!(started["ok"], false);
+            assert_eq!(started["error"], "dev_sim_disabled");
+            assert_eq!(stop().await["ok"], false);
+            std::env::remove_var("MUXLAYER_DEV_TUN_SIM");
+            std::env::remove_var("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH");
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[allow(unused_imports)]
+pub use release::*;

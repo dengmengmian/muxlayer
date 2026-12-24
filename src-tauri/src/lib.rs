@@ -525,7 +525,7 @@ fn export_ts_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
     }
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(test, feature = "desktop", debug_assertions))]
 mod specta_export_tests {
     /// Smoke test: 全量 export 后 bindings.ts 里应该有覆盖每个域的代表性 type
     /// 和 fn。在 CI/本地 cargo test 时自动重新生成 bindings.ts,前端 tsc 就能

@@ -6,8 +6,11 @@
 # restore only settings owned by MuxLayer or by a test transaction.
 #
 #   bash scripts/recover-network.sh                    # diagnostics only
-#   bash scripts/recover-network.sh --apply            # restore owned journals
+#   bash scripts/recover-network.sh --preflight        # read-only recovery permission checks
+#   bash scripts/recover-network.sh --apply            # restore owned journals + connectivity check
 #   bash scripts/recover-network.sh --apply --journal <txn.json>
+#   bash scripts/recover-network.sh --apply --txn-id <txn_id> # restore one transaction only
+#   bash scripts/recover-network.sh --apply --skip-connectivity-check
 #   bash scripts/recover-network.sh --capture-baseline <file> # read-only baseline
 #   bash scripts/recover-network.sh --verify-baseline <file>  # read-only diff
 #   bash scripts/recover-network.sh --state-dir <dir>  # custom state dir
@@ -29,11 +32,15 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOL="$ROOT/scripts/network_transaction.py"
 APPLY=0
+PREFLIGHT=0
 STATE_DIR="${MUXLAYER_NETWORK_STATE_DIR:-$HOME/Library/Application Support/com.mengmian.agentgate/network}"
 NETWORKSETUP_BIN="${MUXLAYER_NETWORKSETUP_BIN:-}"
 EXTRA_JOURNAL=""
 CAPTURE_BASELINE=""
 VERIFY_BASELINE=""
+TXN_ID=""
+SKIP_CONNECTIVITY="${MUXLAYER_RECOVERY_SKIP_CONNECTIVITY:-0}"
+CONNECTIVITY_PROBES="${MUXLAYER_RECOVERY_PROBES:-https://www.baidu.com https://www.apple.com}"
 
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -47,6 +54,9 @@ while [[ $# -gt 0 ]]; do
     --networksetup-bin) NETWORKSETUP_BIN="${2:?missing binary path}"; shift 2 ;;
     --capture-baseline) CAPTURE_BASELINE="${2:?missing baseline path}"; shift 2 ;;
     --verify-baseline) VERIFY_BASELINE="${2:?missing baseline path}"; shift 2 ;;
+    --preflight) PREFLIGHT=1; shift ;;
+    --txn-id) TXN_ID="${2:?missing transaction id}"; shift 2 ;;
+    --skip-connectivity-check) SKIP_CONNECTIVITY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -58,6 +68,14 @@ if [[ -n "$CAPTURE_BASELINE" && -n "$VERIFY_BASELINE" ]]; then
 fi
 if [[ "$APPLY" -eq 1 && ( -n "$CAPTURE_BASELINE" || -n "$VERIFY_BASELINE" ) ]]; then
   echo "--apply cannot be combined with baseline capture/verification" >&2
+  exit 2
+fi
+if [[ "$PREFLIGHT" -eq 1 && ( "$APPLY" -eq 1 || -n "$CAPTURE_BASELINE" || -n "$VERIFY_BASELINE" ) ]]; then
+  echo "--preflight is read-only and cannot be combined with apply/baseline operations" >&2
+  exit 2
+fi
+if [[ -n "$TXN_ID" && "$APPLY" -ne 1 ]]; then
+  echo "--txn-id only applies together with --apply" >&2
   exit 2
 fi
 
@@ -153,6 +171,113 @@ write_baseline() {
   } > "$target"
 }
 
+preflight() {
+  echo "== Recovery preflight (read-only) =="
+  local rc=0
+  local cmd
+  for cmd in python3 networksetup scutil curl dscacheutil; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      echo "  $cmd: ok ($(command -v "$cmd"))"
+    else
+      echo "  $cmd: MISSING"
+      rc=1
+    fi
+  done
+  if [[ -n "$NETWORKSETUP_BIN" ]]; then
+    if [[ -x "$NETWORKSETUP_BIN" ]]; then
+      echo "  networksetup override: ok ($NETWORKSETUP_BIN)"
+    else
+      echo "  networksetup override: NOT EXECUTABLE ($NETWORKSETUP_BIN)"
+      rc=1
+    fi
+  fi
+  if id -Gn 2>/dev/null | tr ' ' '\n' | grep -qx admin; then
+    echo "  administrator group: yes"
+  else
+    echo "  administrator group: NO (networksetup changes may require an administrator account)"
+    rc=1
+  fi
+  local probe_dir="$STATE_DIR"
+  while [[ ! -e "$probe_dir" && "$probe_dir" != "/" && "$probe_dir" != "." ]]; do
+    probe_dir="$(dirname "$probe_dir")"
+  done
+  if [[ -d "$probe_dir" && -w "$probe_dir" ]]; then
+    echo "  journal state dir writable: yes ($STATE_DIR)"
+  else
+    echo "  journal state dir writable: NO ($STATE_DIR)"
+    rc=1
+  fi
+  local active_locks=0
+  local lock_file
+  for lock_file in "$STATE_DIR"/test-transactions/*.lock "$STATE_DIR"/*.lock; do
+    [[ -e "$lock_file" ]] || continue
+    if python3 - "$lock_file" <<'PYLOCK'
+import json, os, subprocess, sys
+path = sys.argv[1]
+try:
+    info = json.loads(open(path).read())
+except Exception:
+    sys.exit(1)
+pid = int(info.get("pid", 0))
+started = info.get("started", "")
+if pid <= 0 or not started:
+    sys.exit(1)
+proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart=,stat="], capture_output=True, text=True)
+parts = proc.stdout.strip().split()
+if proc.returncode != 0 or len(parts) < 2 or parts[-1].startswith("Z"):
+    sys.exit(1)
+sys.exit(0 if " ".join(parts[:-1]) == started else 1)
+PYLOCK
+    then
+      echo "  active recovery lock: $lock_file"
+      active_locks=$((active_locks + 1))
+    fi
+  done
+  if [[ "$active_locks" -eq 0 ]]; then
+    echo "  active recovery locks: none"
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    echo "preflight: PASS"
+  else
+    echo "preflight: FAIL"
+  fi
+  return "$rc"
+}
+
+connectivity_check() {
+  if [[ "$SKIP_CONNECTIVITY" == "1" ]]; then
+    echo "[connectivity] skipped (--skip-connectivity-check)"
+    return 0
+  fi
+  echo "[connectivity]"
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "  curl unavailable; real connectivity was not verified"
+    echo "connectivity: UNKNOWN"
+    return 1
+  fi
+  local failures=0
+  local url output code
+  for url in $CONNECTIVITY_PROBES; do
+    output="$(curl -sS -o /dev/null --connect-timeout 5 --max-time 8 -w '%{http_code} %{time_total}' "$url" 2>&1)" || true
+    code="${output%% *}"
+    case "$code" in
+      2[0-9][0-9]|3[0-9][0-9])
+        echo "  $url -> OK (HTTP $code, ${output#* }s)"
+        ;;
+      *)
+        echo "  $url -> FAILED ($output)"
+        failures=1
+        ;;
+    esac
+  done
+  if [[ "$failures" -eq 0 ]]; then
+    echo "connectivity: OK"
+  else
+    echo "connectivity: FAILED"
+  fi
+  return "$failures"
+}
+
 capture_baseline() {
   local target="$1"
   mkdir -p "$(dirname "$target")"
@@ -190,13 +315,17 @@ apply_journals() {
   if [[ -n "$EXTRA_JOURNAL" ]]; then
     found=1
     echo "== restore test transaction: $EXTRA_JOURNAL =="
-    tool restore --journal "$EXTRA_JOURNAL" || rc=$?
+    local extra_args=(restore --journal "$EXTRA_JOURNAL")
+    [[ -n "$TXN_ID" ]] && extra_args+=(--txn-id "$TXN_ID")
+    tool "${extra_args[@]}" || rc=$?
   fi
   if [[ -f "$PRODUCT_JOURNAL" ]]; then
     found=1
     echo "== restore product system-proxy journal =="
     local product_rc=0
-    tool product-journal --journal "$PRODUCT_JOURNAL" --apply || product_rc=$?
+    local product_args=(product-journal --journal "$PRODUCT_JOURNAL" --apply)
+    [[ -n "$TXN_ID" ]] && product_args+=(--txn-id "$TXN_ID")
+    tool "${product_args[@]}" || product_rc=$?
     if [[ "$product_rc" -ne 0 ]]; then
       echo "product journal restore did not complete (rc=$product_rc); journal kept for review" >&2
       [[ "$rc" -eq 0 ]] && rc="$product_rc"
@@ -208,7 +337,9 @@ apply_journals() {
       found=1
       echo "== restore test transaction: $journal =="
       local txn_rc=0
-      tool restore --journal "$journal" || txn_rc=$?
+      local txn_args=(restore --journal "$journal")
+      [[ -n "$TXN_ID" ]] && txn_args+=(--txn-id "$TXN_ID")
+      tool "${txn_args[@]}" || txn_rc=$?
       if [[ "$txn_rc" -ne 0 ]]; then
         echo "test transaction restore did not complete (rc=$txn_rc); journal kept for review" >&2
         [[ "$rc" -eq 0 ]] && rc="$txn_rc"
@@ -217,12 +348,22 @@ apply_journals() {
   fi
   if [[ "$found" -eq 0 ]]; then
     echo "No journals found under $STATE_DIR; no network settings were changed and no defaults were guessed."
-    return 0
+  else
+    echo "== verification: current snapshot after restore attempts =="
+    tool snapshot
   fi
-  echo "== verification: current snapshot after restore attempts =="
-  tool snapshot
+  local conn_rc=0
+  connectivity_check || conn_rc=$?
+  if [[ "$rc" -eq 0 && "$conn_rc" -ne 0 ]]; then
+    rc="$conn_rc"
+  fi
   return "$rc"
 }
+
+if [[ "$PREFLIGHT" -eq 1 ]]; then
+  preflight
+  exit $?
+fi
 
 if [[ -n "$VERIFY_BASELINE" ]]; then
   verify_baseline "$VERIFY_BASELINE"

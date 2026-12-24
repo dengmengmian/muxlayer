@@ -702,35 +702,35 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
 /// simulator (no system extension required); release builds always use the
 /// real Packet Tunnel extension lifecycle.
 async fn tun_host_status() -> serde_json::Value {
+    #[cfg(debug_assertions)]
     if crate::app::dev_tun::enabled() {
-        crate::app::dev_tun::status()
-    } else {
-        crate::app::transparent_host::tun_status("").await
+        return crate::app::dev_tun::status();
     }
+    crate::app::transparent_host::tun_status("").await
 }
 
 async fn tun_host_activate() -> serde_json::Value {
+    #[cfg(debug_assertions)]
     if crate::app::dev_tun::enabled() {
-        crate::app::dev_tun::activate().await
-    } else {
-        crate::app::transparent_host::tun_activate("").await
+        return crate::app::dev_tun::activate().await;
     }
+    crate::app::transparent_host::tun_activate("").await
 }
 
 async fn tun_host_start(options: &serde_json::Value) -> serde_json::Value {
+    #[cfg(debug_assertions)]
     if crate::app::dev_tun::enabled() {
-        crate::app::dev_tun::start(options).await
-    } else {
-        crate::app::transparent_host::tun_start("", options).await
+        return crate::app::dev_tun::start(options).await;
     }
+    crate::app::transparent_host::tun_start("", options).await
 }
 
 async fn tun_host_stop() -> serde_json::Value {
+    #[cfg(debug_assertions)]
     if crate::app::dev_tun::enabled() {
-        crate::app::dev_tun::stop().await
-    } else {
-        crate::app::transparent_host::tun_stop("").await
+        return crate::app::dev_tun::stop().await;
     }
+    crate::app::transparent_host::tun_stop("").await
 }
 
 fn tun_host_error(code: &str, host: &serde_json::Value) -> AppError {

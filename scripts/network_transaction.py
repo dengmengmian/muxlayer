@@ -32,6 +32,8 @@ import uuid
 
 PRODUCT_DIR_NAME = "test-transactions"
 DEFAULT_NETWORKSETUP = "/usr/sbin/networksetup"
+DEFAULT_HEARTBEAT_TIMEOUT_S = float(os.environ.get("MUXLAYER_TXN_HEARTBEAT_TIMEOUT_SECONDS", "120"))
+DEFAULT_MAX_DURATION_S = float(os.environ.get("MUXLAYER_TXN_MAX_DURATION_SECONDS", "1800"))
 
 
 def now_ms() -> int:
@@ -300,12 +302,20 @@ def restore_field(bin, service: str, section: str, original):
         raise RuntimeError(f"unknown field {section}")
 
 
-def restore_transaction(journal_path: pathlib.Path, bin: str, by: str = "caller") -> int:
+def restore_transaction(
+    journal_path: pathlib.Path, bin: str, by: str = "caller", txn_id: str | None = None
+) -> int:
     """Restore a test transaction. Returns 0 restored/no-op, 2 conflict, 3 failure."""
     with Lock(journal_path.with_suffix(".lock")):
         if not journal_path.exists():
             return 0
         journal = read_journal(journal_path)
+        if txn_id and journal.get("txn_id") != txn_id:
+            print(json.dumps({
+                "ok": True, "stage": "skipped", "reason": "txn_id_mismatch",
+                "txn_id": journal.get("txn_id"),
+            }, ensure_ascii=False))
+            return 0
         if journal.get("stage") == "restored":
             journal_path.unlink(missing_ok=True)
             return 0
@@ -361,10 +371,22 @@ def restore_transaction(journal_path: pathlib.Path, bin: str, by: str = "caller"
         return 0
 
 
-def apply_transaction(bin: str, journal_dir: pathlib.Path, operations: dict, owner_pid: int) -> dict:
+def apply_transaction(
+    bin: str,
+    journal_dir: pathlib.Path,
+    operations: dict,
+    owner_pid: int,
+    heartbeat_timeout_ms: int | None = None,
+    max_duration_ms: int | None = None,
+) -> dict:
     original = current_snapshot(bin)
     journal_id = uuid.uuid4().hex
     path = journal_dir / f"txn-{journal_id}.json"
+    created_at_ms = now_ms()
+    if heartbeat_timeout_ms is None:
+        heartbeat_timeout_ms = int(DEFAULT_HEARTBEAT_TIMEOUT_S * 1000)
+    if max_duration_ms is None:
+        max_duration_ms = int(DEFAULT_MAX_DURATION_S * 1000)
     changes = []
     planned_ops = []
     for svc in original["services"]:
@@ -377,7 +399,10 @@ def apply_transaction(bin: str, journal_dir: pathlib.Path, operations: dict, own
         "version": 1,
         "txn_id": f"test-{journal_id}",
         "ownership": "test-environment",
-        "created_at_ms": now_ms(),
+        "created_at_ms": created_at_ms,
+        "heartbeat_ms": created_at_ms,
+        "heartbeat_timeout_ms": heartbeat_timeout_ms,
+        "max_duration_ms": max_duration_ms,
         "owner_pid": owner_pid,
         "owner_started": process_identity(owner_pid),
         "stage": "prepared",
@@ -454,7 +479,9 @@ def product_matches_snapshot(svc: dict, snap: dict) -> bool:
     return svc["auto_discovery"] == bool(snap.get("auto_discovery"))
 
 
-def restore_product_journal(journal_path: pathlib.Path, bin: str, apply: bool) -> int:
+def restore_product_journal(
+    journal_path: pathlib.Path, bin: str, apply: bool, txn_id: str | None = None
+) -> int:
     if not journal_path.exists():
         print(json.dumps({"ok": True, "journal": False, "detail": "no product journal"}))
         return 0
@@ -463,6 +490,12 @@ def restore_product_journal(journal_path: pathlib.Path, bin: str, apply: bool) -
         snapshot = journal["snapshot"]
         target = journal["target"]
         service = snapshot["service"]
+        if txn_id and journal.get("txn_id") != txn_id:
+            print(json.dumps({
+                "ok": True, "skipped": True, "reason": "txn_id_mismatch",
+                "txn_id": journal.get("txn_id"),
+            }, ensure_ascii=False))
+            return 0
     except Exception as error:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"invalid journal: {error}"}))
         return 2
@@ -512,6 +545,18 @@ def restore_product_journal(journal_path: pathlib.Path, bin: str, apply: bool) -
         return 0
 
 
+def heartbeat_journal(journal_path: pathlib.Path, txn_id: str | None = None) -> dict:
+    with Lock(journal_path.with_suffix(".lock")):
+        if not journal_path.exists():
+            return {"ok": False, "error": "journal_missing"}
+        journal = read_journal(journal_path)
+        if txn_id and journal.get("txn_id") != txn_id:
+            return {"ok": False, "error": "txn_id_mismatch"}
+        journal["heartbeat_ms"] = now_ms()
+        write_journal(journal_path, journal)
+        return {"ok": True, "txn_id": journal.get("txn_id"), "heartbeat_ms": journal["heartbeat_ms"]}
+
+
 # ── CLI ─────────────────────────────────────────────────────────────
 
 def default_journal_dir() -> pathlib.Path:
@@ -527,22 +572,44 @@ def watchdog_main(argv):
     args = parser.parse_args(argv)
     journal_path = pathlib.Path(args.journal)
     expected = args.owner_started or None
+    reason = "owner_exit"
     while journal_path.exists():
-        alive = False
+        try:
+            journal = read_journal(journal_path)
+        except Exception:  # noqa: BLE001 - journal being replaced; re-check next tick
+            time.sleep(0.1)
+            continue
         if expected is None:
             alive = process_identity(args.owner_pid) is not None
         else:
             alive = process_identity(args.owner_pid) == expected
         if not alive:
+            reason = "owner_exit"
+            break
+        now = now_ms()
+        created = int(journal.get("created_at_ms") or now)
+        heartbeat = int(journal.get("heartbeat_ms") or created)
+        heartbeat_timeout = int(journal.get("heartbeat_timeout_ms") or 0)
+        max_duration = int(journal.get("max_duration_ms") or 0)
+        if max_duration > 0 and now - created > max_duration:
+            reason = "max_duration_exceeded"
+            break
+        if heartbeat_timeout > 0 and now - heartbeat > heartbeat_timeout:
+            reason = "heartbeat_timeout"
             break
         time.sleep(0.1)
     if not journal_path.exists():
         return 0
     time.sleep(0.2)
     try:
-        return restore_transaction(journal_path, args.networksetup_bin, by="watchdog")
+        return restore_transaction(
+            journal_path, args.networksetup_bin, by=f"watchdog:{reason}"
+        )
     except Exception as error:  # noqa: BLE001
-        print(json.dumps({"ok": False, "stage": "watchdog_error", "error": str(error)}), file=sys.stderr)
+        print(
+            json.dumps({"ok": False, "stage": "watchdog_error", "error": str(error)}),
+            file=sys.stderr,
+        )
         return 3
 
 
@@ -561,11 +628,21 @@ def main(argv=None):
     begin.add_argument("--journal-dir", default=None)
     begin.add_argument("--owner-pid", type=int, default=None)
     begin.add_argument("--dns", action="append", default=[], help="service=server1,server2 or service=Empty")
+    begin.add_argument("--heartbeat-timeout", type=float, default=DEFAULT_HEARTBEAT_TIMEOUT_S,
+                        help="seconds without heartbeat before watchdog restores")
+    begin.add_argument("--max-duration", type=float, default=DEFAULT_MAX_DURATION_S,
+                       help="absolute seconds before watchdog restores")
     begin.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
 
     restore = sub.add_parser("restore", help="restore a test transaction (idempotent, conflict-aware)")
     restore.add_argument("--journal", required=True)
+    restore.add_argument("--txn-id", default=None, help="only restore this transaction id")
     restore.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
+
+    beat = sub.add_parser("heartbeat", help="refresh a test transaction heartbeat")
+    beat.add_argument("--journal", required=True)
+    beat.add_argument("--txn-id", default=None)
+    beat.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
 
     status = sub.add_parser("status", help="read-only transaction status")
     status.add_argument("--journal", required=True)
@@ -574,12 +651,17 @@ def main(argv=None):
     product = sub.add_parser("product-journal", help="read-only inspect or restore the product proxy journal")
     product.add_argument("--journal", required=True)
     product.add_argument("--apply", action="store_true")
+    product.add_argument("--txn-id", default=None, help="only restore this transaction id")
     product.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
 
     run = sub.add_parser("run", help="apply changes, run a command, then restore")
     run.add_argument("--journal-dir", default=None)
     run.add_argument("--owner-pid", type=int, default=None)
     run.add_argument("--dns", action="append", default=[])
+    run.add_argument("--heartbeat-timeout", type=float, default=DEFAULT_HEARTBEAT_TIMEOUT_S,
+                        help="seconds without heartbeat before watchdog restores")
+    run.add_argument("--max-duration", type=float, default=DEFAULT_MAX_DURATION_S,
+                       help="absolute seconds before watchdog restores")
     run.add_argument("--networksetup-bin", dest="networksetup_bin_sub", default=None)
     run.add_argument("child_command", nargs=argparse.REMAINDER)
 
@@ -599,15 +681,26 @@ def main(argv=None):
         journal = read_journal(path)
         print(json.dumps({"ok": True, "journal": journal}, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "heartbeat":
+        try:
+            result = heartbeat_journal(pathlib.Path(args.journal), txn_id=args.txn_id)
+        except Exception as error:  # noqa: BLE001 - surfaced to the operator
+            result = {"ok": False, "error": str(error)}
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok") else 2
     if args.command == "restore":
         try:
-            return restore_transaction(pathlib.Path(args.journal), bin, by="manual")
+            return restore_transaction(
+                pathlib.Path(args.journal), bin, by="manual", txn_id=args.txn_id
+            )
         except Exception as error:  # noqa: BLE001 - surfaced to the operator
             print(json.dumps({"ok": False, "stage": "restore_error", "error": str(error)}, ensure_ascii=False))
             return 4
     if args.command == "product-journal":
         try:
-            return restore_product_journal(pathlib.Path(args.journal), bin, apply=args.apply)
+            return restore_product_journal(
+                pathlib.Path(args.journal), bin, apply=args.apply, txn_id=args.txn_id
+            )
         except Exception as error:  # noqa: BLE001 - surfaced to the operator
             print(json.dumps({"ok": False, "stage": "restore_error", "error": str(error)}, ensure_ascii=False))
             return 4
@@ -620,6 +713,8 @@ def main(argv=None):
         if process_identity(owner) is None:
             print(json.dumps({"ok": False, "error": f"owner process {owner} is not alive"}))
             return 2
+        if args.heartbeat_timeout <= 0 or args.max_duration <= 0:
+            parser.error("--heartbeat-timeout and --max-duration must be positive")
         operations = {"dns": {}}
         for item in args.dns:
             if "=" not in item:
@@ -627,7 +722,11 @@ def main(argv=None):
             service, _, servers = item.partition("=")
             operations["dns"][service.strip()] = [] if servers.strip().lower() == "empty" else [s.strip() for s in servers.split(",") if s.strip()]
         try:
-            journal, journal_path = apply_transaction(bin, journal_dir, operations, owner)
+            journal, journal_path = apply_transaction(
+                bin, journal_dir, operations, owner,
+                heartbeat_timeout_ms=int(args.heartbeat_timeout * 1000),
+                max_duration_ms=int(args.max_duration * 1000),
+            )
         except Exception as error:  # noqa: BLE001
             print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
             return 1
@@ -641,17 +740,38 @@ def main(argv=None):
             parser.error("run needs a command after --")
         child = subprocess.Popen(command)
         code = 1
+        # Refresh the journal heartbeat while the child is alive so the
+        # watchdog only fires when the runner is actually gone or stalled.
+        heartbeat_timeout = float(journal.get("heartbeat_timeout_ms") or 2000) / 1000.0
+        interval = max(0.05, min(1.0, heartbeat_timeout / 4.0))
+        last_heartbeat = 0.0
         try:
             while True:
                 try:
-                    code = child.wait()
-                    break
-                except KeyboardInterrupt:
-                    child.terminate()
-                    code = 130
+                    exit_code = child.poll()
                 except Exception:  # noqa: BLE001
-                    code = 1
+                    exit_code = None
+                if exit_code is not None:
+                    code = exit_code
                     break
+                now = time.monotonic()
+                if now - last_heartbeat >= interval:
+                    try:
+                        heartbeat_journal(journal_path, txn_id=journal.get("txn_id"))
+                    except Exception as error:  # noqa: BLE001 - surfaced below
+                        print(
+                            f"heartbeat failed: {error}",
+                            file=sys.stderr,
+                        )
+                    last_heartbeat = now
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except Exception:  # noqa: BLE001 - force stop after grace period
+                child.kill()
+            code = 130
         finally:
             restore_code = restore_transaction(journal_path, bin, by="runner")
             if restore_code != 0 and code == 0:

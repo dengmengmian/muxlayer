@@ -75,8 +75,24 @@ static int try_signal_member(struct member member, int sig, int report) {
     // "this version is gone", not "this process is gone": re-read the identity.
     int rc = proc_signal_with_audittoken(&token, sig);
     if (rc == 0) return DELIVERED;
-    if (rc == ESRCH || (rc == -1 && errno == ESRCH)) return SUPERSEDED;
-    fprintf(stderr, "agentgate owner: identity-bound signal failed pid=%d signal=%d rc=%d errno=%d\n", member.pid, sig, rc, errno);
+    int err = errno;
+    if (rc == ESRCH || (rc == -1 && err == ESRCH)) return SUPERSEDED;
+    // A provider that is mid-exec can reject the previous identity version's
+    // token with EPERM before the version check above observes the change.
+    // Re-read the kernel identity: a changed version is simply superseded and
+    // must be retried with a fresh token; a vanished/zombie target is done.
+    if (err == EPERM) {
+        struct identity latest = {0};
+        int latest_exists = identity(member.pid, &latest);
+        if (latest_exists <= 0) return latest_exists;
+        if (latest.unique != member.unique) return DELIVERED;
+        if (latest.version != after.version) return SUPERSEDED;
+        struct proc_bsdinfo latest_bsd = {0};
+        if (proc_pidinfo(member.pid, PROC_PIDTBSDINFO, 0, &latest_bsd, sizeof latest_bsd) == sizeof latest_bsd && latest_bsd.pbi_status == 5) return DELIVERED;
+        if (report) fprintf(stderr, "agentgate owner: identity-bound signal denied pid=%d signal=%d errno=%d\n", member.pid, sig, err);
+        return SUPERSEDED;
+    }
+    fprintf(stderr, "agentgate owner: identity-bound signal failed pid=%d signal=%d rc=%d errno=%d\n", member.pid, sig, rc, err);
     return -1;
 }
 // A member may exec at any moment until it is stopped. Re-resolve the identity

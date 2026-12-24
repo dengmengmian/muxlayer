@@ -39,6 +39,7 @@ core-foundation = "0.10"
 security-framework.workspace = true
 
 [dev-dependencies]
+smoltcp.workspace = true
 tokio = { workspace = true, features = ["full"] }
 
 [lints]
