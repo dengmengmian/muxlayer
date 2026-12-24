@@ -490,6 +490,19 @@ pub async fn network_tun_status(state: State<'_, NetworkManager>) -> Result<Stri
     tun_view(service_status, host)
 }
 
+/// Real multi-network coexistence assessment for Native TUN: observed routes,
+/// DNS resolvers, detected VPN hints and typed conflict evidence.
+#[tauri::command]
+#[specta::specta]
+pub async fn network_tun_coexistence(state: State<'_, NetworkManager>) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    let view = service_instance
+        .tun_coexistence_status()
+        .await
+        .map_err(to_app)?;
+    json(&view)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn network_set_tun_enabled(

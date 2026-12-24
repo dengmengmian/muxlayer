@@ -1819,6 +1819,8 @@ pub async fn test_tool_connection(
     let mut result = ToolConnectionTestResult::with_clients(clients);
 
     let client = reqwest::Client::builder()
+        // 本机网关健康检查不走系统/环境代理。
+        .no_proxy()
         // 不带 User-Agent 会被网关记成客户端自己的真实请求。
         .user_agent(crate::tools::client_probe::USER_AGENT)
         .timeout(std::time::Duration::from_secs(30))

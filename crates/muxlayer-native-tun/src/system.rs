@@ -6,7 +6,7 @@
 //! trait keeps these operations injectable so all transaction, conflict and
 //! cleanup rules are exercised deterministically without touching the host.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use meshvia_types::{ErrorCode, MeshError};
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,12 @@ impl DefaultRoute {
     /// A default route owned by any utun is a third-party VPN / another tunnel
     /// stack. The helper must never fight it.
     pub fn is_external_tunnel(&self) -> bool {
-        self.interface.starts_with("utun") || self.interface == "lo0" || self.interface.is_empty()
+        let lower = self.interface.to_ascii_lowercase();
+        self.interface == "lo0"
+            || self.interface.is_empty()
+            || ["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf", "wg"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
     }
 }
 
@@ -142,6 +147,67 @@ impl RouteSpec {
                 let mask = u128::MAX << (128 - u32::from(prefix));
                 value = (value & mask) | 1;
                 IpAddr::V6(std::net::Ipv6Addr::from(value))
+            }
+        }
+    }
+
+    /// Several deterministic probe addresses inside the prefix. A single probe
+    /// can be shadowed by a more specific third-party route (for example an
+    /// enterprise IPv6 2000::/3 route inside ::/1); ownership verification tries
+    /// all of them before concluding the route is absent or replaced.
+    pub fn probe_addresses(&self) -> Vec<IpAddr> {
+        let single = self.probe_address();
+        if self.prefix_len >= (if self.destination.is_ipv4() { 32 } else { 128 }) {
+            return vec![single];
+        }
+        match (self.destination, self.prefix_len) {
+            (IpAddr::V4(address), 1) if address == Ipv4Addr::new(0, 0, 0, 0) => vec![
+                single,
+                IpAddr::V4(Ipv4Addr::new(64, 0, 0, 1)),
+                IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)),
+                IpAddr::V4(Ipv4Addr::new(126, 0, 0, 1)),
+            ],
+            (IpAddr::V4(address), 1) if address == Ipv4Addr::new(128, 0, 0, 0) => vec![
+                single,
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+                IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
+            ],
+            (IpAddr::V6(address), 1) if address.is_unspecified() => vec![
+                single,
+                "2001:db8::1".parse().expect("static probe"),
+                "2400::1".parse().expect("static probe"),
+                "3fff::1".parse().expect("static probe"),
+            ],
+            (IpAddr::V6(address), 1)
+                if address == std::net::Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 0) =>
+            {
+                vec![
+                    single,
+                    "a000::1".parse().expect("static probe"),
+                    "c000::1".parse().expect("static probe"),
+                    "f000::1".parse().expect("static probe"),
+                ]
+            }
+            (IpAddr::V4(destination), prefix) => {
+                let mask = u32::MAX << (32 - u32::from(prefix.min(32)));
+                let network = u32::from(destination) & mask;
+                let last = network | !mask;
+                let mut probes = vec![single];
+                if prefix <= 30 && last > network + 1 {
+                    probes.push(IpAddr::V4(Ipv4Addr::from(last - 1)));
+                }
+                probes
+            }
+            (IpAddr::V6(destination), prefix) => {
+                let mask = u128::MAX << (128 - u32::from(prefix.min(128)));
+                let network = u128::from(destination) & mask;
+                let last = network | !mask;
+                let mut probes = vec![single];
+                if prefix <= 126 && last > network + 1 {
+                    probes.push(IpAddr::V6(Ipv6Addr::from(last - 1)));
+                }
+                probes
             }
         }
     }

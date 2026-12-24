@@ -7,6 +7,7 @@ import type {
   AiCorrelationView,
   AppsView,
   ConnectOutcome,
+  CoexistenceView,
   DnsLookupResult,
   DnsStateView,
   ExportView,
@@ -162,6 +163,8 @@ export const networkApi = {
       commands.networkTransparentUninstall(confirm)
     ),
   tunStatus: () => unwrapJson<TunCenterView>(commands.networkTunStatus()),
+  tunCoexistence: () =>
+    unwrapJson<CoexistenceView>(commands.networkTunCoexistence()),
   setTunEnabled: (enabled: boolean) =>
     unwrapJson<TunCenterView>(commands.networkSetTunEnabled(enabled)),
   probeNode: (nodeId: string) =>

@@ -477,6 +477,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_set_transparent_enabled,
             commands::network_transparent_uninstall,
             commands::network_tun_status,
+            commands::network_tun_coexistence,
             commands::network_set_tun_enabled,
             commands::network_probe_node,
             commands::network_probe_all,

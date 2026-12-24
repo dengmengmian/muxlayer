@@ -751,7 +751,7 @@ mod tests {
     fn gateway_state(pool: crate::storage::db::DbPool) -> GatewayState {
         GatewayState {
             db: pool,
-            http_client: reqwest::Client::new(),
+            http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
             active_requests: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             request_body_limit: 32 * 1024 * 1024,
         }

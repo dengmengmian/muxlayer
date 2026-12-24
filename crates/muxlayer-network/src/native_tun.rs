@@ -93,6 +93,12 @@ impl NativeTunSession {
         &self.info.ifname
     }
 
+    /// True when the local data-plane task has ended (for example helper IPC
+    /// closed or a packet error). Used by dynamic reconciliation.
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
     /// Stops the local data plane and waits for the helper to restore routes
     /// and release the utun. The caller drops the session afterward, which
     /// closes the helper socket and triggers the helper's own cleanup path.

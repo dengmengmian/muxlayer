@@ -1400,4 +1400,248 @@ export const network: MessageTable = {
     "普通 DNS 仍由系统解析（受系统 DNS 与 DoH/DoT 设置影响）；应用阻止策略会同时拒绝其连接与 DNS 查询。",
     "Ordinary DNS is still resolved by the system (subject to system DNS and DoH/DoT settings); a block policy rejects both connections and DNS queries from that app.",
   ],
+
+  "net.tun.conflict.reconcile": [
+    "网络变化导致本机 TUN 与其他网络冲突，MuxLayer 已安全停止自己的接管并保留第三方网络；请重新检查网络共存状态后再开启。",
+    "A network change caused a conflict with another network; MuxLayer safely stopped its own takeover and preserved third-party networks. Re-check coexistence before enabling TUN again.",
+  ],
+  "net.coexistence.title": ["网络共存", "Network coexistence"],
+  "net.coexistence.strategy": ["共存策略", "Coexistence strategy"],
+  "net.coexistence.strategy.auto": [
+    "自动共存（推荐）",
+    "Auto coexistence (recommended)",
+  ],
+  "net.coexistence.strategy.exclusive": ["独占接管", "Exclusive capture"],
+  "net.coexistence.strategy_hint.auto": [
+    "保留 Tailscale、MeshVia、局域网、第三方分流路由与私有 DNS，只接管未冲突的公网流量；发现全局 TUN 冲突会明确拒绝。",
+    "Preserves Tailscale, MeshVia, LAN, third-party split routes and private DNS, and captures only non-conflicting internet traffic; real global-TUN conflicts are refused.",
+  ],
+  "net.coexistence.strategy_hint.exclusive": [
+    "由 MuxLayer 独占默认互联网路径；存在第三方隧道分流路由或全局接管时拒绝启动，不会自动停止其他软件。",
+    "MuxLayer owns the default internet path; refuses when third-party tunnel split routes or global takeovers exist and never stops other software.",
+  ],
+  "net.coexistence.status.loading": ["检测中", "Checking"],
+  "net.coexistence.status.safe": [
+    "无冲突，可共存",
+    "No conflict — safe to coexist",
+  ],
+  "net.coexistence.status.partial": [
+    "需要处理冲突",
+    "Conflict needs attention",
+  ],
+  "net.coexistence.status.explicit": ["网络接管冲突", "Takeover conflict"],
+  "net.coexistence.status.unconfirmed": [
+    "无法确认归属",
+    "Ownership unconfirmed",
+  ],
+  "net.coexistence.summary.safe": [
+    "已基于实时路由与 DNS 证据验证：计划接管 {capture}；保留 {routes} 条第三方/局域网路由与 {dns} 个 DNS 后缀。",
+    "Verified from live route and DNS evidence: will capture {capture}; preserving {routes} third-party/LAN routes and {dns} DNS suffixes.",
+  ],
+  "net.coexistence.summary.clean": [
+    "未检测到第三方隧道或冲突路由；MuxLayer 可接管默认流量。",
+    "No third-party tunnels or conflicting routes detected; MuxLayer can capture default traffic.",
+  ],
+  "net.coexistence.capture": ["接管范围", "Capture ranges"],
+  "net.coexistence.egress": ["物理出口", "Physical egress"],
+  "net.coexistence.none": ["无", "None"],
+  "net.coexistence.preserved_title": ["保留网络", "Preserved networks"],
+  "net.coexistence.preserved.lan": [
+    "局域网 / 物理直连",
+    "LAN / direct physical",
+  ],
+  "net.coexistence.preserved.lan_hint": [
+    "更具体的物理路由继续走原接口，不经 TUN。",
+    "More specific physical routes keep their original interface and bypass the TUN.",
+  ],
+  "net.coexistence.preserved.tunnel_hint": [
+    "更具体的第三方路由优先于 MuxLayer 分裂默认路由，流量继续走原隧道；MuxLayer 不删除这些路由。",
+    "More specific third-party routes win over MuxLayer split-default routes and stay on their original tunnel; MuxLayer never deletes them.",
+  ],
+  "net.coexistence.preserved.split_vpn": [
+    "第三方分流 VPN",
+    "Third-party split VPN",
+  ],
+  "net.coexistence.preserved.routes_count": [
+    "{count} 条路由：{examples}",
+    "{count} route(s): {examples}",
+  ],
+  "net.coexistence.preserved.none": [
+    "未检测到需要保留的第三方网络",
+    "No third-party networks to preserve detected",
+  ],
+  "net.coexistence.owner.third_party": ["第三方", "Third-party"],
+  "net.coexistence.owner.unknown": ["Unknown（未确认归属）", "Unknown"],
+  "net.coexistence.owner.system": ["系统", "System"],
+  "net.coexistence.owner.mux_layer": ["MuxLayer", "MuxLayer"],
+  "net.coexistence.vpn_title": ["检测到的 VPN 进程", "Detected VPN processes"],
+  "net.coexistence.vpn_detect_only": [
+    "仅进程提示，不等同于路由归属证明",
+    "Process hint only; does not prove route ownership",
+  ],
+  "net.coexistence.vpn_none": [
+    "未检测到运行中的 VPN 进程",
+    "No running VPN processes detected",
+  ],
+  "net.coexistence.local_proxies": ["本地代理服务", "Local proxy services"],
+  "net.coexistence.local_proxies_hint": [
+    "回环地址 {list} 经系统回环直连，不受 TUN 影响，保持运行。",
+    "Loopback listeners {list} stay on the system loopback path and are unaffected by the TUN.",
+  ],
+  "net.coexistence.dns_title": ["保留的 DNS 解析器", "Preserved DNS resolvers"],
+  "net.coexistence.dns_hint": [
+    "第三方/局域网后缀继续由原解析器解析，不进入 Fake-IP；停止 TUN 只移除 MuxLayer 自己的临时解析器。",
+    "Third-party/LAN suffixes keep their original resolvers and never enter Fake-IP; stopping the TUN removes only MuxLayer's own temporary resolver.",
+  ],
+  "net.coexistence.dns_none": [
+    "未检测到需要保留的第三方 DNS 后缀",
+    "No third-party DNS suffixes to preserve detected",
+  ],
+  "net.coexistence.idle_title": ["空闲 / 系统 utun", "Idle / system utuns"],
+  "net.coexistence.idle_hint": [
+    "{names} 不承载用户流量（无全局默认或流量路由），保持原状、不删除。",
+    "{names} carry no user traffic (no global default or traffic routes) and are left untouched.",
+  ],
+  "net.coexistence.conflicts_title": ["冲突证据", "Conflict evidence"],
+  "net.coexistence.reconcile": ["动态协调：{state}", "Reconciliation: {state}"],
+  "net.coexistence.reconcile.state.idle": ["未运行", "idle"],
+  "net.coexistence.reconcile.state.stable": ["稳定", "stable"],
+  "net.coexistence.reconcile.state.changed": ["已自动更新", "updated"],
+  "net.coexistence.reconcile.state.conflict_stopped": [
+    "冲突，已安全停止 TUN",
+    "conflict — TUN safely stopped",
+  ],
+  "net.coexistence.reconcile.state.error": ["停止失败", "stop failed"],
+  "net.coexistence.reconcile.event": [
+    "最近事件：{event}",
+    "Last event: {event}",
+  ],
+  "net.coexistence.advanced": [
+    "高级详情（utun / 路由 / DNS / Journal）",
+    "Advanced details (utun / routes / DNS / Journal)",
+  ],
+  "net.coexistence.adv.interfaces": ["接口清单", "Interface inventory"],
+  "net.coexistence.adv.routes": ["保留路由明细", "Preserved route details"],
+  "net.coexistence.adv.dns": ["系统 DNS 解析器", "System DNS resolvers"],
+  "net.coexistence.adv.fallback_dns": [
+    "局域网/未限定名回退解析器",
+    "LAN / unqualified fallback resolvers",
+  ],
+  "net.coexistence.adv.own": ["本产品事务", "MuxLayer transaction"],
+  "net.coexistence.adv.own_none": [
+    "无活动会话或可读 Journal",
+    "No active session or readable journal",
+  ],
+  "net.coexistence.adv.journal": [
+    "Journal：{ifname} · 阶段 {stage} · 待恢复 {pending}",
+    "Journal: {ifname} · stage {stage} · pending {pending}",
+  ],
+  "net.coexistence.adv.limitations": ["观测限制", "Observation limits"],
+  "net.coexistence.adv.summary": ["规划摘要", "Planner summary"],
+  "net.coexistence.scope.global": ["全局", "global"],
+  "net.coexistence.scope.interface_scoped": ["接口范围", "interface-scoped"],
+  "net.coexistence.scope.link_local": ["链路本地", "link-local"],
+  "net.coexistence.ev.existing": ["现有下一跳", "existing next hop"],
+  "net.coexistence.ev.planned": ["计划下一跳", "planned next hop"],
+  "net.coexistence.ev.owner": ["归属", "owner"],
+  "net.coexistence.ev.hint": ["诊断提示", "hint"],
+  "net.coexistence.ev.confirmed": ["已确认", "confirmed"],
+  "net.coexistence.ev.inferred": ["推断", "inferred"],
+  "net.coexistence.ev.unknown": ["未确认", "unconfirmed"],
+  "net.coexistence.scenario.third_party_global_tun": [
+    "另一个接口已接管全局默认路由，两个全局 TUN 无法同时独立接管同一份流量。请先断开该工具的全局接管；MuxLayer 不会自动停止它。",
+    "Another interface owns the global default route; two global TUNs cannot independently take over the same traffic. Disconnect that tool's global takeover first; MuxLayer never stops it automatically.",
+  ],
+  "net.coexistence.scenario.tailscale_exit_node": [
+    "检测到 Tailscale Exit Node 全局/分流默认路由，与原生 TUN 争用同一份默认流量。请先关闭 Exit Node；普通 Mesh 路由不受影响。",
+    "Tailscale Exit Node global/split-default routes compete for the same default traffic as the native TUN. Turn off the Exit Node first; ordinary Mesh routes are unaffected.",
+  ],
+  "net.coexistence.scenario.split_default_takeover": [
+    "第三方工具已写入 /1 分流默认路由并接管全部互联网流量。请先断开其全局 TUN。",
+    "A third-party tool has installed split-default /1 routes taking over all internet traffic. Disconnect its global TUN first.",
+  ],
+  "net.coexistence.scenario.capture_range_overlap": [
+    "计划接管的范围与现有路由冲突（同前缀或更宽路由覆盖）。请释放同前缀路由或改用不重叠范围。",
+    "A planned capture range conflicts with an existing route (same prefix or covered by a broader route). Release the colliding route or choose a non-overlapping range.",
+  ],
+  "net.coexistence.scenario.address_range_overlap": [
+    "第三方接口使用了 MuxLayer 专用隧道地址段（172.19.0.0/24 或 fdfe:dcba:9876::/64）。请更换第三方配置后重试。",
+    "A third-party interface uses MuxLayer's dedicated tunnel space (172.19.0.0/24 or fdfe:dcba:9876::/64). Change that configuration and retry.",
+  ],
+  "net.coexistence.scenario.fake_ip_address_overlap": [
+    "Fake-IP 地址池与现有接口地址/路由重叠。请关闭 Fake-IP 或释放该地址范围。",
+    "The Fake-IP pool overlaps an existing interface address or route. Disable Fake-IP or release that range.",
+  ],
+  "net.coexistence.scenario.own_residual_transaction": [
+    "检测到 MuxLayer 自己未完成的路由事务。请先运行恢复脚本/Watchdog 完成恢复后再启动。",
+    "An unfinished MuxLayer route transaction was found. Run recovery/watchdog to finish restoring before starting again.",
+  ],
+  "net.coexistence.scenario.unknown_route_ownership": [
+    "无法确认该接口或路由的归属，按安全策略拒绝启动。请确认对应软件状态后重试。",
+    "Ownership of an interface or route could not be confirmed, so start is refused. Verify the related software state and retry.",
+  ],
+  "net.coexistence.scenario.routing_table_unreadable": [
+    "无法读取系统路由表，已拒绝启动。请检查系统命令权限后重试。",
+    "The system routing table could not be read; start was refused. Check command permissions and retry.",
+  ],
+  "net.coexistence.scenario.interface_table_unreadable": [
+    "无法读取网卡列表，已拒绝启动。请检查 ifconfig 权限后重试。",
+    "The interface list could not be read; start was refused. Check ifconfig permissions and retry.",
+  ],
+  "net.coexistence.scenario.dns_table_unreadable": [
+    "无法读取系统 DNS 配置，已拒绝启动。请检查 scutil --dns 后重试。",
+    "The system DNS configuration could not be read; start was refused. Check scutil --dns and retry.",
+  ],
+  "net.coexistence.scenario.no_physical_default_for_family": [
+    "缺少对应地址族的物理默认出口，无法建立旁路或接管。请先连接可用网络。",
+    "No physical default route for the required address family is available for bypass/capture. Connect a usable network first.",
+  ],
+  "net.coexistence.scenario.physical_default_unknown": [
+    "全局默认路由位于无法确认归属的接口。请确认该网络软件后重试。",
+    "The global default route is on an interface with unknown ownership. Identify the network software and retry.",
+  ],
+  "net.coexistence.scenario.exclusive_mode_third_party_routes": [
+    "独占模式下存在第三方隧道分流路由。请改用自动共存，或断开该 VPN。",
+    "Third-party tunnel split routes exist in exclusive mode. Switch to auto coexistence or disconnect that VPN.",
+  ],
+  "net.coexistence.scenario.idle_system_utun": [
+    "空闲/系统 utun 不承载用户流量，不构成冲突，保持原状。",
+    "Idle or system utuns carry no user traffic; they are not conflicts and are left untouched.",
+  ],
+  "net.coexistence.scenario.ipv6_scoped_default": [
+    "接口范围 IPv6 默认路由不会用于普通全局查询，不构成冲突。",
+    "Interface-scoped IPv6 default routes are not used for ordinary global lookups and are not conflicts.",
+  ],
+  "net.coexistence.scenario.dns_suffix_preserved": [
+    "第三方/局域网 DNS 后缀保留原解析器。",
+    "Third-party/LAN DNS suffixes keep their original resolvers.",
+  ],
+  "net.coexistence.scenario.lan_private_preserved": [
+    "局域网/物理直连路由保留原路径。",
+    "LAN/physical direct routes keep their original path.",
+  ],
+  "net.coexistence.scenario.mesh_routes_preserved": [
+    "Tailscale Mesh 路由保留原隧道。",
+    "Tailscale Mesh routes stay on their original tunnel.",
+  ],
+  "net.coexistence.scenario.meshvia_routes_preserved": [
+    "MeshVia 路由保留原隧道。",
+    "MeshVia routes stay on their original tunnel.",
+  ],
+  "net.coexistence.scenario.enterprise_split_vpn_preserved": [
+    "第三方分流 VPN 路由保留原出口。",
+    "Third-party split VPN routes keep their original exit.",
+  ],
+  "net.coexistence.scenario.dns_resolver_overlap": [
+    "MuxLayer 分流规则与第三方后缀重叠；共存期间第三方解析器优先。",
+    "A MuxLayer split rule overlaps a third-party suffix; during coexistence the third-party resolver takes precedence.",
+  ],
+  "net.coexistence.scenario.no_third_party_network": [
+    "未检测到第三方网络。",
+    "No third-party network detected.",
+  ],
+  "net.coexistence.scenario.other": [
+    "其他网络状态，详见高级详情。",
+    "Other network state; see advanced details.",
+  ],
 };

@@ -32,7 +32,7 @@ use meshvia_gateway::sgmodule::{
     capabilities as module_capabilities, parse_module, preview as module_preview, InstalledModule,
     ModuleRegistry,
 };
-use meshvia_gateway::snapshot::{InterfaceKind, ProxyEndpoint, RouteDestination};
+use meshvia_gateway::snapshot::ProxyEndpoint;
 use meshvia_types::{ErrorCode, MeshError};
 use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 
 use crate::ai::{self, AiHooks};
 use crate::clash::{import_subscription_payload, ImportOptions, ImportedBundle, PendingSecret};
+use crate::coexistence::{self, CoexistenceView, ReconcileStatus};
 use crate::compile::compile_profile;
 use crate::config::{
     AppPolicyMode, ConfigIssue, DnsConfig, ImportReport, NativeConfig, Profile, ProxyGroup,
@@ -48,12 +49,16 @@ use crate::config::{
 };
 use crate::dns::{DnsLookupResult, DnsRuntime};
 use crate::error::{NetworkError, NetworkResult};
+use crate::network_inventory::{build_inventory, NetworkInventory, OwnJournalRoute, OwnResources};
 use crate::observer::{
     DnsHint, ObservationCoverage, ObservationSnapshot, ProcessTrafficDelta, SystemObserver,
 };
 use crate::outline::{self, OutlineBundle};
 use crate::processes::{
     list_processes, terminate_process, ProcessInventory, TerminateRequest, TerminateResult,
+};
+use crate::route_coordinator::{
+    verify_plan_before_commit, RouteCoordinator, RoutePlan, RoutePlanRequest,
 };
 use crate::secret::{open_default_secret_store, SecretStore};
 use crate::store::{export_config, import_config, NetworkConfigStore};
@@ -778,7 +783,28 @@ pub struct NetworkService {
     mode_ownership: StdMutex<NetworkModeOwnership>,
     /// Active host-side data plane for the native Darwin utun backend.
     native_tun: StdMutex<Option<crate::native_tun::NativeTunSession>>,
+    /// Latest coexistence assessment shared with the UI.
+    reconcile_status: StdMutex<ReconcileStatus>,
+    /// Baseline plan signature captured when TUN became active.
+    reconcile_state: StdMutex<Option<coexistence::RoutePlanSignature>>,
+    /// Plan computed in `prepare_native_tun_start` and consumed on confirm.
+    pending_tun_plan: StdMutex<Option<(RoutePlan, RoutePlanRequest)>>,
+    /// Prevents overlapping reconciliation passes.
+    reconcile_running: std::sync::atomic::AtomicBool,
+    /// Physical underlay interface we pinned gateway outbound sockets to
+    /// while our native TUN is active (anti-recursion).
+    native_tun_bypass_interface: StdMutex<Option<String>>,
 }
+
+struct ReconcileGuard<'a>(&'a std::sync::atomic::AtomicBool);
+impl Drop for ReconcileGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+const TUN_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
+const HELPER_STATUS_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Spawn a detached same-user watchdog once per process. It waits for this
 /// process to exit (including SIGKILL, where no in-process cleanup can run)
@@ -884,76 +910,23 @@ fn app_policy_connection_view(
     }
 }
 
-/// Pure conflict classifier used by `tun_environment_ownership` and tests.
-/// - no active third-party utun/provider: NoConflict
-/// - active utun without routes and no running VPN provider: NoConflict
-///   (a dormant/passive tunnel does not own traffic and is not rejected)
-/// - overlapping dedicated tunnel address space or split-default/default route:
-///   Explicit conflict (refuse)
-/// - specific routes on a third-party utun: Partial conflict (refuse; cannot
-///   prove a full split-default takeover is safe without excluding its traffic)
-/// - third-party utun scoped DNS resolver: Partial conflict (DNS ownership is
-///   not proven safe alongside the session resolver)
-/// - VPN provider process running without route proof: Unconfirmed (refuse and
-///   ask the user to inspect rather than stopping the provider)
-fn classify_tun_environment(
-    active_utuns: &[&str],
-    vpn_provider_running: bool,
-    default_utun_owner: Option<&str>,
-    utun_route_interfaces: &[String],
-    split_default_utuns: &[String],
-    address_overlap: &[String],
-    utun_dns_interfaces: &[String],
-) -> EnvironmentOwnership {
-    let mut ownership = EnvironmentOwnership::default();
-    if let Some(owner) = default_utun_owner {
-        ownership.external_default_route_owner = Some(owner.to_owned());
-        ownership.conflicting_routes = true;
-        ownership.conflict =
-            TunConflictKind::Explicit(format!("third_party_default_route:{owner}"));
-        return ownership;
+/// Maps the multi-network route plan onto the existing mode ownership state
+/// machine. Auto coexistence allows preserved third-party specific routes and
+/// DNS; only a blocking classification becomes a conflict for mode start.
+fn ownership_from_plan(plan: &RoutePlan) -> EnvironmentOwnership {
+    let blocking = plan.is_blocked();
+    let external_default_route_owner = match &plan.classification {
+        TunConflictKind::Explicit(detail) => detail
+            .strip_prefix("third_party_global_default:")
+            .map(str::to_owned),
+        _ => None,
+    };
+    EnvironmentOwnership {
+        third_party_vpn: false,
+        external_default_route_owner,
+        conflicting_routes: blocking,
+        conflict: plan.classification.clone(),
     }
-    if !address_overlap.is_empty() {
-        ownership.conflicting_routes = true;
-        ownership.conflict = TunConflictKind::Explicit(format!(
-            "third_party_utun_address_overlap:{}",
-            address_overlap.join(",")
-        ));
-        return ownership;
-    }
-    if !split_default_utuns.is_empty() {
-        ownership.conflicting_routes = true;
-        ownership.conflict = TunConflictKind::Explicit(format!(
-            "third_party_utun_split_default:{}",
-            split_default_utuns.join(",")
-        ));
-        return ownership;
-    }
-    if !utun_route_interfaces.is_empty() {
-        ownership.conflict = TunConflictKind::Partial(format!(
-            "third_party_utun_routes:{}",
-            utun_route_interfaces.join(",")
-        ));
-        return ownership;
-    }
-    if !utun_dns_interfaces.is_empty() {
-        ownership.conflict = TunConflictKind::Partial(format!(
-            "third_party_utun_dns_resolver:{}",
-            utun_dns_interfaces.join(",")
-        ));
-        return ownership;
-    }
-    if vpn_provider_running {
-        ownership.conflict =
-            TunConflictKind::Unconfirmed("vpn_provider_running_without_route_ownership".to_owned());
-        return ownership;
-    }
-    if !active_utuns.is_empty() {
-        // A live utun with only link-local/local addresses and no routes does
-        // not own user traffic; MuxLayer can safely coexist without touching it.
-        ownership.conflict = TunConflictKind::NoConflict;
-    }
-    ownership
 }
 
 impl NetworkService {
@@ -1070,6 +1043,11 @@ impl NetworkService {
             transparent_options: StdMutex::new(TransparentBridgeOptions::production_default()),
             mode_ownership: StdMutex::new(NetworkModeOwnership::new()),
             native_tun: StdMutex::new(None),
+            reconcile_status: StdMutex::new(ReconcileStatus::default()),
+            reconcile_state: StdMutex::new(None),
+            pending_tun_plan: StdMutex::new(None),
+            reconcile_running: std::sync::atomic::AtomicBool::new(false),
+            native_tun_bypass_interface: StdMutex::new(None),
         });
         {
             let hooks: Arc<dyn AiHooks> = service.clone();
@@ -1278,6 +1256,24 @@ impl NetworkService {
                         }
                         let Some(service) = weak.upgrade() else { break };
                         service.auto_refresh_subscriptions().await;
+                    }
+                }));
+            }
+            // Native TUN dynamic reconciliation: only runs work while our tunnel is
+            // active, is skipped on missed ticks, and never fights routes.
+            {
+                let weak: Weak<Self> = Arc::downgrade(self);
+                let token = cancel.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(TUN_RECONCILE_INTERVAL);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = interval.tick() => {}
+                        }
+                        let Some(service) = weak.upgrade() else { break };
+                        service.reconcile_native_tun().await;
                     }
                 }));
             }
@@ -3525,6 +3521,13 @@ impl NetworkService {
             .fail_connected(mode, detail);
     }
 
+    fn mode_mark_conflict(&self, mode: NetworkMode, detail: &str) {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mark_conflict(mode, detail);
+    }
+
     fn mode_request_stop(&self, mode: NetworkMode) {
         let _ = self
             .mode_ownership
@@ -3603,6 +3606,178 @@ impl NetworkService {
         })
     }
 
+    /// Collects explicit ownership evidence from the live host session, the
+    /// helper status (journal pending) and the readable write-ahead journal.
+    async fn own_resources(&self) -> OwnResources {
+        let mut own = OwnResources {
+            active_ifname: self
+                .native_tun
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .map(|session| session.ifname().to_owned()),
+            ..OwnResources::default()
+        };
+        let client = crate::native_tun::helper_client_from_env();
+        let helper_status = match tokio::time::timeout(
+            HELPER_STATUS_TIMEOUT,
+            crate::native_tun::helper_status(&client),
+        )
+        .await
+        {
+            Ok(Ok(status)) => Some(status),
+            _ => None,
+        };
+        if let Some(status) = &helper_status {
+            if status.active && own.active_ifname.is_none() {
+                own.active_ifname = status.ifname.clone();
+            }
+            own.journal_pending = status.journal_pending;
+        }
+        let journal_path = muxlayer_native_tun::journal::default_journal_path();
+        match muxlayer_native_tun::journal::read_journal(&journal_path) {
+            Ok(Some(journal)) => {
+                own.journal_present = true;
+                own.journal_ifname = Some(journal.ifname.clone());
+                own.journal_stage = Some(
+                    match journal.stage {
+                        muxlayer_native_tun::journal::JournalStage::Applying => "applying",
+                        muxlayer_native_tun::journal::JournalStage::Applied => "applied",
+                        muxlayer_native_tun::journal::JournalStage::Restoring => "restoring",
+                        muxlayer_native_tun::journal::JournalStage::Conflict => "conflict",
+                    }
+                    .to_owned(),
+                );
+                own.journal_routes = journal
+                    .routes
+                    .iter()
+                    .filter(|route| route.interface == journal.ifname)
+                    .map(|route| OwnJournalRoute {
+                        interface: route.interface.clone(),
+                        family: if route.destination.is_ipv4() {
+                            meshvia_types::IpFamily::V4
+                        } else {
+                            meshvia_types::IpFamily::V6
+                        },
+                        destination: format!("{}/{}", route.destination, route.prefix_len),
+                        network: route.destination,
+                        prefix_len: route.prefix_len,
+                        gateway: route.gateway.map(|gateway| gateway.to_string()),
+                    })
+                    .collect();
+                if helper_status.is_none() {
+                    let active_matches =
+                        own.active_ifname.as_deref() == Some(journal.ifname.as_str());
+                    if !active_matches
+                        || matches!(
+                            journal.stage,
+                            muxlayer_native_tun::journal::JournalStage::Applying
+                                | muxlayer_native_tun::journal::JournalStage::Restoring
+                                | muxlayer_native_tun::journal::JournalStage::Conflict
+                        )
+                    {
+                        own.journal_pending = true;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                // A root-owned journal exists but cannot be read without the
+                // helper: fail closed only when the helper is also unreachable.
+                if journal_path.exists() && helper_status.is_none() {
+                    own.journal_present = true;
+                    own.journal_stage = Some("unreadable".to_owned());
+                    own.journal_pending = true;
+                }
+            }
+        }
+        own
+    }
+
+    async fn collect_inventory(&self) -> NetworkResult<NetworkInventory> {
+        let snapshot =
+            meshvia_gateway::macos::collect(&meshvia_gateway::macos::SystemCommandRunner, None)
+                .await
+                .map_err(NetworkError::from)?;
+        let own = self.own_resources().await;
+        Ok(build_inventory(&snapshot, &own))
+    }
+
+    fn tun_excluded_ips_for_profile(profile: &Profile) -> NetworkResult<Vec<IpAddr>> {
+        let mut upstream = Vec::new();
+        for node in profile.nodes.iter().filter(|node| node.enabled) {
+            if let Ok(address) = node.host.trim().parse::<IpAddr>() {
+                upstream.push(address);
+            }
+        }
+        let mut dns = Vec::new();
+        for server in &profile.dns.servers {
+            let literal = server
+                .address
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or(&server.address)
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            let host = literal.rsplit_once(':').map(|(host, port)| {
+                if port.chars().all(|c| c.is_ascii_digit()) {
+                    host
+                } else {
+                    literal
+                }
+            });
+            if let Ok(address) = host.unwrap_or(literal).parse::<IpAddr>() {
+                dns.push(address);
+            }
+        }
+        let plan = meshvia_gateway::mode::plan_tun_bypass(&upstream, &dns)
+            .map_err(mode_error_to_network)?;
+        Ok(plan.excluded_ips)
+    }
+
+    fn plan_for_profile(
+        &self,
+        profile: &Profile,
+        inventory: NetworkInventory,
+    ) -> NetworkResult<(RoutePlan, RoutePlanRequest)> {
+        let mut excluded = Self::tun_excluded_ips_for_profile(profile)?;
+        // Gateway/system resolver queries to preserved LAN/third-party DNS
+        // servers and the original physical resolver must also bypass the TUN
+        // when covered by our capture routes (never recurse into ourselves).
+        for raw in inventory.fallback_system_dns.iter().chain(
+            inventory
+                .preserved_dns
+                .iter()
+                .flat_map(|item| item.servers.iter()),
+        ) {
+            if let Ok(address) = raw.parse::<IpAddr>() {
+                if !address.is_loopback() && !excluded.contains(&address) {
+                    excluded.push(address);
+                }
+            }
+        }
+        let split_suffixes: Vec<String> = profile
+            .dns
+            .split
+            .iter()
+            .map(|rule| rule.suffix.clone())
+            .collect();
+        let request = coexistence::request_for_profile(
+            profile.coexistence.strategy,
+            &profile.coexistence.selective_capture,
+            excluded,
+            profile.dns.fake_ip,
+            &split_suffixes,
+        );
+        let plan = RouteCoordinator::plan(&inventory, &request);
+        Ok((plan, request))
+    }
+
     /// Reads the real platform routes/interfaces/VPN processes and derives the
     /// ownership facts TUN start must check. An unreadable snapshot fails
     /// closed instead of starting a tunnel over unknown third-party state.
@@ -3613,106 +3788,30 @@ impl NetworkService {
                 "当前平台不支持原生 TUN",
             ));
         }
-        let snapshot =
-            meshvia_gateway::macos::collect(&meshvia_gateway::macos::SystemCommandRunner, None)
-                .await
-                .map_err(NetworkError::from)?;
-        // A bare down/link-local utun does not own user traffic. Only a
-        // running VPN provider, or an up utun with a non-link-local address,
-        // counts as a third-party tunnel that TUN must not fight.
-        let active_utuns: Vec<&str> = snapshot
-            .interfaces
-            .iter()
-            .filter(|interface| {
-                if interface.kind != InterfaceKind::Utun || !interface.up {
-                    return false;
-                }
-                interface
-                    .addresses
-                    .iter()
-                    .any(|address| match address.address {
-                        IpAddr::V4(v4) => {
-                            !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified()
-                        }
-                        IpAddr::V6(v6) => {
-                            !v6.is_loopback()
-                                && !v6.is_unspecified()
-                                && (v6.segments()[0] & 0xffc0) != 0xfe80
-                        }
-                    })
-            })
-            .map(|interface| interface.name.as_str())
-            .collect::<Vec<_>>();
-        let is_utun = |interface: &str| {
-            snapshot.interface_kind(interface) == InterfaceKind::Utun
-                || interface.starts_with("utun")
-        };
-        let default_utun_owner = snapshot
-            .default_routes
-            .iter()
-            .find(|route| is_utun(&route.interface))
-            .map(|route| route.interface.clone());
-        let mut utun_route_interfaces: Vec<String> = Vec::new();
-        let mut split_default_utuns: Vec<String> = Vec::new();
-        for route in &snapshot.routes {
-            if !is_utun(&route.interface) {
-                continue;
-            }
-            if !utun_route_interfaces.contains(&route.interface) {
-                utun_route_interfaces.push(route.interface.clone());
-            }
-            let split = match route.destination {
-                RouteDestination::Default => true,
-                RouteDestination::Prefix { prefix_len, .. } => prefix_len <= 1,
-                _ => false,
-            };
-            if split && !split_default_utuns.contains(&route.interface) {
-                split_default_utuns.push(route.interface.clone());
-            }
+        let profile = self.get_active_profile().unwrap_or_default();
+        let inventory = self.collect_inventory().await?;
+        let (plan, _) = self.plan_for_profile(&profile, inventory)?;
+        Ok(ownership_from_plan(&plan))
+    }
+
+    /// Real multi-network coexistence assessment for the desktop UI. Every
+    /// field comes from live system observation; no cached or simulated state.
+    pub async fn tun_coexistence_status(&self) -> NetworkResult<CoexistenceView> {
+        if !cfg!(target_os = "macos") {
+            return Err(NetworkError::new(
+                "platform_unsupported",
+                "当前平台不支持原生 TUN",
+            ));
         }
-        let address_overlap: Vec<String> = snapshot
-            .interfaces
-            .iter()
-            .filter(|interface| {
-                interface.kind == InterfaceKind::Utun
-                    && interface
-                        .addresses
-                        .iter()
-                        .any(|address| match address.address {
-                            IpAddr::V4(v4) => {
-                                let octets = v4.octets();
-                                octets[0] == 172 && octets[1] == 19 && octets[2] == 0
-                            }
-                            IpAddr::V6(v6) => {
-                                let segments = v6.segments();
-                                segments[0] == 0xfdfe
-                                    && segments[1] == 0xdcba
-                                    && segments[2] == 0x9876
-                            }
-                        })
-            })
-            .map(|interface| interface.name.clone())
-            .collect();
-        let vpn_provider_running = snapshot
-            .vpn_providers
-            .iter()
-            .any(|provider| provider.running);
-        let utun_dns_interfaces: Vec<String> = snapshot
-            .dns_resolvers
-            .iter()
-            .filter_map(|resolver| resolver.interface.as_deref())
-            .filter(|interface| is_utun(interface))
-            .map(str::to_owned)
-            .collect();
-        Ok(classify_tun_environment(
-            &active_utuns,
-            vpn_provider_running,
-            default_utun_owner.as_deref(),
-            &utun_route_interfaces,
-            &split_default_utuns,
-            &address_overlap,
-            &utun_dns_interfaces,
-        ))
+        let profile = self.get_active_profile().unwrap_or_default();
+        let inventory = self.collect_inventory().await?;
+        let (plan, _) = self.plan_for_profile(&profile, inventory.clone())?;
+        let reconcile = self
+            .reconcile_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        Ok(coexistence::build_view(&plan, &inventory, reconcile))
     }
 
     /// Native Darwin utun start, phase 1: conflict checks, mode ownership and
@@ -3728,16 +3827,9 @@ impl NetworkService {
                 "当前平台不支持原生 TUN",
             ));
         }
-        let environment = self.tun_environment_ownership().await?;
-        let snapshot =
-            meshvia_gateway::macos::collect(&meshvia_gateway::macos::SystemCommandRunner, None)
-                .await
-                .map_err(NetworkError::from)?;
-        let has_physical_v6_default = snapshot.default_routes.iter().any(|route| {
-            route.family == meshvia_types::IpFamily::V6
-                && snapshot.interface_kind(&route.interface) != InterfaceKind::Utun
-                && !route.interface.starts_with("utun")
-        });
+        let profile = self.get_active_profile().unwrap_or_default();
+        let inventory = self.collect_inventory().await?;
+        let (plan, request) = self.plan_for_profile(&profile, inventory)?;
         let _op = self.op.lock().await;
         let status = self.runtime.status().await;
         if status.state != GatewayState::Running {
@@ -3746,48 +3838,84 @@ impl NetworkService {
                 "请先启动本地代理，再开启 TUN",
             ));
         }
-        self.mode_start(NetworkMode::Tun, &environment)?;
-        let config = match self.build_native_tun_config(has_physical_v6_default) {
+        // Commit-time revalidation: third-party routes may have changed after
+        // the first snapshot. The helper repeats its own root preflight again.
+        let fresh_inventory = self.collect_inventory().await?;
+        let verified = match verify_plan_before_commit(&plan, &fresh_inventory, &request) {
+            Ok(fresh) => fresh,
+            Err(drift) => {
+                let conflict = EnvironmentOwnership {
+                    third_party_vpn: false,
+                    external_default_route_owner: None,
+                    conflicting_routes: true,
+                    conflict: drift.new_classification.clone(),
+                };
+                let _ = self.mode_start(NetworkMode::Tun, &conflict);
+                return Err(NetworkError::with_detail(
+                    "tun_precommit_conflict",
+                    drift.summary,
+                    drift.fresh_plan.detail().unwrap_or_default(),
+                ));
+            }
+        };
+        self.mode_start(NetworkMode::Tun, &ownership_from_plan(&verified))?;
+        if let Err(error) = self.activate_native_tun_bypass(&verified) {
+            self.mode_fail_start(NetworkMode::Tun, &error.message);
+            return Err(error);
+        }
+        let config = match self.build_native_tun_config(&verified) {
             Ok(config) => config,
             Err(error) => {
+                self.release_native_tun_bypass();
                 self.mode_fail_start(NetworkMode::Tun, &error.message);
                 return Err(error);
             }
         };
+        *self
+            .pending_tun_plan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((verified, request));
         self.runtime.resume_dns_ingress();
         Ok(config)
     }
 
     fn build_native_tun_config(
         &self,
-        include_ipv6: bool,
+        plan: &RoutePlan,
     ) -> NetworkResult<muxlayer_native_tun::config::NativeTunConfig> {
-        use muxlayer_native_tun::config::{generate_txn_id, NativeTunAddress, NativeTunConfig};
-        let excluded = self.tun_excluded_routes()?;
-        let mut excluded_ips = Vec::new();
-        for entry in excluded {
-            let literal = entry
-                .split('/')
-                .next()
-                .unwrap_or("")
-                .trim_matches(|character| character == '[' || character == ']');
-            let Ok(address) = literal.parse::<IpAddr>() else {
-                continue;
-            };
-            if address.is_ipv6() && !include_ipv6 {
-                continue;
-            }
-            if !excluded_ips.contains(&address) {
-                excluded_ips.push(address);
-            }
-        }
+        use muxlayer_native_tun::config::{
+            generate_txn_id, NativeTunAddress, NativeTunCaptureRoute, NativeTunConfig,
+        };
+        let ipv4 = plan
+            .capture
+            .iter()
+            .any(|route| route.family == meshvia_types::IpFamily::V4)
+            .then(NativeTunAddress::v4);
+        let ipv6 = plan.include_ipv6.then(NativeTunAddress::v6);
+        let excluded_ips: Vec<IpAddr> = plan
+            .bypass
+            .iter()
+            .filter_map(|route| route.address.parse::<IpAddr>().ok())
+            .collect();
+        let capture_routes = if plan.strategy == crate::config::CoexistenceStrategy::Selective {
+            plan.capture
+                .iter()
+                .map(|route| NativeTunCaptureRoute {
+                    destination: route.network,
+                    prefix_len: route.prefix_len,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let config = NativeTunConfig {
             version: muxlayer_native_tun::config::NATIVE_TUN_VERSION,
             txn_id: generate_txn_id(),
             mtu: muxlayer_native_tun::config::DEFAULT_MTU,
-            ipv4: Some(NativeTunAddress::v4()),
-            ipv6: include_ipv6.then(NativeTunAddress::v6),
+            ipv4,
+            ipv6,
             excluded_ips,
+            capture_routes,
         };
         config.validate().map_err(|error| {
             crate::native_tun::map_mesh_error(error, "native_tun_config_invalid")
@@ -3821,6 +3949,7 @@ impl NetworkService {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
+            self.clear_tun_coexistence_state();
             self.mode_fail_connected(NetworkMode::Tun, &error.message);
             self.runtime.begin_dns_ingress_stop();
             self.runtime.invalidate_dns_state_for_stop();
@@ -3831,8 +3960,101 @@ impl NetworkService {
             }
             return Err(error);
         }
+        self.adopt_pending_tun_plan();
         drop(_op);
         self.tun_status().await
+    }
+
+    fn adopt_pending_tun_plan(&self) {
+        let pending = self
+            .pending_tun_plan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some((plan, _request)) = pending {
+            self.dns
+                .set_coexistence_dns(&plan.preserved_dns, &plan.fallback_system_dns);
+            *self
+                .reconcile_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(coexistence::plan_signature(&plan));
+            *self
+                .reconcile_status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = ReconcileStatus {
+                state: "stable".to_owned(),
+                last_checked_at_ms: now_ms(),
+                last_event: None,
+                checks: 0,
+            };
+        }
+    }
+
+    fn release_native_tun_bypass(&self) {
+        let held = self
+            .native_tun_bypass_interface
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if held.is_some() {
+            meshvia_connect::platform::clear_outbound_bypass_interface();
+        }
+    }
+
+    /// Pins every gateway outbound socket to the physical underlay while our
+    /// native TUN captures default traffic. This is the anti-recursion hook:
+    /// proxy node connections (including domain-resolved nodes), upstream DNS
+    /// and control-plane calls leave on the physical interface, never back
+    /// into our own utun.
+    fn activate_native_tun_bypass(&self, plan: &RoutePlan) -> NetworkResult<()> {
+        let interface = plan
+            .physical_defaults
+            .iter()
+            .find(|default| default.family == meshvia_types::IpFamily::V4)
+            .or_else(|| plan.physical_defaults.first())
+            .map(|default| default.interface.clone())
+            .or_else(|| {
+                meshvia_connect::platform::select_underlay_interface(None)
+                    .ok()
+                    .flatten()
+                    .map(|underlay| underlay.name)
+            })
+            .ok_or_else(|| {
+                NetworkError::new(
+                    "tun_outbound_bypass_unavailable",
+                    "无法确定物理出口接口，原生 TUN 出站防递归未启用，已拒绝启动",
+                )
+            })?;
+        meshvia_connect::platform::set_outbound_bypass_interface(&interface).map_err(|error| {
+            NetworkError::with_detail(
+                "tun_outbound_bypass_failed",
+                "启用原生 TUN 出站物理接口绑定失败",
+                error.context.unwrap_or_else(|| format!("{:?}", error.code)),
+            )
+        })?;
+        *self
+            .native_tun_bypass_interface
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(interface);
+        Ok(())
+    }
+
+    fn clear_tun_coexistence_state(&self) {
+        self.release_native_tun_bypass();
+        *self
+            .pending_tun_plan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.dns.clear_coexistence_dns();
+        *self
+            .reconcile_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self
+            .reconcile_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ReconcileStatus::default();
     }
 
     pub fn native_tun_owned(&self) -> bool {
@@ -3840,6 +4062,160 @@ impl NetworkService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
+    }
+
+    /// Dynamic reconciliation for an active Native TUN session. Bounded and
+    /// serialized: it never fights third-party routes, never loops trying to
+    /// reclaim them, and stops only MuxLayer's own takeover with a Conflict
+    /// explanation when the plan becomes invalid.
+    pub async fn reconcile_native_tun(&self) {
+        if !self.native_tun_owned() {
+            return;
+        }
+        if self
+            .reconcile_running
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let _guard = ReconcileGuard(&self.reconcile_running);
+        let session_alive = {
+            let guard = self
+                .native_tun
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .as_ref()
+                .map(|session| (!session.is_finished(), session.ifname().to_owned()))
+        };
+        let Some((finished, ifname)) = session_alive else {
+            return;
+        };
+        let profile = match self.get_active_profile() {
+            Ok(profile) => profile,
+            Err(_) => return,
+        };
+        let inventory = match self.collect_inventory().await {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                self.stop_tun_for_reconcile_conflict(
+                    "inventory_unavailable",
+                    Some(error.message.clone()),
+                )
+                .await;
+                return;
+            }
+        };
+        if finished || inventory.interface(&ifname).is_none() {
+            self.stop_tun_for_reconcile_conflict(
+                "native_tun_session_lost",
+                Some(format!("{ifname} 已消失或数据面已结束")),
+            )
+            .await;
+            return;
+        }
+        let (plan, _request) = match self.plan_for_profile(&profile, inventory) {
+            Ok(value) => value,
+            Err(error) => {
+                self.stop_tun_for_reconcile_conflict("plan_unavailable", Some(error.message))
+                    .await;
+                return;
+            }
+        };
+        let fresh = coexistence::plan_signature(&plan);
+        let previous = self
+            .reconcile_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(previous) = previous else {
+            *self
+                .reconcile_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
+            return;
+        };
+        match coexistence::reconcile_change(&previous, &fresh) {
+            None => {
+                *self
+                    .reconcile_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
+                let mut status = self
+                    .reconcile_status
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                status.state = "stable".to_owned();
+                status.last_checked_at_ms = now_ms();
+                status.checks = status.checks.saturating_add(1);
+            }
+            Some(change) if change == coexistence::ReconcileChange::DnsChanged => {
+                self.dns
+                    .set_coexistence_dns(&plan.preserved_dns, &plan.fallback_system_dns);
+                *self
+                    .reconcile_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
+                let mut status = self
+                    .reconcile_status
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                status.state = "changed".to_owned();
+                status.last_checked_at_ms = now_ms();
+                status.last_event = Some(change.as_str().to_owned());
+                status.checks = status.checks.saturating_add(1);
+            }
+            Some(change) if change == coexistence::ReconcileChange::PreservedRoutesChanged => {
+                *self
+                    .reconcile_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
+                let mut status = self
+                    .reconcile_status
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                status.state = "changed".to_owned();
+                status.last_checked_at_ms = now_ms();
+                status.last_event = Some(change.as_str().to_owned());
+                status.checks = status.checks.saturating_add(1);
+            }
+            Some(change) if change.requires_stop() => {
+                self.stop_tun_for_reconcile_conflict(change.as_str(), plan.detail())
+                    .await;
+            }
+            Some(_) => {}
+        }
+    }
+
+    async fn stop_tun_for_reconcile_conflict(&self, reason: &str, detail: Option<String>) {
+        if !self.native_tun_owned() {
+            return;
+        }
+        let stop_result = self.stop_native_tun().await;
+        let mut status = self
+            .reconcile_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        status.last_checked_at_ms = now_ms();
+        status.checks = status.checks.saturating_add(1);
+        status.last_event = Some(reason.to_owned());
+        match stop_result {
+            Ok(_) => {
+                let conflict_detail = match detail.filter(|value| !value.is_empty()) {
+                    Some(detail) => format!("reconcile_conflict:{reason}:{detail}"),
+                    None => format!("reconcile_conflict:{reason}"),
+                };
+                self.mode_mark_conflict(NetworkMode::Tun, &conflict_detail);
+                status.state = "conflict_stopped".to_owned();
+            }
+            Err(error) => {
+                self.mode_fail_connected(
+                    NetworkMode::Tun,
+                    &format!("reconcile_stop_failed:{reason}:{}", error.message),
+                );
+                status.state = "error".to_owned();
+            }
+        }
     }
 
     /// Stops the native TUN data plane, waits for the privileged helper to
@@ -3934,6 +4310,7 @@ impl NetworkService {
     pub async fn abort_tun_start(&self, detail: &str) -> NetworkResult<TunStatus> {
         let _op = self.op.lock().await;
         let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
+        self.clear_tun_coexistence_state();
         self.mode_fail_start(NetworkMode::Tun, detail);
         if !transparent_owned {
             self.stop_transparent_bridge_inner().await;
@@ -3950,7 +4327,7 @@ impl NetworkService {
         let state = self.mode_state(NetworkMode::Tun);
         if matches!(
             state,
-            ModeState::Starting | ModeState::Connected | ModeState::Error
+            ModeState::Starting | ModeState::Connected | ModeState::Error | ModeState::Conflict
         ) && self.mode_owns(NetworkMode::Tun)
         {
             self.runtime.begin_dns_ingress_stop();
@@ -3965,6 +4342,7 @@ impl NetworkService {
         if !transparent_owned {
             self.stop_transparent_bridge_inner().await;
         }
+        self.clear_tun_coexistence_state();
         self.runtime.invalidate_dns_state_for_stop();
         self.persist_tun_intent(false)?;
         self.mode_confirm_stopped(NetworkMode::Tun);
@@ -4059,41 +4437,7 @@ impl NetworkService {
     /// configured upstream/DNS literals. Private ranges are never bypassed.
     pub fn tun_excluded_routes(&self) -> NetworkResult<Vec<String>> {
         let profile = self.get_active_profile()?;
-        let mut upstream = Vec::new();
-        for node in profile.nodes.iter().filter(|node| node.enabled) {
-            if let Ok(address) = node.host.trim().parse::<IpAddr>() {
-                upstream.push(address);
-            }
-        }
-        let mut dns = Vec::new();
-        for server in &profile.dns.servers {
-            let literal = server
-                .address
-                .split_once("://")
-                .map(|(_, rest)| rest)
-                .unwrap_or(&server.address)
-                .trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or("")
-                .split('/')
-                .next()
-                .unwrap_or("");
-            let host = literal.rsplit_once(':').map(|(host, port)| {
-                if port.chars().all(|c| c.is_ascii_digit()) {
-                    host
-                } else {
-                    literal
-                }
-            });
-            if let Ok(address) = host.unwrap_or(literal).parse::<IpAddr>() {
-                dns.push(address);
-            }
-        }
-        let plan = meshvia_gateway::mode::plan_tun_bypass(&upstream, &dns)
-            .map_err(mode_error_to_network)?;
-        Ok(plan
-            .excluded_ips
+        Ok(Self::tun_excluded_ips_for_profile(&profile)?
             .into_iter()
             .map(|address| match address {
                 IpAddr::V4(v4) => format!("{v4}/32"),
@@ -6137,80 +6481,47 @@ mod tun_control_tests {
 }
 
 #[cfg(test)]
-mod tun_conflict_classifier_tests {
+mod tun_coexistence_service_tests {
     use super::*;
 
+    fn minimal_plan(classification: TunConflictKind) -> RoutePlan {
+        RoutePlan {
+            strategy: crate::config::CoexistenceStrategy::Auto,
+            inventory_generation: 1,
+            classification,
+            findings: Vec::new(),
+            capture: Vec::new(),
+            bypass: Vec::new(),
+            preserved: Vec::new(),
+            physical_defaults: Vec::new(),
+            include_ipv6: false,
+            preserved_dns: Vec::new(),
+            fallback_system_dns: Vec::new(),
+        }
+    }
+
     #[test]
-    fn classifier_allows_dormant_utun_and_blocks_actual_overlaps() {
-        let clean = classify_tun_environment(&[], false, None, &[], &[], &[], &[]);
+    fn ownership_mapping_allows_coexistence_and_blocks_real_conflicts() {
+        let clean = ownership_from_plan(&minimal_plan(TunConflictKind::NoConflict));
         assert_eq!(clean.conflict, TunConflictKind::NoConflict);
-        // A bare/dormant utun must not block all TUN starts.
-        let dormant = classify_tun_environment(&["utun7"], false, None, &[], &[], &[], &[]);
-        assert_eq!(dormant.conflict, TunConflictKind::NoConflict);
-        // A specific mesh route is partial conflict (refused with actionable reason).
-        let partial = classify_tun_environment(
-            &["utun7"],
-            false,
-            None,
-            &["utun7".to_owned()],
-            &[],
-            &[],
-            &[],
-        );
-        assert!(matches!(partial.conflict, TunConflictKind::Partial(_)));
-        // Split-default/default routes are explicit conflicts.
-        let explicit = classify_tun_environment(
-            &["utun7"],
-            false,
-            None,
-            &["utun7".to_owned()],
-            &["utun7".to_owned()],
-            &[],
-            &[],
-        );
-        assert!(matches!(explicit.conflict, TunConflictKind::Explicit(_)));
-        assert!(explicit.conflicting_routes);
-        let default_owner = classify_tun_environment(
-            &["utun7"],
-            true,
-            Some("utun7"),
-            &["utun7".to_owned()],
-            &[],
-            &[],
-            &[],
-        );
+        assert!(!clean.conflicting_routes);
+        assert!(!clean.third_party_vpn);
+        assert!(clean.external_default_route_owner.is_none());
+
+        let global = ownership_from_plan(&minimal_plan(TunConflictKind::Explicit(
+            "third_party_global_default:utun7".to_owned(),
+        )));
         assert_eq!(
-            default_owner.external_default_route_owner.as_deref(),
+            global.external_default_route_owner.as_deref(),
             Some("utun7")
         );
-        assert!(matches!(
-            default_owner.conflict,
-            TunConflictKind::Explicit(_)
-        ));
-        // Overlapping tunnel address space is explicit even without matching routes.
-        let overlap = classify_tun_environment(
-            &["utun8"],
-            false,
-            None,
-            &[],
-            &[],
-            &["utun8".to_owned()],
-            &[],
-        );
-        assert!(matches!(overlap.conflict, TunConflictKind::Explicit(_)));
-        // Active VPN provider without route proof is unconfirmed, not silently allowed.
-        let provider = classify_tun_environment(&[], true, None, &[], &[], &[], &[]);
-        assert!(matches!(provider.conflict, TunConflictKind::Unconfirmed(_)));
-        // A third-party utun scoped DNS resolver is a partial conflict, not ignored.
-        let dns = classify_tun_environment(
-            &["utun10"],
-            false,
-            None,
-            &[],
-            &[],
-            &[],
-            &["utun10".to_owned()],
-        );
-        assert!(matches!(dns.conflict, TunConflictKind::Partial(_)));
+        assert!(global.conflicting_routes);
+        assert!(matches!(global.conflict, TunConflictKind::Explicit(_)));
+
+        let partial = ownership_from_plan(&minimal_plan(TunConflictKind::Partial(
+            "exclusive_mode_third_party_routes:utun6".to_owned(),
+        )));
+        assert!(partial.conflicting_routes);
+        assert!(matches!(partial.conflict, TunConflictKind::Partial(_)));
     }
 }

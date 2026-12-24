@@ -28,7 +28,10 @@ const MAX_INTERFACES: usize = 64;
 const MAX_ROUTES: usize = 512;
 const MAX_RESOLVERS: usize = 64;
 const MAX_LISTENERS: usize = 256;
-const MAX_PROCESSES: usize = 512;
+// A real macOS desktop can run well over 512 processes; truncating early
+// hides later-pid VPN helpers (e.g. Tailscale PID > 512) and breaks provider
+// diagnostics.
+const MAX_PROCESSES: usize = 4096;
 const MAX_LIMITATIONS: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,12 +481,31 @@ pub fn parse_netstat(text: &str, family: IpFamily) -> (Vec<RouteEntry>, Vec<Defa
 }
 
 fn parse_destination(raw: &str) -> RouteDestination {
-    if let Some((address, prefix)) = raw.split_once('/') {
-        if let (Ok(address), Ok(prefix_len)) = (address.parse::<IpAddr>(), prefix.parse::<u8>()) {
+    if let Some((address_raw, prefix)) = raw.split_once('/') {
+        if let (Ok(address), Ok(prefix_len)) = (address_raw.parse::<IpAddr>(), prefix.parse::<u8>())
+        {
             return RouteDestination::Prefix {
                 address,
                 prefix_len,
             };
+        }
+        // macOS netstat prints abbreviated IPv4 networks with an explicit
+        // prefix, e.g. `10.9.9/24` or `127/8`.
+        let octets: Vec<&str> = address_raw.split('.').collect();
+        if (1..=3).contains(&octets.len()) && octets.iter().all(|octet| octet.parse::<u8>().is_ok())
+        {
+            if let Ok(prefix_len) = prefix.parse::<u8>() {
+                let mut full = address_raw.to_owned();
+                while full.split('.').count() < 4 {
+                    full.push_str(".0");
+                }
+                if let Ok(address) = full.parse::<IpAddr>() {
+                    return RouteDestination::Prefix {
+                        address,
+                        prefix_len,
+                    };
+                }
+            }
         }
         return RouteDestination::Unparsed {
             display: raw.to_owned(),
@@ -806,6 +828,12 @@ fn detect_providers(processes: &[(u32, String)]) -> Vec<VpnProvider> {
             &["/Applications/Clash Verge.app", "/Applications/Mihomo.app"],
             &["clash", "mihomo"],
         ),
+        (
+            "meshvia",
+            "MeshVia",
+            &["/Applications/MeshVia.app"],
+            &["meshvia"],
+        ),
     ];
     let mut result = Vec::new();
     for (id, name, app_paths, process_patterns) in PROVIDERS {
@@ -964,6 +992,33 @@ utun9: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
         assert_eq!(interfaces[1].addresses[0].prefix_len, 24);
         assert_eq!(interfaces[1].addresses[1].family, IpFamily::V6);
         assert_eq!(interfaces[2].kind, InterfaceKind::Utun);
+    }
+
+    #[test]
+    fn abbreviated_ipv4_prefix_with_explicit_mask_is_parsed() {
+        let v4 = "\
+Routing tables
+
+Internet:
+Destination        Gateway            Flags        Netif Expire
+default            10.9.9.1           UGScg        en1
+10.9.9/24          link#17            UCS          en1
+10.9.9.3/32        10.9.9.1           UGSc         en1
+";
+        let (routes, _) = parse_netstat(v4, IpFamily::V4);
+        assert!(routes.iter().any(|route| matches!(
+            route.destination,
+            RouteDestination::Prefix { prefix_len: 24, address }
+                if address == "10.9.9.0".parse::<IpAddr>().unwrap()
+        )));
+        assert!(routes.iter().any(|route| matches!(
+            route.destination,
+            RouteDestination::Prefix { prefix_len: 32, address }
+                if address == "10.9.9.3".parse::<IpAddr>().unwrap()
+        )));
+        assert!(!routes
+            .iter()
+            .any(|route| matches!(route.destination, RouteDestination::Unparsed { .. })));
     }
 
     #[test]
@@ -1145,5 +1200,23 @@ Ethernet Address: 11:22:33:44:55:66
         );
         assert_eq!(processes.len(), 2);
         assert_eq!(processes[0].0, 269);
+    }
+
+    #[test]
+    fn provider_detection_sees_processes_past_the_old_512_cap() {
+        let mut text = String::new();
+        for pid in 1..=900u32 {
+            text.push_str(&format!("{pid} /usr/libexec/helper-{pid}\n"));
+        }
+        text.push_str("1677 /Applications/Tailscale.app/Contents/MacOS/Tailscale\n");
+        let processes = parse_ps(&text);
+        assert!(processes.len() > 512);
+        let providers = detect_providers(&processes);
+        let tailscale = providers
+            .iter()
+            .find(|provider| provider.id == "tailscale")
+            .unwrap();
+        assert!(tailscale.running);
+        assert_eq!(tailscale.pids, vec![1677]);
     }
 }

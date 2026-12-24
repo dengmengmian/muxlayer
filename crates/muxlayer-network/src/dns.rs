@@ -66,10 +66,25 @@ pub struct DnsStats {
     pub queries: AtomicU64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CoexistenceDns {
+    /// (suffix, servers, interface) for third-party split/search DNS.
+    preserved: Vec<(String, Vec<SocketAddr>, Option<String>)>,
+    /// Original physical resolver servers used for unqualified/local names.
+    fallback: Vec<SocketAddr>,
+}
+
+impl CoexistenceDns {
+    fn is_empty(&self) -> bool {
+        self.preserved.is_empty() && self.fallback.is_empty()
+    }
+}
+
 pub struct DnsRuntime {
     config: StdMutex<DnsConfig>,
     cache: StdMutex<BTreeMap<String, CacheEntry>>,
     system_cache: StdMutex<Option<(Instant, SystemDnsResolvers)>>,
+    coexistence: StdMutex<CoexistenceDns>,
     query_id: AtomicU16,
     pub stats: DnsStats,
 }
@@ -80,9 +95,150 @@ impl DnsRuntime {
             config: StdMutex::new(config),
             cache: StdMutex::new(BTreeMap::new()),
             system_cache: StdMutex::new(None),
+            coexistence: StdMutex::new(CoexistenceDns {
+                preserved: Vec::new(),
+                fallback: Vec::new(),
+            }),
             query_id: AtomicU16::new(1),
             stats: DnsStats::default(),
         })
+    }
+
+    fn parse_server_list(values: &[String]) -> Vec<SocketAddr> {
+        let mut servers = Vec::new();
+        for raw in values {
+            let trimmed = raw.trim();
+            let server = trimmed.parse::<SocketAddr>().ok().or_else(|| {
+                trimmed
+                    .split('%')
+                    .next()
+                    .unwrap_or(trimmed)
+                    .parse::<IpAddr>()
+                    .ok()
+                    .map(|address| SocketAddr::new(address, 53))
+            });
+            let Some(server) = server else {
+                continue;
+            };
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+        servers
+    }
+
+    /// Installs the third-party DNS resolvers preserved by Native TUN
+    /// coexistence. Returns true when the setting changed (and the cache was
+    /// cleared). Only these resolvers are used for preserved suffixes; public
+    /// domains keep following the profile DNS policy.
+    pub fn set_coexistence_dns(
+        &self,
+        preserved: &[crate::network_inventory::PreservedDnsSuffix],
+        fallback: &[String],
+    ) -> bool {
+        let mut next = CoexistenceDns {
+            preserved: Vec::new(),
+            fallback: Self::parse_server_list(fallback),
+        };
+        for item in preserved {
+            let Some(suffix) = crate::network_inventory::normalize_dns_suffix(&item.suffix) else {
+                continue;
+            };
+            let servers = Self::parse_server_list(&item.servers);
+            next.preserved
+                .push((suffix, servers, item.interface.clone()));
+        }
+        next.preserved.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut current = self
+            .coexistence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        drop(current);
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        *self
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        true
+    }
+
+    /// Removes the coexistence resolver snapshot when Native TUN stops.
+    pub fn clear_coexistence_dns(&self) {
+        let mut current = self
+            .coexistence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.is_empty() {
+            return;
+        }
+        *current = CoexistenceDns {
+            preserved: Vec::new(),
+            fallback: Vec::new(),
+        };
+        drop(current);
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    pub fn has_coexistence_dns(&self) -> bool {
+        !self
+            .coexistence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+
+    /// Resolved servers for a domain owned by a third-party/LAN resolver.
+    /// `Some(empty)` means the domain is protected from public resolution but
+    /// no usable resolver was observed (fail closed, never leak to a public
+    /// upstream).
+    fn preserved_servers_for(&self, host: &str) -> Option<Vec<SocketAddr>> {
+        let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if normalized.is_empty() {
+            return None;
+        }
+        let coexistence = self
+            .coexistence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if coexistence.is_empty() {
+            return None;
+        }
+        let mut best: Option<&(String, Vec<SocketAddr>, Option<String>)> = None;
+        for item in &coexistence.preserved {
+            if suffix_matches(&normalized, &item.0)
+                && best
+                    .map(|current| item.0.len() > current.0.len())
+                    .unwrap_or(true)
+            {
+                best = Some(item);
+            }
+        }
+        if let Some((_, servers, _)) = best {
+            return Some(if servers.is_empty() {
+                coexistence.fallback.clone()
+            } else {
+                servers.clone()
+            });
+        }
+        let local_name = !normalized.contains('.')
+            || ["lan", "internal", "home", "home.arpa", "arpa"]
+                .iter()
+                .any(|suffix| suffix_matches(&normalized, suffix));
+        if local_name {
+            return Some(coexistence.fallback.clone());
+        }
+        None
     }
 
     pub fn config(&self) -> DnsConfig {
@@ -195,6 +351,52 @@ impl DnsRuntime {
                     duration_ms: started.elapsed().as_millis() as u64,
                 });
             }
+        }
+        if let Some(servers) = self.preserved_servers_for(&normalized) {
+            let mut addresses: Vec<IpAddr> = Vec::new();
+            let mut source = "preserved".to_owned();
+            let mut last_error: Option<NetworkError> = None;
+            for (qtype, enabled) in [(1u16, config.ipv4), (28u16, config.ipv6)] {
+                if !enabled {
+                    continue;
+                }
+                match self
+                    .resolve_preserved_record(&config, &normalized, qtype, &servers, false)
+                    .await
+                {
+                    Ok(answer) if answer.rcode == 0 => {
+                        source = answer.source;
+                        for value in answer.addresses {
+                            if let Ok(address) = value.parse::<IpAddr>() {
+                                if !addresses.contains(&address) {
+                                    addresses.push(address);
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            if addresses.is_empty() {
+                if let Some(error) = last_error {
+                    return Err(error);
+                }
+            }
+            let filtered = filter_families(&addresses, &config);
+            if filtered.is_empty() && (config.ipv4 || config.ipv6) {
+                return Err(NetworkError::new(
+                    "dns_no_addresses",
+                    format!("{normalized} 没有符合 IPv4/IPv6 策略的地址"),
+                ));
+            }
+            return Ok(DnsLookupResult {
+                host: normalized,
+                addresses: filtered.iter().map(ToString::to_string).collect(),
+                source,
+                cached: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
         }
         self.stats.cache_misses.fetch_add(1, Ordering::Relaxed);
         self.stats.queries.fetch_add(1, Ordering::Relaxed);
@@ -424,6 +626,9 @@ impl DnsRuntime {
         if config.hosts.contains_key(&normalized) {
             return true;
         }
+        if self.preserved_servers_for(&normalized).is_some() {
+            return true;
+        }
         config.split.iter().any(|rule| {
             let suffix = rule
                 .suffix
@@ -546,6 +751,11 @@ impl DnsRuntime {
                 cached: false,
                 source: "system".to_owned(),
             });
+        }
+        if let Some(servers) = self.preserved_servers_for(&normalized) {
+            return self
+                .resolve_preserved_record(&config, &normalized, qtype, &servers, prefer_tcp)
+                .await;
         }
         let key = cache_key(&normalized, qtype);
         if let Some(entry) = self.cache_get(&key, &config) {
@@ -741,6 +951,109 @@ impl DnsRuntime {
         })
     }
 
+    async fn resolve_preserved_record(
+        &self,
+        config: &DnsConfig,
+        normalized: &str,
+        qtype: u16,
+        servers: &[SocketAddr],
+        prefer_tcp: bool,
+    ) -> NetworkResult<DnsRecordAnswer> {
+        if servers.is_empty() {
+            return Err(NetworkError::new(
+                "dns_preserved_resolver_unavailable",
+                format!("{normalized} 属于保留的第三方/局域网域名，但没有可用解析器"),
+            ));
+        }
+        let key = cache_key(normalized, qtype);
+        if let Some(entry) = self.cache_get(&key, config) {
+            let remaining = entry.expires_at_ms.saturating_sub(now_ms());
+            if remaining > 0 {
+                self.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+                let addresses: Vec<String> = entry
+                    .addresses
+                    .into_iter()
+                    .filter(|address| match qtype {
+                        1 => address.is_ipv4(),
+                        28 => address.is_ipv6(),
+                        _ => false,
+                    })
+                    .map(|address| address.to_string())
+                    .collect();
+                return Ok(DnsRecordAnswer {
+                    host: normalized.to_owned(),
+                    rcode: 0,
+                    addresses,
+                    cname_chain: entry.cname_chain,
+                    ttl_seconds: (remaining.div_ceil(1000)).max(1) as u32,
+                    cached: true,
+                    source: "preserved-cache".to_owned(),
+                });
+            }
+        }
+        self.stats.cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.stats.queries.fetch_add(1, Ordering::Relaxed);
+        let mut resolved: Option<(ParsedResponse, String)> = None;
+        let mut last_error: Option<NetworkError> = None;
+        for address in servers {
+            let query = encode_query(next_query_id(&self.query_id), normalized, qtype)?;
+            let id = u16::from_be_bytes([query[0], query[1]]);
+            match query_addr_detailed(*address, &query, id, prefer_tcp).await {
+                Ok(response) => {
+                    resolved = Some((response, format!("preserved:{address}")));
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let Some((response, source)) = resolved else {
+            return Err(last_error.unwrap_or_else(|| {
+                NetworkError::new("dns_preserved_resolver_unavailable", "保留解析器不可用")
+            }));
+        };
+        if response.rcode != 0 {
+            return Ok(DnsRecordAnswer {
+                host: normalized.to_owned(),
+                rcode: response.rcode,
+                addresses: Vec::new(),
+                cname_chain: Vec::new(),
+                ttl_seconds: 60,
+                cached: false,
+                source,
+            });
+        }
+        let addresses: Vec<IpAddr> = filter_families(&response.addresses, config)
+            .into_iter()
+            .filter(|address| match qtype {
+                1 => address.is_ipv4(),
+                28 => address.is_ipv6(),
+                _ => false,
+            })
+            .collect();
+        let ttl = response
+            .ttl_seconds
+            .max(1)
+            .min(config.cache_ttl_seconds.max(1));
+        if config.cache && !addresses.is_empty() {
+            self.cache_put(
+                &key,
+                normalized,
+                addresses.clone(),
+                response.cname_chain.clone(),
+                ttl,
+            );
+        }
+        Ok(DnsRecordAnswer {
+            host: normalized.to_owned(),
+            rcode: 0,
+            addresses: addresses.iter().map(ToString::to_string).collect(),
+            cname_chain: response.cname_chain,
+            ttl_seconds: ttl,
+            cached: false,
+            source,
+        })
+    }
+
     /// Forward an arbitrary DNS query (for record types the gateway does not
     /// synthesize) to the configured/original upstream and validate the answer
     /// before it is returned to the app.
@@ -755,6 +1068,24 @@ impl DnsRuntime {
             .map_err(|_| NetworkError::new("dns_protocol_error", "DNS 查询报文无效"))?;
         let config = self.config();
         let normalized = normalize_host(host).unwrap_or_else(|_| question.qname.clone());
+        if let Some(servers) = self.preserved_servers_for(&normalized) {
+            if servers.is_empty() {
+                return Err(NetworkError::new(
+                    "dns_preserved_resolver_unavailable",
+                    format!("{normalized} 属于保留的第三方/局域网域名，但没有可用解析器"),
+                ));
+            }
+            let mut last_error: Option<NetworkError> = None;
+            for address in servers {
+                match raw_exchange_addr(address, query_bytes, &question, prefer_tcp).await {
+                    Ok(response) => return Ok(response),
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            return Err(last_error.unwrap_or_else(|| {
+                NetworkError::new("dns_resolution_failed", "保留解析器查询失败")
+            }));
+        }
         let (route, server) = self.select_route(&config, &normalized)?;
         let id = question.id;
         let mut last_error: Option<NetworkError> = None;
@@ -2594,5 +2925,91 @@ mod tests {
         assert_eq!(hosts.addresses, vec!["10.7.7.7".to_owned()]);
         assert_eq!(hosts.source, "hosts");
         assert_eq!(server.queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn preserved_split_dns_uses_third_party_resolvers_and_never_public_config() {
+        let public = spawn_dns_server(vec!["203.0.113.9".parse().unwrap()], 0).await;
+        let internal = spawn_dns_server(vec!["10.1.2.3".parse().unwrap()], 0).await;
+        let config = DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![DnsServer {
+                id: "public".to_owned(),
+                name: "public".to_owned(),
+                protocol: DnsServerProtocol::Udp,
+                address: public.addr.to_string(),
+                via: None,
+            }],
+            // A MuxLayer split rule for the same suffix must be superseded by
+            // the third-party resolver during coexistence.
+            split: vec![crate::config::DnsSplitRule {
+                suffix: "corp.test".to_owned(),
+                server_id: "public".to_owned(),
+            }],
+            ..DnsConfig::default()
+        };
+        let runtime = DnsRuntime::new(config);
+        let preserved = vec![crate::network_inventory::PreservedDnsSuffix {
+            suffix: "corp.test".to_owned(),
+            servers: vec![internal.addr.to_string()],
+            interface: Some("utun6".to_owned()),
+        }];
+        assert!(runtime.set_coexistence_dns(&preserved, &[public.addr.to_string()]));
+        assert!(!runtime.set_coexistence_dns(&preserved, &[public.addr.to_string()]));
+        assert!(runtime.is_local_domain("api.corp.test"));
+        assert!(runtime.is_local_domain("printer.lan"));
+        assert!(runtime.is_local_domain("singlelabel"));
+
+        let answer = runtime
+            .resolve_record("api.corp.test", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(answer.addresses, vec!["10.1.2.3".to_owned()]);
+        assert!(answer.source.starts_with("preserved:"));
+        assert!(internal.queries.load(Ordering::SeqCst) >= 1);
+        assert_eq!(public.queries.load(Ordering::SeqCst), 0);
+
+        let lookup = runtime.lookup("printer.lan").await.unwrap();
+        assert_eq!(lookup.addresses, vec!["203.0.113.9".to_owned()]);
+        let public_before = public.queries.load(Ordering::SeqCst);
+        assert!(public_before >= 1);
+
+        // Queries to a public domain still use the configured server.
+        let public_answer = runtime.lookup("example.com").await.unwrap();
+        assert_eq!(public_answer.addresses, vec!["203.0.113.9".to_owned()]);
+        assert!(public.queries.load(Ordering::SeqCst) > public_before);
+
+        runtime.clear_coexistence_dns();
+        assert!(!runtime.has_coexistence_dns());
+        assert!(!runtime.is_local_domain("printer.lan"));
+    }
+
+    #[tokio::test]
+    async fn preserved_dns_fails_closed_when_no_resolver_is_available() {
+        let config = DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![DnsServer {
+                id: "public".to_owned(),
+                name: "public".to_owned(),
+                protocol: DnsServerProtocol::Udp,
+                address: "192.0.2.53".to_owned(),
+                via: None,
+            }],
+            ..DnsConfig::default()
+        };
+        let runtime = DnsRuntime::new(config);
+        runtime.set_coexistence_dns(
+            &[crate::network_inventory::PreservedDnsSuffix {
+                suffix: "corp.test".to_owned(),
+                servers: Vec::new(),
+                interface: Some("utun6".to_owned()),
+            }],
+            &[],
+        );
+        let error = runtime
+            .resolve_record("api.corp.test", 1, None, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "dns_preserved_resolver_unavailable");
     }
 }

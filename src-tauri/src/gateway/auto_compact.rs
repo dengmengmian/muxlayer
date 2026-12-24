@@ -1317,7 +1317,7 @@ mod tests {
             usage_percent: 85,
         };
         let scope = CompactScope::default();
-        let client = Client::new();
+        let client = Client::builder().no_proxy().build().unwrap();
         let mut first = ChatCompletionsRequest {
             model: "deepseek-flash".into(),
             messages: messages.clone(),

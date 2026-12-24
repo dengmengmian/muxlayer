@@ -1,6 +1,7 @@
 import type {
   AiCorrelationView,
   AppsView,
+  CoexistenceView,
   DnsLookupResult,
   DnsStateView,
   GatewayStatus,
@@ -776,5 +777,130 @@ export function tunCenter(over: Partial<TunCenterView> = {}): TunCenterView {
       ...(over.host ?? {}),
     },
     host_transitional: over.host_transitional ?? false,
+  };
+}
+
+export function coexistenceView(
+  over: Partial<CoexistenceView> = {}
+): CoexistenceView {
+  return {
+    strategy: "auto",
+    classification: "no_conflict",
+    detail: null,
+    summary: "路由协调通过",
+    observed_at_ms: 1,
+    inventory_generation: 1,
+    capture_routes: ["0.0.0.0/1", "128.0.0.0/1"],
+    physical_egress: [{ family: "v4", interface: "en1", gateway: "10.9.9.1" }],
+    preserved_routes: [
+      {
+        interface: "en1",
+        family: "v4",
+        destination: "10.9.9.0/24",
+        owner: "system",
+        ownership_confidence: "confirmed",
+        provider_hint: null,
+        scenario: "lan_private_preserved",
+        reason: "physical route",
+      },
+      {
+        interface: "utun6",
+        family: "v4",
+        destination: "100.100.100.100/32",
+        owner: "third_party",
+        ownership_confidence: "inferred",
+        provider_hint: "tailscale",
+        scenario: "mesh_routes_preserved",
+        reason: "mesh route",
+      },
+    ],
+    interfaces: [
+      {
+        name: "utun6",
+        role: "tunnel_like",
+        up: true,
+        running: true,
+        mtu: 1280,
+        addresses: ["100.122.109.61/32"],
+        owner: "unknown",
+        ownership_confidence: "unknown",
+        provider_hint: "tailscale",
+        has_traffic_address: true,
+      },
+    ],
+    detected_vpns: [
+      {
+        id: "tailscale",
+        name: "Tailscale",
+        installed: true,
+        running: true,
+        pids: [1],
+        notes: [],
+      },
+    ],
+    local_proxies: [
+      {
+        process: "local-proxy",
+        pid: 1,
+        address: "127.0.0.1:7898",
+        loopback: true,
+      },
+    ],
+    preserved_dns: [
+      { suffix: "lan", servers: ["223.5.5.5"], interface: "en1" },
+    ],
+    dns_resolvers: [
+      {
+        id: "1",
+        domains: ["lan"],
+        nameservers: ["223.5.5.5"],
+        interface: null,
+        reachable: true,
+        role: "domain_scoped",
+        owner: "system",
+        ownership_confidence: "confirmed",
+      },
+    ],
+    fallback_system_dns: ["223.5.5.5"],
+    findings: [
+      {
+        scenario: "idle_system_utun",
+        classification: "no_conflict",
+        detail: null,
+        blocking: false,
+        summary: "idle",
+        evidence: [
+          {
+            interface: "utun7",
+            family: null,
+            destination_prefix: "no-traffic-routes",
+            scope: "global",
+            existing_next_hop: null,
+            planned_next_hop: null,
+            owner: "unknown",
+            ownership_confidence: "unknown",
+            provider_hint: null,
+            conflict_type: "idle_utun_no_traffic_routes",
+            coexist_condition: null,
+            user_action: "",
+          },
+        ],
+      },
+    ],
+    own: {
+      interface: null,
+      journal_present: false,
+      journal_pending: false,
+      journal_stage: null,
+      routes: [],
+    },
+    limitations: [],
+    reconcile: {
+      state: "idle",
+      last_checked_at_ms: 1,
+      last_event: null,
+      checks: 0,
+    },
+    ...over,
   };
 }

@@ -276,6 +276,8 @@ pub struct Profile {
     #[serde(default)]
     pub capture: CapturePolicy,
     #[serde(default)]
+    pub coexistence: CoexistencePolicy,
+    #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
     pub subscriptions: Vec<Subscription>,
@@ -308,6 +310,7 @@ impl Default for Profile {
             dns: DnsConfig::default(),
             inbound: InboundConfig::default(),
             capture: CapturePolicy::default(),
+            coexistence: CoexistencePolicy::default(),
             runtime: RuntimeConfig::default(),
             subscriptions: Vec::new(),
             ai_routing: AiRoutingConfig::default(),
@@ -875,6 +878,7 @@ impl Profile {
         issues.extend(self.dns.validate());
         issues.extend(self.inbound.validate());
         issues.extend(self.capture.validate());
+        issues.extend(self.coexistence.validate());
         if self.capture.mitm_enabled {
             // MITM is only usable with an explicit authorised host list.
             if self.capture.authorized_hosts.is_empty() {
@@ -2090,6 +2094,128 @@ impl InboundConfig {
     }
 }
 
+pub const MAX_SELECTIVE_CAPTURE_PREFIXES: usize = 64;
+
+/// How Native TUN coordinates with networks that already exist on the host.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CoexistenceStrategy {
+    /// Preserve third-party specific routes and DNS; refuse only real
+    /// conflicts (global/split-default takeover, overlapping ranges).
+    #[default]
+    Auto,
+    /// Capture only the explicitly listed prefixes. Not exposed in the UI
+    /// until it has passed real-host acceptance.
+    Selective,
+    /// MuxLayer owns the default internet path. Existing global takeovers
+    /// and third-party traffic routes are reported instead of assumed safe.
+    Exclusive,
+}
+
+impl CoexistenceStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Selective => "selective",
+            Self::Exclusive => "exclusive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoexistencePolicy {
+    #[serde(default)]
+    pub strategy: CoexistenceStrategy,
+    /// Canonical CIDR strings used by Selective Capture only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selective_capture: Vec<String>,
+}
+
+impl Default for CoexistencePolicy {
+    fn default() -> Self {
+        Self {
+            strategy: CoexistenceStrategy::Auto,
+            selective_capture: Vec::new(),
+        }
+    }
+}
+
+/// Parses one selective capture CIDR into its canonical network address,
+/// prefix length and family. Rejects non-unicast scopes and /0.
+pub fn parse_capture_cidr(raw: &str) -> Result<(IpAddr, u8), String> {
+    let raw = raw.trim();
+    let (address, prefix) = raw
+        .split_once('/')
+        .ok_or_else(|| "目标范围必须使用 CIDR，例如 203.0.113.0/24".to_owned())?;
+    let address: IpAddr = address.parse().map_err(|_| "目标范围地址无效".to_owned())?;
+    let prefix: u8 = prefix.parse().map_err(|_| "目标范围前缀无效".to_owned())?;
+    let max = if address.is_ipv4() { 32 } else { 128 };
+    if prefix == 0 || prefix > max {
+        return Err(format!("目标范围前缀需为 1..={max}"));
+    }
+    if address.is_loopback() || address.is_multicast() || address.is_unspecified() {
+        return Err("目标范围必须是非环回、非组播的单播网段".to_owned());
+    }
+    if let IpAddr::V6(v6) = address {
+        if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+            return Err("不接受 link-local IPv6 目标范围".to_owned());
+        }
+    }
+    let normalized = match address {
+        IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let mask = u32::MAX << (32 - u32::from(prefix));
+            IpAddr::V4(std::net::Ipv4Addr::from(bits & mask))
+        }
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let mask = u128::MAX << (128 - u32::from(prefix));
+            IpAddr::V6(std::net::Ipv6Addr::from(bits & mask))
+        }
+    };
+    Ok((normalized, prefix))
+}
+
+impl CoexistencePolicy {
+    pub fn validate(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        if self.selective_capture.len() > MAX_SELECTIVE_CAPTURE_PREFIXES {
+            issues.push(ConfigIssue::blocking(
+                "too_many_capture_prefixes",
+                "coexistence.selective_capture",
+                format!("选择性接管最多支持 {MAX_SELECTIVE_CAPTURE_PREFIXES} 个目标范围"),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for (index, raw) in self.selective_capture.iter().enumerate() {
+            match parse_capture_cidr(raw) {
+                Ok((address, prefix)) => {
+                    if !seen.insert((address, prefix)) {
+                        issues.push(ConfigIssue::blocking(
+                            "duplicate_capture_prefix",
+                            format!("coexistence.selective_capture[{index}]"),
+                            "重复的选择性接管目标范围",
+                        ));
+                    }
+                }
+                Err(message) => issues.push(ConfigIssue::blocking(
+                    "invalid_capture_prefix",
+                    format!("coexistence.selective_capture[{index}]"),
+                    message,
+                )),
+            }
+        }
+        if self.strategy == CoexistenceStrategy::Selective && self.selective_capture.is_empty() {
+            issues.push(ConfigIssue::blocking(
+                "selective_capture_empty",
+                "coexistence.selective_capture",
+                "选择性接管至少需要一个目标范围",
+            ));
+        }
+        issues
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CapturePolicy {
     #[serde(default)]
@@ -2488,5 +2614,40 @@ mod tests {
         assert!(valid_authorized_host("app.example.com"));
         assert!(!valid_authorized_host("*.example.com"));
         assert!(!valid_authorized_host(".example.com"));
+    }
+
+    #[test]
+    fn coexistence_policy_validates_selective_capture_and_defaults_to_auto() {
+        let policy = CoexistencePolicy::default();
+        assert_eq!(policy.strategy, CoexistenceStrategy::Auto);
+        assert!(policy.validate().is_empty());
+
+        let mut policy = CoexistencePolicy {
+            strategy: CoexistenceStrategy::Selective,
+            selective_capture: Vec::new(),
+        };
+        assert!(policy
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "selective_capture_empty"));
+
+        policy.selective_capture = vec!["203.0.113.255/24".to_owned(), "2001:db8::/32".to_owned()];
+        assert!(policy.validate().is_empty(), "host bits are normalized");
+        policy.selective_capture.push("203.0.113.1/24".to_owned());
+        assert!(policy
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "duplicate_capture_prefix"));
+        policy.selective_capture.push("0.0.0.0/0".to_owned());
+        assert!(policy
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "invalid_capture_prefix"));
+        assert_eq!(
+            parse_capture_cidr("203.0.113.255/24").unwrap(),
+            ("203.0.113.0".parse().unwrap(), 24)
+        );
+        assert!(parse_capture_cidr("127.0.0.0/8").is_err());
+        assert!(parse_capture_cidr("fe80::/64").is_err());
     }
 }

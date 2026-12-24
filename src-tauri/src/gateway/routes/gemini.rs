@@ -765,7 +765,7 @@ mod tests {
     fn gateway_state(db: DbPool) -> GatewayState {
         GatewayState {
             db,
-            http_client: reqwest::Client::new(),
+            http_client: reqwest::Client::builder().no_proxy().build().unwrap(),
             active_requests: Arc::new(AtomicU64::new(0)),
             request_body_limit: 32 * 1024 * 1024,
         }

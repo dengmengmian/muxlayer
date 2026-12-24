@@ -12,6 +12,7 @@ import { NetworkCenter } from "./NetworkCenter";
 import {
   aiView,
   appsView,
+  coexistenceView,
   config,
   connectionsView,
   dnsLookup,
@@ -64,6 +65,7 @@ vi.mock("@/lib/networkApi", () => ({
     setTransparentEnabled: vi.fn(),
     transparentUninstall: vi.fn(),
     tunStatus: vi.fn(),
+    tunCoexistence: vi.fn(),
     setTunEnabled: vi.fn(),
     probeNode: vi.fn(),
     probeAll: vi.fn(),
@@ -124,6 +126,7 @@ beforeEach(() => {
   api.transparentStatus.mockResolvedValue(transparentCenter());
   api.setTransparentEnabled.mockResolvedValue(transparentCenter());
   api.tunStatus.mockResolvedValue(tunCenter());
+  api.tunCoexistence.mockResolvedValue(coexistenceView());
   api.setTunEnabled.mockResolvedValue(tunCenter());
   api.transparentUninstall.mockResolvedValue({
     removed: { ok: true },
@@ -2294,6 +2297,82 @@ describe("M1-R9 native TUN control plane UI", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(api.setTunEnabled).toHaveBeenCalledWith(false));
     expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+  });
+
+  it("shows verified coexistence evidence, preserved networks and DNS", async () => {
+    await open("takeover");
+    expect(await screen.findByTestId("coexistence-summary")).toHaveTextContent(
+      /0\.0\.0\.0\/1, 128\.0\.0\.0\/1/
+    );
+    expect(screen.getByText("无冲突，可共存")).toBeInTheDocument();
+    expect(screen.getByText("Tailscale Mesh")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/100\.100\.100\.100\/32/).length
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("局域网 / 物理直连")).toBeInTheDocument();
+    expect(screen.getByText(/仅进程提示/)).toBeInTheDocument();
+    expect(screen.getAllByText(/lan → 223\.5\.5\.5/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/utun7/).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/高级详情（utun \/ 路由 \/ DNS \/ Journal）/)
+    ).toBeInTheDocument();
+  });
+
+  it("renders conflict evidence and saves the coexistence strategy", async () => {
+    api.tunCoexistence.mockResolvedValue(
+      coexistenceView({
+        classification: "explicit",
+        detail: "third_party_global_default:utun6",
+        preserved_routes: [],
+        preserved_dns: [],
+        findings: [
+          {
+            scenario: "tailscale_exit_node",
+            classification: "explicit",
+            detail: "third_party_global_default:utun6",
+            blocking: true,
+            summary: "conflict",
+            evidence: [
+              {
+                interface: "utun6",
+                family: "v4",
+                destination_prefix: "0.0.0.0/0",
+                scope: "global",
+                existing_next_hop: "100.100.100.100",
+                planned_next_hop: "MuxLayer",
+                owner: "third_party",
+                ownership_confidence: "inferred",
+                provider_hint: "tailscale",
+                conflict_type: "tailscale_exit_node_global_default",
+                coexist_condition: null,
+                user_action: "",
+              },
+            ],
+          },
+        ],
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByTestId("coexistence-conflicts")
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("网络接管冲突").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Exit Node/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /utun6 · IPv4 · 0\.0\.0\.0\/0 · 全局 · 现有下一跳: 100\.100\.100\.100/
+      )
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "共存策略" }), {
+      target: { value: "exclusive" },
+    });
+    await waitFor(() =>
+      expect(api.saveProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          coexistence: expect.objectContaining({ strategy: "exclusive" }),
+        })
+      )
+    );
   });
 
   it("labels the development TUN simulator honestly instead of claiming system takeover", async () => {

@@ -48,6 +48,9 @@ pub struct TunJournal {
     pub ifname: String,
     pub addresses: Vec<NativeTunAddress>,
     pub routes: Vec<RouteSpec>,
+    /// Selective Capture prefixes for this session (empty = split-default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture_routes: Vec<crate::config::NativeTunCaptureRoute>,
     pub dns_mode: String,
     pub stage: JournalStage,
     #[serde(default)]
@@ -74,6 +77,7 @@ impl TunJournal {
             ifname: ifname.into(),
             addresses,
             routes,
+            capture_routes: Vec::new(),
             dns_mode: "system_configuration_temporary".to_owned(),
             stage: JournalStage::Applying,
             conflicts: Vec::new(),
@@ -114,10 +118,27 @@ impl TunJournal {
                 "journal addresses are missing or outside the dedicated tunnel ranges",
             ));
         }
+        for route in &self.capture_routes {
+            route.validate().map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    format!(
+                        "journal capture route invalid: {}",
+                        error.context.unwrap_or_else(|| format!("{:?}", error.code))
+                    ),
+                )
+            })?;
+        }
+        if self.capture_routes.len() > crate::config::MAX_CAPTURE_ROUTES {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "journal has too many capture routes",
+            ));
+        }
         for route in &self.routes {
             route.validate()?;
             if route.interface == self.ifname {
-                let allowed = match (route.destination, route.prefix_len) {
+                let split_default = match (route.destination, route.prefix_len) {
                     (IpAddr::V4(address), 1) => {
                         address == std::net::Ipv4Addr::new(0, 0, 0, 0)
                             || address == std::net::Ipv4Addr::new(128, 0, 0, 0)
@@ -128,10 +149,14 @@ impl TunJournal {
                     }
                     _ => false,
                 };
-                if route.gateway.is_some() || !allowed {
+                let captured = self.capture_routes.iter().any(|capture| {
+                    capture.destination == route.destination
+                        && capture.prefix_len == route.prefix_len
+                });
+                if route.gateway.is_some() || !(split_default || captured) {
                     return Err(MeshError::with_context(
                         ErrorCode::InvalidRoute,
-                        "journal tunnel route is not one of the owned split-default prefixes",
+                        "journal tunnel route is not one of the session's owned capture prefixes",
                     ));
                 }
             } else {
@@ -607,5 +632,20 @@ mod tests {
         journal.ifname = "en0".to_owned();
         write_journal(&path, &journal).unwrap();
         assert!(read_journal(&path).is_err());
+    }
+
+    #[test]
+    fn selective_capture_routes_require_matching_journal_declaration() {
+        let mut journal = sample_journal(vec![RouteSpec::tunnel_route(
+            "203.0.113.0".parse().unwrap(),
+            24,
+            "utun7",
+        )]);
+        assert!(journal.validate().is_err());
+        journal.capture_routes = vec![crate::config::NativeTunCaptureRoute {
+            destination: "203.0.113.0".parse().unwrap(),
+            prefix_len: 24,
+        }];
+        journal.validate().unwrap();
     }
 }

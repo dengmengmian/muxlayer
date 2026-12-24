@@ -392,6 +392,10 @@ impl NetworkModeOwnership {
                 self.states.insert(mode, ModeState::Stopping);
                 Ok(ModeState::Stopping)
             }
+            ModeState::Conflict if self.owned.contains(&mode) => {
+                self.states.insert(mode, ModeState::Stopping);
+                Ok(ModeState::Stopping)
+            }
             ModeState::Stopping => Ok(ModeState::Stopping),
             ModeState::Disconnected
             | ModeState::Conflict
@@ -444,6 +448,14 @@ impl NetworkModeOwnership {
         self.states.insert(mode, ModeState::Disconnected);
         self.last_error.remove(&mode);
         ModeState::Disconnected
+    }
+
+    pub fn mark_conflict(&mut self, mode: NetworkMode, detail: impl Into<String>) -> ModeState {
+        // Dynamic reconciliation already released our own resources safely;
+        // keep the conflict visible without pretending ownership remains.
+        self.owned.remove(&mode);
+        self.set_error(mode, detail);
+        ModeState::Conflict
     }
 
     fn set_error(&mut self, mode: NetworkMode, detail: impl Into<String>) {

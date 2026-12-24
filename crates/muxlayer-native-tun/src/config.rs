@@ -19,6 +19,7 @@ pub const MIN_MTU: u16 = 1280;
 pub const MAX_MTU: u16 = 9000;
 pub const MAX_EXCLUDED_IPS: usize = 128;
 pub const MAX_TXN_ID_LEN: usize = 64;
+pub const MAX_CAPTURE_ROUTES: usize = 64;
 
 /// Local IPv4 address of the native TUN interface. The peer (.2) is the
 /// in-tunnel DNS resolver address.
@@ -86,6 +87,84 @@ pub struct NativeTunConfig {
     /// physical default path (never a blanket private-range bypass).
     #[serde(default)]
     pub excluded_ips: Vec<IpAddr>,
+    /// Optional Selective Capture prefixes. Empty means the canonical
+    /// split-default (/1) routes for the enabled families.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture_routes: Vec<NativeTunCaptureRoute>,
+}
+
+/// One validated capture prefix for Selective Capture. The helper never
+/// accepts /0, loopback, multicast, unspecified or link-local targets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeTunCaptureRoute {
+    pub destination: IpAddr,
+    pub prefix_len: u8,
+}
+
+impl NativeTunCaptureRoute {
+    pub fn validate(&self) -> Result<(), MeshError> {
+        let max = if self.destination.is_ipv4() { 32 } else { 128 };
+        if self.prefix_len == 0 || self.prefix_len > max {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!(
+                    "capture route {}/{} prefix is outside 1..={max}",
+                    self.destination, self.prefix_len
+                ),
+            ));
+        }
+        if self.destination.is_loopback()
+            || self.destination.is_multicast()
+            || self.destination.is_unspecified()
+        {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!(
+                    "capture route {}/{} must be a unicast network",
+                    self.destination, self.prefix_len
+                ),
+            ));
+        }
+        if let IpAddr::V6(v6) = self.destination {
+            if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "capture route must not target link-local IPv6",
+                ));
+            }
+        }
+        if !is_canonical_network(self.destination, self.prefix_len) {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!(
+                    "capture route {}/{} has host bits set",
+                    self.destination, self.prefix_len
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_canonical_network(address: IpAddr, prefix_len: u8) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let mask = u32::MAX << (32 - u32::from(prefix_len.min(32)));
+            u32::from(v4) & mask == u32::from(v4)
+        }
+        IpAddr::V6(v6) => {
+            let mask = u128::MAX << (128 - u32::from(prefix_len.min(128)));
+            u128::from(v6) & mask == u128::from(v6)
+        }
+    }
+}
+
+pub fn address_in_tunnel_subnet(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => in_v4_subnet(v4),
+        IpAddr::V6(v6) => in_v6_subnet(v6),
+    }
 }
 
 impl NativeTunConfig {
@@ -97,6 +176,7 @@ impl NativeTunConfig {
             ipv4: Some(NativeTunAddress::v4()),
             ipv6: Some(NativeTunAddress::v6()),
             excluded_ips: Vec::new(),
+            capture_routes: Vec::new(),
         }
     }
 
@@ -172,6 +252,41 @@ impl NativeTunConfig {
                 ));
             }
         }
+        if self.capture_routes.len() > MAX_CAPTURE_ROUTES {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!(
+                    "{} capture routes exceed the {MAX_CAPTURE_ROUTES} limit",
+                    self.capture_routes.len()
+                ),
+            ));
+        }
+        let mut seen_capture = Vec::new();
+        for route in &self.capture_routes {
+            route.validate()?;
+            if seen_capture.contains(&(route.destination, route.prefix_len)) {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    format!(
+                        "duplicate capture route {}/{}",
+                        route.destination, route.prefix_len
+                    ),
+                ));
+            }
+            seen_capture.push((route.destination, route.prefix_len));
+            if route.destination.is_ipv4() && self.ipv4.is_none() {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "IPv4 capture route configured while IPv4 address is disabled",
+                ));
+            }
+            if route.destination.is_ipv6() && self.ipv6.is_none() {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidConfiguration,
+                    "IPv6 capture route configured while IPv6 address is disabled",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -204,6 +319,13 @@ impl NativeTunConfig {
     /// physical default route stays untouched and rollback only has to remove
     /// routes this helper added.
     pub fn tunnel_routes(&self) -> Vec<(IpAddr, u8)> {
+        if !self.capture_routes.is_empty() {
+            return self
+                .capture_routes
+                .iter()
+                .map(|route| (route.destination, route.prefix_len))
+                .collect();
+        }
         let mut routes = Vec::new();
         if self.ipv4.is_some() {
             routes.push((IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 1));
@@ -404,6 +526,39 @@ mod tests {
         assert_eq!(first.len(), 32);
         validate_txn_id(&first).unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn selective_capture_routes_replace_split_defaults_and_validate() {
+        let mut config = base_config();
+        config.capture_routes = vec![NativeTunCaptureRoute {
+            destination: "203.0.113.0".parse().unwrap(),
+            prefix_len: 24,
+        }];
+        config.validate().unwrap();
+        assert_eq!(
+            config.tunnel_routes(),
+            vec![(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 0)), 24)]
+        );
+        config.capture_routes = vec![NativeTunCaptureRoute {
+            destination: "0.0.0.0".parse().unwrap(),
+            prefix_len: 0,
+        }];
+        assert!(config.validate().is_err());
+        config.capture_routes = vec![NativeTunCaptureRoute {
+            destination: "203.0.113.1".parse().unwrap(),
+            prefix_len: 24,
+        }];
+        assert!(config.validate().is_err(), "host bits must be canonical");
+        config.capture_routes = vec![NativeTunCaptureRoute {
+            destination: "2001:db8::".parse().unwrap(),
+            prefix_len: 32,
+        }];
+        config.ipv6 = None;
+        assert!(
+            config.validate().is_err(),
+            "disabled family must reject capture"
+        );
     }
 
     #[test]

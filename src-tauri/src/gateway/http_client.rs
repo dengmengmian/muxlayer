@@ -1,8 +1,12 @@
 //! Shared upstream HTTP client: timeouts, pool, optional outbound proxy.
 //!
 //! Loopback (`127.0.0.1` / `localhost` / `::1`) is always excluded from the
-//! configured proxy so pet / local probes stay on-box. When the UI proxy is
-//! off, reqwest still honours `HTTP(S)_PROXY` from the environment.
+//! configured proxy so pet / local probes stay on-box. Automatic system proxy
+//! discovery is disabled here on purpose: the host's third-party system proxy
+//! (Clash/efanapp/etc.) must never be picked up implicitly by MuxLayer's own
+//! upstream client, or loopback probes break and TUN upstream traffic can
+//! recurse through another proxy. Only an explicitly configured outbound proxy
+//! is applied.
 
 use reqwest::{Client, Proxy};
 use std::time::Duration;
@@ -125,6 +129,8 @@ pub fn proxy_from_settings(settings: &GatewaySettings) -> Result<Option<Proxy>, 
 
 pub fn build_upstream_client(proxy: Option<Proxy>) -> Result<Client, AppError> {
     let mut builder = Client::builder()
+        // Never inherit the macOS/third-party system proxy implicitly.
+        .no_proxy()
         .read_timeout(Duration::from_secs(
             crate::gateway::sse_bootstrap::STREAM_READ_IDLE_HINT_SECS,
         ))
@@ -163,7 +169,9 @@ pub fn apply_optional_proxy(
 ) -> reqwest::ClientBuilder {
     match proxy {
         Some(proxy) => builder.proxy(proxy),
-        None => builder,
+        // Match the upstream client: never inherit the host's third-party
+        // system proxy implicitly.
+        None => builder.no_proxy(),
     }
 }
 

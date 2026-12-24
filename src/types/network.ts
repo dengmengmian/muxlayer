@@ -167,6 +167,10 @@ export interface Profile {
     max_records: number;
     max_body_bytes: number;
   };
+  coexistence?: {
+    strategy: "auto" | "selective" | "exclusive";
+    selective_capture?: string[];
+  };
   runtime: {
     mode: "rule" | "global" | "direct";
     default_target: Target;
@@ -960,6 +964,128 @@ export interface TunHostStatus {
   enabled: boolean;
   connection_state: string;
   last_error?: string | null;
+}
+
+export interface CoexistenceEvidence {
+  interface: string;
+  family?: "v4" | "v6" | null;
+  destination_prefix: string;
+  scope: "global" | "interface_scoped" | "link_local";
+  existing_next_hop?: string | null;
+  planned_next_hop?: string | null;
+  owner: "mux_layer" | "system" | "third_party" | "unknown";
+  ownership_confidence: "confirmed" | "inferred" | "unknown";
+  provider_hint?: string | null;
+  conflict_type: string;
+  coexist_condition?: string | null;
+  user_action: string;
+}
+
+export interface CoexistenceFindingView {
+  scenario: string;
+  classification: "no_conflict" | "partial" | "explicit" | "unconfirmed";
+  detail?: string | null;
+  blocking: boolean;
+  summary: string;
+  evidence: CoexistenceEvidence[];
+}
+
+export interface CoexistencePhysicalEgress {
+  family: "v4" | "v6";
+  interface: string;
+  gateway?: string | null;
+}
+
+export interface CoexistencePreservedRoute {
+  interface: string;
+  family: "v4" | "v6";
+  destination: string;
+  owner: CoexistenceEvidence["owner"];
+  ownership_confidence: CoexistenceEvidence["ownership_confidence"];
+  provider_hint?: string | null;
+  scenario: string;
+  reason: string;
+}
+
+export interface CoexistenceInterface {
+  name: string;
+  role: "loopback" | "physical" | "tunnel_like" | "virtual_other";
+  up: boolean;
+  running: boolean;
+  mtu?: number | null;
+  addresses: string[];
+  owner: CoexistenceEvidence["owner"];
+  ownership_confidence: CoexistenceEvidence["ownership_confidence"];
+  provider_hint?: string | null;
+  has_traffic_address: boolean;
+}
+
+export interface CoexistenceProvider {
+  id: string;
+  name: string;
+  installed: boolean;
+  running: boolean;
+  pids: number[];
+  notes: string[];
+}
+
+export interface CoexistenceDnsSuffix {
+  suffix: string;
+  servers: string[];
+  interface?: string | null;
+}
+
+export interface CoexistenceDnsResolver {
+  id: string;
+  domains: string[];
+  nameservers: string[];
+  interface?: string | null;
+  reachable?: boolean | null;
+  role: "own" | "global" | "domain_scoped" | "interface_scoped";
+  owner: CoexistenceEvidence["owner"];
+  ownership_confidence: CoexistenceEvidence["ownership_confidence"];
+}
+
+export interface CoexistenceLocalProxy {
+  process: string;
+  pid: number;
+  address: string;
+  loopback: boolean;
+}
+
+export interface CoexistenceReconcileStatus {
+  state: string;
+  last_checked_at_ms: number;
+  last_event?: string | null;
+  checks: number;
+}
+
+export interface CoexistenceView {
+  strategy: "auto" | "selective" | "exclusive";
+  classification: CoexistenceFindingView["classification"];
+  detail?: string | null;
+  summary: string;
+  observed_at_ms: number;
+  inventory_generation: number;
+  capture_routes: string[];
+  physical_egress: CoexistencePhysicalEgress[];
+  preserved_routes: CoexistencePreservedRoute[];
+  interfaces: CoexistenceInterface[];
+  detected_vpns: CoexistenceProvider[];
+  local_proxies: CoexistenceLocalProxy[];
+  preserved_dns: CoexistenceDnsSuffix[];
+  dns_resolvers: CoexistenceDnsResolver[];
+  fallback_system_dns: string[];
+  findings: CoexistenceFindingView[];
+  own: {
+    interface?: string | null;
+    journal_present: boolean;
+    journal_pending: boolean;
+    journal_stage?: string | null;
+    routes: string[];
+  };
+  limitations: string[];
+  reconcile: CoexistenceReconcileStatus;
 }
 
 export interface TunCenterView {

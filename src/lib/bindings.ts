@@ -2755,6 +2755,18 @@ async networkTunStatus() : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Real multi-network coexistence assessment for Native TUN: observed routes,
+ * DNS resolvers, detected VPN hints and typed conflict evidence.
+ */
+async networkTunCoexistence() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_tun_coexistence") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkSetTunEnabled(enabled: boolean) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_set_tun_enabled", { enabled }) };

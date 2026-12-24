@@ -327,6 +327,7 @@ impl SessionManager {
             addresses.clone(),
             routes.clone(),
         );
+        journal.capture_routes = config.capture_routes.clone();
         if let Err(error) = write_journal(&self.journal_path, &journal) {
             drop(reader);
             drop(writer);
@@ -496,20 +497,22 @@ impl SessionManager {
         }
         // No explicit foreign route may cover a route this session wants.
         for (destination, prefix_len) in config.tunnel_routes() {
-            let probe = RouteSpec::tunnel_route(destination, prefix_len, "pending").probe_address();
-            if let Some(lookup) = self.system.route_lookup(probe)? {
-                if route_is_foreign_explicit(&lookup, prefix_len) {
-                    return Err(MeshError::with_context(
-                        ErrorCode::RouteApplyFailed,
-                        format!(
-                            "route {destination}/{prefix_len} conflicts with existing {} route on {}",
-                            lookup
-                                .prefix_len
-                                .map(|prefix| format!("/{prefix}"))
-                                .unwrap_or_else(|| "default".to_owned()),
-                            lookup.interface
-                        ),
-                    ));
+            let probe_route = RouteSpec::tunnel_route(destination, prefix_len, "pending");
+            for probe in probe_route.probe_addresses() {
+                if let Some(lookup) = self.system.route_lookup(probe)? {
+                    if route_is_foreign_explicit(&lookup, prefix_len) {
+                        return Err(MeshError::with_context(
+                            ErrorCode::RouteApplyFailed,
+                            format!(
+                                "route {destination}/{prefix_len} conflicts with existing {} route on {}",
+                                lookup
+                                    .prefix_len
+                                    .map(|prefix| format!("/{prefix}"))
+                                    .unwrap_or_else(|| "default".to_owned()),
+                                lookup.interface
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -605,25 +608,46 @@ impl SessionManager {
     }
 
     fn verify_and_delete_route(&self, route: &RouteSpec) -> Result<DeleteResult, MeshError> {
-        let probe = route.probe_address();
-        let lookup = self.system.route_lookup(probe)?;
-        match lookup {
-            Some(lookup) if lookup.matches(route) => {
-                match self.system.delete_route_if_owned(route)? {
-                    crate::system::RouteDeleteOutcome::Removed => Ok(DeleteResult::Removed),
-                    crate::system::RouteDeleteOutcome::AlreadyAbsent => Ok(DeleteResult::Absent),
-                    crate::system::RouteDeleteOutcome::Conflict(reason) => {
-                        Ok(DeleteResult::Conflict(reason))
-                    }
+        let lookups: Vec<Option<RouteLookup>> = route
+            .probe_addresses()
+            .into_iter()
+            .map(|probe| self.system.route_lookup(probe))
+            .collect::<Result<Vec<_>, _>>()?;
+        if lookups.iter().flatten().any(|lookup| lookup.matches(route)) {
+            return match self.system.delete_route_if_owned(route)? {
+                crate::system::RouteDeleteOutcome::Removed => Ok(DeleteResult::Removed),
+                crate::system::RouteDeleteOutcome::AlreadyAbsent => Ok(DeleteResult::Absent),
+                crate::system::RouteDeleteOutcome::Conflict(reason) => {
+                    Ok(DeleteResult::Conflict(reason))
                 }
-            }
-            Some(lookup) if lookup.cloned => Ok(DeleteResult::Absent),
-            Some(lookup) => Ok(DeleteResult::Conflict(format!(
+            };
+        }
+        if let Some(lookup) = lookups
+            .iter()
+            .flatten()
+            .find(|lookup| !lookup.cloned && lookup.prefix_len == Some(route.prefix_len))
+        {
+            return Ok(DeleteResult::Conflict(format!(
                 "now belongs to {} (gateway {:?})",
                 lookup.interface, lookup.gateway
-            ))),
-            None => Ok(DeleteResult::Absent),
+            )));
         }
+        let shadowed = !lookups.is_empty()
+            && lookups.iter().all(|lookup| {
+                matches!(
+                    lookup,
+                    Some(lookup)
+                        if !lookup.cloned
+                            && lookup.prefix_len.unwrap_or(0) > route.prefix_len
+                )
+            });
+        if shadowed {
+            return Ok(DeleteResult::Conflict(
+                "every probe is shadowed by a more specific foreign route; route absence is not provable"
+                    .to_owned(),
+            ));
+        }
+        Ok(DeleteResult::Absent)
     }
 
     pub fn active_txn_id(&self) -> Option<String> {
@@ -724,6 +748,7 @@ impl SessionManager {
                 config.addresses(),
                 routes,
             );
+            journal.capture_routes = config.capture_routes.clone();
             journal.stage = JournalStage::Conflict;
             journal.conflicts = report.conflicts.clone();
             let _ = write_journal(&self.journal_path, &journal);
@@ -749,23 +774,41 @@ fn route_is_foreign_explicit(lookup: &RouteLookup, wanted_prefix: u8) -> bool {
         return false;
     }
     let Some(prefix) = lookup.prefix_len else {
-        return false;
+        // An unparsed route covering the probe cannot be proven harmless.
+        return !lookup.interface.is_empty();
     };
-    if prefix == 0 {
-        // The host default route is the expected baseline, not a conflict.
-        return false;
+    if prefix == wanted_prefix {
+        return true;
     }
-    prefix >= wanted_prefix
+    if prefix == 0 {
+        // The physical host default route is the expected baseline; a global
+        // default owned by a tunnel stack is not.
+        return is_tunnel_interface_name(&lookup.interface);
+    }
+    // More specific existing routes win by longest-prefix match and are
+    // preserved; broader foreign routes are overridden by a more specific
+    // capture/bypass prefix only when the host coordinator approved it.
+    false
+}
+
+fn is_tunnel_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name == "lo0"
+        || ["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf", "wg"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
 }
 
 fn rollback_routes(system: &dyn NativeSystem, added: &[RouteSpec]) {
     for route in added.iter().rev() {
-        let probe = route.probe_address();
-        match system.route_lookup(probe) {
-            Ok(Some(lookup)) if lookup.matches(route) => {
-                let _ = system.delete_route_if_owned(route);
-            }
-            _ => {}
+        let owned = route.probe_addresses().into_iter().any(|probe| {
+            matches!(
+                system.route_lookup(probe),
+                Ok(Some(ref lookup)) if lookup.matches(route)
+            )
+        });
+        if owned {
+            let _ = system.delete_route_if_owned(route);
         }
     }
 }
@@ -1092,6 +1135,82 @@ mod tests {
         assert_eq!(error.code, ErrorCode::RouteApplyFailed);
         assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
         assert!(!harness.journal_path.exists());
+    }
+
+    #[test]
+    fn more_specific_third_party_route_is_preserved_and_does_not_block_open() {
+        let harness = make_harness();
+        harness.system.add_existing_route(RouteSpec::tunnel_route(
+            "0.0.0.0".parse().unwrap(),
+            8,
+            "utun9",
+        ));
+        harness.manager.open(&full_config()).unwrap();
+        let cleanup = harness.manager.cleanup_any().unwrap();
+        assert!(cleanup.clean(), "{cleanup:?}");
+        let routes = harness.system.route_strings();
+        assert_eq!(
+            routes,
+            vec!["0.0.0.0/8 dev utun9".to_owned()],
+            "the more specific third-party route must survive cleanup"
+        );
+    }
+
+    #[test]
+    fn cleanup_reports_conflict_when_every_probe_is_shadowed_by_more_specific_routes() {
+        let harness = make_harness();
+        harness.manager.open(&full_config()).unwrap();
+        for (destination, prefix_len) in [
+            ("0.0.0.0".parse::<IpAddr>().unwrap(), 1u8),
+            ("128.0.0.0".parse::<IpAddr>().unwrap(), 1u8),
+            ("::".parse::<IpAddr>().unwrap(), 1u8),
+            ("8000::".parse::<IpAddr>().unwrap(), 1u8),
+        ] {
+            for probe in
+                RouteSpec::tunnel_route(destination, prefix_len, "pending").probe_addresses()
+            {
+                let max = if probe.is_ipv4() { 32 } else { 128 };
+                harness
+                    .system
+                    .add_existing_route(RouteSpec::tunnel_route(probe, max, "utun9"));
+            }
+        }
+        let report = harness.manager.cleanup_any().unwrap();
+        assert!(!report.clean());
+        assert!(report
+            .conflicts
+            .iter()
+            .any(|item| item.contains("shadowed")));
+        assert!(harness.journal_path.exists());
+        assert!(harness
+            .system
+            .route_strings()
+            .iter()
+            .any(|route| route.contains("dev utun9")));
+    }
+
+    #[test]
+    fn selective_capture_config_applies_only_declared_prefixes() {
+        let harness = make_harness();
+        let mut config = full_config();
+        config.ipv6 = None;
+        config.excluded_ips.clear();
+        config.capture_routes = vec![crate::config::NativeTunCaptureRoute {
+            destination: "203.0.113.0".parse().unwrap(),
+            prefix_len: 24,
+        }];
+        let opened = harness.manager.open(&config).unwrap();
+        assert_eq!(
+            opened.info.tunnel_routes,
+            vec!["203.0.113.0/24 dev utun7".to_owned()]
+        );
+        assert!(harness
+            .system
+            .route_strings()
+            .iter()
+            .all(|route| route.contains("203.0.113.0/24")));
+        harness.manager.cleanup_any().unwrap();
+        assert!(harness.system.routes.lock().unwrap().is_empty());
     }
 
     #[test]

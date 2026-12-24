@@ -15,6 +15,9 @@ import {
 import { errorText, networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type {
+  CoexistenceEvidence,
+  CoexistencePreservedRoute,
+  CoexistenceView,
   GroupType,
   ImportPreviewView,
   Profile,
@@ -81,15 +84,19 @@ const loadProxy = () =>
     networkApi.overview(),
     networkApi.transparentStatus(),
     networkApi.tunStatus(),
+    networkApi.tunCoexistence(),
     networkApi.dnsState(),
-  ]).then(([center, profile, overview, transparent, tun, dns]) => ({
-    center,
-    profile,
-    overview,
-    transparent,
-    tun,
-    dns,
-  }));
+  ]).then(
+    ([center, profile, overview, transparent, tun, coexistence, dns]) => ({
+      center,
+      profile,
+      overview,
+      transparent,
+      tun,
+      coexistence,
+      dns,
+    })
+  );
 
 interface NodeForm {
   id: string;
@@ -164,6 +171,8 @@ function tunConflictGuidanceKey(detail?: string | null): string {
   if (detail.includes("partial_conflict")) return "net.tun.conflict.partial";
   if (detail.includes("unconfirmed_conflict"))
     return "net.tun.conflict.unconfirmed";
+  if (detail.includes("reconcile_conflict"))
+    return "net.tun.conflict.reconcile";
   if (
     detail.includes("explicit_conflict") ||
     detail.includes("external_default_route") ||
@@ -173,6 +182,123 @@ function tunConflictGuidanceKey(detail?: string | null): string {
     return "net.tun.conflict.explicit";
   }
   return "";
+}
+
+export function coexistenceStatus(coexistence?: CoexistenceView): {
+  tone: "live" | "warn" | "bad" | "neutral";
+  key: "loading" | "safe" | "partial" | "explicit" | "unconfirmed";
+  blocking: number;
+} {
+  if (!coexistence) return { tone: "neutral", key: "loading", blocking: 0 };
+  if (coexistence.classification === "no_conflict") {
+    return { tone: "live", key: "safe", blocking: 0 };
+  }
+  return {
+    tone: coexistence.classification === "explicit" ? "bad" : "warn",
+    key: coexistence.classification,
+    blocking: coexistence.findings.filter((finding) => finding.blocking).length,
+  };
+}
+
+export function coexistenceScenarioKey(scenario: string): string {
+  const known = [
+    "third_party_global_tun",
+    "tailscale_exit_node",
+    "split_default_takeover",
+    "capture_range_overlap",
+    "address_range_overlap",
+    "fake_ip_address_overlap",
+    "own_residual_transaction",
+    "unknown_route_ownership",
+    "routing_table_unreadable",
+    "interface_table_unreadable",
+    "dns_table_unreadable",
+    "no_physical_default_for_family",
+    "physical_default_unknown",
+    "exclusive_mode_third_party_routes",
+    "idle_system_utun",
+    "ipv6_scoped_default",
+    "dns_suffix_preserved",
+    "lan_private_preserved",
+    "mesh_routes_preserved",
+    "meshvia_routes_preserved",
+    "enterprise_split_vpn_preserved",
+    "dns_resolver_overlap",
+    "no_third_party_network",
+  ];
+  return known.includes(scenario)
+    ? `net.coexistence.scenario.${scenario}`
+    : "net.coexistence.scenario.other";
+}
+
+function evidenceLine(
+  evidence: CoexistenceEvidence,
+  t: (key: string, vars?: Record<string, string | number>) => string
+): string {
+  const parts: string[] = [];
+  if (evidence.interface) parts.push(evidence.interface);
+  if (evidence.family) parts.push(evidence.family === "v4" ? "IPv4" : "IPv6");
+  if (evidence.destination_prefix) parts.push(evidence.destination_prefix);
+  parts.push(t(`net.coexistence.scope.${evidence.scope}`));
+  if (evidence.existing_next_hop) {
+    parts.push(
+      `${t("net.coexistence.ev.existing")}: ${evidence.existing_next_hop}`
+    );
+  }
+  if (evidence.planned_next_hop) {
+    parts.push(
+      `${t("net.coexistence.ev.planned")}: ${evidence.planned_next_hop}`
+    );
+  }
+  const confidence = t(`net.coexistence.ev.${evidence.ownership_confidence}`);
+  parts.push(
+    `${t("net.coexistence.ev.owner")}: ${t(
+      `net.coexistence.owner.${evidence.owner}`
+    )} (${confidence})`
+  );
+  if (evidence.provider_hint) {
+    parts.push(`${t("net.coexistence.ev.hint")}: ${evidence.provider_hint}`);
+  }
+  return parts.join(" · ");
+}
+
+export function preservedRouteGroups(
+  routes: CoexistencePreservedRoute[],
+  splitVpnLabel: string
+): {
+  lan: CoexistencePreservedRoute[];
+  tunnels: {
+    key: string;
+    title: string;
+    routes: CoexistencePreservedRoute[];
+  }[];
+} {
+  const lan = routes.filter(
+    (route) => route.scenario === "lan_private_preserved"
+  );
+  const groups = new Map<string, CoexistencePreservedRoute[]>();
+  for (const route of routes) {
+    if (route.scenario === "lan_private_preserved") continue;
+    const key = `${route.scenario}:${route.provider_hint ?? ""}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(route);
+  }
+  const titleFor = (route: CoexistencePreservedRoute): string => {
+    if (route.scenario === "mesh_routes_preserved") return "Tailscale Mesh";
+    if (route.scenario === "meshvia_routes_preserved") return "MeshVia";
+    const hint = route.provider_hint;
+    if (!hint) return splitVpnLabel;
+    if (hint === "tailscale") return "Tailscale";
+    if (hint === "meshvia") return "MeshVia";
+    if (hint === "clash") return "Clash / Mihomo";
+    return `${splitVpnLabel} · ${hint}`;
+  };
+  const tunnels = [...groups.entries()].map(([key, list]) => ({
+    key,
+    title: titleFor(list[0]),
+    routes: list,
+  }));
+  return { lan, tunnels };
 }
 
 export function proxyRecoveryProtection(
@@ -346,7 +472,8 @@ export function Proxy({ section }: { section: string }) {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile, overview, transparent, tun, dns } = res.data;
+  const { center, profile, overview, transparent, tun, coexistence, dns } =
+    res.data;
   const transparentService = transparent.service;
   const transparentHost = transparent.host;
   const tunService = tun.service;
@@ -383,6 +510,34 @@ export function Proxy({ section }: { section: string }) {
           tunService.mode_state === "stopping"
         ? "warn"
         : "neutral";
+  const coexStatus = coexistenceStatus(coexistence);
+  const coexBlocking =
+    coexistence?.findings.filter((finding) => finding.blocking) ?? [];
+  const coexPreserved = preservedRouteGroups(
+    coexistence?.preserved_routes ?? [],
+    t("net.coexistence.preserved.split_vpn")
+  );
+  const coexRunningVpns =
+    coexistence?.detected_vpns.filter((provider) => provider.running) ?? [];
+  const coexIdleNames = (
+    coexistence?.findings.find(
+      (finding) => finding.scenario === "idle_system_utun"
+    )?.evidence ?? []
+  )
+    .map((evidence) => evidence.interface)
+    .filter((name) => name.length > 0);
+  const coexReconcile = coexistence?.reconcile;
+  const coexStrategy = profile.coexistence?.strategy ?? "auto";
+  const coexStrategyHint =
+    coexStrategy === "exclusive"
+      ? "net.coexistence.strategy_hint.exclusive"
+      : "net.coexistence.strategy_hint.auto";
+  const coexRoutesText = (routes: CoexistencePreservedRoute[]): string => {
+    const examples = routes.slice(0, 4).map((route) => route.destination);
+    return (
+      examples.join(", ") + (routes.length > 4 ? ` +${routes.length - 4}` : "")
+    );
+  };
   const transparentLive =
     transparentService.enabled &&
     transparentService.bridge_running &&
@@ -462,6 +617,18 @@ export function Proxy({ section }: { section: string }) {
   const saveRouting = (patch: Partial<Profile["runtime"]>) =>
     mutateProfile(
       { ...profile, runtime: { ...profile.runtime, ...patch } },
+      t("net.save")
+    );
+
+  const saveCoexistenceStrategy = (strategy: "auto" | "exclusive") =>
+    mutateProfile(
+      {
+        ...profile,
+        coexistence: {
+          ...(profile.coexistence ?? { strategy: "auto" }),
+          strategy,
+        },
+      },
       t("net.save")
     );
 
@@ -1441,6 +1608,398 @@ export function Proxy({ section }: { section: string }) {
           </details>
         )}
       </Panel>
+      <Panel
+        title={t("net.coexistence.title")}
+        actions={
+          <Tag tone={coexStatus.tone}>
+            {t(`net.coexistence.status.${coexStatus.key}`)}
+          </Tag>
+        }
+      >
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+            {t("net.coexistence.strategy")}
+            <select
+              aria-label={t("net.coexistence.strategy")}
+              className="form-input h-8 py-1 text-[13px] text-text-primary"
+              value={coexStrategy}
+              disabled={submit.busy}
+              onChange={(event) =>
+                void saveCoexistenceStrategy(
+                  event.target.value as "auto" | "exclusive"
+                )
+              }
+            >
+              <option value="auto">{t("net.coexistence.strategy.auto")}</option>
+              <option value="exclusive">
+                {t("net.coexistence.strategy.exclusive")}
+              </option>
+            </select>
+          </label>
+          <p className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
+            {t(coexStrategyHint)}
+          </p>
+        </div>
+        {!coexistence ? (
+          <Notice tone="neutral">{t("net.coexistence.status.loading")}</Notice>
+        ) : (
+          <>
+            {coexBlocking.length > 0 ? (
+              <Notice tone="bad">
+                {t(`net.coexistence.status.${coexStatus.key}`)}
+              </Notice>
+            ) : (
+              <p
+                className="text-xs leading-5 text-text-secondary"
+                data-testid="coexistence-summary"
+              >
+                {coexistence.preserved_routes.length +
+                  coexistence.preserved_dns.length >
+                0
+                  ? t("net.coexistence.summary.safe", {
+                      capture: coexistence.capture_routes.length
+                        ? coexistence.capture_routes.join(", ")
+                        : t("net.coexistence.none"),
+                      routes: coexistence.preserved_routes.length,
+                      dns: coexistence.preserved_dns.length,
+                    })
+                  : t("net.coexistence.summary.clean")}
+              </p>
+            )}
+            {coexBlocking.length > 0 && (
+              <div
+                className="flex flex-col gap-1.5"
+                data-testid="coexistence-conflicts"
+              >
+                <div className="text-xs font-medium text-text-secondary">
+                  {t("net.coexistence.conflicts_title")}
+                </div>
+                {coexBlocking.map((finding, index) => (
+                  <div
+                    key={`${finding.scenario}-${index}`}
+                    className="rounded-lg border border-border bg-card-secondary px-3 py-2"
+                  >
+                    <div className="text-[13px] font-medium">
+                      {t(coexistenceScenarioKey(finding.scenario))}
+                    </div>
+                    <div className="mt-1 flex flex-col gap-0.5">
+                      {finding.evidence.map((evidence, evidenceIndex) => (
+                        <code
+                          key={evidenceIndex}
+                          className="block break-all font-mono text-[11px] leading-4 text-text-secondary"
+                        >
+                          {evidenceLine(evidence, t)}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="grid gap-1.5 text-xs leading-5">
+              <div className="flex flex-wrap gap-x-2 gap-y-1">
+                <span className="text-text-secondary">
+                  {t("net.coexistence.capture")}
+                </span>
+                {coexistence.capture_routes.length ? (
+                  coexistence.capture_routes.map((route) => (
+                    <code
+                      key={route}
+                      className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
+                    >
+                      {route}
+                    </code>
+                  ))
+                ) : (
+                  <span>{t("net.coexistence.none")}</span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-x-2 gap-y-1">
+                <span className="text-text-secondary">
+                  {t("net.coexistence.egress")}
+                </span>
+                {coexistence.physical_egress.length ? (
+                  coexistence.physical_egress.map((egress) => (
+                    <code
+                      key={`${egress.family}-${egress.interface}`}
+                      className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
+                    >
+                      {egress.family === "v4" ? "IPv4" : "IPv6"}{" "}
+                      {egress.interface}
+                      {egress.gateway ? ` → ${egress.gateway}` : ""}
+                    </code>
+                  ))
+                ) : (
+                  <span>{t("net.coexistence.none")}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-col gap-1.5 border-t border-border pt-2 text-xs leading-5">
+              <div className="font-medium text-text-secondary">
+                {t("net.coexistence.preserved_title")}
+              </div>
+              {coexistence.preserved_routes.length === 0 && (
+                <p className="text-text-secondary">
+                  {t("net.coexistence.preserved.none")}
+                </p>
+              )}
+              {coexPreserved.lan.length > 0 && (
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium">
+                      {t("net.coexistence.preserved.lan")}
+                    </span>
+                    <Tag tone="neutral">
+                      {t("net.coexistence.owner.system")}
+                    </Tag>
+                    <span className="break-all text-text-secondary">
+                      {t("net.coexistence.preserved.routes_count", {
+                        count: coexPreserved.lan.length,
+                        examples: coexRoutesText(coexPreserved.lan),
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-text-secondary">
+                    {t("net.coexistence.preserved.lan_hint")}
+                  </p>
+                </div>
+              )}
+              {coexPreserved.tunnels.map((group) => (
+                <div key={group.key} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium">{group.title}</span>
+                    <Tag tone="neutral">
+                      {t(`net.coexistence.owner.${group.routes[0].owner}`)}
+                    </Tag>
+                    <span className="break-all text-text-secondary">
+                      {t("net.coexistence.preserved.routes_count", {
+                        count: group.routes.length,
+                        examples: coexRoutesText(group.routes),
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-text-secondary">
+                    {t("net.coexistence.preserved.tunnel_hint")}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-col gap-1 border-t border-border pt-2 text-xs leading-5">
+              <div className="font-medium text-text-secondary">
+                {t("net.coexistence.vpn_title")}
+              </div>
+              {coexRunningVpns.length === 0 ? (
+                <p className="text-text-secondary">
+                  {t("net.coexistence.vpn_none")}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {coexRunningVpns.map((provider) => (
+                    <span
+                      key={provider.id}
+                      className="inline-flex items-center gap-1.5 rounded bg-card-secondary px-2 py-0.5"
+                    >
+                      {provider.name}
+                      <span className="text-text-secondary">
+                        · {t("net.coexistence.vpn_detect_only")}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              {coexistence.local_proxies.length > 0 && (
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-medium text-text-secondary">
+                    {t("net.coexistence.local_proxies")}
+                  </span>
+                  <p className="break-all text-text-secondary">
+                    {t("net.coexistence.local_proxies_hint", {
+                      list: coexistence.local_proxies
+                        .map((proxy) => `${proxy.address} (${proxy.process})`)
+                        .join(", "),
+                    })}
+                  </p>
+                </div>
+              )}
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium text-text-secondary">
+                  {t("net.coexistence.dns_title")}
+                </span>
+                {coexistence.preserved_dns.length === 0 ? (
+                  <p className="text-text-secondary">
+                    {t("net.coexistence.dns_none")}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {coexistence.preserved_dns.map((item) => (
+                      <code
+                        key={`${item.suffix}-${item.servers.join(",")}`}
+                        className="break-all rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
+                      >
+                        {item.suffix} →{" "}
+                        {item.servers.join(", ") || t("net.coexistence.none")}
+                      </code>
+                    ))}
+                  </div>
+                )}
+                <p className="text-text-secondary">
+                  {t("net.coexistence.dns_hint")}
+                </p>
+              </div>
+              {coexIdleNames.length > 0 && (
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-medium text-text-secondary">
+                    {t("net.coexistence.idle_title")}
+                  </span>
+                  <p className="break-all text-text-secondary">
+                    {t("net.coexistence.idle_hint", {
+                      names: coexIdleNames.join(", "),
+                    })}
+                  </p>
+                </div>
+              )}
+              {coexReconcile && coexReconcile.state !== "idle" && (
+                <div
+                  className="flex flex-col gap-0.5"
+                  data-testid="coexistence-reconcile"
+                >
+                  <span className="font-medium text-text-secondary">
+                    {t("net.coexistence.reconcile", {
+                      state: t(
+                        `net.coexistence.reconcile.state.${coexReconcile.state}`
+                      ),
+                    })}
+                  </span>
+                  {coexReconcile.last_event && (
+                    <span className="break-all text-text-secondary">
+                      {t("net.coexistence.reconcile.event", {
+                        event: coexReconcile.last_event,
+                      })}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            <details className="text-xs leading-5 text-text-secondary">
+              <summary className="cursor-pointer">
+                {t("net.coexistence.advanced")}
+              </summary>
+              <div className="mt-1.5 flex flex-col gap-2">
+                <div>
+                  <div className="font-medium">
+                    {t("net.coexistence.adv.interfaces")}
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {coexistence.interfaces.map((item) => (
+                      <code
+                        key={item.name}
+                        className="block break-all font-mono text-[11px]"
+                      >
+                        {item.name} ·{" "}
+                        {item.addresses.join(", ") || t("net.coexistence.none")}{" "}
+                        · MTU {item.mtu ?? "-"}
+                        {item.provider_hint
+                          ? ` · ${item.provider_hint}`
+                          : ""} · {t(`net.coexistence.owner.${item.owner}`)}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+                {coexistence.preserved_routes.length > 0 && (
+                  <div>
+                    <div className="font-medium">
+                      {t("net.coexistence.adv.routes")}
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      {coexistence.preserved_routes.map((route) => (
+                        <code
+                          key={`${route.interface}-${route.destination}`}
+                          className="block break-all font-mono text-[11px]"
+                        >
+                          {route.destination} → {route.interface} ·{" "}
+                          {t(coexistenceScenarioKey(route.scenario))}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <div className="font-medium">
+                    {t("net.coexistence.adv.dns")}
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {coexistence.dns_resolvers.map((resolver, index) => (
+                      <code
+                        key={`${resolver.id}-${index}`}
+                        className="block break-all font-mono text-[11px]"
+                      >
+                        #{resolver.id} {resolver.domains.join(", ") || "*"} →{" "}
+                        {resolver.nameservers.join(", ")}
+                        {resolver.interface
+                          ? ` · ${resolver.interface}`
+                          : ""} · {resolver.role}
+                      </code>
+                    ))}
+                  </div>
+                  {coexistence.fallback_system_dns.length > 0 && (
+                    <code className="mt-0.5 block break-all font-mono text-[11px]">
+                      {t("net.coexistence.adv.fallback_dns")}:{" "}
+                      {coexistence.fallback_system_dns.join(", ")}
+                    </code>
+                  )}
+                </div>
+                <div>
+                  <div className="font-medium">
+                    {t("net.coexistence.adv.own")}
+                  </div>
+                  {coexistence.own.interface ||
+                  coexistence.own.journal_present ? (
+                    <code className="block break-all font-mono text-[11px]">
+                      {t("net.coexistence.adv.journal", {
+                        ifname: coexistence.own.interface ?? "-",
+                        stage: coexistence.own.journal_stage ?? "-",
+                        pending: coexistence.own.journal_pending
+                          ? "true"
+                          : "false",
+                      })}
+                      {coexistence.own.routes.length > 0
+                        ? ` · ${coexistence.own.routes.join(", ")}`
+                        : ""}
+                    </code>
+                  ) : (
+                    <code className="block font-mono text-[11px]">
+                      {t("net.coexistence.adv.own_none")}
+                    </code>
+                  )}
+                </div>
+                {coexistence.limitations.length > 0 && (
+                  <div>
+                    <div className="font-medium">
+                      {t("net.coexistence.adv.limitations")}
+                    </div>
+                    {coexistence.limitations.map((item, index) => (
+                      <code
+                        key={index}
+                        className="block break-all font-mono text-[11px]"
+                      >
+                        {item}
+                      </code>
+                    ))}
+                  </div>
+                )}
+                <div>
+                  <div className="font-medium">
+                    {t("net.coexistence.adv.summary")}
+                  </div>
+                  <code className="block break-all font-mono text-[11px]">
+                    {coexistence.summary}
+                  </code>
+                </div>
+              </div>
+            </details>
+          </>
+        )}
+      </Panel>
       {center.app_ingresses.length > 0 && (
         <Link to="/network/apps" className="link self-start text-xs">
           {t("net.proxy.app_ingress_link", { n: center.app_ingresses.length })}{" "}
@@ -1546,6 +2105,14 @@ export function Proxy({ section }: { section: string }) {
                     {tunSimulated && tunService.enabled
                       ? t("net.proxy.simulation")
                       : t(tunStatusKey)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2.5">
+                  <dt>{t("net.coexistence.title")}</dt>
+                  <dd>
+                    <Tag tone={coexStatus.tone}>
+                      {t(`net.coexistence.status.${coexStatus.key}`)}
+                    </Tag>
                   </dd>
                 </div>
               </dl>

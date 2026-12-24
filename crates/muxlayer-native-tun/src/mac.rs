@@ -190,17 +190,39 @@ impl NativeSystem for MacNativeSystem {
 
     fn delete_route_if_owned(&self, route: &RouteSpec) -> Result<RouteDeleteOutcome, MeshError> {
         route.validate()?;
-        let probe = route.probe_address();
-        match self.route_lookup(probe)? {
-            None => return Ok(RouteDeleteOutcome::AlreadyAbsent),
-            Some(lookup) if lookup.cloned => return Ok(RouteDeleteOutcome::AlreadyAbsent),
-            Some(lookup) if !lookup.matches(route) => {
+        let lookups = || -> Result<Vec<RouteLookup>, MeshError> {
+            let mut found = Vec::new();
+            for probe in route.probe_addresses() {
+                if let Some(lookup) = self.route_lookup(probe)? {
+                    found.push(lookup);
+                }
+            }
+            Ok(found)
+        };
+        let before = lookups()?;
+        if !before.iter().any(|lookup| lookup.matches(route)) {
+            if let Some(lookup) = before
+                .iter()
+                .find(|lookup| !lookup.cloned && lookup.prefix_len == Some(route.prefix_len))
+            {
                 return Ok(RouteDeleteOutcome::Conflict(format!(
                     "route now belongs to {} (gateway {:?})",
                     lookup.interface, lookup.gateway
-                )))
+                )));
             }
-            Some(_) => {}
+            let probe_count = route.probe_addresses().len();
+            let shadowed = probe_count > 0
+                && before.len() == probe_count
+                && before.iter().all(|lookup| {
+                    !lookup.cloned && lookup.prefix_len.unwrap_or(0) > route.prefix_len
+                });
+            if shadowed {
+                return Ok(RouteDeleteOutcome::Conflict(
+                    "every probe is shadowed by a more specific foreign route; route absence is not provable"
+                        .to_owned(),
+                ));
+            }
+            return Ok(RouteDeleteOutcome::AlreadyAbsent);
         }
         let args = route_command_args("delete", route);
         let output = run(ROUTE, &args)?;
@@ -208,28 +230,22 @@ impl NativeSystem for MacNativeSystem {
             // The kernel may remove a route together with its interface, or
             // reject `-interface` on delete. Only report success when the
             // route is verifiably no longer ours.
-            match self.route_lookup(probe)? {
-                None => return Ok(RouteDeleteOutcome::AlreadyAbsent),
-                Some(lookup) if lookup.cloned || !lookup.matches(route) => {
-                    return Ok(RouteDeleteOutcome::AlreadyAbsent)
-                }
-                Some(_) => {
-                    return Ok(RouteDeleteOutcome::Conflict(format!(
-                        "route delete failed: {}",
-                        output.stderr.trim()
-                    )))
-                }
+            let after = lookups()?;
+            if !after.iter().any(|lookup| lookup.matches(route)) {
+                return Ok(RouteDeleteOutcome::AlreadyAbsent);
             }
+            return Ok(RouteDeleteOutcome::Conflict(format!(
+                "route delete failed: {}",
+                output.stderr.trim()
+            )));
         }
-        match self.route_lookup(probe)? {
-            None => Ok(RouteDeleteOutcome::Removed),
-            Some(lookup) if lookup.cloned || !lookup.matches(route) => {
-                Ok(RouteDeleteOutcome::Removed)
-            }
-            Some(_) => Ok(RouteDeleteOutcome::Conflict(
+        let after = lookups()?;
+        if after.iter().any(|lookup| lookup.matches(route)) {
+            return Ok(RouteDeleteOutcome::Conflict(
                 "route still points at the native TUN after delete".to_owned(),
-            )),
+            ));
         }
+        Ok(RouteDeleteOutcome::Removed)
     }
 
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {
