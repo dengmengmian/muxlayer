@@ -1320,3 +1320,104 @@ fn transparent_identity_sanitizer_is_shared_by_bridge() {
     assert!(identity.process_pid.is_none());
     assert!(identity.executable_path.is_none());
 }
+
+fn checksum16(bytes: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut chunks = bytes.chunks_exact(2);
+    for chunk in &mut chunks {
+        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    if let Some(&last) = chunks.remainder().first() {
+        sum += u32::from(last) << 8;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn ipv4_tcp_syn() -> Vec<u8> {
+    let src = [10u8, 255, 0, 2];
+    let dst = [127u8, 0, 0, 1];
+    let mut tcp = vec![0u8; 20];
+    tcp[0..2].copy_from_slice(&40_000u16.to_be_bytes());
+    tcp[2..4].copy_from_slice(&9u16.to_be_bytes());
+    tcp[4..8].copy_from_slice(&1000u32.to_be_bytes());
+    tcp[12] = 0x50;
+    tcp[13] = 0x02;
+    tcp[14..16].copy_from_slice(&65_535u16.to_be_bytes());
+    let mut pseudo = Vec::new();
+    pseudo.extend_from_slice(&src);
+    pseudo.extend_from_slice(&dst);
+    pseudo.push(0);
+    pseudo.push(6);
+    pseudo.extend_from_slice(&(tcp.len() as u16).to_be_bytes());
+    pseudo.extend_from_slice(&tcp);
+    let tcp_checksum = checksum16(&pseudo);
+    tcp[16..18].copy_from_slice(&tcp_checksum.to_be_bytes());
+
+    let mut packet = vec![0u8; 40];
+    packet[0] = 0x45;
+    packet[2..4].copy_from_slice(&40u16.to_be_bytes());
+    packet[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+    packet[8] = 64;
+    packet[9] = 6;
+    packet[12..16].copy_from_slice(&src);
+    packet[16..20].copy_from_slice(&dst);
+    let ip_checksum = checksum16(&packet[..20]);
+    packet[10..12].copy_from_slice(&ip_checksum.to_be_bytes());
+    packet[20..].copy_from_slice(&tcp);
+    packet
+}
+
+#[tokio::test]
+async fn authenticated_bridge_tun_session_exchanges_raw_packets() {
+    let _serialized = serialize_services().await;
+    let dir = temp_dir("tun-bridge");
+    let proxy = spawn_http_proxy().await;
+    let echo = spawn_echo().await;
+    let service = open_service(&dir).await;
+    let mut profile = build_profile(proxy.addr, echo.addr.port());
+    profile.inbound.transparent_enabled = true;
+    service.save_profile(profile).await.unwrap();
+    let outcome = service.set_connected(true, true).await.unwrap();
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let token = std::fs::read_to_string(&bridge.token_path).unwrap();
+
+    let (mut stream, auth) = hello(Path::new(&bridge.socket_path), &token).await;
+    assert!(auth.ok, "authenticated bridge hello");
+    assert!(auth.gateway_available);
+    write_line(&mut stream, &TransparentRequest::TunSession).await;
+
+    let syn = ipv4_tcp_syn();
+    stream
+        .write_all(&(syn.len() as u32).to_be_bytes())
+        .await
+        .unwrap();
+    stream.write_all(&syn).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut length = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut length))
+        .await
+        .expect("TUN reply length before timeout")
+        .expect("TUN reply length");
+    let reply_len = u32::from_be_bytes(length) as usize;
+    assert!(reply_len >= 40 && reply_len <= 65_535);
+    let mut reply = vec![0u8; reply_len];
+    tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut reply))
+        .await
+        .expect("TUN reply body before timeout")
+        .expect("TUN reply body");
+    assert_eq!(reply[0] >> 4, 4);
+    assert_eq!(reply[9], 6, "reply is TCP");
+    assert_eq!(&reply[12..16], &[127, 0, 0, 1]);
+    assert_eq!(&reply[16..20], &[10, 255, 0, 2]);
+    let tcp = &reply[20..];
+    assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 9);
+    assert_eq!(u16::from_be_bytes([tcp[2], tcp[3]]), 40_000);
+    assert_eq!(tcp[13] & 0x12, 0x12, "SYN-ACK flags");
+    // Dropping the authenticated stream ends the tunnel session cleanly.
+    drop(stream);
+}

@@ -30,6 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 shadowsocks.workspace = true
 sha2.workspace = true
+smoltcp.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
 zeroize.workspace = true

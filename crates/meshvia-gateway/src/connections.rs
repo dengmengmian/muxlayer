@@ -32,6 +32,10 @@ pub enum ConnectionProtocol {
     TransparentTcp,
     /// A UDP flow delivered by the platform transparent proxy ingress.
     TransparentUdp,
+    /// A TCP flow delivered by the native TUN packet data plane.
+    TunTcp,
+    /// A UDP flow delivered by the native TUN packet data plane.
+    TunUdp,
 }
 
 impl ConnectionProtocol {
@@ -43,12 +47,14 @@ impl ConnectionProtocol {
             Self::Socks5Udp => "socks5_udp",
             Self::TransparentTcp => "transparent_tcp",
             Self::TransparentUdp => "transparent_udp",
+            Self::TunTcp => "tun_tcp",
+            Self::TunUdp => "tun_udp",
         }
     }
 
     pub const fn network(self) -> &'static str {
         match self {
-            Self::Socks5Udp | Self::TransparentUdp => "udp",
+            Self::Socks5Udp | Self::TransparentUdp | Self::TunUdp => "udp",
             _ => "tcp",
         }
     }
@@ -217,6 +223,17 @@ impl IngressTag {
             app_policy_id: policy_id.map(str::to_owned),
             app_key: app_key.map(str::to_owned),
             app_label: label.map(str::to_owned),
+        }
+    }
+
+    /// Native TUN ingress. Packet Tunnel cannot provide a reliable per-flow
+    /// application identity, so no application policy fields are claimed.
+    pub fn tun() -> Self {
+        Self {
+            ingress: "tun".to_owned(),
+            app_policy_id: None,
+            app_key: None,
+            app_label: None,
         }
     }
 }

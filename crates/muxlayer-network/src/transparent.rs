@@ -70,10 +70,20 @@ pub struct TransparentAuthReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TransparentRequest {
-    Evaluate { meta: TransparentFlowMeta },
-    TcpFlow { meta: TransparentFlowMeta },
-    UdpFlow { meta: TransparentFlowMeta },
+    Evaluate {
+        meta: TransparentFlowMeta,
+    },
+    TcpFlow {
+        meta: TransparentFlowMeta,
+    },
+    UdpFlow {
+        meta: TransparentFlowMeta,
+    },
     Status,
+    /// Switch this authenticated connection to the native TUN packet session:
+    /// every following message is `u32be length | raw IP packet` in both
+    /// directions. The connection never returns to JSON requests.
+    TunSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,6 +605,24 @@ async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
                 if send_json_line(&mut stream, &reply).await.is_err() {
                     return;
                 }
+            }
+            TransparentRequest::TunSession => {
+                let plane = meshvia_gateway::tun::TunDataPlane::new(
+                    context.runtime.clone(),
+                    meshvia_gateway::tun::TunConfig::default(),
+                );
+                let (reader, writer) = meshvia_gateway::tun::split_framed_packet_stream(stream);
+                let result = plane
+                    .run(Box::new(reader), Box::new(writer), CancellationToken::new())
+                    .await;
+                if let Err(error) = result {
+                    eprintln!(
+                        "[tun-bridge] packet session ended with error: {} ({})",
+                        error.code.name(),
+                        error.context.as_deref().unwrap_or("")
+                    );
+                }
+                return;
             }
             TransparentRequest::TcpFlow { meta } => {
                 let resolved = match prepare_flow(&context, &meta) {
