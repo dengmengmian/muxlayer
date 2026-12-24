@@ -20,6 +20,7 @@ export const network: MessageTable = {
   "net.tab.extensions": ["系统扩展", "System extensions"],
   "net.proxy.scope": ["接管范围", "Traffic capture"],
   "net.proxy.manage": ["管理", "Manage"],
+  "net.default_profile": ["默认配置", "Default profile"],
   "net.proxy.unavailable_build": [
     "当前构建不可用",
     "Unavailable in this build",

@@ -168,7 +168,11 @@ export function NetworkCenter() {
               title={t("net.proxy.manage_profiles")}
             >
               <Layers className="size-4 flex-none" />
-              <span className="truncate">{data.profile_name}</span>
+              <span className="truncate">
+                {data.profile_name === "默认配置"
+                  ? t("net.default_profile")
+                  : data.profile_name}
+              </span>
             </Link>
           )}
         </div>
