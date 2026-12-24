@@ -168,11 +168,15 @@ pub fn set_selection(request_id: &str, selection: &ProviderSelection) {
         e.request.route_profile_id =
             Some(selection.route_profile_id.clone()).filter(|id| !id.is_empty());
     });
+}
+
+// Report URLs only after the attempt order and provider have been resolved.
+pub fn set_attempt_provider(request_id: &str, provider: &crate::models::provider::Provider) {
     muxlayer_network::ai::request_selection(
         request_id,
-        &selection.provider.id,
-        &selection.provider.name,
-        &provider_hosts(&selection.provider),
+        &provider.id,
+        &provider.name,
+        &provider_hosts(provider),
     );
 }
 

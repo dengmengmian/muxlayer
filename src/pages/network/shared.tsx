@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import type {
   ConfigIssue,
   GatewayStatus,
+  Profile,
   ProxyGroup,
   ProxyNode,
   Rule,
@@ -145,6 +146,17 @@ export function extensionStatus(host: TransparentHostStatus): {
     tone: "neutral",
     ready: false,
   };
+}
+
+export function takeoverModes(
+  inbound: Profile["inbound"],
+  t: ReturnType<typeof useI18n>["t"]
+) {
+  const modes: string[] = [];
+  if (inbound.system_proxy) modes.push(t("net.proxy.system_proxy_col"));
+  if (inbound.transparent_enabled) modes.push(t("net.transparent.title"));
+  if (inbound.tun_enabled) modes.push("TUN");
+  return modes;
 }
 
 export function useSubmit() {

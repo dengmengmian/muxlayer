@@ -1329,7 +1329,7 @@ impl NetworkService {
         })
     }
 
-    fn sync_https_debug(&self, profile: &Profile) -> NetworkResult<()> {
+    fn https_settings(profile: &Profile) -> HttpsDebugSettings {
         let excluded: BTreeSet<&str> = profile
             .capture
             .excluded_hosts
@@ -1344,15 +1344,18 @@ impl NetworkService {
             .map(|host| host.trim().to_owned())
             .filter(|host| !excluded.contains(host.as_str()))
             .collect();
-        let settings = HttpsDebugSettings {
+        HttpsDebugSettings {
             enabled: profile.capture.mitm_enabled && !authorized_hosts.is_empty(),
             authorized_hosts,
             max_body_bytes: profile.capture.max_body_bytes as usize,
             max_records: profile.capture.max_records as usize,
-        };
+        }
+    }
+
+    fn sync_https_debug(&self, profile: &Profile) -> NetworkResult<()> {
         self.runtime
             .https_debug()
-            .set_settings(settings)
+            .set_settings(Self::https_settings(profile))
             .map_err(NetworkError::from)
     }
 
@@ -1558,6 +1561,21 @@ impl NetworkService {
             .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
         let old_status = self.runtime.status().await;
         let was_running = old_status.state == GatewayState::Running;
+        if was_running {
+            // The native extension is attached to the active profile and its policy snapshot.
+            let current = self.get_active_profile()?;
+            let extension_owned =
+                self.mode_owns(NetworkMode::TransparentProxy) || self.mode_owns(NetworkMode::Tun);
+            if (extension_owned && current.id != new_active.id)
+                || current.inbound.transparent_enabled != new_active.inbound.transparent_enabled
+                || current.inbound.tun_enabled != new_active.inbound.tun_enabled
+            {
+                return Err(NetworkError::new(
+                    "profile_requires_disconnect",
+                    "接管方式发生变化，请先停止本地代理再切换配置",
+                ));
+            }
+        }
         let old_target = self.current_target(&old_status);
         let old_proxy = if was_running {
             Some(self.system_proxy_status_async(&old_status).await?)
@@ -1570,10 +1588,10 @@ impl NetworkService {
                 Ok(compiled) => compiled,
                 Err(issues) => return Err(issues_to_error(issues)),
             };
+            self.sync_https_debug(&new_active)?;
             self.resolver.set_formats_for_profile(&new_active);
             self.dns.update_config(new_active.dns.clone());
             self.runtime.set_dns_config(gateway_dns_config(&new_active));
-            self.sync_https_debug(&new_active)?;
             self.sync_quota_meta(&new_active);
             let mut gateway_config = compiled.config;
             gateway_config.enabled = true;
@@ -1627,14 +1645,19 @@ impl NetworkService {
                 }
             }
         } else {
-            self.resolver.set_formats_for_profile(&new_active);
-            self.dns.update_config(new_active.dns.clone());
-            self.runtime.set_dns_config(gateway_dns_config(&new_active));
-            self.sync_https_debug(&new_active)?;
-            self.sync_quota_meta(&new_active);
+            Self::https_settings(&new_active)
+                .validate()
+                .map_err(NetworkError::from)?;
         }
         match self.store.save(&candidate) {
             Ok(saved) => {
+                if !was_running {
+                    self.sync_https_debug(&new_active)?;
+                    self.resolver.set_formats_for_profile(&new_active);
+                    self.dns.update_config(new_active.dns.clone());
+                    self.runtime.set_dns_config(gateway_dns_config(&new_active));
+                    self.sync_quota_meta(&new_active);
+                }
                 if !removed_secret_refs.is_empty() {
                     self.delete_secrets(removed_secret_refs).await;
                 }
@@ -1930,7 +1953,17 @@ impl NetworkService {
         let merged = self.store.load()?;
         let old_active = merged.active().cloned();
         let mut candidate = merged;
-        for profile in imported.profiles {
+        for mut profile in imported.profiles {
+            // Importing a domain list does not grant permission to decrypt traffic.
+            profile.capture.mitm_enabled = false;
+            if self.mode_owns(NetworkMode::TransparentProxy)
+                && candidate.active_profile.as_ref() == Some(&profile.id)
+            {
+                return Err(NetworkError::new(
+                    "profile_requires_disconnect",
+                    "请先停止透明应用代理，再导入当前配置",
+                ));
+            }
             let old = candidate.profile(&profile.id).cloned();
             let prepared = Self::prepare_profile_for_save(&profile, old.as_ref());
             if let Some(slot) = candidate.profile_mut(&prepared.id) {
@@ -3105,15 +3138,16 @@ impl NetworkService {
                 warnings,
             })
         } else {
-            if !self.mode_owns(NetworkMode::Tun) {
-                self.mode_request_stop(NetworkMode::TransparentProxy);
-                self.stop_transparent_bridge_inner().await;
-                self.mode_confirm_stopped(NetworkMode::TransparentProxy);
+            if self.mode_owns(NetworkMode::Tun) {
+                return Err(NetworkError::new(
+                    "tun_stop_incomplete",
+                    "TUN 尚未停止，已保留本地代理，请重试",
+                ));
             }
             // Restore the system proxy before the listener disappears.
             let status = self.runtime.status().await;
             let proxy_status = self.system_proxy_status_async(&status).await?;
-            if proxy_status.owned {
+            if proxy_status.owned || self.mode_owns(NetworkMode::SystemProxy) {
                 self.mode_request_stop(NetworkMode::SystemProxy);
                 let manager = self.system_proxy.clone();
                 match tokio::task::spawn_blocking(move || manager.disable(false)).await {
@@ -3123,17 +3157,25 @@ impl NetworkService {
                             NetworkMode::SystemProxy,
                             &mesh_error_text(&error),
                         );
-                        warnings.push(format!(
-                            "系统代理未能正常恢复：{}（已保留恢复记录）",
-                            mesh_error_text(&error)
+                        return Err(NetworkError::with_detail(
+                            "system_proxy_restore_failed",
+                            "系统代理未能恢复，已保留本地代理，请重试",
+                            mesh_error_text(&error),
                         ));
                     }
                     Err(error) => {
                         self.mode_fail_connected(NetworkMode::SystemProxy, &error.to_string());
-                        warnings.push(format!("系统代理恢复任务失败：{error}"));
+                        return Err(NetworkError::with_detail(
+                            "system_proxy_restore_failed",
+                            "系统代理恢复任务失败，已保留本地代理，请重试",
+                            error.to_string(),
+                        ));
                     }
                 }
             }
+            self.mode_request_stop(NetworkMode::TransparentProxy);
+            self.stop_transparent_bridge_inner().await;
+            self.mode_confirm_stopped(NetworkMode::TransparentProxy);
             let status = self.runtime.stop().await.map_err(NetworkError::from)?;
             let system_proxy = self.system_proxy_status_async(&status).await?;
             Ok(ConnectOutcome {
@@ -3631,6 +3673,10 @@ impl NetworkService {
         }
         drop(_op);
         self.tun_status().await
+    }
+
+    pub fn owns_tun(&self) -> bool {
+        self.mode_owns(NetworkMode::Tun)
     }
 
     pub async fn tun_status(&self) -> NetworkResult<TunStatus> {
@@ -5062,6 +5108,9 @@ impl AiHooks for NetworkService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(pending) = map.get_mut(request_id) {
+            if pending.provider_id.as_deref() != Some(provider_id) {
+                pending.provider_hosts.clear();
+            }
             pending.provider_id = Some(provider_id.to_owned());
             pending.provider_name = Some(provider_name.to_owned());
             if !provider_hosts.is_empty() {
@@ -5085,16 +5134,15 @@ impl AiHooks for NetworkService {
             .as_ref()
             .map(|profile| profile.ai_routing.enabled)
             .unwrap_or(false);
-        // Candidate upstream hosts: from the provider URLs reported by Model
-        // Gateway plus the configured provider->host AI route.
+        // A saved route is only a hint when this attempt has no reported URLs.
         let mut hosts: Vec<String> = pending
             .provider_hosts
             .iter()
             .map(|host| normalize_ai_host(host))
             .filter(|host| !host.is_empty())
             .collect();
-        if let Some(profile) = &profile {
-            if let Some(provider_id) = &pending.provider_id {
+        if let (Some(profile), Some(provider_id)) = (&profile, &pending.provider_id) {
+            if hosts.is_empty() {
                 for route in &profile.ai_routing.providers {
                     if &route.provider_id == provider_id {
                         let host = normalize_ai_host(&route.host);
@@ -5107,25 +5155,27 @@ impl AiHooks for NetworkService {
         }
         hosts.sort();
         hosts.dedup();
-        let local_bypass = hosts.iter().any(|host| {
-            host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".local")
-        });
+        let local_bypass = !hosts.is_empty()
+            && hosts.iter().all(|host| {
+                host == "localhost"
+                    || host == "127.0.0.1"
+                    || host == "::1"
+                    || host.ends_with(".local")
+            });
         let mut links: Vec<AiConnectionLink> = Vec::new();
-        if !local_bypass && ai_enabled {
+        if !local_bypass && ai_enabled && !hosts.is_empty() {
             let snapshot = self.runtime.connections();
             for connection in &snapshot.connections {
                 if connection.app_policy_id.as_deref() != Some("ai_gateway") {
                     continue;
                 }
-                if !hosts.is_empty()
-                    && !hosts.iter().any(|host| {
-                        connection.target_host.eq_ignore_ascii_case(host)
-                            || connection
-                                .target_host
-                                .to_ascii_lowercase()
-                                .ends_with(&format!(".{host}"))
-                    })
-                {
+                if !hosts.iter().any(|host| {
+                    connection.target_host.eq_ignore_ascii_case(host)
+                        || connection
+                            .target_host
+                            .to_ascii_lowercase()
+                            .ends_with(&format!(".{host}"))
+                }) {
                     continue;
                 }
                 let connection_start = connection.started_at_ms;
@@ -5153,11 +5203,7 @@ impl AiHooks for NetworkService {
         } else if gateway_controlled {
             (
                 "专用 AI 入口连接记录（目标主机 + 时间窗口匹配）".to_owned(),
-                if hosts.is_empty() {
-                    "未识别供应商域名：按 AI 入口与时间窗口关联".to_owned()
-                } else {
-                    "出口与规则来自实际承接该连接的网关记录".to_owned()
-                },
+                "出口与规则来自实际承接该连接的网关记录".to_owned(),
             )
         } else {
             (
@@ -5620,6 +5666,28 @@ mod tun_control_tests {
     fn test_service(dir: &PathBuf) -> Arc<NetworkService> {
         let secrets = Arc::new(MemorySecretStore::default());
         NetworkService::open_with(dir, secrets, SystemProxyManager::new(dir)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_tun_stop_prevents_gateway_shutdown() {
+        let dir = temp_service_dir("failed-stop");
+        let service = test_service(&dir);
+        service
+            .apply_profile_to_runtime(&Profile::default(), true)
+            .await
+            .unwrap();
+        service
+            .mode_start(NetworkMode::Tun, &EnvironmentOwnership::default())
+            .unwrap();
+        service.mode_confirm_connected(NetworkMode::Tun);
+        service.begin_tun_stop().await.unwrap();
+        service.fail_tun_stop("timeout").await.unwrap();
+        assert!(service.set_connected(false, false).await.is_err());
+        assert!(service.tun_status().await.unwrap().gateway_ready);
+        service.finish_tun_stop().await.unwrap();
+        service.set_connected(false, false).await.unwrap();
+        assert!(!service.tun_status().await.unwrap().gateway_ready);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

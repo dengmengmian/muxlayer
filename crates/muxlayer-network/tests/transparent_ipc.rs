@@ -1139,6 +1139,24 @@ async fn ipc_udp_flow_round_trips_and_refuses_unsupported_or_blocked_exits() {
 }
 
 #[tokio::test]
+async fn active_bridge_blocks_unsynchronized_profile_replacement() {
+    let _serialized = serialize_services().await;
+    let service = open_service(&temp_dir("switch")).await;
+    let original = service.get_active_profile().unwrap();
+    service.set_connected(true, false).await.unwrap();
+    service.set_transparent_enabled(true).await.unwrap();
+    assert!(service.create_profile("next").await.is_err());
+    assert_eq!(service.get_active_profile().unwrap().id, original.id);
+    let status = service.transparent_status().await.unwrap();
+    assert!(status.enabled && status.bridge_running);
+    service.set_transparent_enabled(false).await.unwrap();
+    service.create_profile("next").await.unwrap();
+    let status = service.transparent_status().await.unwrap();
+    assert!(!status.enabled && !status.bridge_running);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
 async fn transparent_enable_requires_running_gateway_and_closes_cleanly() {
     let _serialized = serialize_services().await;
     let dir = temp_dir("ipc-lifecycle");

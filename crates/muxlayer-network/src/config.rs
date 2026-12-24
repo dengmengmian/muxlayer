@@ -2134,11 +2134,11 @@ impl CapturePolicy {
                 "抓包记录上限需为 1..=4096",
             ));
         }
-        if self.max_body_bytes == 0 || self.max_body_bytes > 8 * 1024 * 1024 {
+        if self.max_body_bytes == 0 || self.max_body_bytes > 4 * 1024 * 1024 {
             issues.push(ConfigIssue::blocking(
                 "invalid_capture_body_limit",
                 "capture.max_body_bytes",
-                "抓包正文上限需为 1..=8MiB",
+                "抓包正文上限需为 1..=4MiB",
             ));
         }
         for (index, host) in self.authorized_hosts.iter().enumerate() {

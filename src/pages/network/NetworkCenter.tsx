@@ -26,6 +26,7 @@ import { Rules } from "./Rules";
 import { Settings } from "./Settings";
 import {
   notifyNetworkChanged,
+  takeoverModes,
   useLocalize,
   useResource,
   useSubmit,
@@ -116,9 +117,7 @@ export function NetworkCenter() {
     await submit.run(async () => {
       if (!running) {
         const { inbound } = await networkApi.getActiveProfile();
-        const modes = [];
-        if (inbound.system_proxy) modes.push(t("net.proxy.system_proxy_col"));
-        if (inbound.transparent_enabled) modes.push(t("net.transparent.title"));
+        const modes = takeoverModes(inbound, t);
         if (
           modes.length &&
           (!confirmed || modes.some((mode) => !startScope.includes(mode)))

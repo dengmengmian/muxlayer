@@ -228,6 +228,7 @@ async fn attempt_gemini_provider(
     provider: &Provider,
     candidate: &ProviderCandidate,
 ) -> Attempt<Response> {
+    activity::set_attempt_provider(ctx.request_id, provider);
     let state = ctx.state;
     let is_stream = ctx.is_stream;
     let start = ctx.start;

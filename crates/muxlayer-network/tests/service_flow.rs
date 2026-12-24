@@ -69,6 +69,7 @@ fn setting(enabled: bool, host: &str, port: u16) -> ProxySetting {
 }
 
 struct FakeSetup {
+    reject_writes: std::sync::atomic::AtomicBool,
     service: String,
     settings: Mutex<SystemProxySnapshot>,
     calls: AtomicUsize,
@@ -78,6 +79,7 @@ impl FakeSetup {
     fn new(snapshot: SystemProxySnapshot) -> Arc<Self> {
         Arc::new(Self {
             service: snapshot.service.clone(),
+            reject_writes: std::sync::atomic::AtomicBool::new(false),
             settings: Mutex::new(snapshot),
             calls: AtomicUsize::new(0),
         })
@@ -91,6 +93,13 @@ impl FakeSetup {
 impl NetworkSetup for FakeSetup {
     fn run(&self, program: &str, args: &[&str]) -> Result<String, MeshError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.reject_writes.load(Ordering::SeqCst)
+            && args.first().is_some_and(|arg| arg.starts_with("-set"))
+        {
+            return Err(MeshError::new(
+                meshvia_types::ErrorCode::SystemProxyRestoreFailed,
+            ));
+        }
         if program == "route" {
             return Ok("interface: en5\n".to_owned());
         }
@@ -1232,6 +1241,100 @@ async fn dns_runtime_is_used_for_cidr_matching_and_direct_routing() {
 }
 
 #[tokio::test]
+async fn failed_proxy_restore_keeps_listener_alive_for_retry() {
+    let dir = temp_dir("restore-retry");
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, Arc::new(MemorySecretStore::default()), fake.clone());
+    let mut profile = Profile::default();
+    profile.inbound.system_proxy = true;
+    service.save_profile(profile).await.unwrap();
+    let active = service.set_connected(true, false).await.unwrap();
+    assert!(active.system_proxy.owned);
+    let addr = ("127.0.0.1", fake.snapshot().web.port);
+    fake.reject_writes.store(true, Ordering::SeqCst);
+    assert!(service.set_connected(false, false).await.is_err());
+    assert!(fake.snapshot().web.enabled);
+    TcpStream::connect(addr)
+        .await
+        .expect("proxy must remain reachable");
+    fake.reject_writes.store(false, Ordering::SeqCst);
+    service.set_connected(false, false).await.unwrap();
+    assert!(!fake.snapshot().web.enabled);
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[tokio::test]
+async fn failed_disk_write_preserves_stopped_dns() {
+    let dir = temp_dir("offline-save");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut profile = service.get_active_profile().unwrap();
+    profile.dns.cache = !profile.dns.cache;
+    std::fs::create_dir(dir.join("profiles.json.tmp")).unwrap();
+    assert!(service.save_profile(profile).await.is_err());
+    assert_eq!(
+        service.get_active_profile().unwrap().dns,
+        service.dns_state().config
+    );
+}
+
+#[tokio::test]
+async fn rejected_import_never_applies_dns_overrides() {
+    let dir = temp_dir("invalid-import");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    service.set_connected(true, false).await.unwrap();
+    let mut config = service.get_config().unwrap();
+    let id = service.get_active_profile().unwrap().id;
+    let profile = config.profile_mut(&id).unwrap();
+    profile
+        .dns
+        .hosts
+        .insert("review.invalid".into(), vec!["192.0.2.9".into()]);
+    profile.capture.max_body_bytes = 5 * 1024 * 1024;
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(service.import_native_config(&json).await.is_err());
+    assert_eq!(
+        service.get_active_profile().unwrap().dns,
+        service.dns_state().config
+    );
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_import_requires_local_https_authorization() {
+    let dir = temp_dir("import-debug");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    service.set_connected(true, false).await.unwrap();
+    let mut config = service.get_config().unwrap();
+    let id = service.get_active_profile().unwrap().id;
+    let profile = config.profile_mut(&id).unwrap();
+    profile.capture.mitm_enabled = true;
+    profile.capture.authorized_hosts = vec!["review.invalid".into()];
+    let saved = service
+        .import_native_config(&serde_json::to_string(&config).unwrap())
+        .await
+        .unwrap();
+    assert!(!service.https_debug_view().settings.enabled);
+    assert!(!saved.active().unwrap().capture.mitm_enabled);
+    assert_eq!(
+        saved.active().unwrap().capture.authorized_hosts,
+        ["review.invalid"]
+    );
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
 async fn system_proxy_takeover_restore_and_crash_recovery_use_the_transaction() {
     let dir = temp_dir("sysproxy");
     let secrets = Arc::new(MemorySecretStore::default());
@@ -1532,6 +1635,43 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
         .is_some_and(|label| label.contains("ai.test.example")));
     assert!(link.upload_bytes > 0);
     assert!(link.download_bytes >= "ai-origin-ok".len() as u64);
+
+    // A local first attempt must not classify the remote retry as loopback.
+    service.ai_started("retry", "Codex", "/v1/responses");
+    service.ai_selection("retry", "local", "Local", &["127.0.0.1".into()]);
+    service.ai_selection("retry", "prov-1", "Provider One", &[]);
+    let response = client
+        .get(format!(
+            "http://ai.test.example:{}/retry",
+            origin.addr.port()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "ai-origin-ok");
+    service.ai_finished("retry");
+    let retry = &service.ai_correlation_view().unwrap().correlations[0];
+    assert!(retry.gateway_controlled && !retry.local_bypass);
+    assert_eq!(retry.provider_hosts, ["ai.test.example"]);
+
+    // A reported destination takes precedence over a stale per-provider route.
+    service.ai_started("retry-local", "Codex", "/v1/responses");
+    service.ai_selection("retry-local", "other", "Other", &["ai.test.example".into()]);
+    service.ai_selection(
+        "retry-local",
+        "prov-1",
+        "Provider One",
+        &["127.0.0.1".into()],
+    );
+    service.ai_finished("retry-local");
+    let local_retry = &service.ai_correlation_view().unwrap().correlations[0];
+    assert!(local_retry.local_bypass && local_retry.connections.is_empty());
+
+    service.ai_started("unknown-host", "Codex", "/v1/responses");
+    service.ai_selection("unknown-host", "other", "Other", &[]);
+    service.ai_finished("unknown-host");
+    let unknown = &service.ai_correlation_view().unwrap().correlations[0];
+    assert!(!unknown.gateway_controlled && !unknown.local_bypass);
 
     let mut disabled = service.get_active_profile().unwrap();
     disabled.ai_routing.enabled = false;

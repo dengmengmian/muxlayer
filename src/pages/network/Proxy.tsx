@@ -36,6 +36,7 @@ import {
   Panel,
   ruleKindLabel,
   TargetSelect,
+  takeoverModes,
   useLocalize,
   useNetworkChanged,
   useResource,
@@ -309,9 +310,11 @@ export function Proxy({ section }: { section: string }) {
         ? "net.tun.status.error"
         : tunService.mode_state === "stopping"
           ? "net.tun.status.stopping"
-          : tunService.enabled || tunService.mode_state === "starting"
+          : tunService.mode_state === "starting"
             ? "net.tun.status.starting"
-            : "net.tun.status.off";
+            : tunService.enabled
+              ? "net.tun.status.pending"
+              : "net.tun.status.off";
   const tunStatusTone = tunLive
     ? "live"
     : tunService.mode_state === "conflict" || tunService.mode_state === "error"
@@ -626,10 +629,7 @@ export function Proxy({ section }: { section: string }) {
     return left.label.localeCompare(right.label);
   });
 
-  const startModes = [
-    profile.inbound.system_proxy && t("net.proxy.system_proxy_col"),
-    profile.inbound.transparent_enabled && t("net.transparent.title"),
-  ].filter(Boolean);
+  const startModes = takeoverModes(profile.inbound, t);
   const recoveryStatus = (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
       <span className="text-text-secondary">

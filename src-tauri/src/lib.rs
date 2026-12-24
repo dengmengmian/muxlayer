@@ -1303,7 +1303,13 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             match id.as_str() {
-                "network_toggle_connected" | "network_toggle_system_proxy" => {
+                action
+                    if action.starts_with("network_connect:")
+                        || matches!(
+                            action,
+                            "network_disconnect" | "network_toggle_system_proxy"
+                        ) =>
+                {
                     app::tray::handle_network_action(app, &id);
                 }
                 "show" => {

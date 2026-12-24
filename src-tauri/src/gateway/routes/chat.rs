@@ -193,6 +193,7 @@ async fn attempt_chat_provider(
     provider: &Provider,
     candidate: &ProviderCandidate,
 ) -> Attempt<Response> {
+    activity::set_attempt_provider(ctx.request_id, provider);
     let config = match ProviderConfig::from_provider(provider) {
         Ok(c) => c,
         Err(e) => return Attempt::Skip(e),

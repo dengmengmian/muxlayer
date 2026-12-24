@@ -358,6 +358,42 @@ describe("Network shell", () => {
     }
   });
 
+  it("confirms TUN without claiming a stopped gateway is starting", async () => {
+    const prof = profile();
+    prof.inbound.tun_enabled = true;
+    const stopped = gateway({ state: "disabled", listen: null });
+    api.getActiveProfile.mockResolvedValue(prof);
+    api.overview.mockResolvedValue(overview({ gateway: stopped }));
+    api.proxyCenter.mockResolvedValue(proxyCenter(prof, { gateway: stopped }));
+    const tun = tunCenter();
+    tun.service.enabled = true;
+    tun.service.gateway_ready = false;
+    api.tunStatus.mockResolvedValue(tun);
+    await open("proxy");
+    await screen.findByText("接管范围");
+    expect(screen.queryByText("启动后仅监听本地端口")).toBeNull();
+    expect(screen.queryByText("启动中")).toBeNull();
+    expect(screen.getByText("启动时同时尝试开启 TUN")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "启动本地代理" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("TUN");
+    expect(api.setConnected).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    await waitFor(() =>
+      expect(api.setConnected).toHaveBeenCalledWith(true, false)
+    );
+  });
+
+  it("explains the local HTTPS authorization requirement on import", async () => {
+    await open("settings");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "导入原生配置" })
+    );
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "导入后需在「HTTPS 授权」中重新开启解密"
+    );
+  });
+
   it("shows the configured takeover scope before starting from any proxy page", async () => {
     const prof = profile();
     prof.inbound.system_proxy = true;

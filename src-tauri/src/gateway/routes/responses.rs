@@ -363,6 +363,7 @@ async fn attempt_responses_provider(
     provider: &crate::models::provider::Provider,
     candidate: &crate::gateway::provider_selector::ProviderCandidate,
 ) -> Attempt<Response> {
+    activity::set_attempt_provider(ctx.request_id, provider);
     let state = ctx.state;
     let req = ctx.req;
     let request_id = ctx.request_id.to_string();

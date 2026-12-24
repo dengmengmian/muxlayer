@@ -8,6 +8,7 @@ use tauri::State;
 use crate::app::network::NetworkManager;
 use crate::errors::AppError;
 use muxlayer_network::error::NetworkError;
+use muxlayer_network::service::{ConnectOutcome, NetworkService, TunStatus};
 
 fn to_app(error: NetworkError) -> AppError {
     let mut mapped = AppError::new(error.code, error.message);
@@ -373,38 +374,33 @@ pub async fn restore_transparent_host_after_connect(
         eprintln!("[transparent] restore activate failed: {activated}");
         return;
     }
-    start_transparent_host_from_status(service_instance, &status).await;
+    if let Err(error) = start_transparent_host_from_status(service_instance, &status).await {
+        eprintln!("[transparent] restore failed: {}", error.message);
+    }
 }
 
 async fn start_transparent_host_from_status(
-    service_instance: &muxlayer_network::service::NetworkService,
+    service: &NetworkService,
     status: &muxlayer_network::service::TransparentStatus,
-) {
-    if !status.enabled || !status.bridge_running {
-        return;
-    }
-    let Some(bridge) = status.bridge.clone() else {
-        return;
-    };
-    let token = match std::fs::read_to_string(&bridge.token_path) {
-        Ok(token) => token,
-        Err(error) => {
-            eprintln!("[transparent] restore token read failed: {error}");
-            return;
-        }
-    };
-    let Ok(profile) = service_instance.get_active_profile() else {
-        return;
-    };
+) -> Result<(), AppError> {
+    let bridge = status.bridge.as_ref().ok_or_else(|| {
+        AppError::new("transparent_bridge_unavailable", "透明代理本地桥接未能启动")
+    })?;
+    let token = std::fs::read_to_string(&bridge.token_path).map_err(|error| {
+        AppError::new("transparent_bridge_unavailable", "无法读取透明代理本地令牌")
+            .with_detail(error.to_string())
+    })?;
+    let profile = service.get_active_profile().map_err(to_app)?;
     let options = serde_json::json!({
         "socketPath": bridge.socket_path,
         "token": token,
-        "snapshot": crate::app::network::NetworkManager::policy_snapshot(&profile),
+        "snapshot": NetworkManager::policy_snapshot(&profile),
     });
     let started = crate::app::transparent_host::start("", &options).await;
     if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        eprintln!("[transparent] restore start failed: {started}");
+        return Err(transparent_host_error("transparent_start_failed", &started));
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -414,136 +410,49 @@ pub async fn network_set_connected(
     force_proxy: bool,
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
-    let service_instance = service(&state)?;
+    let _guard = state.lifecycle.lock().await;
+    let service = service(&state)?;
+    json(&set_gateway_connected(&service, enabled, force_proxy).await?)
+}
+
+/// Both tray and window must release system traffic before closing the listener.
+pub(crate) async fn set_gateway_connected(
+    service: &NetworkService,
+    enabled: bool,
+    force_proxy: bool,
+) -> Result<ConnectOutcome, AppError> {
     if !enabled {
-        // Stop an active Packet Tunnel before the gateway disappears so the
-        // ownership state machine and bridge shutdown stay ordered.
-        if let Ok(status) = service_instance.tun_status().await {
-            if status.enabled {
-                let _ = service_instance.begin_tun_stop().await;
-                let stopped = tun_host_stop().await;
-                if stopped.get("ok").and_then(|value| value.as_bool()) == Some(true) {
-                    let mut host = tun_host_status().await;
-                    for _ in 0..5 {
-                        if !transparent_host_transitional(&host) {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                        host = tun_host_status().await;
-                    }
-                    if transparent_host_transitional(&host) {
-                        let _ = service_instance.fail_tun_stop("host_stop_still_connected").await;
-                    } else {
-                        let _ = service_instance.finish_tun_stop().await;
-                    }
-                } else {
-                    let _ = service_instance.fail_tun_stop("host_stop_failed").await;
-                }
-            }
+        if service.owns_tun() {
+            stop_tun(service).await?;
+        }
+        let transparent = service.transparent_status().await.map_err(to_app)?;
+        if transparent.enabled && transparent.bridge_running {
+            stop_transparent_host(service).await?;
         }
     }
-    let outcome = service_instance
+    let mut outcome = service
         .set_connected(enabled, force_proxy)
         .await
         .map_err(to_app)?;
     if enabled {
-        match service_instance.transparent_status().await {
-            Ok(status) if status.enabled && status.bridge_running => {
-                start_transparent_host_from_status(&service_instance, &status).await;
-            }
-            _ => {
-                let _ = crate::app::transparent_host::stop("").await;
-            }
-        }
-        // A persisted TUN intent is restored only after the gateway is ready.
-        // Failure is reported in tun_status, never treated as active.
-        if let Ok(status) = service_instance.tun_status().await {
-            if status.enabled && status.gateway_ready {
-                restore_tun_host_after_connect(&service_instance).await;
+        let transparent = service.transparent_status().await.map_err(to_app)?;
+        if transparent.enabled && transparent.bridge_running {
+            if let Err(error) = start_transparent_host_from_status(service, &transparent).await {
+                outcome
+                    .warnings
+                    .push(format!("透明应用代理未接管：{}", error.message));
             }
         }
-    } else {
-        let _ = crate::app::transparent_host::stop("").await;
-        let _ = tun_host_stop().await;
-    }
-    json(&outcome)
-}
-
-async fn restore_tun_host_after_connect(
-    service_instance: &muxlayer_network::service::NetworkService,
-) {
-    let Ok(status) = service_instance.tun_status().await else {
-        return;
-    };
-    if !status.enabled || !status.gateway_ready {
-        return;
-    }
-    let host = tun_host_status().await;
-    if host.get("connection_state").and_then(|value| value.as_str()) == Some("connected")
-        && status.connected_clients > 0
-    {
-        return;
-    }
-    if host.get("embedded").and_then(|value| value.as_bool()) != Some(true)
-        || host
-            .get("host_entitlement")
-            .and_then(|value| value.as_bool())
-            != Some(true)
-    {
-        eprintln!("[tun] restore skipped: extension missing or entitlement unavailable");
-        return;
-    }
-    let activated = tun_host_activate().await;
-    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        eprintln!("[tun] restore activate failed: {activated}");
-        return;
-    }
-    let bridge = match service_instance.prepare_tun_start().await {
-        Ok(bridge) => bridge,
-        Err(error) => {
-            eprintln!("[tun] restore prepare failed: {error}");
-            return;
+        let tun = service.tun_status().await.map_err(to_app)?;
+        if tun.enabled && tun.gateway_ready && !service.owns_tun() {
+            if let Err(error) = start_tun(service).await {
+                outcome
+                    .warnings
+                    .push(format!("TUN 未接管：{}", error.message));
+            }
         }
-    };
-    let token = match std::fs::read_to_string(&bridge.token_path) {
-        Ok(token) => token,
-        Err(error) => {
-            let _ = service_instance.abort_tun_start("token_read_failed").await;
-            eprintln!("[tun] restore token read failed: {error}");
-            return;
-        }
-    };
-    let excluded_routes = match service_instance.tun_excluded_routes() {
-        Ok(routes) => routes,
-        Err(error) => {
-            let _ = service_instance.abort_tun_start("bypass_plan_invalid").await;
-            eprintln!("[tun] restore bypass plan failed: {error}");
-            return;
-        }
-    };
-    let options = serde_json::json!({
-        "socketPath": bridge.socket_path,
-        "token": token,
-        "tunnelRemoteAddress": "192.0.2.1",
-        "tunAddress": "192.0.2.1",
-        "tunSubnetMask": "255.255.255.255",
-        "tunIPv6Address": "2001:db8::1",
-        "tunIPv6PrefixLength": 128,
-        "includeIPv6": true,
-        "mtu": 1500,
-        "excludedRoutes": excluded_routes,
-        "dnsServers": ["192.0.2.1", "2001:db8::1"],
-    });
-    let started = tun_host_start(&options).await;
-    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        let _ = service_instance.abort_tun_start("host_start_failed").await;
-        eprintln!("[tun] restore start failed: {started}");
-        return;
     }
-    if let Err(error) = service_instance.confirm_tun_started().await {
-        let _ = tun_host_stop().await;
-        eprintln!("[tun] restore confirm failed: {error}");
-    }
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -587,42 +496,54 @@ pub async fn network_set_tun_enabled(
     enabled: bool,
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
-    let service_instance = service(&state)?;
-    if !enabled {
+    let _guard = state.lifecycle.lock().await;
+    let service = service(&state)?;
+    let status = if enabled {
+        start_tun(&service).await?
+    } else {
+        stop_tun(&service).await?
+    };
+    tun_view(status, tun_host_status().await)
+}
+
+async fn stop_tun(service_instance: &NetworkService) -> Result<TunStatus, AppError> {
+    service_instance.begin_tun_stop().await.map_err(to_app)?;
+    let stopped = tun_host_stop().await;
+    let stopped_ok = stopped.get("ok").and_then(|value| value.as_bool()) == Some(true);
+    if !stopped_ok {
         service_instance
-            .begin_tun_stop()
+            .fail_tun_stop("host_stop_failed")
             .await
             .map_err(to_app)?;
-        let stopped = tun_host_stop().await;
-        let stopped_ok = stopped.get("ok").and_then(|value| value.as_bool()) == Some(true);
-        if !stopped_ok {
-            let _ = service_instance.fail_tun_stop("host_stop_failed").await;
-            return Err(AppError::new(
-                "tun_stop_incomplete",
-                "TUN 已停止新的映射，但 Packet Tunnel 扩展未能确认停止",
-            )
-            .with_detail(stopped.to_string()));
-        }
-        let mut host = tun_host_status().await;
-        for _ in 0..15 {
-            if !transparent_host_transitional(&host) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            host = tun_host_status().await;
-        }
-        if transparent_host_transitional(&host) {
-            let _ = service_instance.fail_tun_stop("host_stop_still_connected").await;
-            return Err(AppError::new(
-                "tun_stop_incomplete",
-                "Packet Tunnel 扩展仍处于连接状态，请稍后重试停止",
-            )
-            .with_detail(host.to_string()));
-        }
-        let service_status = service_instance.finish_tun_stop().await.map_err(to_app)?;
-        return tun_view(service_status, host);
+        return Err(AppError::new(
+            "tun_stop_incomplete",
+            "TUN 已停止新的映射，但 Packet Tunnel 扩展未能确认停止",
+        )
+        .with_detail(stopped.to_string()));
     }
+    let mut host = tun_host_status().await;
+    for _ in 0..15 {
+        if !transparent_host_transitional(&host) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        host = tun_host_status().await;
+    }
+    if !host_stop_confirmed(&host) {
+        service_instance
+            .fail_tun_stop("host_stop_unconfirmed")
+            .await
+            .map_err(to_app)?;
+        return Err(AppError::new(
+            "tun_stop_incomplete",
+            "未能确认 Packet Tunnel 已停止，请稍后重试",
+        )
+        .with_detail(host.to_string()));
+    }
+    service_instance.finish_tun_stop().await.map_err(to_app)
+}
 
+async fn start_tun(service_instance: &NetworkService) -> Result<TunStatus, AppError> {
     let current = service_instance.tun_status().await.map_err(to_app)?;
     if !current.platform_supported {
         return Err(AppError::new(
@@ -683,17 +604,18 @@ pub async fn network_set_tun_enabled(
         Ok(token) => token,
         Err(error) => {
             let _ = service_instance.abort_tun_start("token_read_failed").await;
-            return Err(AppError::new(
-                "tun_bridge_unavailable",
-                "无法读取 TUN 本地令牌",
-            )
-            .with_detail(error.to_string()));
+            return Err(
+                AppError::new("tun_bridge_unavailable", "无法读取 TUN 本地令牌")
+                    .with_detail(error.to_string()),
+            );
         }
     };
     let excluded_routes = match service_instance.tun_excluded_routes() {
         Ok(routes) => routes,
         Err(error) => {
-            let _ = service_instance.abort_tun_start("bypass_plan_invalid").await;
+            let _ = service_instance
+                .abort_tun_start("bypass_plan_invalid")
+                .await;
             return Err(to_app(error));
         }
     };
@@ -722,8 +644,7 @@ pub async fn network_set_tun_enabled(
             return Err(to_app(error));
         }
     };
-    let host = tun_host_status().await;
-    tun_view(service_status, host)
+    Ok(service_status)
 }
 
 /// Classify a pasted/Opend import input (subscription URL, import link, node
@@ -887,6 +808,44 @@ pub(crate) fn transparent_host_transitional(host: &serde_json::Value) -> bool {
     )
 }
 
+fn host_stop_confirmed(host: &serde_json::Value) -> bool {
+    host.get("load_error").is_none()
+        && host.get("ok").and_then(|value| value.as_bool()) != Some(false)
+        && matches!(
+            host.get("connection_state")
+                .and_then(|value| value.as_str()),
+            Some("disconnected" | "unconfigured" | "invalid")
+        )
+}
+
+async fn stop_transparent_host(service: &NetworkService) -> Result<serde_json::Value, AppError> {
+    service.begin_transparent_stop().await.map_err(to_app)?;
+    let stopped = crate::app::transparent_host::stop("").await;
+    if stopped.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(AppError::new(
+            "transparent_stop_incomplete",
+            "透明应用代理停止失败，请重试",
+        )
+        .with_detail(stopped.to_string()));
+    }
+    let mut host = crate::app::transparent_host::status("").await;
+    for _ in 0..15 {
+        if !transparent_host_transitional(&host) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        host = crate::app::transparent_host::status("").await;
+    }
+    if !host_stop_confirmed(&host) {
+        return Err(AppError::new(
+            "transparent_stop_incomplete",
+            "未能确认透明应用代理已停止，请重试",
+        )
+        .with_detail(host.to_string()));
+    }
+    Ok(host)
+}
+
 /// Uninstall is a destructive advanced operation: a missing explicit
 /// confirmation must fail before any host or service side effect runs.
 pub(crate) fn require_uninstall_confirmation(confirm: bool) -> Result<(), AppError> {
@@ -950,48 +909,15 @@ pub async fn network_set_transparent_enabled(
     enabled: bool,
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
+    let _guard = state.lifecycle.lock().await;
     let service_instance = service(&state)?;
     if !enabled {
-        // STOP_REQUESTED → STOP_NEW_MAPPINGS must gate new Fake-IP mappings
-        // before the host asks the extension to stop, then the service drains
-        // the bridge and invalidates/quarantines owned state.
-        service_instance
-            .begin_transparent_stop()
-            .await
-            .map_err(to_app)?;
-        let stopped = crate::app::transparent_host::stop("").await;
-        let service_status = service_instance
+        let host = stop_transparent_host(&service_instance).await?;
+        let status = service_instance
             .set_transparent_enabled(false)
             .await
             .map_err(to_app)?;
-        if stopped.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-            let error = AppError::new(
-                "transparent_stop_incomplete",
-                "透明应用代理已停止本地桥接，但系统扩展未能确认停止",
-            )
-            .with_detail(stopped.to_string());
-            return Err(error);
-        }
-        // VERIFY_RECOVERY: wait briefly for the extension tunnel to leave the
-        // connected/transitional states; report an error instead of a fake
-        // success if the host still cannot confirm it stopped.
-        let mut host = crate::app::transparent_host::status("").await;
-        for _ in 0..15 {
-            if !transparent_host_transitional(&host) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            host = crate::app::transparent_host::status("").await;
-        }
-        if transparent_host_transitional(&host) {
-            let error = AppError::new(
-                "transparent_stop_incomplete",
-                "透明应用代理已停止本地桥接，但系统扩展仍处于连接状态",
-            )
-            .with_detail(host.to_string());
-            return Err(error);
-        }
-        return transparent_view(service_status, host);
+        return transparent_view(status, host);
     }
 
     let current = service_instance
@@ -1059,34 +985,13 @@ pub async fn network_set_transparent_enabled(
         .set_transparent_enabled(true)
         .await
         .map_err(to_app)?;
-    let Some(bridge) = service_status.bridge.clone() else {
-        let _ = service_instance.set_transparent_enabled(false).await;
-        return Err(AppError::new(
-            "transparent_bridge_unavailable",
-            "透明代理本地桥接未能启动",
-        ));
-    };
-    let token = match std::fs::read_to_string(&bridge.token_path) {
-        Ok(token) => token,
-        Err(error) => {
-            let _ = service_instance.set_transparent_enabled(false).await;
-            return Err(AppError::new(
-                "transparent_bridge_unavailable",
-                "无法读取透明代理本地令牌",
-            )
-            .with_detail(error.to_string()));
-        }
-    };
-    let profile = service_instance.get_active_profile().map_err(to_app)?;
-    let options = serde_json::json!({
-        "socketPath": bridge.socket_path,
-        "token": token,
-        "snapshot": crate::app::network::NetworkManager::policy_snapshot(&profile),
-    });
-    let started = crate::app::transparent_host::start("", &options).await;
-    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        let _ = service_instance.set_transparent_enabled(false).await;
-        return Err(transparent_host_error("transparent_start_failed", &started));
+    if let Err(error) = start_transparent_host_from_status(&service_instance, &service_status).await
+    {
+        service_instance
+            .set_transparent_enabled(false)
+            .await
+            .map_err(to_app)?;
+        return Err(error);
     }
     let service_status = service_instance
         .transparent_status()
@@ -1114,13 +1019,12 @@ pub async fn network_transparent_uninstall(
     let _ = crate::app::transparent_host::stop("").await;
     let _ = service_instance.set_transparent_enabled(false).await;
     let removed = crate::app::transparent_host::remove("").await;
-    let deactivated = if removed.get("state").and_then(|value| value.as_str())
-        == Some("not_configured")
-    {
-        serde_json::json!({"ok": true, "state": "not_configured"})
-    } else {
-        crate::app::transparent_host::deactivate("").await
-    };
+    let deactivated =
+        if removed.get("state").and_then(|value| value.as_str()) == Some("not_configured") {
+            serde_json::json!({"ok": true, "state": "not_configured"})
+        } else {
+            crate::app::transparent_host::deactivate("").await
+        };
     if let Some(error) = uninstall_failure(&removed, &deactivated) {
         return Err(error);
     }
@@ -1352,11 +1256,11 @@ pub fn network_app_icon(
 
 #[cfg(test)]
 mod transparent_error_tests {
-    use super::{
-        require_uninstall_confirmation, transparent_host_transitional,
-        transparent_restore_plan, uninstall_failure,
-    };
     use super::TransparentRestorePlan::*;
+    use super::{
+        require_uninstall_confirmation, transparent_host_transitional, transparent_restore_plan,
+        uninstall_failure,
+    };
 
     #[test]
     fn restore_requires_enabled_bridge_gateway_and_entitlements() {
@@ -1433,6 +1337,23 @@ mod transparent_error_tests {
             })));
         }
         assert!(!transparent_host_transitional(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn failed_host_read_cannot_confirm_stop() {
+        let failed = serde_json::json!({"connection_state":"unconfigured","load_error":{"code":1}});
+        assert!(!super::host_stop_confirmed(&failed));
+        assert!(!super::host_stop_confirmed(
+            &serde_json::json!({"ok":false,"error":"timeout"})
+        ));
+        for state in ["unknown", "connected", "disconnecting"] {
+            assert!(!super::host_stop_confirmed(
+                &serde_json::json!({"connection_state": state})
+            ));
+        }
+        assert!(super::host_stop_confirmed(
+            &serde_json::json!({"connection_state":"disconnected"})
+        ));
     }
 
     #[test]

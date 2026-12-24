@@ -497,6 +497,9 @@ export function Settings({
           </>
         }
       >
+        <p className="mb-2 text-xs text-text-secondary">
+          {t("net.settings.import_https")}
+        </p>
         <textarea
           aria-label={t("net.settings.import_profile")}
           className="form-input min-h-[240px] font-mono text-xs"

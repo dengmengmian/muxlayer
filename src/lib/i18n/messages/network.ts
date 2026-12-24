@@ -526,6 +526,10 @@ export const network: MessageTable = {
   "net.settings.new_profile": ["新建配置", "New profile"],
   "net.settings.profile_name": ["配置名称", "Profile name"],
   "net.settings.delete_profile": ["删除配置", "Delete profile"],
+  "net.settings.import_https": [
+    "导入后需在「HTTPS 授权」中重新开启解密。",
+    "After import, re-enable decryption in HTTPS authorization.",
+  ],
   "net.settings.import_profile": ["导入原生配置", "Import native config"],
   "net.settings.export_profile": ["导出原生配置", "Export native config"],
   "net.settings.port": ["混合端口（0 为自动）", "Mixed port (0 = auto)"],
@@ -1258,6 +1262,7 @@ export const network: MessageTable = {
   ],
   "net.tun.enabled_toast": ["TUN 已启动", "TUN started"],
   "net.tun.disabled_toast": ["TUN 已停止", "TUN stopped"],
+  "net.tun.status.pending": ["待接管", "Pending"],
   "net.tun.status.off": ["未开启", "Off"],
   "net.tun.status.starting": ["启动中", "Starting"],
   "net.tun.status.active": ["已接管", "Active"],

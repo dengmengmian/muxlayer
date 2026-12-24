@@ -20,7 +20,7 @@
 use crate::app::network::NetworkManager;
 use crate::app::state::AppState;
 use crate::storage;
-use muxlayer_network::config::Target;
+use muxlayer_network::config::{InboundConfig, Target};
 use muxlayer_network::GatewayState;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconId;
@@ -197,6 +197,7 @@ pub fn start_periodic_refresh(app: AppHandle) {
 struct NetworkTrayState {
     available: bool,
     connected: bool,
+    inbound: InboundConfig,
     target_label: String,
     target: Target,
     system_proxy_supported: bool,
@@ -204,6 +205,30 @@ struct NetworkTrayState {
     system_proxy_conflict: bool,
     nodes: Vec<(String, String)>,
     groups: Vec<(String, String)>,
+}
+
+// Encode the displayed scope in the action, so an old menu cannot authorize
+// newly enabled takeover modes after a profile change.
+fn connect_action(inbound: &InboundConfig, zh: bool) -> (String, String) {
+    let mut id = String::from("network_connect:");
+    let mut modes = Vec::new();
+    if inbound.system_proxy {
+        id.push('s');
+        modes.push(if zh { "系统代理" } else { "System proxy" });
+    }
+    if inbound.transparent_enabled {
+        id.push('a');
+        modes.push(if zh {
+            "透明应用代理"
+        } else {
+            "Transparent proxy"
+        });
+    }
+    if inbound.tun_enabled {
+        id.push('t');
+        modes.push("TUN");
+    }
+    (id, modes.join(" / "))
 }
 
 fn network_state_slot() -> &'static std::sync::Mutex<Option<NetworkTrayState>> {
@@ -230,7 +255,11 @@ async fn collect_network_state(app: &AppHandle) -> NetworkTrayState {
     let Ok(view) = service.proxy_center().await else {
         return NetworkTrayState::default();
     };
+    let Ok(profile) = service.get_active_profile() else {
+        return NetworkTrayState::default();
+    };
     NetworkTrayState {
+        inbound: profile.inbound,
         available: true,
         connected: view.gateway.state == GatewayState::Running,
         target_label: view.default_target_label.clone(),
@@ -395,24 +424,38 @@ fn build_menu(
     let network_info = MenuItemBuilder::with_id("info_network", network_label)
         .enabled(false)
         .build(app)?;
+    let (connect_id, scope) = connect_action(&net.inbound, zh);
+    let connect_label = if zh {
+        "连接网络代理"
+    } else {
+        "Connect network proxy"
+    };
     let network_toggle = MenuItemBuilder::with_id(
-        "network_toggle_connected",
+        if net.connected {
+            "network_disconnect"
+        } else {
+            &connect_id
+        },
         if !net.available {
             if zh {
                 "网络服务不可用"
             } else {
                 "Network service unavailable"
             }
+            .to_owned()
         } else if net.connected {
             if zh {
                 "断开网络代理"
             } else {
                 "Disconnect network proxy"
             }
+            .to_owned()
+        } else if scope.is_empty() {
+            connect_label.to_owned()
         } else if zh {
-            "连接网络代理"
+            format!("确认接管 {scope}")
         } else {
-            "Connect network proxy"
+            format!("Confirm takeover: {scope}")
         },
     )
     .enabled(net.available)
@@ -617,8 +660,16 @@ fn build_menu(
         .separator()
         .item(&switch_submenu)
         .separator()
-        .item(&network_info)
-        .item(&network_toggle)
+        .item(&network_info);
+    let menu = if !net.connected && !scope.is_empty() {
+        let confirm = SubmenuBuilder::new(app, connect_label)
+            .item(&network_toggle)
+            .build()?;
+        menu.item(&confirm)
+    } else {
+        menu.item(&network_toggle)
+    };
+    let menu = menu
         .item(&system_proxy_item)
         .item(&target_submenu)
         .separator()
@@ -808,25 +859,30 @@ pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
             return;
         };
         let result: Result<Option<String>, String> = async {
+            let _guard = manager.lifecycle.lock().await;
             let view = service
                 .proxy_center()
                 .await
                 .map_err(|error| error.message)?;
             let connected = view.gateway.state == GatewayState::Running;
-            if menu_id == "network_toggle_connected" {
-                if connected {
-                    service
-                        .set_connected(false, false)
-                        .await
-                        .map_err(|error| error.message)?;
-                    Ok(None)
-                } else {
-                    let outcome = service
-                        .set_connected(true, false)
-                        .await
-                        .map_err(|error| error.message)?;
-                    Ok(outcome.warnings.first().cloned())
+            if menu_id.starts_with("network_connect:") || menu_id == "network_disconnect" {
+                let enabled = menu_id.starts_with("network_connect:");
+                if enabled == connected {
+                    return Ok(None);
                 }
+                if enabled {
+                    let profile = service
+                        .get_active_profile()
+                        .map_err(|error| error.message)?;
+                    if menu_id != connect_action(&profile.inbound, true).0 {
+                        return Err("接管范围已变化，请重新确认".to_owned());
+                    }
+                }
+                let outcome =
+                    crate::app::commands::network::set_gateway_connected(&service, enabled, false)
+                        .await
+                        .map_err(|error| error.message)?;
+                Ok((!outcome.warnings.is_empty()).then(|| outcome.warnings.join("；")))
             } else if menu_id == "network_toggle_system_proxy" {
                 let enabled = !view.system_proxy.owned;
                 service
@@ -888,6 +944,23 @@ pub fn handle_network_target(app: &AppHandle, selection: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_confirmation_tracks_the_displayed_takeover_scope() {
+        let mut inbound = InboundConfig::default();
+        let local = connect_action(&inbound, true);
+        assert!(local.1.is_empty());
+        inbound.tun_enabled = true;
+        let tun = connect_action(&inbound, true);
+        assert_ne!(local.0, tun.0);
+        assert_eq!(tun.1, "TUN");
+        inbound.transparent_enabled = true;
+        inbound.system_proxy = true;
+        let all = connect_action(&inbound, true);
+        assert_ne!(all.0, tun.0);
+        assert_eq!(all.0, connect_action(&inbound, false).0);
+        assert_eq!(all.1, "系统代理 / 透明应用代理 / TUN");
+    }
 
     #[test]
     fn tooltip_minimal_when_no_provider() {

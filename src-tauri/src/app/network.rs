@@ -14,6 +14,7 @@ use muxlayer_network::transparent::TransparentBridgeOptions;
 use crate::errors::AppError;
 
 pub struct NetworkManager {
+    pub(crate) lifecycle: tokio::sync::Mutex<()>,
     service: Mutex<Option<Arc<NetworkService>>>,
     open_error: Mutex<Option<String>>,
     pending_deeplink: Mutex<Option<String>>,
@@ -25,12 +26,14 @@ impl NetworkManager {
             Ok(service) => {
                 configure_transparent_bridge(&service);
                 Self {
+                    lifecycle: tokio::sync::Mutex::new(()),
                     service: Mutex::new(Some(service)),
                     open_error: Mutex::new(None),
                     pending_deeplink: Mutex::new(None),
                 }
             }
             Err(error) => Self {
+                lifecycle: tokio::sync::Mutex::new(()),
                 service: Mutex::new(None),
                 open_error: Mutex::new(Some(format!("{}: {}", error.code, error.message))),
                 pending_deeplink: Mutex::new(None),
