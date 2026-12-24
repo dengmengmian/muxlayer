@@ -147,6 +147,9 @@ PY
   chmod +x "$app/Contents/MacOS/MuxLayer" "$app/Contents/MacOS/agentgate-serve"
 }
 
+printf '#!/bin/sh\nexit 0\n' > "$tmp/helper-bin"
+chmod +x "$tmp/helper-bin"
+export MUXLAYER_TUN_HELPER_BIN="$tmp/helper-bin"
 export PATH="$tmp/bin:$PATH"
 export MUXLAYER_SIGN_IDENTITY="Developer ID Application: Test (2X563CM9Y5)"
 export MUXLAYER_NOTARY_KEYCHAIN_PROFILE="test-notary-profile"
@@ -162,14 +165,19 @@ ext="$final/Contents/Library/SystemExtensions/com.mengmian.agentgate.transparent
 test -f "$final/Contents/embedded.provisionprofile" || { echo "host profile not embedded"; exit 1; }
 test -f "$ext/Contents/embedded.provisionprofile" || { echo "extension profile not embedded"; exit 1; }
 test -x "$ext/Contents/MacOS/TransparentProxy" || { echo "extension executable missing"; exit 1; }
+test -x "$final/Contents/MacOS/muxlayer-tun-helper" || { echo "native TUN helper missing"; exit 1; }
+test -f "$final/Contents/Resources/scripts/install-muxlayer-tun-helper.sh" || { echo "helper installer missing"; exit 1; }
+test -f "$final/Contents/Resources/scripts/recover-network.sh" || { echo "recovery script missing"; exit 1; }
+grep -q -- '--identifier com.mengmian.agentgate.tun-helper' "$SIGN_LOG" || { cat "$SIGN_LOG"; exit 1; }
 grep -q 'xcrun notarytool submit' "$XCRUN_LOG" || { cat "$XCRUN_LOG"; exit 1; }
 grep -q -- '--keychain-profile test-notary-profile' "$XCRUN_LOG" || { cat "$XCRUN_LOG"; exit 1; }
 grep -q 'xcrun stapler staple' "$XCRUN_LOG" || { cat "$XCRUN_LOG"; exit 1; }
 grep -q 'xcrun stapler validate' "$XCRUN_LOG" || { cat "$XCRUN_LOG"; exit 1; }
 grep -q 'spctl --assess' "$XCRUN_LOG" || { cat "$XCRUN_LOG"; exit 1; }
+first_helper=$(grep -n -- '--identifier com.mengmian.agentgate.tun-helper' "$SIGN_LOG" | head -1 | cut -d: -f1)
 first_ext=$(grep -n "com.mengmian.agentgate.transparent.systemextension" "$SIGN_LOG" | head -1 | cut -d: -f1)
 last_app=$(grep -n "/MuxLayer.app$" "$SIGN_LOG" | head -1 | cut -d: -f1)
-test -n "$first_ext" && test -n "$last_app" && test "$first_ext" -lt "$last_app" || { cat "$SIGN_LOG"; exit 1; }
+test -n "$first_helper" && test -n "$first_ext" && test -n "$last_app" && test "$first_helper" -lt "$last_app" && test "$first_ext" -lt "$last_app" || { cat "$SIGN_LOG"; exit 1; }
 python3 - "$final" "$ext" <<'PY'
 import os, stat, sys
 app, ext = sys.argv[1], sys.argv[2]
@@ -194,6 +202,15 @@ assert len(m["extension"]["sha256"]["binary"]) == 64
 assert len(m["host"]["cdhash"]) == 40
 assert len(m["extension"]["cdhash"]) == 40
 assert m["notarization"]["status"] == "Accepted"
+helper = m["native_tun_helper"]
+assert helper["signing_identifier"] == "com.mengmian.agentgate.tun-helper"
+assert helper["team_id"] == "2X563CM9Y5"
+assert helper["installed_path"] == "/usr/local/libexec/muxlayer/muxlayer-tun-helper"
+assert len(helper["cdhash"]) == 40
+assert len(helper["sha256"]) == 64
+assert m["recovery_tools"]["scripts/recover-network.sh"]
+assert m["candidate_id"].startswith("com.mengmian.agentgate-2.0.16-2.0.16-")
+assert m["gatekeeper"]["spctl_assess"] == "accepted"
 PY
 
 # 2. Rejected notarization must fail without leaving a final candidate.

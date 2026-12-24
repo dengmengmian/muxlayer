@@ -14,6 +14,8 @@
 #   MUXLAYER_APPLE_TEAM_ID                              Team ID (default 2X563CM9Y5)
 #   MUXLAYER_NOTARY_KEYCHAIN_PROFILE                    local notarytool keychain profile
 #     or APPLE_API_KEY_CONTENT + APPLE_API_KEY + APPLE_API_ISSUER (CI notarization)
+#   MUXLAYER_TUN_HELPER_BIN                             signed native TUN helper to embed
+#                                                        (default: target/release/muxlayer-tun-helper)
 # Never mutates the source app. Never stores keys or profile contents in output.
 set -euo pipefail
 
@@ -54,6 +56,15 @@ done
   echo "Source app is missing the agentgate-serve sidecar: $SOURCE_APP" >&2
   exit 2
 }
+TUN_HELPER_SOURCE="${MUXLAYER_TUN_HELPER_BIN:-$ROOT/target/release/muxlayer-tun-helper}"
+[[ -x "$TUN_HELPER_SOURCE" ]] || {
+  echo "Missing native TUN helper binary: $TUN_HELPER_SOURCE (build with cargo build -p muxlayer-native-tun --release --bin muxlayer-tun-helper)" >&2
+  exit 2
+}
+if [[ -L "$TUN_HELPER_SOURCE" || ! -f "$TUN_HELPER_SOURCE" ]]; then
+  echo "Native TUN helper must be a regular file, not a symlink: $TUN_HELPER_SOURCE" >&2
+  exit 2
+fi
 if [[ -e "$OUTPUT_APP" ]]; then
   echo "Output app already exists: $OUTPUT_APP" >&2
   exit 2
@@ -234,6 +245,25 @@ for nested in "$STAGING/Contents/MacOS/agentgate-serve"; do
     timestamp_sign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested"
   fi
 done
+cp "$TUN_HELPER_SOURCE" "$STAGING/Contents/MacOS/muxlayer-tun-helper"
+chmod 0755 "$STAGING/Contents/MacOS/muxlayer-tun-helper"
+timestamp_sign --force --options runtime --timestamp   --identifier com.mengmian.agentgate.tun-helper   --sign "$SIGN_IDENTITY" "$STAGING/Contents/MacOS/muxlayer-tun-helper"
+# Ship the helper installer and the independent recovery tool inside the
+# signed app bundle. Keep the repository-relative scripts/ layout so
+# recover-network.sh resolves network_transaction.py via ROOT.
+mkdir -p "$STAGING/Contents/Resources/scripts"
+cp "$ROOT/scripts/install-muxlayer-tun-helper.sh" "$STAGING/Contents/Resources/scripts/"
+cp "$ROOT/scripts/recover-network.sh" "$STAGING/Contents/Resources/scripts/"
+cp "$ROOT/scripts/network_transaction.py" "$STAGING/Contents/Resources/scripts/"
+cp "$ROOT/scripts/test_recover_native_tun.py" "$STAGING/Contents/Resources/scripts/"
+chmod 0755 "$STAGING/Contents/Resources/scripts/install-muxlayer-tun-helper.sh" \
+  "$STAGING/Contents/Resources/scripts/recover-network.sh"
+chmod 0644 "$STAGING/Contents/Resources/scripts/network_transaction.py" \
+  "$STAGING/Contents/Resources/scripts/test_recover_native_tun.py"
+[[ -x "$STAGING/Contents/MacOS/muxlayer-tun-helper" ]] || {
+  echo "Native TUN helper was not staged" >&2
+  exit 1
+}
 
 export MUXLAYER_ARCH="${MUXLAYER_ARCH:-arm64}"
 export MUXLAYER_VERSION="$HOST_VERSION"
@@ -340,6 +370,7 @@ app = pathlib.Path(app_path)
 ext = app / "Contents/Library/SystemExtensions" / (ext_id + ".systemextension")
 host_binary = app / "Contents/MacOS/MuxLayer"
 sidecar = app / "Contents/MacOS/agentgate-serve"
+helper_binary = app / "Contents/MacOS/muxlayer-tun-helper"
 ext_binary = ext / "Contents/MacOS/TransparentProxy"
 
 def sha256(path):
@@ -370,12 +401,15 @@ with open(ext / "Contents/Info.plist", "rb") as handle:
 with open(app / "Contents/Info.plist", "rb") as handle:
     host_plist = plistlib.load(handle)
 
+commit = git("rev-parse", "HEAD")
+tree = git("rev-parse", "HEAD^{tree}")
 manifest = {
     "schema": 1,
+    "candidate_id": f"{host_id}-{host_plist.get('CFBundleShortVersionString')}-{host_plist.get('CFBundleVersion')}-{commit[:12]}",
     "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "git": {
-        "commit": git("rev-parse", "HEAD"),
-        "tree": git("rev-parse", "HEAD^{tree}"),
+        "commit": commit,
+        "tree": tree,
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "dirty": bool(git("status", "--porcelain")),
     },
@@ -393,6 +427,21 @@ manifest = {
             "embedded_profile": sha256(app / "Contents/embedded.provisionprofile"),
         },
     },
+    "native_tun_helper": {
+        "path": str(helper_binary),
+        "installed_path": "/usr/local/libexec/muxlayer/muxlayer-tun-helper",
+        "signing_identifier": "com.mengmian.agentgate.tun-helper",
+        "team_id": team,
+        "requirement": f'anchor apple generic and identifier "com.mengmian.agentgate.tun-helper" and certificate leaf[subject.OU] = "{team}"',
+        "cdhash": cdhash(helper_binary),
+        "sha256": sha256(helper_binary),
+        "wire_version": 2,
+    },
+    "recovery_tools": {
+        "scripts/install-muxlayer-tun-helper.sh": sha256(app / "Contents/Resources/scripts/install-muxlayer-tun-helper.sh"),
+        "scripts/recover-network.sh": sha256(app / "Contents/Resources/scripts/recover-network.sh"),
+        "scripts/network_transaction.py": sha256(app / "Contents/Resources/scripts/network_transaction.py"),
+    },
     "extension": {
         "path": str(ext),
         "bundle_id": ext_id,
@@ -407,11 +456,21 @@ manifest = {
             "embedded_profile": sha256(ext / "Contents/embedded.provisionprofile"),
         },
     },
+    "signing": {
+        "identity": "Developer ID Application",
+        "team_id": team,
+        "hardened_runtime": True,
+        "deep_strict_verified": True,
+    },
     "notarization": {
         "status": notary_status,
         "id": notary_id,
         "method": notary_method,
         "stapled": True,
+        "staple_verified": True,
+    },
+    "gatekeeper": {
+        "spctl_assess": "accepted",
     },
 }
 if include_tun:
