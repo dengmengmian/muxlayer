@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import jsQR from "jsqr";
-import { FolderOpen, Plus, Search } from "lucide-react";
+import { FileUp, FolderOpen, Plus, QrCode, Search } from "lucide-react";
 import {
   LoadFailed,
   Loading,
@@ -12,7 +12,7 @@ import {
   Dialog,
   Field,
 } from "@/components/ui";
-import { networkApi } from "@/lib/networkApi";
+import { errorText, networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type {
   GroupType,
@@ -189,13 +189,15 @@ export function Proxy({ section }: { section: string }) {
   const [groupForm, setGroupForm] = useState<ProxyGroup | null>(null);
   const [groupError, setGroupError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [yaml, setYaml] = useState("");
+  const [importText, setImportText] = useState("");
   const [importName, setImportName] = useState("");
   const [importLoaded, setImportLoaded] = useState<string | null>(null);
+  const fileName = importLoaded?.replace(/\.[^.]+$/, "") || undefined;
   const [preview, setPreview] = useState<ImportPreviewView | null>(null);
-  const [subOpen, setSubOpen] = useState(false);
-  const [subUrl, setSubUrl] = useState("");
-  const [subName, setSubName] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const importSequence = useRef(0);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const [plan, setPlan] = useState<SubscriptionPlanView | null>(null);
   const [showAllPlanIssues, setShowAllPlanIssues] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{
@@ -203,7 +205,6 @@ export function Proxy({ section }: { section: string }) {
     id: string;
     name: string;
   } | null>(null);
-  const [qrError, setQrError] = useState<string | null>(null);
   const [subRename, setSubRename] = useState<{
     id: string;
     name: string;
@@ -211,38 +212,79 @@ export function Proxy({ section }: { section: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const qrRef = useRef<HTMLInputElement>(null);
 
-  // Deep links can arrive before or after the webview loads; the backend
-  // queues them and emits `network://deeplink`, which the shell forwards here.
-  useEffect(() => {
-    let cancelled = false;
-    const openRaw = async (raw: string) => {
-      try {
-        const resolved = await networkApi.resolveImportInput(raw);
-        if (cancelled) return;
-        if (resolved.kind === "subscription") {
-          setSubUrl(resolved.url);
-          if (resolved.name) setSubName(resolved.name);
-          const result = await networkApi.subscriptionPreviewNew(
-            resolved.url,
-            resolved.name || undefined
-          );
-          if (!cancelled) setPlan(result);
-        } else if (resolved.kind === "outline_dynamic") {
-          const result = await networkApi.outlinePreviewNew(
-            resolved.url,
-            resolved.name || undefined
-          );
-          if (!cancelled) setPlan(result);
-        } else {
-          setYaml(resolved.text);
-          setPreview(null);
-          setImportOpen(true);
-          const result = await networkApi.importClashPreview(resolved.text);
-          if (!cancelled) setPreview(result);
-        }
-      } catch (reason) {
-        if (!cancelled) void submit.run(() => Promise.reject(reason));
+  // A closed or edited draft must never receive an older file or preview.
+  const editImport = () => {
+    importSequence.current++;
+    setImportBusy(false);
+    setImportError(null);
+    setPreview(null);
+    setPlan(null);
+    setShowAllPlanIssues(false);
+  };
+
+  const clearImport = () => {
+    editImport();
+    setImportText("");
+    setImportName("");
+    setImportLoaded(null);
+    editorRef.current?.focus();
+  };
+
+  const closeImport = () => {
+    clearImport();
+    setImportOpen(false);
+  };
+
+  const previewImport = async (
+    raw: string,
+    name?: string,
+    fallbackName?: string
+  ) => {
+    if (!raw.trim()) return;
+    const seq = ++importSequence.current;
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const resolved = await networkApi.resolveImportInput(raw);
+      if (seq !== importSequence.current) return;
+      if (resolved.kind === "config_text") {
+        const result = await networkApi.importClashPreview(
+          resolved.text,
+          name || fallbackName
+        );
+        if (seq === importSequence.current) setPreview(result);
+      } else {
+        const load =
+          resolved.kind === "outline_dynamic"
+            ? networkApi.outlinePreviewNew
+            : networkApi.subscriptionPreviewNew;
+        const result = await load(
+          resolved.url,
+          name || resolved.name || fallbackName
+        );
+        if (seq === importSequence.current) setPlan(result);
       }
+    } catch (reason) {
+      if (seq === importSequence.current) setImportError(errorText(reason));
+    } finally {
+      if (seq === importSequence.current) setImportBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (importOpen && !preview && !plan) editorRef.current?.focus();
+  }, [importOpen, preview, plan]);
+
+  // Deep links share the same preview and confirmation as pasted content.
+  useEffect(() => {
+    const sequence = importSequence;
+    let cancelled = false;
+    const openRaw = (raw: string) => {
+      if (cancelled) return;
+      clearImport();
+      setImportOpen(true);
+      setImportText(raw);
+      void previewImport(raw);
     };
     const onWindowEvent = (event: Event) => {
       const raw = (event as CustomEvent<string>).detail;
@@ -270,6 +312,7 @@ export function Proxy({ section }: { section: string }) {
       .catch(() => undefined);
     return () => {
       cancelled = true;
+      sequence.current++;
       window.removeEventListener("muxlayer-deeplink", onWindowEvent);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -434,51 +477,7 @@ export function Proxy({ section }: { section: string }) {
       t("net.delete")
     );
 
-  const doPreviewClash = async () => {
-    setPreview(null);
-    setQrError(null);
-    if (!yaml.trim()) {
-      setNodeError(null);
-      void submit.run(() =>
-        Promise.reject(new Error(t("net.validation.yaml")))
-      );
-      return;
-    }
-    try {
-      const resolved = await networkApi.resolveImportInput(yaml);
-      if (resolved.kind === "subscription") {
-        setSubUrl(resolved.url);
-        const name = resolved.name || importName || undefined;
-        if (name) setSubName(name);
-        const result = await networkApi.subscriptionPreviewNew(
-          resolved.url,
-          name
-        );
-        setImportOpen(false);
-        setPlan(result);
-        return;
-      }
-      if (resolved.kind === "outline_dynamic") {
-        const result = await networkApi.outlinePreviewNew(
-          resolved.url,
-          resolved.name || importName || undefined
-        );
-        setImportOpen(false);
-        setPlan(result);
-        return;
-      }
-      const result = await networkApi.importClashPreview(
-        resolved.text,
-        importName || undefined
-      );
-      setPreview(result);
-    } catch (reason) {
-      void submit.run(() => Promise.reject(reason));
-    }
-  };
-
-  const handleQrFile = async (file: File) => {
-    setQrError(null);
+  const readQr = async (file: File) => {
     const objectUrl = URL.createObjectURL(file);
     try {
       const image = new Image();
@@ -489,85 +488,78 @@ export function Proxy({ section }: { section: string }) {
         image.src = objectUrl;
       });
       const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
+      const scale = Math.min(
+        1,
+        2048 / Math.max(image.naturalWidth, image.naturalHeight)
+      );
+      canvas.width = Math.round(image.naturalWidth * scale);
+      canvas.height = Math.round(image.naturalHeight * scale);
       const context = canvas.getContext("2d");
       if (!context) throw new Error(t("net.proxy.import_qr_failed"));
-      context.drawImage(image, 0, 0);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
       const code = jsQR(pixels.data, pixels.width, pixels.height);
       if (!code?.data?.trim()) {
         throw new Error(t("net.proxy.import_qr_failed"));
       }
-      setYaml(code.data);
-      setPreview(null);
-      setImportLoaded(file.name);
-      if (!importName) {
-        setImportName(file.name.replace(/\.[^.]+$/, ""));
-      }
-    } catch (reason) {
-      setQrError(
-        reason instanceof Error
-          ? reason.message
-          : t("net.proxy.import_qr_failed")
-      );
+      return code.data;
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
   };
 
-  const confirmClash = async () => {
-    if (!preview?.preview_id) return;
-    const ok = await submit.run(
-      () => networkApi.importClashConfirm(preview.preview_id as string),
-      t("net.proxy.import_confirm")
-    );
-    if (ok) {
-      setImportOpen(false);
-      setPreview(null);
-      setYaml("");
-      setImportName("");
-      setImportLoaded(null);
-      refresh();
-    }
-  };
-
-  const previewSubscription = async (
-    kind: "new" | "refresh",
-    subscriptionId?: string
-  ) => {
+  const loadImportFile = async (file: File, qr: boolean) => {
+    const seq = ++importSequence.current;
+    setImportError(null);
+    setImportBusy(true);
     try {
-      const result =
-        kind === "new"
-          ? await networkApi.subscriptionPreviewNew(
-              subUrl,
-              subName || undefined
-            )
-          : await networkApi.subscriptionPreviewRefresh(
-              subscriptionId as string
-            );
-      setPlan(result);
-    } catch (reason) {
-      void submit.run(() => Promise.reject(reason));
+      if (!qr && file.size > 3 * 1024 * 1024) {
+        setImportError(t("net.proxy.import_too_large"));
+        return;
+      }
+      const content = qr ? await readQr(file) : await file.text();
+      if (seq !== importSequence.current) return;
+      if (!content.trim()) {
+        setImportError(t("net.proxy.import_empty"));
+        return;
+      }
+      setImportText(content);
+      setImportLoaded(file.name);
+    } catch {
+      if (seq === importSequence.current) {
+        setImportError(
+          t(qr ? "net.proxy.import_qr_failed" : "net.proxy.import_read_failed")
+        );
+      }
+    } finally {
+      if (seq === importSequence.current) setImportBusy(false);
     }
   };
 
-  const confirmSubscription = async () => {
-    if (!plan) return;
+  const refreshSubscription = (id: string) => {
+    const seq = ++importSequence.current;
+    return submit.run(async () => {
+      const result = await networkApi.subscriptionPreviewRefresh(id);
+      if (seq === importSequence.current) setPlan(result);
+    });
+  };
+
+  const confirmImport = async () => {
+    const id = plan?.plan_id ?? preview?.preview_id;
+    if (!id || !(plan ?? preview)?.can_confirm) return;
     const ok = await submit.run(
-      () => networkApi.subscriptionConfirm(plan.plan_id),
-      t("net.save")
+      () =>
+        plan
+          ? networkApi.subscriptionConfirm(id)
+          : networkApi.importClashConfirm(id),
+      t(
+        importOpen
+          ? "net.proxy.import_success"
+          : "net.proxy.subscription_updated"
+      )
     );
     if (ok) {
-      setPlan(null);
-      setSubOpen(false);
-      setImportOpen(false);
-      setSubUrl("");
-      setSubName("");
-      setPreview(null);
-      setYaml("");
-      setImportName("");
-      setImportLoaded(null);
+      closeImport();
       refresh();
     }
   };
@@ -669,14 +661,18 @@ export function Proxy({ section }: { section: string }) {
         <FolderOpen className="size-8 text-text-secondary" aria-hidden />
         <h2 className="text-sm font-semibold">{t("net.proxy.import_title")}</h2>
         <p className="text-[13px] text-text-secondary">
-          {t("net.proxy.no_nodes")}
+          {t(
+            !running &&
+              defaultTarget.kind === "direct" &&
+              !profile.rules.length &&
+              !startModes.length
+              ? "net.proxy.no_nodes_direct"
+              : "net.proxy.no_nodes"
+          )}
         </p>
         <div className="flex flex-wrap justify-center gap-2">
           <Button kind="primary" onClick={() => setImportOpen(true)}>
             {t("net.proxy.import")}
-          </Button>
-          <Button onClick={() => setSubOpen(true)}>
-            {t("net.proxy.add_subscription")}
           </Button>
           <Button
             onClick={() => {
@@ -998,12 +994,7 @@ export function Proxy({ section }: { section: string }) {
       title={`${t("net.proxy.subscriptions")} (${center.subscriptions.length})`}
       hint={t("net.proxy.subscriptions_hint")}
       actions={
-        <Button
-          onClick={() => {
-            setPlan(null);
-            setSubOpen(true);
-          }}
-        >
+        <Button disabled={submit.busy} onClick={() => setImportOpen(true)}>
           {t("net.proxy.add_subscription")}
         </Button>
       }
@@ -1113,7 +1104,7 @@ export function Proxy({ section }: { section: string }) {
               </Button>
               <Button
                 busy={submit.busy}
-                onClick={() => void previewSubscription("refresh", sub.id)}
+                onClick={() => void refreshSubscription(sub.id)}
               >
                 {t("net.proxy.update_subscription")}
               </Button>
@@ -1915,102 +1906,169 @@ export function Proxy({ section }: { section: string }) {
       </Dialog>
 
       <Dialog
-        open={importOpen}
-        title={t("net.proxy.import_title")}
-        wide
-        onClose={() => !submit.busy && setImportOpen(false)}
+        open={importOpen || plan !== null}
+        title={
+          plan
+            ? t(
+                importOpen
+                  ? "net.proxy.subscription_preview"
+                  : "net.proxy.confirm_subscription"
+              )
+            : t(preview ? "net.proxy.config_preview" : "net.proxy.import_title")
+        }
+        wide={!!preview}
+        onClose={closeImport}
         locked={submit.busy}
         footer={
           <>
-            <Button onClick={() => setImportOpen(false)}>
+            {importOpen && (preview || plan) && (
+              <Button
+                kind="ghost"
+                className="mr-auto"
+                autoFocus
+                disabled={submit.busy}
+                onClick={editImport}
+              >
+                {t("net.proxy.import_back")}
+              </Button>
+            )}
+            <Button disabled={submit.busy} onClick={closeImport}>
               {t("net.cancel")}
             </Button>
-            <Button busy={submit.busy} onClick={() => void doPreviewClash()}>
-              {t("net.proxy.import_preview")}
-            </Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={!preview?.can_confirm}
-              onClick={() => void confirmClash()}
-            >
-              {t("net.proxy.import_confirm")}
-            </Button>
+            {preview || plan ? (
+              <Button
+                kind="primary"
+                busy={submit.busy}
+                disabled={
+                  !(plan ?? preview)?.can_confirm ||
+                  !(plan?.plan_id ?? preview?.preview_id)
+                }
+                onClick={() => void confirmImport()}
+              >
+                {t(importOpen ? "net.proxy.import_confirm" : "net.confirm")}
+              </Button>
+            ) : (
+              <Button
+                kind="primary"
+                busy={importBusy}
+                disabled={!importText.trim()}
+                onClick={() =>
+                  void previewImport(importText, importName.trim(), fileName)
+                }
+              >
+                {t("net.proxy.import_preview")}
+              </Button>
+            )}
           </>
         }
       >
-        <p className="text-xs text-text-secondary">
-          {t("net.proxy.import_hint")}
-        </p>
-        <Field label={t("net.proxy.import_name")}>
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input"
-              value={importName}
-              onChange={(e) => setImportName(e.target.value)}
-            />
-          )}
-        </Field>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".yaml,.yml,.json,.txt,.conf,.list"
-            className="hidden"
-            onChange={async (event) => {
-              const file = event.target.files?.[0];
-              if (!file) return;
-              const text = await file.text();
-              setYaml(text);
-              setPreview(null);
-              setImportLoaded(file.name);
-              if (!importName) {
-                setImportName(file.name.replace(/\.[^.]+$/, ""));
-              }
-              event.target.value = "";
-            }}
-          />
-          <input
-            ref={qrRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void handleQrFile(file);
-              event.target.value = "";
-            }}
-          />
-          <Button onClick={() => fileRef.current?.click()}>
-            {t("net.proxy.import_file")}
-          </Button>
-          <Button onClick={() => qrRef.current?.click()}>
-            {t("net.proxy.import_qr")}
-          </Button>
-          <Button onClick={() => setYaml("")}>
-            {t("net.proxy.import_clear")}
-          </Button>
-          {importLoaded && (
-            <Tag tone="live">
-              {t("net.proxy.import_loaded", { name: importLoaded })}
-            </Tag>
-          )}
-        </div>
-        <textarea
-          aria-label={t("net.proxy.import_input_label")}
-          className="form-input min-h-[150px] font-mono text-xs"
-          placeholder={t("net.proxy.import_placeholder")}
-          value={yaml}
-          onChange={(e) => {
-            setYaml(e.target.value);
-            setPreview(null);
-          }}
-        />
-        {qrError && <Notice tone="bad">{qrError}</Notice>}
+        {!preview && !plan && (
+          <>
+            <div className="shrink-0 overflow-hidden rounded-lg border border-border-strong focus-within:border-accent">
+              <textarea
+                ref={editorRef}
+                aria-label={t("net.proxy.import_input_label")}
+                aria-invalid={!!importError}
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="none"
+                autoComplete="off"
+                rows={6}
+                className="block min-h-28 w-full resize-y bg-transparent px-3 py-2.5 font-mono text-[13px] leading-5 text-text-primary outline-none! placeholder:font-sans placeholder:text-text-muted"
+                placeholder={t("net.proxy.import_placeholder")}
+                value={importText}
+                onChange={(e) => {
+                  editImport();
+                  setImportText(e.target.value);
+                  setImportLoaded(null);
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-1 border-t border-border bg-card-secondary px-1.5 py-1">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".yaml,.yml,.json,.txt,.conf,.list"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void loadImportFile(file, false);
+                  }}
+                />
+                <input
+                  ref={qrRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void loadImportFile(file, true);
+                  }}
+                />
+                <Button
+                  kind="ghost"
+                  disabled={importBusy}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <FileUp aria-hidden className="size-3.5" />
+                  {t("net.proxy.import_file")}
+                </Button>
+                <Button
+                  kind="ghost"
+                  disabled={importBusy}
+                  onClick={() => qrRef.current?.click()}
+                >
+                  <QrCode aria-hidden className="size-3.5" />
+                  {t("net.proxy.import_qr")}
+                </Button>
+                {importLoaded && (
+                  <span
+                    className="min-w-0 flex-1 truncate px-1 text-xs text-text-secondary"
+                    title={importLoaded}
+                  >
+                    {t("net.proxy.import_loaded", { name: importLoaded })}
+                  </span>
+                )}
+                {importText && (
+                  <Button
+                    kind="ghost"
+                    className="ml-auto"
+                    onClick={clearImport}
+                  >
+                    {t("net.proxy.import_clear")}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {importError && <Notice tone="bad">{localize(importError)}</Notice>}
+            <label className="flex items-center gap-3 text-[13px] text-text-secondary">
+              <span className="shrink-0">{t("net.proxy.import_name")}</span>
+              <input
+                className="form-input"
+                value={importName}
+                autoComplete="off"
+                placeholder={t("net.proxy.import_auto_name")}
+                onChange={(e) => {
+                  editImport();
+                  setImportName(e.target.value);
+                }}
+              />
+            </label>
+            <details className="text-xs leading-5 text-text-secondary">
+              <summary className="w-fit cursor-pointer hover:text-text-primary">
+                {t("net.proxy.import_formats")}
+              </summary>
+              <p className="mt-1">{t("net.proxy.import_hint")}</p>
+            </details>
+          </>
+        )}
         {preview && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Tag tone="live">
+            <span className="max-w-full truncate text-sm font-medium">
+              {preview.profile.name}
+            </span>
+            <Tag>
               {t("net.proxy.import_detected", {
                 format:
                   FORMAT_TEXT[preview.detected_format ?? ""] ??
@@ -2103,16 +2161,41 @@ export function Proxy({ section }: { section: string }) {
                   <Notice tone="bad">{t("net.proxy.import_cannot")}</Notice>
                 )}
 
-                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
-                  <div className="font-medium">
+                <div className="border-t border-border pt-1.5 text-text-secondary">
+                  {t("net.proxy.import_default_exit", {
+                    exit: targetText(pvProfile.runtime.default_target),
+                  })}
+                </div>
+                {blockingIssues.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_blocking_count", {
+                        n: blockingIssues.length,
+                      })}
+                    </div>
+                    <IssueList issues={blockingIssues} />
+                  </div>
+                )}
+                {warnings.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs font-medium">
+                      {t("net.proxy.import_warn_count", {
+                        n: warnings.length,
+                      })}
+                    </div>
+                    <IssueList issues={warnings} />
+                  </div>
+                )}
+                <details className="rounded-lg border border-border px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium">
                     {t("net.proxy.import_effective_nodes", {
                       n: pvProfile.nodes.length,
                     })}
-                  </div>
+                  </summary>
                   {pvProfile.nodes.length === 0 ? (
                     <span className="text-text-muted">—</span>
                   ) : (
-                    <ul className="flex flex-col gap-1">
+                    <ul className="mt-2 flex flex-col gap-1 [overflow-wrap:anywhere]">
                       {pvProfile.nodes.map((node) => (
                         <li
                           key={node.id}
@@ -2128,18 +2211,18 @@ export function Proxy({ section }: { section: string }) {
                       ))}
                     </ul>
                   )}
-                </div>
+                </details>
 
-                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
-                  <div className="font-medium">
+                <details className="rounded-lg border border-border px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium">
                     {t("net.proxy.import_effective_groups", {
                       n: pvProfile.groups.length,
                     })}
-                  </div>
+                  </summary>
                   {pvProfile.groups.length === 0 ? (
                     <span className="text-text-muted">—</span>
                   ) : (
-                    <ul className="flex flex-col gap-1">
+                    <ul className="mt-2 flex flex-col gap-1 [overflow-wrap:anywhere]">
                       {pvProfile.groups.map((group) => (
                         <li key={group.id} className="flex flex-col gap-0.5">
                           <span>
@@ -2173,14 +2256,14 @@ export function Proxy({ section }: { section: string }) {
                       ))}
                     </ul>
                   )}
-                </div>
+                </details>
 
-                <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-xs">
-                  <div className="font-medium">
+                <details className="rounded-lg border border-border px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium">
                     {t("net.proxy.import_effective_rules", {
                       n: pvProfile.rules.length,
                     })}
-                  </div>
+                  </summary>
                   {pvProfile.rules.length === 0 ? (
                     <span className="text-text-muted">
                       {t("net.proxy.import_no_rules", {
@@ -2188,7 +2271,7 @@ export function Proxy({ section }: { section: string }) {
                       })}
                     </span>
                   ) : (
-                    <ul className="flex flex-col gap-1">
+                    <ul className="mt-2 flex flex-col gap-1 [overflow-wrap:anywhere]">
                       {pvProfile.rules.map((rule) => (
                         <li
                           key={rule.id}
@@ -2209,12 +2292,7 @@ export function Proxy({ section }: { section: string }) {
                       ))}
                     </ul>
                   )}
-                  <div className="border-t border-border pt-1.5 text-text-secondary">
-                    {t("net.proxy.import_default_exit", {
-                      exit: targetText(pvProfile.runtime.default_target),
-                    })}
-                  </div>
-                </div>
+                </details>
 
                 {unsupportedSections.length > 0 && (
                   <div className="flex flex-col gap-1 text-xs">
@@ -2236,26 +2314,6 @@ export function Proxy({ section }: { section: string }) {
                   </div>
                 )}
 
-                {blockingIssues.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="text-xs font-medium">
-                      {t("net.proxy.import_blocking_count", {
-                        n: blockingIssues.length,
-                      })}
-                    </div>
-                    <IssueList issues={blockingIssues} />
-                  </div>
-                )}
-                {warnings.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="text-xs font-medium">
-                      {t("net.proxy.import_warn_count", {
-                        n: warnings.length,
-                      })}
-                    </div>
-                    <IssueList issues={warnings} />
-                  </div>
-                )}
                 {behaviorNotes.length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     <div className="text-xs font-medium">
@@ -2279,71 +2337,6 @@ export function Proxy({ section }: { section: string }) {
               </div>
             );
           })()}
-      </Dialog>
-
-      <Dialog
-        open={subOpen}
-        title={t("net.proxy.add_subscription")}
-        onClose={() => !submit.busy && setSubOpen(false)}
-        locked={submit.busy}
-        footer={
-          <>
-            <Button onClick={() => setSubOpen(false)}>{t("net.cancel")}</Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={!subUrl.trim()}
-              onClick={() => void previewSubscription("new")}
-            >
-              {t("net.proxy.import_preview")}
-            </Button>
-          </>
-        }
-      >
-        <Field
-          label={t("net.proxy.subscription_url")}
-          hint={t("net.proxy.subscription_url_hint")}
-        >
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input font-mono text-xs"
-              value={subUrl}
-              onChange={(e) => setSubUrl(e.target.value)}
-            />
-          )}
-        </Field>
-        <Field label={t("net.proxy.subscription_name")}>
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input"
-              value={subName}
-              onChange={(e) => setSubName(e.target.value)}
-            />
-          )}
-        </Field>
-      </Dialog>
-
-      <Dialog
-        open={plan !== null}
-        title={t("net.proxy.confirm_subscription")}
-        onClose={() => !submit.busy && setPlan(null)}
-        locked={submit.busy}
-        footer={
-          <>
-            <Button onClick={() => setPlan(null)}>{t("net.cancel")}</Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={!plan?.can_confirm}
-              onClick={() => void confirmSubscription()}
-            >
-              {t("net.confirm")}
-            </Button>
-          </>
-        }
-      >
         {plan && (
           <>
             <div className="text-[13px] font-medium">{plan.summary.name}</div>

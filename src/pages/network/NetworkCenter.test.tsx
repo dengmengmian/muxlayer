@@ -557,6 +557,168 @@ describe("Proxy workspace", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("explains direct routing before the first import without starting the proxy", async () => {
+    const empty = profile({
+      nodes: [],
+      groups: [],
+      rules: [],
+      app_policies: [],
+      runtime: { ...profile().runtime, default_target: { kind: "direct" } },
+    });
+    api.getActiveProfile.mockResolvedValue(empty);
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(empty, {
+        gateway: gateway({ state: "disabled", listen: null }),
+        default_target_label: "DIRECT",
+      })
+    );
+    await open("proxy");
+    expect(
+      await screen.findByText("启动后默认直连。导入配置无需启动本地代理。")
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(api.setConnected).not.toHaveBeenCalled();
+  });
+
+  it("keeps the subscription name from a link inside a file unless overridden", async () => {
+    await open("proxy");
+    fireEvent.click(await screen.findByRole("button", { name: "导入配置" }));
+    const url = "https://test.invalid/sub";
+    const file = new File([url], "download.txt");
+    Object.defineProperty(file, "text", { value: async () => url });
+    api.resolveImportInput.mockResolvedValueOnce({
+      kind: "subscription",
+      url,
+      name: "from-link",
+    });
+    fireEvent.change(
+      screen.getByRole("dialog").querySelector('input[type="file"]')!,
+      { target: { files: [file] } }
+    );
+    await screen.findByDisplayValue(url);
+    fireEvent.click(screen.getByText("解析并预览"));
+    await screen.findByText("返回修改");
+    expect(api.subscriptionPreviewNew).toHaveBeenCalledWith(url, "from-link");
+  });
+
+  it("focuses the content, keeps format help folded and only offers the current action", async () => {
+    await open("proxy");
+    fireEvent.click(await screen.findByRole("button", { name: "导入配置" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const editor = dialog.getByRole("textbox", { name: /订阅 URL/ });
+    expect(editor).toHaveFocus();
+    expect(
+      dialog.getByText("支持的格式").closest("details")
+    ).not.toHaveAttribute("open");
+    expect(dialog.queryByText("确认导入")).toBeNull();
+    expect(dialog.queryByText("清空")).toBeNull();
+    const next = dialog.getByRole("button", { name: "解析并预览" });
+    expect(next).toBeDisabled();
+    fireEvent.change(editor, { target: { value: "proxies: []" } });
+    fireEvent.click(next);
+    await dialog.findByText("确认导入");
+    expect(dialog.getByRole("button", { name: "返回修改" })).toHaveFocus();
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    expect(dialog.queryByText("解析并预览")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "返回修改" }));
+    expect(dialog.getByDisplayValue("proxies: []")).toHaveFocus();
+    expect(dialog.queryByText("确认导入")).toBeNull();
+    fireEvent.click(dialog.getByText("清空"));
+    expect(dialog.getByRole("button", { name: "解析并预览" })).toBeDisabled();
+    expect(api.importClashConfirm).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale previews and drops private input when the dialog closes", async () => {
+    let resolve!: (
+      value: Awaited<ReturnType<typeof api.resolveImportInput>>
+    ) => void;
+    api.resolveImportInput.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        })
+    );
+    await open("proxy");
+    const launch = await screen.findByRole("button", { name: "导入配置" });
+    fireEvent.click(launch);
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByRole("textbox", { name: /订阅 URL/ }), {
+      target: { value: "https://test.invalid/private" },
+    });
+    const next = dialog.getByRole("button", { name: "解析并预览" });
+    fireEvent.click(next);
+    expect(next).toBeDisabled();
+    fireEvent.click(dialog.getByText("取消"));
+    fireEvent.click(launch);
+    await act(async () =>
+      resolve({ kind: "subscription", url: "https://test.invalid/private" })
+    );
+    expect(screen.getByRole("textbox", { name: /订阅 URL/ })).toHaveValue("");
+    expect(api.subscriptionPreviewNew).not.toHaveBeenCalled();
+  });
+
+  it("shows read and parse failures inline, allowing a fresh preview", async () => {
+    await open("proxy");
+    fireEvent.click(await screen.findByRole("button", { name: "导入配置" }));
+    const dialog = screen.getByRole("dialog");
+    const input = dialog.querySelector('input[type="file"]')!;
+    const file = new File(["test"], "test.yaml");
+    Object.defineProperty(file, "text", { value: async () => "proxies: []" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await within(dialog).findByDisplayValue("proxies: []");
+    api.resolveImportInput.mockRejectedValueOnce(new Error("格式错误"));
+    fireEvent.click(within(dialog).getByText("解析并预览"));
+    expect(await within(dialog).findByText("格式错误")).toBeVisible();
+    fireEvent.click(within(dialog).getByText("清空"));
+    expect(within(dialog).queryByText(/test.yaml/)).toBeNull();
+    expect(within(dialog).queryByText("格式错误")).toBeNull();
+    const bad = new File(["x"], "bad.txt");
+    Object.defineProperty(bad, "text", {
+      value: async () => {
+        throw new Error("read error");
+      },
+    });
+    fireEvent.change(input, { target: { files: [bad] } });
+    expect(await within(dialog).findByText(/无法读取文件/)).toBeVisible();
+    fireEvent.change(
+      within(dialog).getByRole("textbox", { name: /订阅 URL/ }),
+      { target: { value: "proxies: []" } }
+    );
+    fireEvent.click(within(dialog).getByText("解析并预览"));
+    expect(await within(dialog).findByText("确认导入")).toBeVisible();
+  });
+
+  it("uses the same import flow for new subscriptions without stacking dialogs", async () => {
+    await open("subscriptions");
+    fireEvent.click(await screen.findByRole("button", { name: "添加订阅" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("button", { name: "选择文件" })).toBeVisible();
+    expect(dialog.getByRole("button", { name: "识别二维码" })).toBeVisible();
+    const url = "https://test.invalid/sub";
+    api.resolveImportInput.mockResolvedValueOnce({
+      kind: "subscription",
+      url,
+      name: "from-link",
+    });
+    fireEvent.change(dialog.getByRole("textbox", { name: /订阅 URL/ }), {
+      target: { value: url },
+    });
+    fireEvent.change(dialog.getByRole("textbox", { name: "名称（可选）" }), {
+      target: { value: " 我的订阅 " },
+    });
+    fireEvent.click(dialog.getByText("解析并预览"));
+    await screen.findByText("返回修改");
+    expect(api.subscriptionPreviewNew).toHaveBeenCalledWith(url, "我的订阅");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(screen.getByText("返回修改"));
+    expect(screen.getByDisplayValue(url)).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "名称（可选）" })).toHaveValue(
+      " 我的订阅 "
+    );
+    expect(api.subscriptionConfirm).not.toHaveBeenCalled();
+  });
+
   it("previews Clash import, shows compatibility issues, and asks before confirming", async () => {
     await open("proxy");
     await screen.findAllByText("Tokyo");
@@ -585,6 +747,42 @@ describe("Proxy workspace", () => {
     await waitFor(() =>
       expect(api.importClashConfirm).toHaveBeenCalledWith("clash_1")
     );
+    expect(await screen.findByText("导入成功")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("confirms subscription refresh separately from a new import", async () => {
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(profile(), {
+        subscriptions: [
+          {
+            id: "sub_1",
+            name: "Sub",
+            source_label: "example",
+            enabled: true,
+            auto_refresh: false,
+            refresh_interval_hours: 24,
+            updated_at_ms: 1,
+            node_count: 3,
+            available_count: 3,
+            unsupported_nodes: 0,
+          },
+        ],
+      })
+    );
+    await open("subscriptions");
+    fireEvent.click(await screen.findByRole("button", { name: "更新订阅" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "确认应用订阅更新？" })
+    );
+    expect(api.subscriptionPreviewRefresh).toHaveBeenCalledWith("sub_1");
+    expect(dialog.queryByText("返回修改")).toBeNull();
+    expect(api.subscriptionConfirm).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "确认" }));
+    await waitFor(() =>
+      expect(api.subscriptionConfirm).toHaveBeenCalledWith("plan_2")
+    );
+    expect(await screen.findByText("订阅已更新")).toBeVisible();
   });
 
   it("previews a dynamic Outline Access Key via the dedicated Outline flow", async () => {
@@ -615,7 +813,7 @@ describe("Proxy workspace", () => {
       )
     );
     const planDialog = await screen.findByRole("dialog", {
-      name: "确认应用订阅更新？",
+      name: "订阅预览",
     });
     expect(
       within(planDialog).getByText("Outline · keys.example.com")
@@ -754,6 +952,9 @@ describe("Proxy workspace", () => {
     expect(
       await within(dialog).findByText("可生效的节点（2）")
     ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("可生效的规则（3）").closest("details")
+    ).not.toHaveAttribute("open");
     expect(within(dialog).getByText("节点 A")).toBeInTheDocument();
     expect(within(dialog).getByText(/127\.0\.0\.1:18080/)).toBeInTheDocument();
     expect(within(dialog).getByText("可生效的策略组（1）")).toBeInTheDocument();

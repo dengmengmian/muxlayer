@@ -120,8 +120,12 @@ export const network: MessageTable = {
   "net.proxy.add_subscription": ["添加订阅", "Add subscription"],
   "net.proxy.update_subscription": ["更新订阅", "Update"],
   "net.proxy.no_nodes": [
-    "还没有节点。粘贴 Outline Access Key、导入 Clash 配置或添加订阅开始使用。",
-    "No nodes yet. Paste an Outline Access Key, import a Clash config or add a subscription.",
+    "还没有节点，可导入配置或手动添加。",
+    "No nodes yet. Import a configuration or add a node manually.",
+  ],
+  "net.proxy.no_nodes_direct": [
+    "启动后默认直连。导入配置无需启动本地代理。",
+    "The local proxy uses a direct connection by default. You can import without starting it.",
   ],
   "net.proxy.protocol": ["协议", "Protocol"],
   "net.proxy.endpoint": ["端点", "Endpoint"],
@@ -155,15 +159,28 @@ export const network: MessageTable = {
   "net.proxy.system_proxy_switch": ["系统代理", "System proxy"],
   "net.proxy.system_proxy_force": ["强制接管", "Force takeover"],
   "net.proxy.import_title": ["导入订阅或配置", "Import subscription or config"],
+  "net.proxy.import_formats": ["支持的格式", "Supported formats"],
   "net.proxy.import_hint": [
-    "粘贴 Outline Access Key（ss:// / ssconf://）、Outline JSON/YAML、订阅 URL、muxlayer:// 导入链接、节点链接、Base64 或 Clash YAML，先识别并预览，再确认导入。不会自动启用系统代理或执行脚本。",
-    "Paste an Outline Access Key (ss:// / ssconf://), Outline JSON/YAML, subscription URL, muxlayer:// import link, node link, Base64 or Clash YAML. Preview first, then confirm. Nothing enables the system proxy or runs scripts automatically.",
+    "支持订阅链接、节点链接、Outline 密钥（ss://、ssconf://）与 JSON/YAML 配置、Clash YAML、Base64 和 muxlayer:// 链接。导入不会自动开启系统代理或执行脚本。",
+    "Subscription URLs, node links, Outline keys (ss://, ssconf://) and JSON/YAML, Clash YAML, Base64 and muxlayer:// links. Importing does not turn on the system proxy or run scripts.",
   ],
-  "net.proxy.import_name": [
-    "配置 / 订阅名称（可选）",
-    "Profile / subscription name (optional)",
+  "net.proxy.import_name": ["名称（可选）", "Name (optional)"],
+  "net.proxy.import_auto_name": ["留空自动命名", "Name automatically"],
+  "net.proxy.import_back": ["返回修改", "Back to edit"],
+  "net.proxy.config_preview": ["配置预览", "Config preview"],
+  "net.proxy.subscription_preview": ["订阅预览", "Subscription preview"],
+  "net.proxy.import_read_failed": [
+    "无法读取文件，请重新选择。",
+    "Could not read the file. Choose another file.",
   ],
+  "net.proxy.import_too_large": [
+    "文件超过 3 MiB，请选择更小的文件。",
+    "Choose a file no larger than 3 MiB.",
+  ],
+  "net.proxy.import_empty": ["文件内容为空。", "The file is empty."],
   "net.proxy.import_preview": ["解析并预览", "Parse & preview"],
+  "net.proxy.import_success": ["导入成功", "Import complete"],
+  "net.proxy.subscription_updated": ["订阅已更新", "Subscription updated"],
   "net.proxy.import_confirm": ["确认导入", "Confirm import"],
   "net.proxy.import_unsupported": ["未支持的节点", "Unsupported nodes"],
   "net.proxy.import_converted": [
@@ -173,10 +190,6 @@ export const network: MessageTable = {
   "net.proxy.import_cannot": [
     "存在阻断问题，无法生效，请先调整配置",
     "Blocking issues prevent activation; fix the config first",
-  ],
-  "net.proxy.subscription_url": [
-    "订阅 / 动态 Access Key URL",
-    "Subscription / dynamic Access Key URL",
   ],
   "net.proxy.outline_dynamic": ["Outline 动态", "Outline dynamic"],
   "net.proxy.subscription_name": ["订阅名称", "Subscription name"],
@@ -567,8 +580,8 @@ export const network: MessageTable = {
     "搜索节点名称、协议或地址…",
     "Search nodes, protocol or address…",
   ],
-  "net.proxy.import_file": ["导入文件", "Import file"],
-  "net.proxy.import_qr": ["导入二维码图片", "Import QR image"],
+  "net.proxy.import_file": ["选择文件", "Choose file"],
+  "net.proxy.import_qr": ["识别二维码", "Read QR image"],
   "net.proxy.import_qr_failed": [
     "未在图片中识别到二维码，请使用清晰的订阅/导入二维码",
     "No QR code found in the image; use a clear subscription/import QR code",
@@ -579,8 +592,8 @@ export const network: MessageTable = {
     "Subscription URL, Outline Access Key, import link, node link or Clash YAML",
   ],
   "net.proxy.import_placeholder": [
-    "https://… 订阅链接 / ss:// 或 ssconf:// Outline Access Key / muxlayer://install-config?url=… / 粘贴 Clash YAML 或 Outline JSON/YAML",
-    "https://… subscription URL / ss:// or ssconf:// Outline Access Key / muxlayer://install-config?url=… / paste Clash YAML or Outline JSON/YAML",
+    "粘贴订阅链接、节点链接或配置内容",
+    "Paste a subscription URL, node link or configuration",
   ],
   "net.proxy.import_detected": [
     "识别格式：{format}",
@@ -896,14 +909,6 @@ export const network: MessageTable = {
     "Name and server are required",
   ],
   "net.validation.group_name": ["策略组名称不能为空", "Group name is required"],
-  "net.validation.yaml": [
-    "请先粘贴或选择 Clash YAML 内容",
-    "Paste or choose Clash YAML content first",
-  ],
-  "net.proxy.subscription_url_hint": [
-    "仅支持 http/https，URL 凭据保存在系统密钥库",
-    "HTTP/HTTPS only; URL credentials stay in the system keychain",
-  ],
   "net.proxy.subscription_tag": ["来自订阅", "From subscription"],
 
   "net.validation.app_identity": [
