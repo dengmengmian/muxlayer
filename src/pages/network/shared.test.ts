@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localizeIssue } from "./shared";
+import { formatTime, localizeIssue } from "./shared";
 
 const issue = (
   severity: "info" | "warning" | "blocking",
@@ -134,5 +134,14 @@ describe("localizeIssue", () => {
     ).toBe(
       "PROCESS-NAME claude converted to an app policy (app policies run before global rules; precedence differs)"
     );
+  });
+});
+
+describe("formatTime", () => {
+  it("uses a locale-neutral 24h clock without Chinese AM/PM words", () => {
+    const formatted = formatTime(new Date(2026, 11, 24, 20, 47, 42).getTime());
+    expect(formatted).toBe("20:47:42");
+    expect(formatted).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(formatTime(null)).toBe("—");
   });
 });

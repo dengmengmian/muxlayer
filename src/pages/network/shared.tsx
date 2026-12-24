@@ -250,7 +250,11 @@ export function formatDuration(ms: number): string {
 
 export function formatTime(ms?: number | null): string {
   if (!ms) return "—";
-  return new Date(ms).toLocaleTimeString();
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  // Locale-neutral 24h clock avoids mixed-language AM/PM words (e.g. 晚上)
+  // in the English UI when the host system locale is Chinese.
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export function Panel({
