@@ -18,6 +18,8 @@
 #   sudo ./scripts/install-muxlayer-tun-helper.sh <path-to-muxlayer-tun-helper> --user <desktop-user>
 #   sudo ./scripts/install-muxlayer-tun-helper.sh --uninstall
 set -euo pipefail
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+unset DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH 2>/dev/null || true
 
 LABEL="com.mengmian.agentgate.tun-helper"
 WATCHDOG_LABEL="com.mengmian.agentgate.tun-watchdog"

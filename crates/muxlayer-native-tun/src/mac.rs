@@ -40,7 +40,9 @@ impl CommandOutput {
 fn run(program: &str, args: &[String]) -> Result<CommandOutput, MeshError> {
     let output = Command::new(program)
         .args(args)
+        .env_clear()
         .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .output()
         .map_err(|error| {
             MeshError::with_context(

@@ -276,6 +276,7 @@ mod imp {
     fn process_started(pid: u32) -> String {
         std::process::Command::new("/bin/ps")
             .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .env_clear()
             .output()
             .ok()
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
