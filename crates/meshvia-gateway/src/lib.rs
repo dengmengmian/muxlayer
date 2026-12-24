@@ -28,6 +28,7 @@ pub mod https_intercept;
 pub mod inbound;
 pub mod loops;
 pub mod macos;
+pub mod mode;
 pub mod outbound;
 pub mod policy;
 pub mod process_lookup;
@@ -41,6 +42,7 @@ pub mod snapshot;
 pub mod subscription;
 pub mod trace;
 pub mod transparent;
+pub mod tun;
 
 pub use outbound::{
     Outbound, OutboundAuthorization, OutboundCapabilities, OutboundEvent, OutboundId, OutboundKind,

@@ -57,8 +57,8 @@ export const network: MessageTable = {
   "net.overview.system_proxy": ["系统代理", "System proxy"],
   "net.overview.tun": ["通用 TUN", "General TUN"],
   "net.overview.tun_state": [
-    "未实现（M1 未通过真机验收）",
-    "Not implemented (M1 not validated)",
+    "由 Packet Tunnel 扩展控制，默认关闭（需签名扩展与系统批准）",
+    "Controlled by the Packet Tunnel extension, off by default (requires signed extension and system approval)",
   ],
   "net.overview.dns_cache": ["DNS 缓存", "DNS cache"],
   "net.overview.profile": ["当前配置", "Current profile"],
@@ -491,8 +491,8 @@ export const network: MessageTable = {
   ],
   "net.settings.tun": ["通用代理 TUN", "General proxy TUN"],
   "net.settings.tun_disabled": [
-    "M1 通用代理 TUN 未完成真机验收，暂不可启用",
-    "General proxy TUN is not validated in M1 and cannot be enabled yet",
+    "原生 TUN 默认关闭；由独立 Packet Tunnel 系统扩展控制，需要签名扩展与系统批准",
+    "Native TUN is off by default and controlled by a separate Packet Tunnel system extension requiring a signed extension and system approval",
   ],
   "net.settings.probe": ["测速目标", "Probe target"],
   "net.settings.probe_interval": ["测速间隔 (秒)", "Probe interval (s)"],
@@ -575,8 +575,8 @@ export const network: MessageTable = {
     "{n} import notes · View details",
   ],
   "net.proxy.tun_note": [
-    "TUN 为独立可选能力，当前未启用，也不会修改系统路由。",
-    "TUN is a separate optional capability; it is not enabled in this build and never modifies system routes.",
+    "TUN 是独立可选模式，默认关闭；开启后由 Packet Tunnel 系统扩展接管，不修改其他 VPN 配置。",
+    "TUN is a separate optional mode, off by default; when enabled the Packet Tunnel system extension takes over without modifying other VPN configurations.",
   ],
   "net.proxy.status_connected_hint": [
     "连接后本机代理监听 {listen}",
@@ -1223,10 +1223,50 @@ export const network: MessageTable = {
     "未接管（系统解析器）",
     "Not intercepted (system resolver)",
   ],
-  "net.transparent.tun_switch": ["可选 TUN 开关", "Optional TUN switch"],
+  "net.transparent.tun_switch": ["原生 TUN 模式", "Native TUN mode"],
   "net.transparent.tun_hint": [
-    "可选 TUN 数据面：需要独立特权网络组件与路由/DNS 授权，当前版本未启用。",
-    "Optional TUN data plane: requires a separate privileged network component and route/DNS authorization; not enabled in this build.",
+    "通过 Packet Tunnel 系统扩展接管系统 IP 数据包；与透明应用代理/系统代理互斥，应用身份只能标记为未知。未签名或未批准的扩展无法开启。",
+    "Takes over system IP packets via a Packet Tunnel system extension; mutually exclusive with transparent/system proxy, and app identity is unknown. Unsigned or unapproved extensions cannot start.",
+  ],
+  "net.tun.simulated": [
+    "开发模式：当前使用本地 TUN 会话模拟器认证并连接 IPC 桥接；不会接管系统路由、DNS 或真实流量，也不是已签名的系统扩展。",
+    "Development mode: a local TUN session simulator authenticates to the IPC bridge; it does not take over routes, DNS or real traffic and is not a signed system extension.",
+  ],
+  "net.tun.enabled_toast": ["TUN 已启动", "TUN started"],
+  "net.tun.disabled_toast": ["TUN 已停止", "TUN stopped"],
+  "net.tun.status.off": ["未开启", "Off"],
+  "net.tun.status.starting": ["启动中", "Starting"],
+  "net.tun.status.active": ["已接管", "Active"],
+  "net.tun.status.stopping": ["停止中", "Stopping"],
+  "net.tun.status.error": ["错误", "Error"],
+  "net.tun.status.conflict": ["网络冲突", "Conflict"],
+  "net.tun.need_gateway": [
+    "请先连接本地代理，再开启 TUN",
+    "Connect the local gateway before enabling TUN",
+  ],
+  "net.tun.permission": [
+    "当前应用包未内置或未通过签名/权限校验的 Packet Tunnel 扩展，无法开启 TUN",
+    "This app bundle does not contain a signed Packet Tunnel extension with the required entitlements; TUN cannot start",
+  ],
+  "net.tun.waiting_host": [
+    "等待 Packet Tunnel 扩展确认（activation: {activation} · connection: {connection}）",
+    "Waiting for the Packet Tunnel extension (activation: {activation} · connection: {connection})",
+  ],
+  "net.tun.conflict": [
+    "检测到 TUN 与其他网络接管/第三方 VPN 冲突，未修改其配置",
+    "TUN conflicts with another network takeover or third-party VPN; its configuration was not changed",
+  ],
+  "net.tun.active_hint": [
+    "TUN 已接管系统流量。TUN 入口无法提供可靠的软件身份，应用专属策略请使用透明应用代理。",
+    "TUN owns system traffic. TUN ingress cannot reliably identify apps; use the transparent app proxy for per-app policies.",
+  ],
+  "net.tun.summary": [
+    "独立 Packet Tunnel 数据面，默认关闭",
+    "Separate Packet Tunnel data plane, off by default",
+  ],
+  "net.tun.summary_active": [
+    "Packet Tunnel 已确认 · {clients} 个 IPC 客户端",
+    "Packet Tunnel confirmed · {clients} IPC client(s)",
   ],
   "net.connections.failure.rule_rejected": ["规则拒绝", "Blocked by rule"],
   "net.connections.failure.dns_failure": ["DNS 失败", "DNS failure"],

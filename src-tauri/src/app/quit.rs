@@ -67,6 +67,18 @@ pub fn quit_now(app: &AppHandle) {
             crate::app::transparent_host::stop(""),
         )
         .await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            crate::app::transparent_host::tun_stop(""),
+        )
+        .await;
+        if crate::app::dev_tun::enabled() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::app::dev_tun::stop(),
+            )
+            .await;
+        }
         if let Some(network) = app.try_state::<crate::app::network::NetworkManager>() {
             if let Ok(service) = network.service() {
                 let _ = service.shutdown_cleanup().await;

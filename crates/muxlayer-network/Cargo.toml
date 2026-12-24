@@ -16,6 +16,7 @@ async-trait.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+meshvia-connect.workspace = true
 meshvia-desktop.workspace = true
 meshvia-gateway.workspace = true
 meshvia-types.workspace = true

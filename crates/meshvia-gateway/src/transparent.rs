@@ -61,6 +61,39 @@ const MAX_DATAGRAM_BODY: usize = DATAGRAM_HEADER_LEN + DATAGRAM_MAX_PAYLOAD;
 const UNIDENTIFIED_SOURCE: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
+/// Which platform ingress delivered a transparent flow. Policy, DNS, outbound
+/// and accounting stay identical; only the observed ingress and protocol
+/// labels differ so Connections never misattributes TUN packets as
+/// transparent-proxy flows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransparentIngress {
+    Transparent,
+    Tun,
+}
+
+impl TransparentIngress {
+    fn protocol_tcp(self) -> ConnectionProtocol {
+        match self {
+            Self::Transparent => ConnectionProtocol::TransparentTcp,
+            Self::Tun => ConnectionProtocol::TunTcp,
+        }
+    }
+
+    fn protocol_udp(self) -> ConnectionProtocol {
+        match self {
+            Self::Transparent => ConnectionProtocol::TransparentUdp,
+            Self::Tun => ConnectionProtocol::TunUdp,
+        }
+    }
+
+    fn tag(self, selection: &TransparentSelection) -> IngressTag {
+        match self {
+            Self::Transparent => ingress_tag(selection),
+            Self::Tun => IngressTag::tun(),
+        }
+    }
+}
+
 // ── wire types ──────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -802,11 +835,35 @@ where
 // ── TCP data plane ──────────────────────────────────────────────
 
 pub(crate) async fn serve_tcp<S>(
+    stream: S,
+    target: ProxyTarget,
+    identity: TransparentIdentity,
+    selection: Option<TransparentSelection>,
+    tracker: Arc<ConnectionTracker>,
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    serve_tcp_with_ingress(
+        stream,
+        target,
+        identity,
+        selection,
+        tracker,
+        TransparentIngress::Transparent,
+        UNIDENTIFIED_SOURCE,
+    )
+    .await
+}
+
+pub(crate) async fn serve_tcp_with_ingress<S>(
     mut stream: S,
     target: ProxyTarget,
     identity: TransparentIdentity,
     selection: Option<TransparentSelection>,
     tracker: Arc<ConnectionTracker>,
+    ingress: TransparentIngress,
+    origin: SocketAddr,
 ) -> Result<(), MeshError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -852,7 +909,10 @@ where
         .as_ref()
         .is_some_and(|context| context.config().ingress_enabled);
     if target.port == 53 && dns_enabled {
-        return serve_dns_tcp_flow(stream, target, identity, selection, tracker).await;
+        return serve_dns_tcp_flow(
+            stream, target, identity, selection, tracker, ingress, origin,
+        )
+        .await;
     }
 
     let attributed = match selection.dns.as_ref() {
@@ -870,11 +930,11 @@ where
         AttributionOutcome::FailClosed { detail } => {
             let handle = tracker.begin_with_ingress(
                 ConnectionMeta {
-                    protocol: ConnectionProtocol::TransparentTcp,
+                    protocol: ingress.protocol_tcp(),
                     target: target.clone(),
-                    source: UNIDENTIFIED_SOURCE,
+                    source: origin,
                 },
-                ingress_tag(&selection),
+                ingress.tag(&selection),
             );
             apply_identity_to_handle(&handle, &identity);
             let reply = attribution_failure_reply(&selection, &handle, detail);
@@ -885,11 +945,11 @@ where
 
     let handle = tracker.begin_with_ingress(
         ConnectionMeta {
-            protocol: ConnectionProtocol::TransparentTcp,
+            protocol: ingress.protocol_tcp(),
             target: target.clone(),
-            source: UNIDENTIFIED_SOURCE,
+            source: origin,
         },
-        ingress_tag(&selection),
+        ingress.tag(&selection),
     );
     let _connection_guard = TcpConnectionGuard {
         handle: handle.clone(),
@@ -1030,6 +1090,8 @@ async fn serve_dns_tcp_flow<S>(
     identity: TransparentIdentity,
     selection: TransparentSelection,
     tracker: Arc<ConnectionTracker>,
+    ingress: TransparentIngress,
+    origin: SocketAddr,
 ) -> Result<(), MeshError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1045,11 +1107,11 @@ where
     };
     let handle = tracker.begin_with_ingress(
         ConnectionMeta {
-            protocol: ConnectionProtocol::TransparentTcp,
+            protocol: ingress.protocol_tcp(),
             target: target.clone(),
-            source: UNIDENTIFIED_SOURCE,
+            source: origin,
         },
-        ingress_tag(&selection),
+        ingress.tag(&selection),
     );
     let _connection_guard = TcpConnectionGuard {
         handle: handle.clone(),
@@ -1234,6 +1296,7 @@ impl Drop for TcpConnectionGuard {
 
 // ── UDP data plane ──────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_dns_udp_flow<S>(
     mut read_half: tokio::io::ReadHalf<S>,
     writer: Arc<AsyncMutex<tokio::io::WriteHalf<S>>>,
@@ -1241,6 +1304,8 @@ async fn serve_dns_udp_flow<S>(
     identity: TransparentIdentity,
     selection: TransparentSelection,
     tracker: Arc<ConnectionTracker>,
+    ingress: TransparentIngress,
+    origin: SocketAddr,
 ) -> Result<(), MeshError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1257,11 +1322,11 @@ where
     };
     let handle = tracker.begin_with_ingress(
         ConnectionMeta {
-            protocol: ConnectionProtocol::TransparentUdp,
+            protocol: ingress.protocol_udp(),
             target: target.clone(),
-            source: UNIDENTIFIED_SOURCE,
+            source: origin,
         },
-        ingress_tag(&selection),
+        ingress.tag(&selection),
     );
     apply_identity_to_handle(&handle, &identity);
     handle.set_domain_evidence(None, Some("dns_query"), Some("dns_ingress_udp"));
@@ -1566,6 +1631,30 @@ pub(crate) async fn serve_udp<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    serve_udp_with_ingress(
+        stream,
+        target,
+        identity,
+        selection,
+        tracker,
+        TransparentIngress::Transparent,
+        UNIDENTIFIED_SOURCE,
+    )
+    .await
+}
+
+pub(crate) async fn serve_udp_with_ingress<S>(
+    stream: S,
+    target: ProxyTarget,
+    identity: TransparentIdentity,
+    selection: Option<TransparentSelection>,
+    tracker: Arc<ConnectionTracker>,
+    ingress: TransparentIngress,
+    origin: SocketAddr,
+) -> Result<(), MeshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut read_half, write_half) = tokio::io::split(stream);
     let writer = Arc::new(AsyncMutex::new(write_half));
 
@@ -1614,7 +1703,10 @@ where
             .as_ref()
             .is_some_and(|context| context.config().ingress_enabled)
     {
-        return serve_dns_udp_flow(read_half, writer, target, identity, selection, tracker).await;
+        return serve_dns_udp_flow(
+            read_half, writer, target, identity, selection, tracker, ingress, origin,
+        )
+        .await;
     }
     // Route the initial datagram target before accepting the flow so blocked
     // applications and TCP-only exits are refused without any payload leaving
@@ -1625,11 +1717,11 @@ where
             AttributionOutcome::FailClosed { detail } => {
                 let handle = tracker.begin_with_ingress(
                     ConnectionMeta {
-                        protocol: ConnectionProtocol::TransparentUdp,
+                        protocol: ingress.protocol_udp(),
                         target: target.clone(),
-                        source: UNIDENTIFIED_SOURCE,
+                        source: origin,
                     },
-                    ingress_tag(&selection),
+                    ingress.tag(&selection),
                 );
                 apply_identity_to_handle(&handle, &identity);
                 let reply = attribution_failure_reply(&selection, &handle, detail);
@@ -1648,11 +1740,11 @@ where
     let target = attributed.target.clone();
     let initial_handle = tracker.begin_with_ingress(
         ConnectionMeta {
-            protocol: ConnectionProtocol::TransparentUdp,
+            protocol: ingress.protocol_udp(),
             target: target.clone(),
-            source: UNIDENTIFIED_SOURCE,
+            source: origin,
         },
-        ingress_tag(&selection),
+        ingress.tag(&selection),
     );
     apply_identity_to_handle(&initial_handle, &identity);
     for address in &attributed.resolved_ips {
@@ -1881,11 +1973,11 @@ where
                 AttributionOutcome::FailClosed { detail } => {
                     let handle = tracker.begin_with_ingress(
                         ConnectionMeta {
-                            protocol: ConnectionProtocol::TransparentUdp,
+                            protocol: ingress.protocol_udp(),
                             target: datagram_raw.clone(),
-                            source: UNIDENTIFIED_SOURCE,
+                            source: origin,
                         },
-                        ingress_tag(&selection),
+                        ingress.tag(&selection),
                     );
                     apply_identity_to_handle(&handle, &identity);
                     handle.finish_failed(
@@ -1977,11 +2069,11 @@ where
         }
         let handle = tracker.begin_with_ingress(
             ConnectionMeta {
-                protocol: ConnectionProtocol::TransparentUdp,
+                protocol: ingress.protocol_udp(),
                 target: datagram_target.clone(),
-                source: UNIDENTIFIED_SOURCE,
+                source: origin,
             },
-            ingress_tag(&selection),
+            ingress.tag(&selection),
         );
         apply_identity_to_handle(&handle, &identity);
         apply_attribution_to_handle(&handle, &datagram_attributed);

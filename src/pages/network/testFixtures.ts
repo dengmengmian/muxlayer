@@ -14,6 +14,7 @@ import type {
   ProxyCenterView,
   SystemProxyStatus,
   TransparentCenterView,
+  TunCenterView,
   UnifiedConnectionsView,
 } from "@/types/network";
 
@@ -742,5 +743,38 @@ export function transparentCenter(
     ...(over.stop_warning !== undefined
       ? { stop_warning: over.stop_warning }
       : {}),
+  };
+}
+
+export function tunCenter(over: Partial<TunCenterView> = {}): TunCenterView {
+  return {
+    service: {
+      platform_supported: true,
+      enabled: false,
+      bridge_running: false,
+      gateway_ready: false,
+      socket_path: null,
+      token_path: null,
+      protocol_version: 1,
+      connected_clients: 0,
+      mode_state: "disconnected",
+      mode_detail: null,
+      detail: null,
+      bridge: null,
+      ...(over.service ?? {}),
+    },
+    host: {
+      ok: true,
+      provider: "packet_tunnel",
+      embedded: false,
+      host_entitlement: false,
+      system_extension_install_entitlement: false,
+      activation_state: "unknown",
+      configured: false,
+      enabled: false,
+      connection_state: "unconfigured",
+      ...(over.host ?? {}),
+    },
+    host_transitional: over.host_transitional ?? false,
   };
 }

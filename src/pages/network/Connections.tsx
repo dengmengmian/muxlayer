@@ -80,6 +80,10 @@ function protocolLabel(protocol: string): string {
       return "Transparent Proxy · TCP";
     case "transparent_udp":
       return "Transparent Proxy · UDP";
+    case "tun_tcp":
+      return "TUN · TCP";
+    case "tun_udp":
+      return "TUN · UDP";
     case "socks5_udp":
       return "SOCKS5 UDP";
     case "http_connect":

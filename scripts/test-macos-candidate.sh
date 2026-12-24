@@ -38,13 +38,20 @@ profile("host", "2X563CM9Y5.com.mengmian.agentgate", {
     "com.apple.developer.system-extension.install": True,
 })
 profile("extension", "2X563CM9Y5.com.mengmian.agentgate.transparent", {})
+profile("tun", "2X563CM9Y5.com.mengmian.agentgate.tun", {
+    "com.apple.developer.networking.networkextension": [
+        "packet-tunnel-provider-systemextension",
+    ],
+})
 PY
 
 export TEST_PROFILE_DIR="$tmp/fixtures" SIGN_LOG="$tmp/sign.log" XCRUN_LOG="$tmp/xcrun.log"
 export MUXLAYER_HOST_PROFILE="$tmp/host.provisionprofile"
 export MUXLAYER_EXTENSION_PROFILE="$tmp/extension.provisionprofile"
+export MUXLAYER_TUN_EXTENSION_PROFILE="$tmp/tun.provisionprofile"
 cp "$tmp/fixtures/host.plist" "$MUXLAYER_HOST_PROFILE"
 cp "$tmp/fixtures/extension.plist" "$MUXLAYER_EXTENSION_PROFILE"
+cp "$tmp/fixtures/tun.plist" "$MUXLAYER_TUN_EXTENSION_PROFILE"
 
 cat > "$tmp/bin/security" <<'MOCK'
 #!/usr/bin/env bash
@@ -214,5 +221,37 @@ if MUXLAYER_EXTENSION_PROFILE="$tmp/bad-ext.provisionprofile" \
   exit 1
 fi
 grep -q 'Invalid provisioning profile' "$tmp/bad.log" || { cat "$tmp/bad.log"; exit 1; }
+
+# 4. Optional Packet Tunnel extension: build, embed, seal both capabilities and
+#    record the TUN extension in the candidate manifest.
+printf '' > "$SIGN_LOG"
+printf '' > "$XCRUN_LOG"
+make_app "$tmp/source4/MuxLayer.app"
+bash scripts/build-macos-candidate.sh "$tmp/source4/MuxLayer.app" "$tmp/out4/MuxLayer-M1-R9-Tun.app" \
+  --manifest "$tmp/out4/manifest.json" --allow-dirty > "$tmp/tun-run.log" 2>&1 || { cat "$tmp/tun-run.log"; exit 1; }
+tun_final="$tmp/out4/MuxLayer-M1-R9-Tun.app"
+tun_ext="$tun_final/Contents/Library/SystemExtensions/com.mengmian.agentgate.tun.systemextension"
+transparent_ext="$tun_final/Contents/Library/SystemExtensions/com.mengmian.agentgate.transparent.systemextension"
+test -x "$tun_ext/Contents/MacOS/TunProvider" || { echo "TUN extension executable missing"; exit 1; }
+test -x "$transparent_ext/Contents/MacOS/TransparentProxy" || { echo "transparent extension missing with TUN candidate"; exit 1; }
+test -s "$tun_ext/Contents/embedded.provisionprofile" || { echo "TUN profile not embedded"; exit 1; }
+cmp -s "$tmp/tun.provisionprofile" "$tun_ext/Contents/embedded.provisionprofile" || { echo "TUN profile mismatch"; exit 1; }
+grep -q 'TunProvider.entitlements' "$SIGN_LOG" || { cat "$SIGN_LOG"; exit 1; }
+grep -q 'MuxLayer-NetworkExtensions.entitlements.template' "$SIGN_LOG" || { cat "$SIGN_LOG"; exit 1; }
+last_tun=$(grep -n 'TunProvider.entitlements' "$SIGN_LOG" | tail -1 | cut -d: -f1)
+last_combined=$(grep -n 'MuxLayer-NetworkExtensions.entitlements.template' "$SIGN_LOG" | tail -1 | cut -d: -f1)
+test -n "$last_tun" && test -n "$last_combined" && test "$last_tun" -lt "$last_combined" || { cat "$SIGN_LOG"; exit 1; }
+python3 - "$tmp/out4/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m["extension"]["bundle_id"] == "com.mengmian.agentgate.transparent"
+tun = m["tun_extension"]
+assert tun["bundle_id"] == "com.mengmian.agentgate.tun"
+assert tun["version"] == "2.0.16"
+assert tun["build"] == "2.0.16"
+assert tun["mach_service"] == "2X563CM9Y5.com.mengmian.agentgate.tun.provider"
+assert len(tun["cdhash"]) == 40
+assert len(tun["sha256"]["binary"]) == 64
+PY
 
 echo "PASS candidate signing/notarization contract tests"

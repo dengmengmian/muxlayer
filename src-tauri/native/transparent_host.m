@@ -562,3 +562,296 @@ void mux_transparent_host_send_message(const char *extension_id, const char *mes
         }
     });
 }
+// ── Native Packet Tunnel host lifecycle (TUN mode) ─────────────────────
+//
+// Same system-extension activation boundary as the transparent provider, but
+// the network configuration is a NETunnelProviderManager whose provider bundle
+// is the embedded Packet Tunnel system extension. Only the signed extension
+// runs the packet filter; Rust still owns policy, DNS and egress.
+
+static NSString *const kMuxTunActivationStateUnknown = @"unknown";
+static NSString *gTunActivationState = @"unknown";
+static NSString *gTunLastError = nil;
+static id gTunRequestDelegate = nil;
+static OSSystemExtensionRequest *gTunActiveRequest = nil;
+static NETunnelProviderManager *gLastTunManager = nil;
+
+static NSString *mux_tun_extension_id(NSString *passed) {
+    if (passed.length > 0) {
+        return passed;
+    }
+    NSString *host = mux_host_bundle_id();
+    return host.length > 0 ? [host stringByAppendingString:@".tun"] : @"";
+}
+
+static BOOL mux_host_has_packet_tunnel_entitlement(void) {
+    SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
+    if (!task) {
+        return NO;
+    }
+    CFTypeRef value = SecTaskCopyValueForEntitlement(
+        task, CFSTR("com.apple.developer.networking.networkextension"), NULL);
+    CFRelease(task);
+    if (!value) {
+        return NO;
+    }
+    BOOL present = NO;
+    if (CFGetTypeID(value) == CFArrayGetTypeID()) {
+        CFArrayRef array = (CFArrayRef)value;
+        CFIndex count = CFArrayGetCount(array);
+        for (CFIndex index = 0; index < count; index++) {
+            CFTypeRef entry = CFArrayGetValueAtIndex(array, index);
+            if (CFGetTypeID(entry) == CFStringGetTypeID() &&
+                (CFStringCompare((CFStringRef)entry, CFSTR("packet-tunnel-provider-systemextension"), 0) == kCFCompareEqualTo ||
+                 CFStringCompare((CFStringRef)entry, CFSTR("packet-tunnel-provider"), 0) == kCFCompareEqualTo)) {
+                present = YES;
+                break;
+            }
+        }
+    }
+    CFRelease(value);
+    return present;
+}
+
+static void mux_find_tun_manager(NSString *extensionId,
+                                 void (^completion)(NETunnelProviderManager * _Nullable manager,
+                                                    NSError * _Nullable error)) {
+    [NETunnelProviderManager loadAllFromPreferencesWithCompletionHandler:^(
+        NSArray<NETunnelProviderManager *> *_Nullable managers, NSError *_Nullable error) {
+        if (error) {
+            completion(nil, error);
+            return;
+        }
+        NETunnelProviderManager *match = nil;
+        for (NETunnelProviderManager *manager in managers) {
+            NEVPNProtocol *protocol = manager.protocolConfiguration;
+            if (![protocol isKindOfClass:[NETunnelProviderProtocol class]]) {
+                continue;
+            }
+            NETunnelProviderProtocol *provider = (NETunnelProviderProtocol *)protocol;
+            if ([provider.providerBundleIdentifier isEqualToString:extensionId]) {
+                match = manager;
+                break;
+            }
+        }
+        gLastTunManager = match;
+        completion(match, nil);
+    }];
+}
+
+@interface MuxTunExtensionRequestDelegate : NSObject <OSSystemExtensionRequestDelegate>
+@property (nonatomic, assign) MuxTransparentCallback callback;
+@property (nonatomic, assign) void *context;
+@property (nonatomic, copy) NSString *kind;
+@property (nonatomic, assign) BOOL replied;
+@end
+
+@implementation MuxTunExtensionRequestDelegate
+
+- (void)replyOnce:(NSDictionary *)payload {
+    if (self.replied) {
+        return;
+    }
+    self.replied = YES;
+    mux_reply(self.callback, self.context, payload);
+}
+
+- (OSSystemExtensionReplacementAction)request:(OSSystemExtensionRequest *)request
+    actionForReplacingExtension:(OSSystemExtensionProperties *)existing
+                  withExtension:(OSSystemExtensionProperties *)ext {
+    return OSSystemExtensionReplacementActionReplace;
+}
+
+- (void)requestNeedsUserApproval:(OSSystemExtensionRequest *)request {
+    gTunActivationState = @"needs_user_approval";
+    gTunLastError = @"user_approval_required";
+    [self replyOnce:@{
+        @"ok": @NO,
+        @"state": @"needs_user_approval",
+        @"error": @"user_approval_required",
+        @"message": @"需要在系统设置中批准 MuxLayer 的精简 TUN 网络扩展",
+    }];
+}
+
+- (void)request:(OSSystemExtensionRequest *)request
+    didFinishWithResult:(OSSystemExtensionRequestResult)result {
+    if ([self.kind isEqualToString:@"deactivate"]) {
+        gTunActivationState = (result == OSSystemExtensionRequestWillCompleteAfterReboot)
+            ? @"deactivation_pending_reboot"
+            : @"deactivated";
+    } else {
+        gTunActivationState = (result == OSSystemExtensionRequestWillCompleteAfterReboot)
+            ? @"will_activate_after_reboot"
+            : @"activated";
+    }
+    gTunLastError = nil;
+    [self replyOnce:@{
+        @"ok": @YES,
+        @"state": gTunActivationState,
+        @"reboot_required": @(result == OSSystemExtensionRequestWillCompleteAfterReboot),
+    }];
+}
+
+- (void)request:(OSSystemExtensionRequest *)request didFailWithError:(NSError *)error {
+    NSString *code = mux_extension_error_code(error);
+    gTunActivationState = [self.kind isEqualToString:@"deactivate"]
+        ? @"deactivation_failed" : code;
+    gTunLastError = code;
+    NSMutableDictionary *payload = [mux_error_payload(error, code) mutableCopy];
+    payload[@"state"] = gTunActivationState;
+    [self replyOnce:payload];
+}
+
+@end
+
+static void mux_tun_submit_request(NSString *extensionId, NSString *kind,
+                                   MuxTransparentCallback callback, void *context) {
+    MuxTunExtensionRequestDelegate *delegate = [[MuxTunExtensionRequestDelegate alloc] init];
+    delegate.callback = callback;
+    delegate.context = context;
+    delegate.kind = kind;
+    delegate.replied = NO;
+    OSSystemExtensionRequest *request =
+        [kind isEqualToString:@"deactivate"]
+            ? [OSSystemExtensionRequest deactivationRequestForExtension:extensionId
+                                                                  queue:dispatch_get_main_queue()]
+            : [OSSystemExtensionRequest activationRequestForExtension:extensionId
+                                                                 queue:dispatch_get_main_queue()];
+    request.delegate = delegate;
+    gTunRequestDelegate = delegate;
+    gTunActiveRequest = request;
+    [[OSSystemExtensionManager sharedManager] submitRequest:request];
+}
+
+void mux_tun_host_status(const char *extension_id,
+                         MuxTransparentCallback callback, void *context) {
+    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+    NSString *extensionId = mux_tun_extension_id(requested);
+    BOOL embedded = mux_extension_embedded(extensionId);
+    BOOL entitlement = mux_host_has_packet_tunnel_entitlement();
+    mux_find_tun_manager(extensionId, ^(NETunnelProviderManager *_Nullable manager, NSError *_Nullable error) {
+        NSMutableDictionary *payload = [@{
+            @"provider": @"packet_tunnel",
+            @"host_bundle_id": mux_host_bundle_id(),
+            @"extension_bundle_id": extensionId,
+            @"embedded": @(embedded),
+            @"host_entitlement": @(entitlement),
+            @"system_extension_install_entitlement": @(mux_host_has_system_extension_install_entitlement()),
+            @"activation_state": gTunActivationState ?: kMuxTunActivationStateUnknown,
+            @"configured": @(manager != nil),
+            @"enabled": @(manager != nil && manager.isEnabled),
+            @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
+        } mutableCopy];
+        if (gTunLastError) {
+            payload[@"last_error"] = gTunLastError;
+        }
+        if (error) {
+            payload[@"load_error"] = @{@"domain": error.domain ?: @"", @"code": @(error.code), @"message": error.localizedDescription ?: @""};
+        }
+        mux_reply(callback, context, payload);
+    });
+}
+
+void mux_tun_host_activate(const char *extension_id,
+                           MuxTransparentCallback callback, void *context) {
+    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+    NSString *extensionId = mux_tun_extension_id(requested);
+    if (!mux_extension_embedded(extensionId)) {
+        gTunActivationState = @"extension_not_embedded";
+        gTunLastError = @"extension_not_embedded";
+        mux_reply(callback, context, @{
+            @"ok": @NO,
+            @"state": @"extension_not_embedded",
+            @"error": @"extension_not_embedded",
+            @"extension_bundle_id": extensionId,
+        });
+        return;
+    }
+    if (!mux_host_has_system_extension_install_entitlement()) {
+        gTunActivationState = @"missing_entitlement";
+        gTunLastError = @"missing_system_extension_entitlement";
+        mux_reply(callback, context, @{
+            @"ok": @NO,
+            @"state": @"missing_entitlement",
+            @"error": @"missing_system_extension_entitlement",
+        });
+        return;
+    }
+    if (!mux_host_has_packet_tunnel_entitlement()) {
+        gTunActivationState = @"missing_entitlement";
+        gTunLastError = @"missing_packet_tunnel_entitlement";
+        mux_reply(callback, context, @{
+            @"ok": @NO,
+            @"state": @"missing_entitlement",
+            @"error": @"missing_packet_tunnel_entitlement",
+        });
+        return;
+    }
+    gTunActivationState = @"requesting";
+    mux_tun_submit_request(extensionId, @"activate", callback, context);
+}
+
+void mux_tun_host_start(const char *extension_id, const char *options_json,
+                        MuxTransparentCallback callback, void *context) {
+    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+    NSString *extensionId = mux_tun_extension_id(requested);
+    NSData *optionsData = [NSData dataWithBytes:options_json length:strlen(options_json)];
+    NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:optionsData options:0 error:NULL];
+    if (![parsed isKindOfClass:[NSDictionary class]] ||
+        ![parsed[@"socketPath"] isKindOfClass:[NSString class]] ||
+        ![parsed[@"token"] isKindOfClass:[NSString class]]) {
+        mux_reply(callback, context, @{@"ok": @NO, @"state": @"start_failed", @"error": @"invalid_start_options"});
+        return;
+    }
+    NSMutableDictionary *options = [parsed mutableCopy];
+    options[@"hostBundleId"] = mux_host_bundle_id();
+    NSString *executablePath = [[NSBundle mainBundle] executablePath];
+    if (executablePath.length > 0) {
+        options[@"hostExecutablePath"] = executablePath;
+    }
+    mux_find_tun_manager(extensionId, ^(NETunnelProviderManager *_Nullable manager, NSError *_Nullable error) {
+        if (error) {
+            mux_reply(callback, context, mux_error_payload(error, @"preferences_load_failed"));
+            return;
+        }
+        NETunnelProviderManager *target = manager;
+        if (!target) {
+            target = [[NETunnelProviderManager alloc] init];
+            target.localizedDescription = @"MuxLayer TUN";
+            NETunnelProviderProtocol *protocol = [[NETunnelProviderProtocol alloc] init];
+            protocol.providerBundleIdentifier = extensionId;
+            protocol.serverAddress = @"MuxLayer";
+            protocol.providerConfiguration = @{@"protocolVersion": @1};
+            target.protocolConfiguration = protocol;
+        }
+        target.enabled = YES;
+        [target saveToPreferencesWithCompletionHandler:^(NSError *_Nullable saveError) {
+            if (saveError) {
+                mux_reply(callback, context, mux_error_payload(saveError, @"preferences_save_failed"));
+                return;
+            }
+            NETunnelProviderSession *session = (NETunnelProviderSession *)target.connection;
+            mux_start_tunnel_with_options(session, options, callback, context, 0);
+        }];
+    });
+}
+
+void mux_tun_host_stop_with_callback(const char *extension_id,
+                                    MuxTransparentCallback callback, void *context) {
+    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+    NSString *extensionId = mux_tun_extension_id(requested);
+    mux_find_tun_manager(extensionId, ^(NETunnelProviderManager *_Nullable manager, NSError *_Nullable error) {
+        if (error) {
+            mux_reply(callback, context, mux_error_payload(error, @"preferences_load_failed"));
+            return;
+        }
+        if (manager) {
+            [(NETunnelProviderSession *)manager.connection stopTunnel];
+        }
+        mux_reply(callback, context, @{
+            @"ok": @YES,
+            @"state": manager ? @"stopping" : @"not_configured",
+            @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
+        });
+    });
+}

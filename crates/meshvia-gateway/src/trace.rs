@@ -366,7 +366,10 @@ pub async fn trace(
         ProxyDecision::Direct => {
             let result = tokio::time::timeout(
                 timeout,
-                tokio::net::TcpStream::connect((selected, request.port)),
+                meshvia_connect::platform::connect_tcp_addr(std::net::SocketAddr::new(
+                    selected,
+                    request.port,
+                )),
             )
             .await
             .map(|result| result.map(|_| ()).map_err(|error| error.to_string()))

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>MuxLayer TUN</string>
+  <key>CFBundleExecutable</key>
+  <string>TunProvider</string>
+  <key>CFBundleIdentifier</key>
+  <string>__EXTENSION_BUNDLE_ID__</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>MuxLayerTunnel</string>
+  <key>CFBundlePackageType</key>
+  <string>SYSX</string>
+  <key>CFBundleShortVersionString</key>
+  <string>__VERSION__</string>
+  <key>CFBundleVersion</key>
+  <string>__BUILD_NUMBER__</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>15.0</string>
+  <key>NSSystemExtensionUsageDescription</key>
+  <string>MuxLayer 使用原生 Packet Tunnel 将系统流量交给本机统一策略引擎，仅在用户手动开启 TUN 模式时生效。</string>
+  <key>NetworkExtension</key>
+  <dict>
+    <key>NEProviderClasses</key>
+    <dict>
+      <key>com.apple.networkextension.packet-tunnel</key>
+      <string>MuxLayerTunnel.PacketTunnelProvider</string>
+    </dict>
+    <key>NEMachServiceName</key>
+    <string>__TEAM_ID__.__EXTENSION_BUNDLE_ID__.provider</string>
+  </dict>
+</dict>
+</plist>

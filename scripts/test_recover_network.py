@@ -139,5 +139,48 @@ class RecoverNetworkTests(unittest.TestCase):
         self.assertFalse(journal_path.exists())
 
 
+    def test_baseline_capture_and_verify_are_read_only(self):
+        baseline = self.tmp / "baseline.txt"
+        before = copy.deepcopy(self.read_state())
+        captured = self.run_script(
+            "--capture-baseline", str(baseline), "--state-dir", str(self.state_dir)
+        )
+        self.assertEqual(captured.returncode, 0, captured.stdout + captured.stderr)
+        self.assertTrue(baseline.is_file())
+        self.assertEqual(baseline.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.read_state(), before)
+
+        verified = self.run_script(
+            "--verify-baseline", str(baseline), "--state-dir", str(self.state_dir)
+        )
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertIn("matches", verified.stdout)
+        self.assertEqual(self.read_state(), before)
+
+        state = self.read_state()
+        state["services"]["Wi-Fi"]["web"]["port"] = 9999
+        self.write_state(state)
+        changed = copy.deepcopy(self.read_state())
+        drift = self.run_script(
+            "--verify-baseline", str(baseline), "--state-dir", str(self.state_dir)
+        )
+        self.assertEqual(drift.returncode, 1, drift.stdout + drift.stderr)
+        self.assertIn("differences", (drift.stdout + drift.stderr).lower())
+        self.assertEqual(self.read_state(), changed)
+
+        conflict = self.run_script(
+            "--capture-baseline", str(baseline),
+            "--verify-baseline", str(baseline),
+            "--state-dir", str(self.state_dir),
+        )
+        self.assertEqual(conflict.returncode, 2)
+        guarded = self.run_script(
+            "--apply", "--verify-baseline", str(baseline),
+            "--state-dir", str(self.state_dir),
+        )
+        self.assertEqual(guarded.returncode, 2)
+        self.assertEqual(self.read_state(), changed)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

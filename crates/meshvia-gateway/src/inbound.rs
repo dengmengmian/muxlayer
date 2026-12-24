@@ -628,7 +628,11 @@ impl InboundOutbound for DirectOutbound {
         }
         let mut last_error = None;
         for address in addresses {
-            match tokio::time::timeout(DEFAULT_HANDSHAKE_TIMEOUT, TcpStream::connect(address)).await
+            match tokio::time::timeout(
+                DEFAULT_HANDSHAKE_TIMEOUT,
+                meshvia_connect::platform::connect_tcp_addr(address),
+            )
+            .await
             {
                 Ok(Ok(stream)) => return Ok(Box::pin(stream)),
                 Ok(Err(error)) => last_error = Some(error.to_string()),
@@ -650,15 +654,19 @@ impl InboundOutbound for DirectOutbound {
 /// 127.0.0.1 cannot send to LAN/remote targets (EINVAL / Can't assign
 /// requested address). Each association still gets its own ephemeral port.
 async fn bind_direct_udp_sockets() -> Result<(UdpSocket, Option<UdpSocket>), MeshError> {
-    let v4 = UdpSocket::bind("0.0.0.0:0").await.map_err(|error| {
-        MeshError::with_context(
-            ErrorCode::PlatformIo,
-            format!("binding a direct IPv4 UDP association failed: {error}"),
-        )
-    })?;
+    let v4 = meshvia_connect::platform::bind_udp(std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
+        .await
+        .map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("binding a direct IPv4 UDP association failed: {error}"),
+            )
+        })?;
     // IPv6 may be unavailable on a reduced host; that disables IPv6 targets
     // for this association but must not disable IPv4.
-    let v6 = UdpSocket::bind("[::]:0").await.ok();
+    let v6 = meshvia_connect::platform::bind_udp(std::net::SocketAddr::from(([0u16; 8], 0)))
+        .await
+        .ok();
     Ok((v4, v6))
 }
 
@@ -959,6 +967,18 @@ impl InboundCounters {
     }
 }
 
+/// Decrements the active connection counter even when the task is aborted
+/// during listener shutdown; ordinary returns and cancellation both drop it.
+struct ActiveConnectionGuard {
+    counters: Arc<InboundCounters>,
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.counters.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct InboundServer {
     listener: TcpListener,
     router: Arc<RouterSlot>,
@@ -1072,9 +1092,16 @@ impl InboundServer {
 
     pub async fn run(self, cancel: CancellationToken) -> Result<(), MeshError> {
         let semaphore = Arc::new(Semaphore::new(self.limits.max_connections));
+        // Accepted-connection sockets are owned by these tasks. On stop the
+        // accept loop exits immediately, but returning while a detached task
+        // still holds 127.0.0.1:<port> lets an immediate reconnect/restart of
+        // the same deterministic app ingress port fail with EADDRINUSE. Keep
+        // every connection in the JoinSet and drain/abort it before run()
+        // reports the listener released.
+        let mut connections: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         loop {
             let accepted = tokio::select! {
-                _ = cancel.cancelled() => return Ok(()),
+                _ = cancel.cancelled() => break,
                 accepted = self.listener.accept() => accepted,
             };
             let (stream, peer) = match accepted {
@@ -1108,8 +1135,12 @@ impl InboundServer {
             };
             let counters = self.counters.clone();
             let connection_cancel = cancel.clone();
-            tokio::spawn(async move {
+            let active_guard = ActiveConnectionGuard {
+                counters: counters.clone(),
+            };
+            connections.spawn(async move {
                 let _permit = permit;
+                let _active_guard = active_guard;
                 // Dropping the handler future on cancellation closes both
                 // sockets. ConnectionGuard inside the handler still records a
                 // truthful closed state.
@@ -1117,12 +1148,17 @@ impl InboundServer {
                     _ = connection_cancel.cancelled() => Ok(()),
                     result = handle_connection(stream, peer, context) => result,
                 };
-                counters.active.fetch_sub(1, Ordering::Relaxed);
                 if result.is_err() {
                     counters.rejected.fetch_add(1, Ordering::Relaxed);
                 }
             });
+            // Reap finished tasks so a long-lived ingress does not retain
+            // completed JoinHandles without bound.
+            while connections.try_join_next().is_some() {}
         }
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+        Ok(())
     }
 }
 
@@ -3589,6 +3625,61 @@ mod direct_udp_bind_tests {
                 v6_addr.ip().is_unspecified(),
                 "direct IPv6 UDP must bind wildcard, got {v6_addr}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    /// Regression for the service_flow restart race: a listener must not
+    /// report stopped while an accepted connection task still owns a socket
+    /// bound to the same loopback port, otherwise an immediate reconnect of
+    /// the deterministic app ingress can fail with EADDRINUSE.
+    #[tokio::test]
+    async fn stop_drains_accepted_connections_before_listener_port_is_reusable() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = probe.local_addr().unwrap();
+        drop(probe);
+        let outbound: Arc<dyn InboundOutbound> = Arc::new(DirectOutbound::new(
+            OutboundId::parse("ob_lifecycle").unwrap(),
+        ));
+        for iteration in 0..50 {
+            let server = InboundServer::bind(address, outbound.clone(), InboundLimits::default())
+                .await
+                .unwrap_or_else(|error| panic!("iteration {iteration} bind: {error}"));
+            let counters = server.counters();
+            let cancel = CancellationToken::new();
+            let token = cancel.clone();
+            let task = tokio::spawn(async move { server.run(token).await });
+            // Connect but send no handshake bytes: the handler stays active
+            // in peek() until cancellation reaches its task.
+            let client = tokio::net::TcpStream::connect(address).await.unwrap();
+            let active_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while counters.active.load(Ordering::Relaxed) == 0 {
+                assert!(
+                    tokio::time::Instant::now() < active_deadline,
+                    "iteration {iteration}: accepted connection was not tracked"
+                );
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel();
+            let joined = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap_or_else(|_| panic!("iteration {iteration}: stop timed out"))
+                .expect("ingress task join");
+            joined.expect("ingress run result");
+            assert_eq!(
+                counters.active.load(Ordering::Relaxed),
+                0,
+                "iteration {iteration}: stop returned before accepted connection closed"
+            );
+            drop(client);
+            let rebound = TcpListener::bind(address).await.unwrap_or_else(|error| {
+                panic!("iteration {iteration}: port not reusable: {error}")
+            });
+            drop(rebound);
         }
     }
 }
