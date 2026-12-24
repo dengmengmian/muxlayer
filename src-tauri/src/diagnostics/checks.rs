@@ -894,8 +894,12 @@ mod tests {
         std::fs::create_dir_all(&temp).unwrap();
         let db_path = temp.join("test.db");
         let manager = SqliteConnectionManager::file(&db_path);
+        // Build with min_idle=0 so pool construction does not race the 1ms
+        // connection timeout under heavy host load; the test still holds the
+        // only connection so later health_check pool.get() calls time out.
         let pool = Pool::builder()
             .max_size(1)
+            .min_idle(Some(0))
             .connection_timeout(Duration::from_millis(1))
             .build(manager)
             .unwrap();
@@ -976,8 +980,9 @@ mod tests {
         let home = setup_temp_home();
         write_token("ag_local_1234567890123456789012345678901234567890");
         let (pool, db_temp) = broken_db_pool();
-        // Create and hold the only connection so subsequent get() calls time out.
-        let conn = pool.get().unwrap();
+        // Create and hold the only connection with a generous setup timeout;
+        // subsequent health_check pool.get() calls still use the 1ms pool timeout.
+        let conn = pool.get_timeout(Duration::from_secs(5)).unwrap();
         crate::storage::migrations::run_migrations(&conn).unwrap();
 
         let report = health_check(&pool);
