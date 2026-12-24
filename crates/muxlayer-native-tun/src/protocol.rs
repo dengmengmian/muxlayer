@@ -25,7 +25,10 @@ pub const MAX_PACKET_FRAME: usize = 65_535;
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HelperRequest {
     Status,
-    Open { config: NativeTunConfig },
+    Open {
+        config: NativeTunConfig,
+        token: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -105,13 +108,20 @@ pub struct HelperReply {
     pub status: Option<HelperStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<OpenInfo>,
+    /// Per-connection, single-use Open token. Only returned to a peer that
+    /// already passed UID/PID/start-identity/code-signature authorization on
+    /// this connection; the peer must present it with `Open` on the same
+    /// connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl HelperReply {
-    pub fn ok_status(status: HelperStatus) -> Self {
+    pub fn ok_status(status: HelperStatus, token: impl Into<String>) -> Self {
         Self {
             ok: true,
             status: Some(status),
+            token: Some(token.into()),
             ..Self::default()
         }
     }
@@ -320,7 +330,7 @@ mod tests {
     #[tokio::test]
     async fn request_and_reply_control_lines_round_trip() {
         let config = NativeTunConfig::default_config("txn-0123456789abcdef");
-        let request = serde_json::json!({"op": "open", "config": config});
+        let request = serde_json::json!({"op": "open", "config": config, "token": "0123456789abcdef0123456789abcdef"});
         let mut bytes = serde_json::to_vec(&request).unwrap();
         bytes.push(b'\n');
         let mut reader = &bytes[..];
@@ -331,7 +341,7 @@ mod tests {
         let mut rendered = Vec::new();
         write_control_line(
             &mut rendered,
-            &HelperReply::ok_status(HelperStatus::default()),
+            &HelperReply::ok_status(HelperStatus::default(), "0123456789abcdef0123456789abcdef"),
         )
         .await
         .unwrap();
@@ -341,6 +351,10 @@ mod tests {
                 .unwrap();
         assert!(reply.ok);
         assert!(reply.status.is_some());
+        assert_eq!(
+            reply.token.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
     }
 
     #[tokio::test]

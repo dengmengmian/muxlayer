@@ -126,6 +126,27 @@ impl std::fmt::Display for ModeError {
 
 impl std::error::Error for ModeError {}
 
+/// Detailed third-party network conflict classification. A bare/dormant utun
+/// is not a conflict; only actual overlapping routes, tunnel address space or
+/// unprovable VPN traffic ownership is classified.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
+pub enum TunConflictKind {
+    /// No overlapping route, address range or active takeover was observed.
+    #[default]
+    NoConflict,
+    /// Specific third-party routes exist (e.g. a mesh subnet). Coexistence is
+    /// not proven for a full split-default takeover, so start is refused with
+    /// an actionable partial-conflict reason.
+    Partial(String),
+    /// Third-party split-default/default route or overlapping tunnel address
+    /// space directly collides with MuxLayer's route space.
+    Explicit(String),
+    /// A VPN provider is running but route ownership could not be established;
+    /// the user must inspect the environment before activation.
+    Unconfirmed(String),
+}
+
 /// Host networking facts gathered before starting a system-owning mode.
 /// The values are evidence from the platform, never defaults invented to let
 /// activation proceed.
@@ -139,6 +160,8 @@ pub struct EnvironmentOwnership {
     /// A route installed or required by an active mode is already present
     /// from another owner.
     pub conflicting_routes: bool,
+    /// Fine-grained conflict classification (R1.7).
+    pub conflict: TunConflictKind,
 }
 
 /// Platform-visible set of addresses that must stay on the host's physical
@@ -284,6 +307,24 @@ impl NetworkModeOwnership {
         }
         self.check_combination(mode)?;
         if mode.owns_system_traffic() {
+            match &environment.conflict {
+                TunConflictKind::NoConflict => {}
+                TunConflictKind::Partial(detail) => {
+                    let reason = format!("partial_conflict:{detail}");
+                    self.set_error(mode, reason.clone());
+                    return Err(ModeError::ExternalConflict { mode, reason });
+                }
+                TunConflictKind::Explicit(detail) => {
+                    let reason = format!("explicit_conflict:{detail}");
+                    self.set_error(mode, reason.clone());
+                    return Err(ModeError::ExternalConflict { mode, reason });
+                }
+                TunConflictKind::Unconfirmed(detail) => {
+                    let reason = format!("unconfirmed_conflict:{detail}");
+                    self.set_error(mode, reason.clone());
+                    return Err(ModeError::ExternalConflict { mode, reason });
+                }
+            }
             if environment.third_party_vpn {
                 self.set_error(mode, "third_party_vpn");
                 return Err(ModeError::ExternalConflict {
@@ -481,6 +522,7 @@ mod tests {
             third_party_vpn: true,
             external_default_route_owner: None,
             conflicting_routes: false,
+            conflict: TunConflictKind::NoConflict,
         };
         let error = ownership
             .request_start(NetworkMode::Tun, &env)
@@ -501,6 +543,7 @@ mod tests {
             third_party_vpn: false,
             external_default_route_owner: Some("utun7".to_owned()),
             conflicting_routes: false,
+            conflict: TunConflictKind::NoConflict,
         };
         assert!(ownership.request_start(NetworkMode::Tun, &env).is_err());
         assert_eq!(ownership.state(NetworkMode::Tun), ModeState::Conflict);
@@ -513,6 +556,46 @@ mod tests {
             .request_start(NetworkMode::Tun, &EnvironmentOwnership::default())
             .expect("clean env");
         assert_eq!(ownership.state(NetworkMode::Tun), ModeState::Starting);
+    }
+
+    #[test]
+    fn conflict_classification_distinguishes_partial_explicit_unconfirmed_and_clean() {
+        for (conflict, expected) in [
+            (
+                TunConflictKind::Partial("utun9 routes".to_owned()),
+                "partial_conflict:utun9 routes",
+            ),
+            (
+                TunConflictKind::Explicit("utun9 split default".to_owned()),
+                "explicit_conflict:utun9 split default",
+            ),
+            (
+                TunConflictKind::Unconfirmed("VPN app running".to_owned()),
+                "unconfirmed_conflict:VPN app running",
+            ),
+        ] {
+            let mut ownership = NetworkModeOwnership::new();
+            let env = EnvironmentOwnership {
+                conflict,
+                ..EnvironmentOwnership::default()
+            };
+            let error = ownership.request_start(NetworkMode::Tun, &env).unwrap_err();
+            assert_eq!(
+                error,
+                ModeError::ExternalConflict {
+                    mode: NetworkMode::Tun,
+                    reason: expected.to_owned(),
+                }
+            );
+            assert_eq!(ownership.state(NetworkMode::Tun), ModeState::Conflict);
+            assert!(!ownership.owns_resources(NetworkMode::Tun));
+        }
+        // A clean environment (including a dormant non-conflicting utun already
+        // classified as NoConflict by the service) can still start TUN.
+        let mut ownership = NetworkModeOwnership::new();
+        ownership
+            .request_start(NetworkMode::Tun, &EnvironmentOwnership::default())
+            .unwrap();
     }
 
     #[test]

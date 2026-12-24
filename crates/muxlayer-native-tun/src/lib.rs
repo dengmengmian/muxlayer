@@ -25,6 +25,7 @@ pub mod journal;
 pub mod protocol;
 pub mod session;
 pub mod system;
+pub mod watchdog;
 
 #[cfg(target_os = "macos")]
 pub mod dns;

@@ -159,6 +159,22 @@ function formToNode(form: NodeForm, existing?: ProxyNode): ProxyNode {
   };
 }
 
+function tunConflictGuidanceKey(detail?: string | null): string {
+  if (!detail) return "";
+  if (detail.includes("partial_conflict")) return "net.tun.conflict.partial";
+  if (detail.includes("unconfirmed_conflict"))
+    return "net.tun.conflict.unconfirmed";
+  if (
+    detail.includes("explicit_conflict") ||
+    detail.includes("external_default_route") ||
+    detail.includes("conflicting_routes") ||
+    detail.includes("third_party_vpn")
+  ) {
+    return "net.tun.conflict.explicit";
+  }
+  return "";
+}
+
 export function proxyRecoveryProtection(
   systemProxy: SystemProxyStatus,
   transparentLive: boolean
@@ -1357,7 +1373,14 @@ export function Proxy({ section }: { section: string }) {
       >
         {tunSimulated && <Notice tone="warn">{t("net.tun.simulated")}</Notice>}
         {tunService.mode_state === "conflict" ? (
-          <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+          <>
+            <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+            {tunConflictGuidanceKey(tunService.mode_detail) && (
+              <p className="text-xs text-text-secondary">
+                {t(tunConflictGuidanceKey(tunService.mode_detail))}
+              </p>
+            )}
+          </>
         ) : tunSimulated ? null : tunLive ? (
           <p className="text-xs text-text-secondary">
             {t("net.tun.active_hint")}

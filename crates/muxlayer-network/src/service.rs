@@ -21,7 +21,7 @@ use meshvia_gateway::dns_ingress::{
 use meshvia_gateway::https_debug::{DebugCa, HttpRequestView, HttpsDebugSettings, HttpsDebugView};
 use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
 use meshvia_gateway::mode::{
-    EnvironmentOwnership, ModeError, ModeState, NetworkMode, NetworkModeOwnership,
+    EnvironmentOwnership, ModeError, ModeState, NetworkMode, NetworkModeOwnership, TunConflictKind,
 };
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
@@ -882,6 +882,68 @@ fn app_policy_connection_view(
             .and_then(|failure| failure.message.clone()),
         disconnectable: conn.disconnectable,
     }
+}
+
+/// Pure conflict classifier used by `tun_environment_ownership` and tests.
+/// - no active third-party utun/provider: NoConflict
+/// - active utun without routes and no running VPN provider: NoConflict
+///   (a dormant/passive tunnel does not own traffic and is not rejected)
+/// - overlapping dedicated tunnel address space or split-default/default route:
+///   Explicit conflict (refuse)
+/// - specific routes on a third-party utun: Partial conflict (refuse; cannot
+///   prove a full split-default takeover is safe without excluding its traffic)
+/// - VPN provider process running without route proof: Unconfirmed (refuse and
+///   ask the user to inspect rather than stopping the provider)
+fn classify_tun_environment(
+    active_utuns: &[&str],
+    vpn_provider_running: bool,
+    default_utun_owner: Option<&str>,
+    utun_route_interfaces: &[String],
+    split_default_utuns: &[String],
+    address_overlap: &[String],
+) -> EnvironmentOwnership {
+    let mut ownership = EnvironmentOwnership::default();
+    if let Some(owner) = default_utun_owner {
+        ownership.external_default_route_owner = Some(owner.to_owned());
+        ownership.conflicting_routes = true;
+        ownership.conflict =
+            TunConflictKind::Explicit(format!("third_party_default_route:{owner}"));
+        return ownership;
+    }
+    if !address_overlap.is_empty() {
+        ownership.conflicting_routes = true;
+        ownership.conflict = TunConflictKind::Explicit(format!(
+            "third_party_utun_address_overlap:{}",
+            address_overlap.join(",")
+        ));
+        return ownership;
+    }
+    if !split_default_utuns.is_empty() {
+        ownership.conflicting_routes = true;
+        ownership.conflict = TunConflictKind::Explicit(format!(
+            "third_party_utun_split_default:{}",
+            split_default_utuns.join(",")
+        ));
+        return ownership;
+    }
+    if !utun_route_interfaces.is_empty() {
+        ownership.conflict = TunConflictKind::Partial(format!(
+            "third_party_utun_routes:{}",
+            utun_route_interfaces.join(",")
+        ));
+        return ownership;
+    }
+    if vpn_provider_running {
+        ownership.conflict =
+            TunConflictKind::Unconfirmed("vpn_provider_running_without_route_ownership".to_owned());
+        return ownership;
+    }
+    if !active_utuns.is_empty() {
+        // A live utun with only link-local/local addresses and no routes does
+        // not own user traffic; MuxLayer can safely coexist without touching it.
+        ownership.conflict = TunConflictKind::NoConflict;
+    }
+    ownership
 }
 
 impl NetworkService {
@@ -3570,36 +3632,69 @@ impl NetworkService {
                     })
             })
             .map(|interface| interface.name.as_str())
-            .collect();
-        let third_party_vpn = !active_utuns.is_empty()
-            || snapshot
-                .vpn_providers
-                .iter()
-                .any(|provider| provider.running);
-        let external_default_route_owner = snapshot
+            .collect::<Vec<_>>();
+        let is_utun = |interface: &str| {
+            snapshot.interface_kind(interface) == InterfaceKind::Utun
+                || interface.starts_with("utun")
+        };
+        let default_utun_owner = snapshot
             .default_routes
             .iter()
-            .find(|route| {
-                snapshot.interface_kind(&route.interface) == InterfaceKind::Utun
-                    || route.interface.starts_with("utun")
-            })
+            .find(|route| is_utun(&route.interface))
             .map(|route| route.interface.clone());
-        let conflicting_routes = snapshot.routes.iter().any(|route| {
-            let utun_owned = snapshot.interface_kind(&route.interface) == InterfaceKind::Utun
-                || route.interface.starts_with("utun");
-            if !utun_owned {
-                return false;
+        let mut utun_route_interfaces: Vec<String> = Vec::new();
+        let mut split_default_utuns: Vec<String> = Vec::new();
+        for route in &snapshot.routes {
+            if !is_utun(&route.interface) {
+                continue;
             }
-            matches!(
-                route.destination,
-                RouteDestination::Prefix { prefix_len, .. } if prefix_len <= 1
-            )
-        });
-        Ok(EnvironmentOwnership {
-            third_party_vpn,
-            external_default_route_owner,
-            conflicting_routes,
-        })
+            if !utun_route_interfaces.contains(&route.interface) {
+                utun_route_interfaces.push(route.interface.clone());
+            }
+            let split = match route.destination {
+                RouteDestination::Default => true,
+                RouteDestination::Prefix { prefix_len, .. } => prefix_len <= 1,
+                _ => false,
+            };
+            if split && !split_default_utuns.contains(&route.interface) {
+                split_default_utuns.push(route.interface.clone());
+            }
+        }
+        let address_overlap: Vec<String> = snapshot
+            .interfaces
+            .iter()
+            .filter(|interface| {
+                interface.kind == InterfaceKind::Utun
+                    && interface
+                        .addresses
+                        .iter()
+                        .any(|address| match address.address {
+                            IpAddr::V4(v4) => {
+                                let octets = v4.octets();
+                                octets[0] == 172 && octets[1] == 19 && octets[2] == 0
+                            }
+                            IpAddr::V6(v6) => {
+                                let segments = v6.segments();
+                                segments[0] == 0xfdfe
+                                    && segments[1] == 0xdcba
+                                    && segments[2] == 0x9876
+                            }
+                        })
+            })
+            .map(|interface| interface.name.clone())
+            .collect();
+        let vpn_provider_running = snapshot
+            .vpn_providers
+            .iter()
+            .any(|provider| provider.running);
+        Ok(classify_tun_environment(
+            &active_utuns,
+            vpn_provider_running,
+            default_utun_owner.as_deref(),
+            &utun_route_interfaces,
+            &split_default_utuns,
+            &address_overlap,
+        ))
     }
 
     /// Native Darwin utun start, phase 1: conflict checks, mode ownership and
@@ -5927,6 +6022,7 @@ mod tun_control_tests {
             third_party_vpn: true,
             external_default_route_owner: None,
             conflicting_routes: false,
+            conflict: TunConflictKind::NoConflict,
         };
         let error = service.mode_start(NetworkMode::Tun, &conflict).unwrap_err();
         assert_eq!(error.code, "network_mode_conflict");
@@ -6019,5 +6115,57 @@ mod tun_control_tests {
         assert!(!routes.iter().any(|route| route == "10.0.0.0/8"));
         assert!(!routes.iter().any(|route| route == "192.168.0.0/16"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tun_conflict_classifier_tests {
+    use super::*;
+
+    #[test]
+    fn classifier_allows_dormant_utun_and_blocks_actual_overlaps() {
+        let clean = classify_tun_environment(&[], false, None, &[], &[], &[]);
+        assert_eq!(clean.conflict, TunConflictKind::NoConflict);
+        // A bare/dormant utun must not block all TUN starts.
+        let dormant = classify_tun_environment(&["utun7"], false, None, &[], &[], &[]);
+        assert_eq!(dormant.conflict, TunConflictKind::NoConflict);
+        // A specific mesh route is partial conflict (refused with actionable reason).
+        let partial =
+            classify_tun_environment(&["utun7"], false, None, &["utun7".to_owned()], &[], &[]);
+        assert!(matches!(partial.conflict, TunConflictKind::Partial(_)));
+        // Split-default/default routes are explicit conflicts.
+        let explicit = classify_tun_environment(
+            &["utun7"],
+            false,
+            None,
+            &["utun7".to_owned()],
+            &["utun7".to_owned()],
+            &[],
+        );
+        assert!(matches!(explicit.conflict, TunConflictKind::Explicit(_)));
+        assert!(explicit.conflicting_routes);
+        let default_owner = classify_tun_environment(
+            &["utun7"],
+            true,
+            Some("utun7"),
+            &["utun7".to_owned()],
+            &[],
+            &[],
+        );
+        assert_eq!(
+            default_owner.external_default_route_owner.as_deref(),
+            Some("utun7")
+        );
+        assert!(matches!(
+            default_owner.conflict,
+            TunConflictKind::Explicit(_)
+        ));
+        // Overlapping tunnel address space is explicit even without matching routes.
+        let overlap =
+            classify_tun_environment(&["utun8"], false, None, &[], &[], &["utun8".to_owned()]);
+        assert!(matches!(overlap.conflict, TunConflictKind::Explicit(_)));
+        // Active VPN provider without route proof is unconfirmed, not silently allowed.
+        let provider = classify_tun_environment(&[], true, None, &[], &[], &[]);
+        assert!(matches!(provider.conflict, TunConflictKind::Unconfirmed(_)));
     }
 }

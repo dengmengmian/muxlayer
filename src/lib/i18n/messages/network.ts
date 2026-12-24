@@ -1286,6 +1286,18 @@ export const network: MessageTable = {
     "检测到 TUN 与其他网络接管/第三方 VPN 冲突，未修改其配置",
     "TUN conflicts with another network takeover or third-party VPN; its configuration was not changed",
   ],
+  "net.tun.conflict.explicit": [
+    "第三方 VPN/utun 占用了默认路由、分流默认路由或 MuxLayer 隧道地址空间。请先断开其 Exit Node/全局接管后再启动 TUN；MuxLayer 不会自动停止第三方服务。",
+    "A third-party VPN/utun owns the default route, split-default routes or MuxLayer's tunnel address space. Disconnect its Exit Node/full takeover before starting TUN; MuxLayer never stops third-party services automatically.",
+  ],
+  "net.tun.conflict.partial": [
+    "检测到第三方 utun 的特定路由，当前无法证明全量 TUN 分流可安全共存。请先检查这些路由或手动释放冲突后再启动。",
+    "A third-party utun has specific routes; coexistence with full TUN takeover is not proven. Inspect those routes or release the conflict before starting.",
+  ],
+  "net.tun.conflict.unconfirmed": [
+    "检测到 VPN 进程正在运行，但无法确认其路由所有权。请在系统网络设置中检查后再启动 TUN。",
+    "A VPN process is running but its route ownership could not be confirmed. Inspect System Network settings before starting TUN.",
+  ],
   "net.tun.active_hint": [
     "TUN 已接管系统流量。TUN 入口无法提供可靠的软件身份，应用专属策略请使用透明应用代理。",
     "TUN owns system traffic. TUN ingress cannot reliably identify apps; use the transparent app proxy for per-app policies.",

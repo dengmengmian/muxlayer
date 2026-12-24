@@ -10,6 +10,7 @@
 //! value; macOS removes it when the helper exits or closes the session, so
 //! there is no persistent DNS snapshot to overwrite during recovery.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use meshvia_types::{ErrorCode, MeshError};
@@ -87,24 +88,71 @@ impl TunJournal {
                 format!("unsupported native TUN journal version {}", self.version),
             ));
         }
-        if self.ifname.is_empty() || !self.ifname.starts_with("utun") {
+        crate::config::validate_txn_id(&self.txn_id)?;
+        if self.owner_pid == 0 || self.owner_started.trim().is_empty() {
             return Err(MeshError::with_context(
                 ErrorCode::InvalidConfiguration,
-                "journal interface is not a utun name",
+                "journal is missing owner pid/process start identity",
+            ));
+        }
+        let suffix = self.ifname.strip_prefix("utun").unwrap_or("");
+        if suffix.is_empty() || !suffix.chars().all(|character| character.is_ascii_digit()) {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "journal interface is not a kernel utunN name",
+            ));
+        }
+        if self.dns_mode != "system_configuration_temporary" {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "journal DNS mode is not the session-scoped temporary resolver",
+            ));
+        }
+        if self.addresses.is_empty() || self.addresses.iter().any(|address| !address.is_valid()) {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                "journal addresses are missing or outside the dedicated tunnel ranges",
             ));
         }
         for route in &self.routes {
             route.validate()?;
-            if route.interface != self.ifname
-                && !self
-                    .routes
-                    .iter()
-                    .any(|other| other.interface == route.interface)
-            {
-                return Err(MeshError::with_context(
-                    ErrorCode::InvalidRoute,
-                    "journal route interface is not recorded in this journal",
-                ));
+            if route.interface == self.ifname {
+                let allowed = match (route.destination, route.prefix_len) {
+                    (IpAddr::V4(address), 1) => {
+                        address == std::net::Ipv4Addr::new(0, 0, 0, 0)
+                            || address == std::net::Ipv4Addr::new(128, 0, 0, 0)
+                    }
+                    (IpAddr::V6(address), 1) => {
+                        address == std::net::Ipv6Addr::UNSPECIFIED
+                            || address == std::net::Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 0)
+                    }
+                    _ => false,
+                };
+                if route.gateway.is_some() || !allowed {
+                    return Err(MeshError::with_context(
+                        ErrorCode::InvalidRoute,
+                        "journal tunnel route is not one of the owned split-default prefixes",
+                    ));
+                }
+            } else {
+                let max = if route.destination.is_ipv4() { 32 } else { 128 };
+                let gateway = route.gateway.ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidRoute,
+                        "journal bypass route has no physical gateway",
+                    )
+                })?;
+                if route.interface.starts_with("utun")
+                    || route.interface == "lo0"
+                    || route.prefix_len != max
+                    || !crate::config::is_valid_bypass_address(&route.destination)
+                    || !crate::config::is_valid_bypass_address(&gateway)
+                {
+                    return Err(MeshError::with_context(
+                        ErrorCode::InvalidRoute,
+                        "journal bypass route must be a host route through a physical interface",
+                    ));
+                }
             }
         }
         Ok(())
@@ -136,7 +184,27 @@ pub fn write_journal(path: &Path, journal: &TunJournal) -> Result<(), MeshError>
     }
     let bytes = serde_json::to_vec_pretty(&journal)
         .map_err(|error| MeshError::with_context(ErrorCode::InternalError, error.to_string()))?;
+    // Refuse a symlink at the journal path instead of replacing/following it.
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(MeshError::with_context(
+                ErrorCode::ControlUnauthorized,
+                format!("journal {} is a symlink; refusing to write", path.display()),
+            ));
+        }
+    }
     let temporary = path.with_extension("json.tmp");
+    if let Ok(meta) = std::fs::symlink_metadata(&temporary) {
+        if meta.file_type().is_symlink() {
+            return Err(MeshError::with_context(
+                ErrorCode::ControlUnauthorized,
+                format!(
+                    "journal temp path {} is a symlink; refusing to write",
+                    temporary.display()
+                ),
+            ));
+        }
+    }
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -146,6 +214,7 @@ pub fn write_journal(path: &Path, journal: &TunJournal) -> Result<(), MeshError>
             .create(true)
             .truncate(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&temporary)
             .map_err(|error| {
                 MeshError::with_context(
@@ -182,6 +251,36 @@ pub fn write_journal(path: &Path, journal: &TunJournal) -> Result<(), MeshError>
 }
 
 pub fn read_journal(path: &Path) -> Result<Option<TunJournal>, MeshError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("stat journal {} failed: {error}", path.display()),
+            ))
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(MeshError::with_context(
+            ErrorCode::ControlUnauthorized,
+            format!("journal {} is a symlink; refusing to read", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(MeshError::with_context(
+                ErrorCode::ControlUnauthorized,
+                format!(
+                    "journal {} has unsafe permissions {:o}; expected 0600",
+                    path.display(),
+                    meta.permissions().mode() & 0o777
+                ),
+            ));
+        }
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -418,6 +517,77 @@ mod tests {
         assert_eq!(system.routes.lock().unwrap().len(), routes.len());
         let journal = read_journal(&path).unwrap().unwrap();
         assert_eq!(journal.stage, JournalStage::Conflict);
+    }
+
+    #[test]
+    fn rejects_symlink_and_group_readable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.json");
+        let j = sample_journal(sample_routes());
+        let bytes = serde_json::to_vec(&j).unwrap();
+        std::fs::write(&target, &bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                read_journal(&target).unwrap_err().code,
+                ErrorCode::ControlUnauthorized
+            );
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            read_journal(&link).unwrap_err().code,
+            ErrorCode::ControlUnauthorized
+        );
+        assert_eq!(
+            write_journal(&link, &j).unwrap_err().code,
+            ErrorCode::ControlUnauthorized
+        );
+        let temp_target = dir.path().join("temp-target");
+        std::fs::write(&temp_target, b"unchanged").unwrap();
+        let temp_link = dir.path().join("journal.json.tmp");
+        std::os::unix::fs::symlink(&temp_target, &temp_link).unwrap();
+        let path = dir.path().join("journal.json");
+        assert_eq!(
+            write_journal(&path, &j).unwrap_err().code,
+            ErrorCode::ControlUnauthorized
+        );
+        assert_eq!(std::fs::read(&temp_target).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn forged_routes_owner_pid_and_dns_mode_are_rejected() {
+        let mut journal = sample_journal(sample_routes());
+        journal.routes.push(RouteSpec::tunnel_route(
+            "198.51.100.0".parse().unwrap(),
+            24,
+            "utun7",
+        ));
+        assert!(journal.validate().is_err());
+
+        let mut journal = sample_journal(sample_routes());
+        journal.routes.push(RouteSpec::bypass_route(
+            "198.51.100.9".parse().unwrap(),
+            "10.9.9.2".parse().unwrap(),
+            "utun8",
+        ));
+        assert!(journal.validate().is_err());
+
+        let mut journal = sample_journal(sample_routes());
+        journal.owner_started.clear();
+        assert!(journal.validate().is_err());
+        let mut journal = sample_journal(sample_routes());
+        journal.owner_pid = 0;
+        assert!(journal.validate().is_err());
+        let mut journal = sample_journal(sample_routes());
+        journal.dns_mode = "snapshot_overwrite".to_owned();
+        assert!(journal.validate().is_err());
+        let mut journal = sample_journal(sample_routes());
+        journal.txn_id = "bad txn".to_owned();
+        assert!(journal.validate().is_err());
     }
 
     #[test]

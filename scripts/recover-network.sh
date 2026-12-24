@@ -94,6 +94,8 @@ tool() {
 
 TEST_TXN_DIR="$STATE_DIR/test-transactions"
 PRODUCT_JOURNAL="$STATE_DIR/system-proxy-journal.json"
+NATIVE_TUN_JOURNAL="${MUXLAYER_NATIVE_TUN_JOURNAL:-/Library/Application Support/MuxLayer/native-tun-journal.json}"
+NATIVE_TUN_HELPER="${MUXLAYER_TUN_HELPER_BIN:-/usr/local/libexec/muxlayer/muxlayer-tun-helper}"
 
 diagnose() {
   echo "== MuxLayer network diagnostics (read-only) =="
@@ -108,6 +110,9 @@ diagnose() {
   else
     echo "none ($PRODUCT_JOURNAL not found)"
   fi
+  echo
+  echo "-- native TUN journal --"
+  native_tun_summary "$NATIVE_TUN_JOURNAL"
   echo
   echo "-- test transaction journals --"
   local found=0
@@ -144,6 +149,98 @@ diagnose() {
   echo "If a conflict is reported, another application changed that field; this script leaves it untouched."
   echo "Capture the read-only host baseline before any authorized network test:"
   echo "  bash scripts/recover-network.sh --capture-baseline <file>"
+}
+
+native_tun_validate() {
+  local journal="$1"
+  [[ -e "$journal" ]] || return 0
+  [[ -f "$journal" && ! -L "$journal" ]] || return 1
+  python3 - "$journal" <<'PYNATIVE'
+import json, os, sys
+path = sys.argv[1]
+try:
+    mode = os.stat(path).st_mode & 0o777
+    if mode & 0o077:
+        raise PermissionError(f"permissions {oct(mode)} are too broad; expected 0600")
+    data = json.load(open(path))
+except Exception as error:
+    print(f"native TUN journal invalid or unreadable: {error}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(data, dict) or not str(data.get("txn_id", "")).strip():
+    print("native TUN journal missing txn_id", file=sys.stderr)
+    sys.exit(1)
+stage = data.get("stage")
+if stage not in ("applying", "applied", "restoring", "conflict"):
+    print(f"native TUN journal has unknown stage: {stage!r}", file=sys.stderr)
+    sys.exit(1)
+PYNATIVE
+}
+
+native_tun_summary() {
+  local journal="$1"
+  if [[ ! -e "$journal" ]]; then
+    echo "none ($journal not found)"
+    return 0
+  fi
+  if [[ -L "$journal" || ! -f "$journal" ]]; then
+    echo "unsafe journal path (symlink or non-regular file): refusing to apply ($journal)"
+    return 0
+  fi
+  if ! native_tun_validate "$journal"; then
+    echo "journal invalid; leaving untouched ($journal)"
+    return 0
+  fi
+  python3 - "$journal" "$NATIVE_TUN_HELPER" <<'PYNATIVE'
+import json, os, sys
+path = sys.argv[1]
+data = json.load(open(path))
+mode = oct(os.stat(path).st_mode & 0o777)
+print(
+    "journal: %s txn=%s ifname=%s stage=%s owner_pid=%s owner_started=%s routes=%d conflicts=%d mode=%s"
+    % (
+        path,
+        data.get("txn_id"),
+        data.get("ifname"),
+        data.get("stage"),
+        data.get("owner_pid"),
+        data.get("owner_started"),
+        len(data.get("routes") or []),
+        len(data.get("conflicts") or []),
+        mode,
+    )
+)
+print(f"to recover: sudo {sys.argv[2]} --recover --journal \"{path}\" (signed helper required)")
+PYNATIVE
+}
+
+restore_native_tun_journal() {
+  local journal="$NATIVE_TUN_JOURNAL"
+  [[ -e "$journal" ]] || return 0
+  if [[ -L "$journal" || ! -f "$journal" ]]; then
+    echo "native TUN journal is a symlink or non-regular file; refusing to touch $journal" >&2
+    return 3
+  fi
+  if ! native_tun_validate "$journal"; then
+    echo "native TUN journal failed validation; refusing to guess or edit it: $journal" >&2
+    return 3
+  fi
+  local journal_txn
+  journal_txn="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("txn_id",""))' "$journal")"
+  if [[ -n "$TXN_ID" && "$TXN_ID" != "$journal_txn" ]]; then
+    echo "native TUN journal txn $journal_txn does not match --txn-id $TXN_ID; leaving it untouched"
+    return 0
+  fi
+  if [[ ! -x "$NATIVE_TUN_HELPER" ]]; then
+    echo "native TUN journal needs the signed helper at $NATIVE_TUN_HELPER to run conditional recovery" >&2
+    echo "  install/restore that helper, then run: sudo $NATIVE_TUN_HELPER --recover --journal \"$journal\"" >&2
+    return 3
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "native TUN route recovery requires root; run: sudo $NATIVE_TUN_HELPER --recover --journal \"$journal\"" >&2
+    return 3
+  fi
+  echo "== restore native TUN journal: $journal (txn $journal_txn) =="
+  "$NATIVE_TUN_HELPER" --recover --journal "$journal"
 }
 
 # Read-only snapshot used before an authorized host network test. It records
@@ -206,6 +303,27 @@ preflight() {
   else
     echo "  journal state dir writable: NO ($STATE_DIR)"
     rc=1
+  fi
+  if [[ -e "$NATIVE_TUN_JOURNAL" ]]; then
+    if [[ -L "$NATIVE_TUN_JOURNAL" || ! -f "$NATIVE_TUN_JOURNAL" ]]; then
+      echo "  native TUN journal: UNSAFE (symlink or non-regular): $NATIVE_TUN_JOURNAL"
+      rc=1
+    elif native_tun_validate "$NATIVE_TUN_JOURNAL"; then
+      echo "  native TUN journal: valid ($NATIVE_TUN_JOURNAL)"
+    else
+      echo "  native TUN journal: INVALID (will not be applied): $NATIVE_TUN_JOURNAL"
+      rc=1
+    fi
+  else
+    echo "  native TUN journal: none"
+  fi
+  if [[ -x "$NATIVE_TUN_HELPER" ]]; then
+    echo "  native TUN helper: present ($NATIVE_TUN_HELPER)"
+    if [[ "$(id -u)" -ne 0 ]]; then
+      echo "  native TUN helper recovery requires root: use sudo for --apply when a journal exists"
+    fi
+  else
+    echo "  native TUN helper: not installed (native TUN recovery will report BLOCKED if a journal exists)"
   fi
   local active_locks=0
   local lock_file
@@ -312,6 +430,15 @@ verify_baseline() {
 apply_journals() {
   local rc=0
   local found=0
+  if [[ -e "$NATIVE_TUN_JOURNAL" ]]; then
+    found=1
+    local native_rc=0
+    restore_native_tun_journal || native_rc=$?
+    if [[ "$native_rc" -ne 0 ]]; then
+      echo "native TUN journal restore did not complete (rc=$native_rc); journal kept for review" >&2
+      [[ "$rc" -eq 0 ]] && rc="$native_rc"
+    fi
+  fi
   if [[ -n "$EXTRA_JOURNAL" ]]; then
     found=1
     echo "== restore test transaction: $EXTRA_JOURNAL =="

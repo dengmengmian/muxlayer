@@ -12,7 +12,7 @@ use meshvia_types::{ErrorCode, MeshError};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
 
-use crate::config::NativeTunConfig;
+use crate::config::{NativeTunConfig, NATIVE_TUN_VERSION};
 use crate::protocol::{
     read_control_line, read_packet_frame, write_control_line, write_packet_frame, HelperReply,
     HelperRequest, HelperStatus, OpenInfo,
@@ -91,7 +91,44 @@ impl HelperClient {
     ) -> Result<(NativeTunConnection, OpenInfo), MeshError> {
         config.validate()?;
         let mut stream = self.connect().await?;
-        write_control_line(&mut stream, &HelperRequest::Open { config }).await?;
+        write_control_line(&mut stream, &HelperRequest::Status).await?;
+        let line = read_control_line(&mut stream).await?.ok_or_else(|| {
+            MeshError::with_context(
+                ErrorCode::PlatformClosed,
+                "native TUN helper closed before open token reply",
+            )
+        })?;
+        let reply: HelperReply = serde_json::from_slice(&line).map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::InvalidFrame,
+                format!("invalid native TUN helper token reply: {error}"),
+            )
+        })?;
+        if !reply.ok {
+            return Err(reply
+                .error
+                .map(|error| error.mesh())
+                .unwrap_or_else(|| MeshError::new(ErrorCode::NativeHostUnavailable)));
+        }
+        let status = reply.status.as_ref().ok_or_else(|| {
+            MeshError::with_context(ErrorCode::InvalidFrame, "missing helper status before open")
+        })?;
+        if status.version != NATIVE_TUN_VERSION {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidConfiguration,
+                format!(
+                    "native TUN helper version {} does not match client protocol version {NATIVE_TUN_VERSION}",
+                    status.version
+                ),
+            ));
+        }
+        let token = reply.token.ok_or_else(|| {
+            MeshError::with_context(
+                ErrorCode::ControlUnauthorized,
+                "native TUN helper did not issue a connection token",
+            )
+        })?;
+        write_control_line(&mut stream, &HelperRequest::Open { config, token }).await?;
         let line = read_control_line(&mut stream).await?.ok_or_else(|| {
             MeshError::with_context(
                 ErrorCode::PlatformClosed,
@@ -180,7 +217,27 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let line = read_control_line(&mut stream).await.unwrap().unwrap();
             let request: HelperRequest = serde_json::from_slice(&line).unwrap();
-            assert!(matches!(request, HelperRequest::Open { .. }));
+            assert!(matches!(request, HelperRequest::Status));
+            write_control_line(
+                &mut stream,
+                &HelperReply::ok_status(
+                    HelperStatus {
+                        version: NATIVE_TUN_VERSION,
+                        ..HelperStatus::default()
+                    },
+                    "test-token-0123456789abcdef",
+                ),
+            )
+            .await
+            .unwrap();
+            let line = read_control_line(&mut stream).await.unwrap().unwrap();
+            let request: HelperRequest = serde_json::from_slice(&line).unwrap();
+            match request {
+                HelperRequest::Open { token, .. } => {
+                    assert_eq!(token, "test-token-0123456789abcdef");
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
             let info = OpenInfo {
                 txn_id: "txn-0123456789abcdef".to_owned(),
                 ifname: "utun7".to_owned(),
@@ -222,6 +279,19 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let _ = read_control_line(&mut stream).await.unwrap().unwrap();
+            write_control_line(
+                &mut stream,
+                &HelperReply::ok_status(
+                    HelperStatus {
+                        version: NATIVE_TUN_VERSION,
+                        ..HelperStatus::default()
+                    },
+                    "test-token-0123456789abcdef",
+                ),
+            )
+            .await
+            .unwrap();
+            let _ = read_control_line(&mut stream).await.unwrap();
             write_control_line(&mut stream, &HelperReply::error("already_running", "busy"))
                 .await
                 .unwrap();
@@ -236,6 +306,99 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("already_running"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_rejects_protocol_version_mismatch_before_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tun.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_control_line(&mut stream).await.unwrap().unwrap();
+            write_control_line(
+                &mut stream,
+                &HelperReply::ok_status(HelperStatus::default(), "x"),
+            )
+            .await
+            .unwrap();
+            // Client must not send Open after version mismatch.
+            assert!(read_control_line(&mut stream).await.unwrap().is_none());
+        });
+        let client = HelperClient::new(&path);
+        let error = client
+            .open(NativeTunConfig::default_config("txn-0123456789abcdef"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidConfiguration);
+        assert!(error.context.unwrap_or_default().contains("version"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_rejects_wrong_or_missing_token_from_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tun.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_control_line(&mut stream).await.unwrap().unwrap();
+            write_control_line(
+                &mut stream,
+                &HelperReply::ok_status(
+                    HelperStatus {
+                        version: NATIVE_TUN_VERSION,
+                        ..HelperStatus::default()
+                    },
+                    "different",
+                ),
+            )
+            .await
+            .unwrap();
+            let line = read_control_line(&mut stream).await.unwrap().unwrap();
+            let request: HelperRequest = serde_json::from_slice(&line).unwrap();
+            match request {
+                HelperRequest::Open { token, .. } => assert_eq!(token, "different"),
+                _ => panic!("expected open"),
+            }
+            write_control_line(
+                &mut stream,
+                &HelperReply::error("invalid_token", "token mismatch"),
+            )
+            .await
+            .unwrap();
+        });
+        let client = HelperClient::new(&path);
+        let error = client
+            .open(NativeTunConfig::default_config("txn-0123456789abcdef"))
+            .await
+            .unwrap_err();
+        assert!(error.context.unwrap_or_default().contains("invalid_token"));
+        server.await.unwrap();
+
+        // Missing token in a status reply fails closed before Open is sent.
+        let path = dir.path().join("missing-token.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_control_line(&mut stream).await.unwrap().unwrap();
+            let mut reply = HelperReply::ok_status(
+                HelperStatus {
+                    version: NATIVE_TUN_VERSION,
+                    ..HelperStatus::default()
+                },
+                "x",
+            );
+            reply.token = None;
+            write_control_line(&mut stream, &reply).await.unwrap();
+        });
+        let client = HelperClient::new(&path);
+        let error = client
+            .open(NativeTunConfig::default_config("txn-0123456789abcdef"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ControlUnauthorized);
         server.await.unwrap();
     }
 

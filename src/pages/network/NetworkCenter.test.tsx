@@ -2384,6 +2384,9 @@ describe("M1-R9 native TUN control plane UI", () => {
     expect(
       screen.getByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/第三方 VPN\/utun 占用了默认路由/)
+    ).toBeInTheDocument();
   });
 });
 

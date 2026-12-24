@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use meshvia_types::{ErrorCode, MeshError};
 use serde::{Deserialize, Serialize};
 
-pub const NATIVE_TUN_VERSION: u16 = 1;
+pub const NATIVE_TUN_VERSION: u16 = 2;
 pub const DEFAULT_MTU: u16 = 1500;
 pub const MIN_MTU: u16 = 1280;
 pub const MAX_MTU: u16 = 9000;
@@ -279,6 +279,20 @@ pub fn is_valid_bypass_address(address: &IpAddr) -> bool {
 }
 
 /// Generates a random 128-bit transaction id in lowercase hex.
+/// Generates a 128-bit session/authentication token. Unlike a correlation id,
+/// this value is a security boundary, so RNG failure is fail-closed rather
+/// than replaced with a predictable timestamp.
+pub fn generate_session_token() -> Result<String, MeshError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::InternalError,
+            format!("secure random source unavailable for helper token: {error}"),
+        )
+    })?;
+    Ok(hex::encode(bytes))
+}
+
 pub fn generate_txn_id() -> String {
     let mut bytes = [0u8; 16];
     if getrandom::fill(&mut bytes).is_err() {
@@ -371,6 +385,15 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.dns_servers(), vec![IpAddr::V4(TUN_IPV4_DNS)]);
         assert_eq!(config.tunnel_routes().len(), 2);
+    }
+
+    #[test]
+    fn generated_session_tokens_are_bounded_hex_and_unique() {
+        let first = generate_session_token().unwrap();
+        let second = generate_session_token().unwrap();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 
     #[test]

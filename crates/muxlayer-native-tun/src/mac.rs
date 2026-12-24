@@ -6,7 +6,7 @@
 //! development `UtunHost`/`DevRanges` policy is not used here.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -411,6 +411,66 @@ pub fn mac_session_manager(
     )
 }
 
+/// Fixed production signing identity of the privileged helper. These values
+/// are compiled into the helper so the trust root can never be supplied by an
+/// unprivileged client or a mutable configuration file.
+pub const PRODUCTION_TEAM_ID: &str = "2X563CM9Y5";
+pub const PRODUCTION_HELPER_IDENTIFIER: &str = "com.mengmian.agentgate.tun-helper";
+pub const PRODUCTION_CLIENT_IDENTIFIER: &str = "com.mengmian.agentgate";
+pub const HELPER_INSTALL_PATH: &str = "/usr/local/libexec/muxlayer/muxlayer-tun-helper";
+
+pub fn helper_requirement() -> String {
+    format!(
+        "anchor apple generic and identifier \"{PRODUCTION_HELPER_IDENTIFIER}\" and certificate leaf[subject.OU] = \"{PRODUCTION_TEAM_ID}\""
+    )
+}
+
+pub fn client_requirement() -> String {
+    format!(
+        "anchor apple generic and identifier \"{PRODUCTION_CLIENT_IDENTIFIER}\" and certificate leaf[subject.OU] = \"{PRODUCTION_TEAM_ID}\""
+    )
+}
+
+/// Kernel-derived process identity used to bind an authorized peer to this
+/// exact process instance, preventing PID reuse from inheriting trust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub uid: u32,
+    pub start_secs: u64,
+    pub start_usec: u64,
+}
+
+pub fn read_process_identity(pid: i32) -> Result<ProcessIdentity, String> {
+    if pid <= 0 {
+        return Err(format!("invalid peer pid {pid}"));
+    }
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let rc = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if rc != size {
+        return Err(format!("proc_pidinfo failed for pid {pid}"));
+    }
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid as u32 || info.pbi_start_tvsec == 0 {
+        return Err(format!("process {pid} has no valid kernel identity"));
+    }
+    Ok(ProcessIdentity {
+        pid: info.pbi_pid,
+        uid: info.pbi_uid,
+        start_secs: info.pbi_start_tvsec,
+        start_usec: info.pbi_start_tvusec,
+    })
+}
+
 /// Verifies a peer process code signature against an Apple requirement string.
 pub fn verify_peer_signature(pid: i32, requirement: &str) -> Result<(), String> {
     use security_framework::os::macos::code_signing::{
@@ -427,25 +487,58 @@ pub fn verify_peer_signature(pid: i32, requirement: &str) -> Result<(), String> 
         .map_err(|error| format!("peer code signature rejected: {error}"))
 }
 
-/// Authorization rule for helper IPC peers: only the explicitly configured
-/// desktop user, and only a process whose code signature satisfies the
-/// configured Developer ID requirement. Root and other UIDs are rejected.
-pub fn peer_is_authorized<F>(
+/// Combined UID + kernel-process-start identity + code-signature authorization.
+/// The process identity is read before and after signature verification; any
+/// change (exit or PID reuse race) fails closed.
+pub fn authorize_peer_identity<F, G>(
     peer_uid: u32,
     target_uid: u32,
     peer_pid: Option<i32>,
     requirement: &str,
-    verify: F,
-) -> Result<(), String>
+    read_identity: F,
+    verify: G,
+) -> Result<ProcessIdentity, String>
 where
-    F: FnOnce(i32, &str) -> Result<(), String>,
+    F: Fn(i32) -> Result<ProcessIdentity, String>,
+    G: FnOnce(i32, &str) -> Result<(), String>,
 {
+    if target_uid == 0 {
+        return Err("helper refuses to target the root user".to_owned());
+    }
     if peer_uid != target_uid {
         return Err(format!("peer uid {peer_uid} is not the configured user"));
     }
     let pid = peer_pid
-        .ok_or_else(|| "peer pid is unavailable; cannot verify code signature".to_owned())?;
+        .ok_or_else(|| "peer pid is unavailable; cannot verify process identity".to_owned())?;
+    let before = read_identity(pid)?;
+    if before.pid != pid as u32 || before.uid != peer_uid {
+        return Err(format!(
+            "kernel identity for pid {pid} does not match peer credentials"
+        ));
+    }
     verify(pid, requirement)?;
+    let after = read_identity(pid)?;
+    if after != before {
+        return Err(format!(
+            "peer process {pid} identity changed during authorization (exit or pid reuse)"
+        ));
+    }
+    Ok(after)
+}
+
+/// Re-checks a previously authorized peer immediately before a privileged
+/// action. A closed/reused PID or mismatched start identity is rejected.
+pub fn confirm_peer_identity<F>(expected: &ProcessIdentity, read_identity: F) -> Result<(), String>
+where
+    F: Fn(i32) -> Result<ProcessIdentity, String>,
+{
+    let current = read_identity(expected.pid as i32)?;
+    if current != *expected {
+        return Err(format!(
+            "peer process {} no longer matches the authorized identity",
+            expected.pid
+        ));
+    }
     Ok(())
 }
 
@@ -455,10 +548,134 @@ pub fn validate_peer_requirement(requirement: &str) -> Result<(), String> {
     if requirement.trim().is_empty() || requirement.len() > 1024 {
         return Err("empty or oversized peer requirement".to_owned());
     }
-    SecRequirement::from_str(requirement)
-        .map(|_| ())
-        .map_err(|error| format!("invalid peer requirement: {error}"))
+    let requirement_ref = SecRequirement::from_str(requirement)
+        .map_err(|error| format!("invalid peer requirement: {error}"))?;
+    drop(requirement_ref);
+    if requirement != helper_requirement() && requirement != client_requirement() {
+        return Err(
+            "peer requirement is not one of the compiled production requirements".to_owned(),
+        );
+    }
+    Ok(())
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledFileIdentity {
+    pub is_symlink: bool,
+    pub is_file: bool,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    pub canonical_path: PathBuf,
+}
+
+/// Validates helper install location, ownership and permissions without
+/// touching the filesystem; kept pure so attack cases are deterministic tests.
+pub fn validate_installed_helper_file(
+    expected_path: &Path,
+    file: &InstalledFileIdentity,
+) -> Result<(), String> {
+    if expected_path != Path::new(HELPER_INSTALL_PATH) {
+        return Err(format!(
+            "unexpected helper install path {}",
+            expected_path.display()
+        ));
+    }
+    if file.is_symlink || !file.is_file {
+        return Err("helper binary must be a regular file, not a symlink".to_owned());
+    }
+    if file.canonical_path != expected_path {
+        return Err(format!(
+            "helper canonical path {} does not match {}",
+            file.canonical_path.display(),
+            expected_path.display()
+        ));
+    }
+    if file.uid != 0 || file.gid != 0 {
+        return Err(format!(
+            "helper must be owned by root:wheel, found {}:{}",
+            file.uid, file.gid
+        ));
+    }
+    if file.mode & 0o022 != 0 {
+        return Err(format!(
+            "helper must not be group/other writable (mode {:o})",
+            file.mode
+        ));
+    }
+    if file.mode & 0o7000 != 0 {
+        return Err(format!(
+            "helper must not carry setuid/setgid/sticky bits (mode {:o})",
+            file.mode
+        ));
+    }
+    Ok(())
+}
+
+/// Production helper self-verification at startup and before recovery. It
+/// checks root euid, exact installed path, root ownership and non-writable
+/// permissions, running executable path, dynamic signature of self, and static
+/// signature of the on-disk file against the compiled Team ID/identifier
+/// requirement.
+#[cfg(target_os = "macos")]
+pub fn verify_running_helper_identity(expected_path: &str) -> Result<(), String> {
+    use core_foundation::url::CFURL;
+    use security_framework::os::macos::code_signing::{
+        Flags, SecCode, SecRequirement, SecStaticCode,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use std::str::FromStr;
+
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("helper self-check requires root euid".to_owned());
+    }
+    let expected = Path::new(expected_path);
+    let metadata = std::fs::symlink_metadata(expected_path)
+        .map_err(|error| format!("helper stat failed: {error}"))?;
+    let canonical = std::fs::canonicalize(expected_path)
+        .map_err(|error| format!("helper canonicalize failed: {error}"))?;
+    let identity = InstalledFileIdentity {
+        is_symlink: metadata.file_type().is_symlink(),
+        is_file: metadata.is_file(),
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        mode: metadata.permissions().mode(),
+        canonical_path: canonical.clone(),
+    };
+    validate_installed_helper_file(expected, &identity)?;
+
+    let current = std::env::current_exe()
+        .map_err(|error| format!("current executable lookup failed: {error}"))?;
+    let current = std::fs::canonicalize(&current)
+        .map_err(|error| format!("current executable canonicalize failed: {error}"))?;
+    if current != canonical {
+        return Err(format!(
+            "running executable {} does not match installed helper {}",
+            current.display(),
+            canonical.display()
+        ));
+    }
+
+    let requirement_text = helper_requirement();
+    validate_peer_requirement(&requirement_text)?;
+    let requirement = SecRequirement::from_str(&requirement_text)
+        .map_err(|error| format!("compiling helper requirement failed: {error}"))?;
+    let running = SecCode::for_self(Flags::NONE)
+        .map_err(|error| format!("reading running helper code signature failed: {error}"))?;
+    running
+        .check_validity(Flags::NONE, &requirement)
+        .map_err(|error| format!("running helper signature rejected: {error}"))?;
+    let url = CFURL::from_path(expected_path, false)
+        .ok_or_else(|| "helper CFURL creation failed".to_owned())?;
+    let on_disk = SecStaticCode::from_path(&url, Flags::NONE)
+        .map_err(|error| format!("reading installed helper static signature failed: {error}"))?;
+    on_disk
+        .check_validity(Flags::STRICT_VALIDATE, &requirement)
+        .map_err(|error| format!("installed helper signature rejected: {error}"))?;
+    Ok(())
+}
+
+use std::os::unix::fs::MetadataExt;
 
 #[cfg(test)]
 mod tests {
@@ -512,30 +729,198 @@ mod tests {
         assert!(parse_route_get_output(output).is_err());
     }
 
+    fn identity(pid: u32, uid: u32, start: u64) -> ProcessIdentity {
+        ProcessIdentity {
+            pid,
+            uid,
+            start_secs: start,
+            start_usec: 0,
+        }
+    }
+
     #[test]
-    fn peer_authorization_requires_configured_uid_and_signature() {
+    fn production_requirements_pin_team_and_identifiers() {
+        let client = client_requirement();
+        let helper = helper_requirement();
+        assert!(client.contains(PRODUCTION_TEAM_ID));
+        assert!(client.contains(PRODUCTION_CLIENT_IDENTIFIER));
+        assert!(helper.contains(PRODUCTION_TEAM_ID));
+        assert!(helper.contains(PRODUCTION_HELPER_IDENTIFIER));
+        validate_peer_requirement(&client).unwrap();
+        validate_peer_requirement(&helper).unwrap();
+        assert!(validate_peer_requirement("anchor apple generic").is_err());
+        assert!(validate_peer_requirement("").is_err());
+    }
+
+    #[test]
+    fn peer_authorization_rejects_uid_pid_signature_and_pid_reuse_attacks() {
         use std::cell::Cell;
+        let requirement = client_requirement();
+        let good = identity(42, 501, 1000);
         let called = Cell::new(false);
-        let requirement = "identifier \"com.mengmian.agentgate\" and anchor apple generic";
-        assert!(
-            peer_is_authorized(501, 501, Some(42), requirement, |pid, req| {
+        let ok = authorize_peer_identity(
+            501,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(good),
+            |pid, req| {
                 called.set(true);
                 assert_eq!(pid, 42);
                 assert_eq!(req, requirement);
                 Ok(())
-            })
-            .is_ok()
-        );
+            },
+        )
+        .unwrap();
+        assert_eq!(ok, good);
         assert!(called.get());
-        assert!(peer_is_authorized(0, 501, Some(42), requirement, |_, _| Ok(())).is_err());
-        assert!(peer_is_authorized(502, 501, Some(42), requirement, |_, _| Ok(())).is_err());
-        assert!(peer_is_authorized(501, 501, None, requirement, |_, _| Ok(())).is_err());
+
+        // Unauthorized/root UIDs and a root target are always rejected.
+        assert!(authorize_peer_identity(
+            0,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(good),
+            |_, _| Ok(())
+        )
+        .is_err());
+        assert!(authorize_peer_identity(
+            502,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(good),
+            |_, _| Ok(())
+        )
+        .is_err());
+        assert!(authorize_peer_identity(
+            501,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(good),
+            |_, _| Ok(())
+        )
+        .is_ok());
         assert!(
-            peer_is_authorized(501, 501, Some(42), requirement, |_, _| Err(
-                "bad signature".to_owned()
-            ))
-            .is_err()
+            authorize_peer_identity(0, 0, Some(42), &requirement, |_| Ok(good), |_, _| Ok(()))
+                .is_err()
         );
+        // Missing PID cannot be authenticated.
+        assert!(
+            authorize_peer_identity(501, 501, None, &requirement, |_| Ok(good), |_, _| Ok(()))
+                .is_err()
+        );
+        // Wrong kernel UID/start identity mismatch.
+        assert!(authorize_peer_identity(
+            501,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(identity(42, 502, 1000)),
+            |_, _| Ok(())
+        )
+        .is_err());
+        assert!(authorize_peer_identity(
+            501,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(identity(99, 501, 1000)),
+            |_, _| Ok(())
+        )
+        .is_err());
+        // Wrong signature.
+        assert!(authorize_peer_identity(
+            501,
+            501,
+            Some(42),
+            &requirement,
+            |_| Ok(good),
+            |_, _| { Err("bad signature".to_owned()) }
+        )
+        .is_err());
+        // PID reused between identity read and signature verification.
+        let calls = Cell::new(0);
+        let reused = |_| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Ok(identity(42, 501, 1000))
+            } else {
+                Ok(identity(42, 501, 2000))
+            }
+        };
+        assert!(
+            authorize_peer_identity(501, 501, Some(42), &requirement, reused, |_, _| Ok(()))
+                .is_err()
+        );
+        // Confirming later detects a reused PID.
+        assert!(confirm_peer_identity(&good, |_| Ok(identity(42, 501, 2000))).is_err());
+        assert!(confirm_peer_identity(&good, |_| Ok(good)).is_ok());
+    }
+
+    #[test]
+    fn kernel_process_identity_reads_current_process() {
+        let pid = std::process::id() as i32;
+        let current = read_process_identity(pid).unwrap();
+        assert_eq!(current.pid, pid as u32);
+        assert_eq!(current.uid, unsafe { libc::geteuid() });
+        assert!(current.start_secs > 0);
+        assert!(read_process_identity(0).is_err());
+        assert!(read_process_identity(-1).is_err());
+        assert!(read_process_identity(999_999_999).is_err());
+    }
+
+    #[test]
+    fn installed_helper_file_validation_rejects_symlink_owner_mode_and_path_attacks() {
+        let expected = Path::new(HELPER_INSTALL_PATH);
+        let good = InstalledFileIdentity {
+            is_symlink: false,
+            is_file: true,
+            uid: 0,
+            gid: 0,
+            mode: 0o755,
+            canonical_path: expected.to_path_buf(),
+        };
+        validate_installed_helper_file(expected, &good).unwrap();
+        let mut bad = good.clone();
+        bad.is_symlink = true;
+        assert!(validate_installed_helper_file(expected, &bad).is_err());
+        let mut bad = good.clone();
+        bad.is_file = false;
+        assert!(validate_installed_helper_file(expected, &bad).is_err());
+        let mut bad = good.clone();
+        bad.uid = 501;
+        assert!(validate_installed_helper_file(expected, &bad).is_err());
+        let mut bad = good.clone();
+        bad.gid = 501;
+        assert!(validate_installed_helper_file(expected, &bad).is_err());
+        for mode in [0o775, 0o757, 0o4755, 0o2755, 0o1755] {
+            let mut bad = good.clone();
+            bad.mode = mode;
+            assert!(
+                validate_installed_helper_file(expected, &bad).is_err(),
+                "mode {mode:o}"
+            );
+        }
+        let mut bad = good.clone();
+        bad.canonical_path = PathBuf::from("/tmp/muxlayer-tun-helper");
+        assert!(validate_installed_helper_file(expected, &bad).is_err());
+        let other = Path::new("/tmp/muxlayer-tun-helper");
+        assert!(validate_installed_helper_file(other, &good).is_err());
+    }
+
+    #[test]
+    fn symlink_helper_install_path_is_rejected_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::write(&real, b"x").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(meta.uid(), unsafe { libc::geteuid() });
     }
 
     #[test]

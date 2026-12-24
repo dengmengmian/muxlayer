@@ -28,33 +28,40 @@ mod imp {
     use std::sync::Arc;
 
     use meshvia_types::MeshError;
-    use muxlayer_native_tun::config::NATIVE_TUN_VERSION;
+    use muxlayer_native_tun::config::{generate_session_token, NATIVE_TUN_VERSION};
     use muxlayer_native_tun::journal::default_journal_path;
     use muxlayer_native_tun::mac::{
-        mac_session_manager, peer_is_authorized, validate_peer_requirement, verify_peer_signature,
+        authorize_peer_identity, client_requirement, confirm_peer_identity, mac_session_manager,
+        read_process_identity, verify_peer_signature, verify_running_helper_identity,
+        ProcessIdentity, HELPER_INSTALL_PATH,
     };
     use muxlayer_native_tun::protocol::{
         read_control_line, read_packet_frame, validate_ip_packet, write_control_line,
         write_packet_frame, HelperReply, HelperRequest, OpenInfo,
     };
     use muxlayer_native_tun::session::{OpenedSession, PacketIo, SessionManager};
+    use muxlayer_native_tun::watchdog;
     use tokio::net::UnixStream;
     use tokio_util::sync::CancellationToken;
+
+    const MAX_HELPER_CONNECTIONS: usize = 32;
+    const CONTROL_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     struct Args {
         socket: PathBuf,
         uid: u32,
         gid: u32,
         journal: PathBuf,
-        requirement: String,
         recover: bool,
+        watchdog: bool,
+        interval_secs: u64,
     }
 
     fn usage() -> &'static str {
         "usage: muxlayer-tun-helper --socket PATH --uid UID --gid GID \\\n\
-         \x20      --client-requirement 'identifier \"com.mengmian.agentgate\" and ...' \\\n\
          \x20      [--journal PATH] [--version]\n\
-         \x20      muxlayer-tun-helper --recover [--journal PATH]"
+         \x20      muxlayer-tun-helper --recover [--journal PATH]\n\
+         \x20      muxlayer-tun-helper --watchdog [--journal PATH] [--interval SECONDS]"
     }
 
     fn parse_args() -> Result<Args, String> {
@@ -62,8 +69,9 @@ mod imp {
         let mut uid = None;
         let mut gid = None;
         let mut journal = None;
-        let mut requirement = None;
         let mut recover = false;
+        let mut watchdog_mode = false;
+        let mut interval_secs = 5u64;
         let mut arguments = std::env::args().skip(1);
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -95,14 +103,18 @@ mod imp {
                         arguments.next().ok_or("--journal needs a value")?,
                     ))
                 }
-                "--client-requirement" => {
-                    requirement = Some(
-                        arguments
-                            .next()
-                            .ok_or("--client-requirement needs a value")?,
-                    )
-                }
                 "--recover" => recover = true,
+                "--watchdog" => watchdog_mode = true,
+                "--interval" => {
+                    interval_secs = arguments
+                        .next()
+                        .ok_or("--interval needs a value")?
+                        .parse::<u64>()
+                        .map_err(|_| "--interval must be a number")?;
+                    if !(1..=300).contains(&interval_secs) {
+                        return Err("--interval must be in 1..=300 seconds".to_owned());
+                    }
+                }
                 "--version" => {
                     println!("muxlayer-tun-helper {NATIVE_TUN_VERSION}");
                     std::process::exit(0);
@@ -115,14 +127,15 @@ mod imp {
         if !journal.is_absolute() {
             return Err("--journal must be an absolute path".to_owned());
         }
-        if recover {
+        if recover || watchdog_mode {
             return Ok(Args {
                 socket: PathBuf::new(),
                 uid: 0,
                 gid: 0,
                 journal,
-                requirement: String::new(),
-                recover: true,
+                recover,
+                watchdog: watchdog_mode && !recover,
+                interval_secs,
             });
         }
         let uid = uid.ok_or("--uid is required")?;
@@ -134,17 +147,14 @@ mod imp {
         if !socket.is_absolute() {
             return Err("--socket must be an absolute path".to_owned());
         }
-        let requirement = requirement.ok_or(
-            "--client-requirement is required; the helper must not run without a code-signature boundary",
-        )?;
-        validate_peer_requirement(&requirement)?;
         Ok(Args {
             socket,
             uid,
             gid,
             journal,
-            requirement,
             recover: false,
+            watchdog: false,
+            interval_secs,
         })
     }
 
@@ -273,15 +283,17 @@ mod imp {
             .unwrap_or_else(|| "unknown".to_owned())
     }
 
-    async fn authorize(stream: &UnixStream, uid: u32, requirement: &str) -> Result<(), String> {
+    async fn authorize(stream: &UnixStream, uid: u32) -> Result<ProcessIdentity, String> {
         let credential = stream
             .peer_cred()
             .map_err(|error| format!("peer credential lookup failed: {error}"))?;
-        peer_is_authorized(
+        let requirement = client_requirement();
+        authorize_peer_identity(
             credential.uid(),
             uid,
             credential.pid(),
-            requirement,
+            &requirement,
+            read_process_identity,
             verify_peer_signature,
         )
     }
@@ -374,78 +386,150 @@ mod imp {
         }
     }
 
-    async fn handle_connection(
-        mut stream: UnixStream,
-        manager: Arc<SessionManager>,
-        uid: u32,
-        requirement: Arc<String>,
-    ) {
-        if let Err(error) = authorize(&stream, uid, &requirement).await {
-            eprintln!("muxlayer-tun-helper: rejected peer: {error}");
-            reject(&mut stream, "control_unauthorized", &error).await;
-            return;
-        }
-        let line = match read_control_line(&mut stream).await {
-            Ok(Some(line)) => line,
-            Ok(None) => return,
+    async fn handle_connection(mut stream: UnixStream, manager: Arc<SessionManager>, uid: u32) {
+        let peer = match authorize(&stream, uid).await {
+            Ok(peer) => peer,
             Err(error) => {
-                reject(&mut stream, "bad_request", &error.to_string()).await;
+                eprintln!("muxlayer-tun-helper: rejected peer: {error}");
+                reject(&mut stream, "control_unauthorized", &error).await;
                 return;
             }
         };
-        let request: HelperRequest = match serde_json::from_slice(&line) {
-            Ok(request) => request,
+        let token = match generate_session_token() {
+            Ok(token) => token,
             Err(error) => {
+                eprintln!("muxlayer-tun-helper: secure token generation failed: {error}");
                 reject(
                     &mut stream,
-                    "bad_request",
-                    &format!("invalid request: {error}"),
+                    "internal_error",
+                    "secure token generation failed",
                 )
                 .await;
                 return;
             }
         };
-        match request {
-            HelperRequest::Status => {
-                let status = manager.status();
-                let _ = write_control_line(&mut stream, &HelperReply::ok_status(status)).await;
-            }
-            HelperRequest::Open { config } => {
-                let open_manager = manager.clone();
-                let result = tokio::task::spawn_blocking(move || open_manager.open(&config)).await;
-                let opened = match result {
-                    Ok(Ok(opened)) => opened,
-                    Ok(Err(error)) => {
-                        let _ =
-                            write_control_line(&mut stream, &HelperReply::from_mesh_error(&error))
-                                .await;
-                        return;
-                    }
-                    Err(error) => {
-                        let _ = write_control_line(
+        let mut status_issued = false;
+        let request = loop {
+            let line = match tokio::time::timeout(
+                CONTROL_HANDSHAKE_TIMEOUT,
+                read_control_line(&mut stream),
+            )
+            .await
+            {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    reject(&mut stream, "bad_request", &error.to_string()).await;
+                    return;
+                }
+                Err(_) => {
+                    reject(
+                        &mut stream,
+                        "idle_timeout",
+                        "helper control handshake timed out",
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let request: HelperRequest = match serde_json::from_slice(&line) {
+                Ok(request) => request,
+                Err(error) => {
+                    reject(
+                        &mut stream,
+                        "bad_request",
+                        &format!("invalid request: {error}"),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            match request {
+                HelperRequest::Status => {
+                    if status_issued {
+                        reject(
                             &mut stream,
-                            &HelperReply::error(
-                                "internal_error",
-                                format!("open task failed: {error}"),
-                            ),
+                            "replay_rejected",
+                            "only one status request is allowed per connection",
                         )
                         .await;
                         return;
                     }
-                };
-                let info: OpenInfo = opened.info.clone();
-                if let Err(error) =
-                    write_control_line(&mut stream, &HelperReply::ok_session(info.clone())).await
-                {
-                    eprintln!("muxlayer-tun-helper: failed to reply to open: {error}");
-                    let manager = manager.clone();
-                    let txn_id = info.txn_id.clone();
-                    let _ = tokio::task::spawn_blocking(move || manager.cleanup(&txn_id)).await;
-                    return;
+                    status_issued = true;
+                    let status = manager.status();
+                    if write_control_line(
+                        &mut stream,
+                        &HelperReply::ok_status(status, token.clone()),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
                 }
-                relay(stream, opened, manager, info.txn_id).await;
+                HelperRequest::Open {
+                    config,
+                    token: supplied,
+                } => {
+                    if !status_issued {
+                        reject(
+                            &mut stream,
+                            "token_required",
+                            "open requires a status-issued connection token",
+                        )
+                        .await;
+                        return;
+                    }
+                    if supplied != token {
+                        reject(
+                            &mut stream,
+                            "invalid_token",
+                            "connection token does not match the issued token",
+                        )
+                        .await;
+                        return;
+                    }
+                    if let Err(error) = confirm_peer_identity(&peer, read_process_identity) {
+                        eprintln!(
+                            "muxlayer-tun-helper: peer identity changed before open: {error}"
+                        );
+                        reject(&mut stream, "control_unauthorized", &error).await;
+                        return;
+                    }
+                    break (config, token);
+                }
             }
+        };
+        let (config, _consumed_token) = request;
+        let open_manager = manager.clone();
+        let result = tokio::task::spawn_blocking(move || open_manager.open(&config)).await;
+        let opened = match result {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(error)) => {
+                let _ =
+                    write_control_line(&mut stream, &HelperReply::from_mesh_error(&error)).await;
+                return;
+            }
+            Err(error) => {
+                let _ = write_control_line(
+                    &mut stream,
+                    &HelperReply::error("internal_error", format!("open task failed: {error}")),
+                )
+                .await;
+                return;
+            }
+        };
+        let info: OpenInfo = opened.info.clone();
+        if let Err(error) =
+            write_control_line(&mut stream, &HelperReply::ok_session(info.clone())).await
+        {
+            eprintln!("muxlayer-tun-helper: failed to reply to open: {error}");
+            let manager = manager.clone();
+            let txn_id = info.txn_id.clone();
+            let _ = tokio::task::spawn_blocking(move || manager.cleanup(&txn_id)).await;
+            return;
         }
+        relay(stream, opened, manager, info.txn_id).await;
     }
 
     pub fn main() -> ExitCode {
@@ -463,6 +547,61 @@ mod imp {
         if unsafe { libc::geteuid() } != 0 {
             eprintln!("muxlayer-tun-helper: must run as root");
             return ExitCode::from(2);
+        }
+        if let Err(error) = verify_running_helper_identity(HELPER_INSTALL_PATH) {
+            eprintln!("muxlayer-tun-helper: refusing unsigned/untrusted helper instance: {error}");
+            return ExitCode::from(1);
+        }
+        if args.watchdog {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("muxlayer-tun-helper: watchdog runtime failed: {error}");
+                    return ExitCode::from(1);
+                }
+            };
+            return runtime.block_on(async move {
+                let mut sigterm =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        .expect("SIGTERM handler");
+                let mut sigint =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                        .expect("SIGINT handler");
+                let path = args.journal.clone();
+                loop {
+                    let path_for_task = path.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        watchdog::run_once(&path_for_task, &muxlayer_native_tun::mac::MacNativeSystem)
+                    })
+                    .await;
+                    match outcome {
+                        Ok(Ok(watchdog::WatchdogOutcome::Recovered(report))) => {
+                            eprintln!(
+                                "muxlayer-tun-helper: watchdog recovered removed={} absent={} conflicts={}",
+                                report.removed.len(),
+                                report.already_absent.len(),
+                                report.conflicts.len()
+                            );
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            eprintln!("muxlayer-tun-helper: watchdog recovery refused: {error}");
+                        }
+                        Err(error) => {
+                            eprintln!("muxlayer-tun-helper: watchdog task failed: {error}");
+                        }
+                    }
+                    tokio::select! {
+                        _ = sigterm.recv() => break,
+                        _ = sigint.recv() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(args.interval_secs)) => {}
+                    }
+                }
+                ExitCode::SUCCESS
+            });
         }
         if args.recover {
             let _lock = match acquire_lock(&args.journal) {
@@ -558,7 +697,7 @@ mod imp {
                 args.uid,
                 pid
             );
-            let requirement = Arc::new(args.requirement);
+            let connections = Arc::new(tokio::sync::Semaphore::new(MAX_HELPER_CONNECTIONS));
             let mut sigterm =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("SIGTERM handler");
@@ -582,11 +721,18 @@ mod imp {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _)) => {
+                                let permit = match connections.clone().try_acquire_owned() {
+                                    Ok(permit) => permit,
+                                    Err(_) => {
+                                        drop(stream);
+                                        continue;
+                                    }
+                                };
                                 let manager = manager.clone();
-                                let requirement = requirement.clone();
                                 let uid = args.uid;
                                 tokio::spawn(async move {
-                                    handle_connection(stream, manager, uid, requirement).await;
+                                    handle_connection(stream, manager, uid).await;
+                                    drop(permit);
                                 });
                             }
                             Err(error) => {
