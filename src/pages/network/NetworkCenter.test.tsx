@@ -997,7 +997,7 @@ describe("Proxy workspace", () => {
     expect(screen.getAllByText("系统代理")).toHaveLength(1);
     expect(screen.getByText("当前构建未内置系统扩展")).toBeVisible();
     expect(
-      screen.getByText("当前构建缺少可用的 Packet Tunnel 扩展")
+      screen.getByText("当前构建缺少可用的原生 TUN 特权服务")
     ).toBeVisible();
     expect(screen.queryByText(/请先.*本地代理/)).toBeNull();
     const requirements = screen.getByText(/已签名的透明代理系统扩展/);
@@ -2220,7 +2220,7 @@ describe("M1-R9 transparent app proxy UI", () => {
 });
 
 describe("M1-R9 native TUN control plane UI", () => {
-  it("does not pretend TUN is available when the Packet Tunnel extension is unsigned or missing", async () => {
+  it("does not pretend TUN is available when the native TUN helper is unsigned or missing", async () => {
     api.tunStatus.mockResolvedValue(
       tunCenter({
         service: {
@@ -2243,7 +2243,7 @@ describe("M1-R9 native TUN control plane UI", () => {
     const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
     expect(toggle).toBeDisabled();
     expect(
-      screen.getByText("当前构建缺少可用的 Packet Tunnel 扩展")
+      screen.getByText("当前构建缺少可用的原生 TUN 特权服务")
     ).toBeInTheDocument();
   });
 

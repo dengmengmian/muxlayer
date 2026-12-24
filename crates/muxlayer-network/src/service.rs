@@ -356,6 +356,10 @@ pub struct TunStatus {
     pub mode_detail: Option<String>,
     pub detail: Option<String>,
     pub bridge: Option<TransparentBridgeInfo>,
+    /// Actual TUN data-plane counters (packets/bytes/flows) when a TUN data
+    /// plane is attached; `None` when TUN is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<meshvia_gateway::tun::TunStats>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -365,6 +369,9 @@ pub struct TransparentBridgeSnapshot {
     pub token_path: Option<String>,
     pub connected_clients: u64,
     pub peer_requirement_configured: bool,
+    /// Live data-plane counters while a TUN session is attached to the bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun_stats: Option<meshvia_gateway::tun::TunStats>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -389,6 +396,7 @@ pub(crate) struct TransparentBridgeHandle {
     pub(crate) task: tokio::task::JoinHandle<()>,
     pub(crate) socket_path: PathBuf,
     pub(crate) token_path: PathBuf,
+    pub(crate) tun_plane: Arc<std::sync::Mutex<Option<Arc<meshvia_gateway::tun::TunDataPlane>>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -768,6 +776,8 @@ pub struct NetworkService {
     transparent_bridge: StdMutex<Option<TransparentBridgeHandle>>,
     transparent_options: StdMutex<TransparentBridgeOptions>,
     mode_ownership: StdMutex<NetworkModeOwnership>,
+    /// Active host-side data plane for the native Darwin utun backend.
+    native_tun: StdMutex<Option<crate::native_tun::NativeTunSession>>,
 }
 
 /// Spawn a detached same-user watchdog once per process. It waits for this
@@ -987,6 +997,7 @@ impl NetworkService {
             transparent_bridge: StdMutex::new(None),
             transparent_options: StdMutex::new(TransparentBridgeOptions::production_default()),
             mode_ownership: StdMutex::new(NetworkModeOwnership::new()),
+            native_tun: StdMutex::new(None),
         });
         {
             let hooks: Arc<dyn AiHooks> = service.clone();
@@ -1270,6 +1281,26 @@ impl NetworkService {
                 error: None,
             },
         };
+        let native_session = self
+            .native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(session) = native_session {
+            let stopped = tokio::time::timeout(Duration::from_secs(5), session.stop()).await;
+            if stopped.is_err() {
+                eprintln!("[network] native TUN data plane did not stop before shutdown timeout");
+            }
+            let client = crate::native_tun::helper_client_from_env();
+            if let Err(error) =
+                crate::native_tun::wait_helper_stopped(&client, Duration::from_secs(6)).await
+            {
+                eprintln!(
+                    "[network] native TUN helper cleanup not confirmed: {}",
+                    error.message
+                );
+            }
+        }
         self.stop_transparent_bridge_inner().await;
         let gateway_stopped = matches!(
             tokio::time::timeout(Duration::from_secs(6), self.runtime.stop()).await,
@@ -3233,6 +3264,7 @@ impl NetworkService {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .peer_requirement
                     .is_some(),
+                tun_stats: None,
             },
         }
     }
@@ -3570,6 +3602,167 @@ impl NetworkService {
         })
     }
 
+    /// Native Darwin utun start, phase 1: conflict checks, mode ownership and
+    /// gateway readiness. The Tauri host then asks the privileged helper to
+    /// open the real utun session and attaches its framed packet stream to
+    /// the production data plane in [`Self::complete_native_tun_start`].
+    pub async fn prepare_native_tun_start(
+        &self,
+    ) -> NetworkResult<muxlayer_native_tun::config::NativeTunConfig> {
+        if !cfg!(target_os = "macos") {
+            return Err(NetworkError::new(
+                "platform_unsupported",
+                "当前平台不支持原生 TUN",
+            ));
+        }
+        let environment = self.tun_environment_ownership().await?;
+        let snapshot =
+            meshvia_gateway::macos::collect(&meshvia_gateway::macos::SystemCommandRunner, None)
+                .await
+                .map_err(NetworkError::from)?;
+        let has_physical_v6_default = snapshot.default_routes.iter().any(|route| {
+            route.family == meshvia_types::IpFamily::V6
+                && snapshot.interface_kind(&route.interface) != InterfaceKind::Utun
+                && !route.interface.starts_with("utun")
+        });
+        let _op = self.op.lock().await;
+        let status = self.runtime.status().await;
+        if status.state != GatewayState::Running {
+            return Err(NetworkError::new(
+                "gateway_not_running",
+                "请先启动本地代理，再开启 TUN",
+            ));
+        }
+        self.mode_start(NetworkMode::Tun, &environment)?;
+        let config = match self.build_native_tun_config(has_physical_v6_default) {
+            Ok(config) => config,
+            Err(error) => {
+                self.mode_fail_start(NetworkMode::Tun, &error.message);
+                return Err(error);
+            }
+        };
+        self.runtime.resume_dns_ingress();
+        Ok(config)
+    }
+
+    fn build_native_tun_config(
+        &self,
+        include_ipv6: bool,
+    ) -> NetworkResult<muxlayer_native_tun::config::NativeTunConfig> {
+        use muxlayer_native_tun::config::{generate_txn_id, NativeTunAddress, NativeTunConfig};
+        let excluded = self.tun_excluded_routes()?;
+        let mut excluded_ips = Vec::new();
+        for entry in excluded {
+            let literal = entry
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim_matches(|character| character == '[' || character == ']');
+            let Ok(address) = literal.parse::<IpAddr>() else {
+                continue;
+            };
+            if address.is_ipv6() && !include_ipv6 {
+                continue;
+            }
+            if !excluded_ips.contains(&address) {
+                excluded_ips.push(address);
+            }
+        }
+        let config = NativeTunConfig {
+            version: muxlayer_native_tun::config::NATIVE_TUN_VERSION,
+            txn_id: generate_txn_id(),
+            mtu: muxlayer_native_tun::config::DEFAULT_MTU,
+            ipv4: Some(NativeTunAddress::v4()),
+            ipv6: include_ipv6.then(NativeTunAddress::v6),
+            excluded_ips,
+        };
+        config.validate().map_err(|error| {
+            crate::native_tun::map_mesh_error(error, "native_tun_config_invalid")
+        })?;
+        Ok(config)
+    }
+
+    /// Native TUN start, phase 2: attach the already opened helper session,
+    /// confirm the mode and persist the intent. Any failure restores the
+    /// previous stopped state.
+    pub async fn complete_native_tun_start(
+        &self,
+        session: crate::native_tun::NativeTunSession,
+    ) -> NetworkResult<TunStatus> {
+        let _op = self.op.lock().await;
+        if self.mode_state(NetworkMode::Tun) != ModeState::Starting {
+            let _ = session.stop().await;
+            return Err(NetworkError::new(
+                "network_mode_invalid_transition",
+                "TUN 启动状态不一致，无法确认连接",
+            ));
+        }
+        *self
+            .native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session);
+        self.mode_confirm_connected(NetworkMode::Tun);
+        if let Err(error) = self.persist_tun_intent(true) {
+            let session = self
+                .native_tun
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            self.mode_fail_connected(NetworkMode::Tun, &error.message);
+            self.runtime.begin_dns_ingress_stop();
+            self.runtime.invalidate_dns_state_for_stop();
+            self.mode_confirm_stopped(NetworkMode::Tun);
+            drop(_op);
+            if let Some(session) = session {
+                let _ = session.stop().await;
+            }
+            return Err(error);
+        }
+        drop(_op);
+        self.tun_status().await
+    }
+
+    pub fn native_tun_owned(&self) -> bool {
+        self.native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    /// Stops the native TUN data plane, waits for the privileged helper to
+    /// confirm route/DNS restoration (including conditional conflict
+    /// detection), then confirms the mode stopped.
+    pub async fn stop_native_tun(&self) -> NetworkResult<TunStatus> {
+        self.begin_tun_stop().await?;
+        let session = self
+            .native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let mut stop_detail: Option<String> = None;
+        if let Some(session) = session {
+            if let Err(error) = session.stop().await {
+                stop_detail = Some(format!("native_tun_data_plane: {}", error.code.name()));
+            }
+            let client = crate::native_tun::helper_client_from_env();
+            if let Err(error) =
+                crate::native_tun::wait_helper_stopped(&client, std::time::Duration::from_secs(6))
+                    .await
+            {
+                stop_detail = Some(format!("{}: {}", error.code, error.message));
+            }
+        }
+        if let Some(detail) = stop_detail {
+            self.fail_tun_stop(&detail).await?;
+            return Err(NetworkError::with_detail(
+                "tun_stop_incomplete",
+                "原生 TUN 数据面已停止，但特权服务未能确认路由与 DNS 已恢复",
+                detail,
+            ));
+        }
+        self.finish_tun_stop().await
+    }
+
     /// Validates mode ownership, starts the shared authenticated IPC bridge
     /// and leaves the TUN mode in `Starting` until the host confirms the real
     /// extension accepted the session.
@@ -3688,6 +3881,18 @@ impl NetworkService {
         let owns = self.mode_owns(NetworkMode::Tun);
         let enabled = profile.inbound.tun_enabled || owns;
         let gateway_ready = gateway.state == GatewayState::Running;
+        let native_session = self
+            .native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|session| (session.stats(), session.ifname().to_owned()));
+        let native_active = native_session.is_some();
+        let bridge_running = snapshot.running || native_active;
+        let stats = native_session
+            .as_ref()
+            .map(|(stats, _)| stats.clone())
+            .or(snapshot.tun_stats.clone());
         let detail = if !cfg!(target_os = "macos") {
             Some("platform_unsupported".to_owned())
         } else if mode_state == ModeState::Conflict {
@@ -3698,7 +3903,7 @@ impl NetworkService {
             )
         } else if enabled && !gateway_ready {
             Some("gateway_unavailable".to_owned())
-        } else if mode_state == ModeState::Connected && !snapshot.running {
+        } else if mode_state == ModeState::Connected && !bridge_running {
             Some("bridge_not_started".to_owned())
         } else if mode_state == ModeState::Starting {
             Some("starting".to_owned())
@@ -3719,16 +3924,21 @@ impl NetworkService {
         Ok(TunStatus {
             platform_supported: cfg!(target_os = "macos"),
             enabled,
-            bridge_running: snapshot.running,
+            bridge_running,
             gateway_ready,
             socket_path: snapshot.socket_path,
             token_path: snapshot.token_path,
             protocol_version: TRANSPARENT_IPC_VERSION,
-            connected_clients: snapshot.connected_clients,
+            connected_clients: if native_active {
+                1
+            } else {
+                snapshot.connected_clients
+            },
             mode_state,
             mode_detail,
             detail,
             bridge,
+            stats,
         })
     }
 

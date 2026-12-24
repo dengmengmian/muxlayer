@@ -20,6 +20,7 @@ meshvia-connect.workspace = true
 meshvia-desktop.workspace = true
 meshvia-gateway.workspace = true
 meshvia-types.workspace = true
+muxlayer-native-tun.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true

@@ -1390,6 +1390,31 @@ export function Proxy({ section }: { section: string }) {
                 : t("net.tun.summary")}
             </summary>
             <p>{t("net.transparent.tun_hint")}</p>
+            {tunLive && tunService.stats && (
+              <dl className="mt-1 grid gap-0.5">
+                <div>
+                  {t("net.tun.stats_traffic", {
+                    rx_packets: tunService.stats.packets_in,
+                    rx_bytes: formatBytes(
+                      tunService.stats.tcp_bytes_downloaded
+                    ),
+                    tx_packets: tunService.stats.packets_out,
+                    tx_bytes: formatBytes(tunService.stats.tcp_bytes_uploaded),
+                  })}
+                </div>
+                <div>
+                  {t("net.tun.stats_flows", {
+                    tcp_active: tunService.stats.tcp_connections_active,
+                    tcp_opened: tunService.stats.tcp_connections_opened,
+                    udp_active: tunService.stats.udp_associations_active,
+                    udp_opened: tunService.stats.udp_associations_opened,
+                    dropped:
+                      tunService.stats.packets_invalid +
+                      tunService.stats.packets_dropped,
+                  })}
+                </div>
+              </dl>
+            )}
           </details>
         )}
       </Panel>

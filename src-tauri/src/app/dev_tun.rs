@@ -101,6 +101,7 @@ pub fn status() -> Value {
 }
 
 #[cfg(debug_assertions)]
+#[allow(dead_code)]
 pub async fn activate() -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -162,7 +163,9 @@ async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, S
     if auth.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "bridge_auth_failed: {}",
-            auth.get("error").and_then(Value::as_str).unwrap_or("unknown")
+            auth.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
         ));
     }
     if auth.get("gateway_available").and_then(Value::as_bool) != Some(true) {
@@ -173,7 +176,9 @@ async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, S
     if ack.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "tun_session_rejected: {}",
-            ack.get("error").and_then(Value::as_str).unwrap_or("unknown")
+            ack.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
         ));
     }
     Ok(stream)
@@ -211,27 +216,26 @@ pub async fn start(options: &Value) -> Value {
         return json!({"ok": false, "state": "start_failed", "error": "invalid_start_options"});
     };
     stop_existing().await;
-    let mut stream = match timeout(Duration::from_secs(5), connect_session(socket_path, token))
-        .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            return json!({
-                "ok": false,
-                "state": "start_failed",
-                "error": error,
-                "simulated": true,
-            })
-        }
-        Err(_) => {
-            return json!({
-                "ok": false,
-                "state": "start_failed",
-                "error": "bridge_handshake_timeout",
-                "simulated": true,
-            })
-        }
-    };
+    let mut stream =
+        match timeout(Duration::from_secs(5), connect_session(socket_path, token)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                return json!({
+                    "ok": false,
+                    "state": "start_failed",
+                    "error": error,
+                    "simulated": true,
+                })
+            }
+            Err(_) => {
+                return json!({
+                    "ok": false,
+                    "state": "start_failed",
+                    "error": "bridge_handshake_timeout",
+                    "simulated": true,
+                })
+            }
+        };
     let (cancel_tx, mut cancel_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         let mut buffer = [0u8; 4096];
@@ -311,7 +315,8 @@ mod tests {
             .unwrap();
             let session = read_json_line(&mut stream).await.unwrap();
             assert_eq!(session["op"], "tun_session");
-            write_json_line(&mut stream, &json!({"ok": true})).await
+            write_json_line(&mut stream, &json!({"ok": true}))
+                .await
                 .unwrap();
             // Keep the socket open so the session stays connected until stop.
             let mut buffer = [0u8; 64];

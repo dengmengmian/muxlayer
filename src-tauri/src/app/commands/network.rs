@@ -507,40 +507,35 @@ pub async fn network_set_tun_enabled(
 }
 
 async fn stop_tun(service_instance: &NetworkService) -> Result<TunStatus, AppError> {
-    service_instance.begin_tun_stop().await.map_err(to_app)?;
-    let stopped = tun_host_stop().await;
-    let stopped_ok = stopped.get("ok").and_then(|value| value.as_bool()) == Some(true);
-    if !stopped_ok {
-        service_instance
-            .fail_tun_stop("host_stop_failed")
-            .await
-            .map_err(to_app)?;
-        return Err(AppError::new(
-            "tun_stop_incomplete",
-            "TUN 已停止新的映射，但 Packet Tunnel 扩展未能确认停止",
-        )
-        .with_detail(stopped.to_string()));
-    }
-    let mut host = tun_host_status().await;
-    for _ in 0..15 {
-        if !transparent_host_transitional(&host) {
-            break;
+    #[cfg(debug_assertions)]
+    if crate::app::dev_tun::enabled() {
+        service_instance.begin_tun_stop().await.map_err(to_app)?;
+        let stopped = crate::app::dev_tun::stop().await;
+        let stopped_ok = stopped.get("ok").and_then(|value| value.as_bool()) == Some(true);
+        if !stopped_ok {
+            service_instance
+                .fail_tun_stop("dev_sim_stop_failed")
+                .await
+                .map_err(to_app)?;
+            return Err(
+                AppError::new("tun_stop_incomplete", "本地 TUN 会话模拟器未能确认停止")
+                    .with_detail(stopped.to_string()),
+            );
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        host = tun_host_status().await;
+        let host = crate::app::dev_tun::status();
+        if !host_stop_confirmed(&host) {
+            service_instance
+                .fail_tun_stop("dev_sim_stop_unconfirmed")
+                .await
+                .map_err(to_app)?;
+            return Err(
+                AppError::new("tun_stop_incomplete", "未能确认本地 TUN 会话模拟器已停止")
+                    .with_detail(host.to_string()),
+            );
+        }
+        return service_instance.finish_tun_stop().await.map_err(to_app);
     }
-    if !host_stop_confirmed(&host) {
-        service_instance
-            .fail_tun_stop("host_stop_unconfirmed")
-            .await
-            .map_err(to_app)?;
-        return Err(AppError::new(
-            "tun_stop_incomplete",
-            "未能确认 Packet Tunnel 已停止，请稍后重试",
-        )
-        .with_detail(host.to_string()));
-    }
-    service_instance.finish_tun_stop().await.map_err(to_app)
+    service_instance.stop_native_tun().await.map_err(to_app)
 }
 
 async fn start_tun(service_instance: &NetworkService) -> Result<TunStatus, AppError> {
@@ -557,94 +552,84 @@ async fn start_tun(service_instance: &NetworkService) -> Result<TunStatus, AppEr
             "请先连接本地代理，再开启 TUN",
         ));
     }
-    let host = tun_host_status().await;
-    if host.get("embedded").and_then(|value| value.as_bool()) != Some(true) {
-        return Err(tun_host_error(
-            "tun_extension_missing",
-            &serde_json::json!({"error": "extension_not_embedded"}),
-        ));
-    }
-    if host
-        .get("host_entitlement")
-        .and_then(|value| value.as_bool())
-        != Some(true)
-    {
-        return Err(tun_host_error(
-            "tun_entitlement_missing",
-            &serde_json::json!({"error": "missing_packet_tunnel_entitlement"}),
-        ));
-    }
-    if host
-        .get("system_extension_install_entitlement")
-        .and_then(|value| value.as_bool())
-        != Some(true)
-    {
-        return Err(tun_host_error(
-            "tun_entitlement_missing",
-            &serde_json::json!({"error": "missing_system_extension_entitlement"}),
-        ));
-    }
-    let activated = tun_host_activate().await;
-    let state_name = activated
-        .get("state")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    if state_name == "will_activate_after_reboot" {
-        return Err(AppError::new(
-            "tun_reboot_required",
-            "Packet Tunnel 扩展将在下次重启后生效，请重启 Mac 后再开启 TUN",
-        ));
-    }
-    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        return Err(tun_host_error("tun_activation_failed", &activated));
-    }
-
-    let bridge = service_instance.prepare_tun_start().await.map_err(to_app)?;
-    let token = match std::fs::read_to_string(&bridge.token_path) {
-        Ok(token) => token,
-        Err(error) => {
-            let _ = service_instance.abort_tun_start("token_read_failed").await;
+    #[cfg(debug_assertions)]
+    if crate::app::dev_tun::enabled() {
+        let bridge = service_instance.prepare_tun_start().await.map_err(to_app)?;
+        let token = match std::fs::read_to_string(&bridge.token_path) {
+            Ok(token) => token,
+            Err(error) => {
+                let _ = service_instance.abort_tun_start("token_read_failed").await;
+                return Err(
+                    AppError::new("tun_bridge_unavailable", "无法读取 TUN 本地令牌")
+                        .with_detail(error.to_string()),
+                );
+            }
+        };
+        let options = serde_json::json!({
+            "socketPath": bridge.socket_path,
+            "token": token,
+        });
+        let started = crate::app::dev_tun::start(&options).await;
+        if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+            let _ = service_instance
+                .abort_tun_start("dev_sim_start_failed")
+                .await;
             return Err(
-                AppError::new("tun_bridge_unavailable", "无法读取 TUN 本地令牌")
-                    .with_detail(error.to_string()),
+                AppError::new("tun_start_failed", "本地 TUN 会话模拟器启动失败")
+                    .with_detail(started.to_string()),
             );
         }
-    };
-    let excluded_routes = match service_instance.tun_excluded_routes() {
-        Ok(routes) => routes,
-        Err(error) => {
-            let _ = service_instance
-                .abort_tun_start("bypass_plan_invalid")
-                .await;
-            return Err(to_app(error));
-        }
-    };
-    let options = serde_json::json!({
-        "socketPath": bridge.socket_path,
-        "token": token,
-        "tunnelRemoteAddress": "192.0.2.1",
-        "tunAddress": "192.0.2.1",
-        "tunSubnetMask": "255.255.255.255",
-        "tunIPv6Address": "2001:db8::1",
-        "tunIPv6PrefixLength": 128,
-        "includeIPv6": true,
-        "mtu": 1500,
-        "excludedRoutes": excluded_routes,
-        "dnsServers": ["192.0.2.1", "2001:db8::1"],
-    });
-    let started = tun_host_start(&options).await;
-    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        let _ = service_instance.abort_tun_start("host_start_failed").await;
-        return Err(tun_host_error("tun_start_failed", &started));
+        return match service_instance.confirm_tun_started().await {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                let _ = crate::app::dev_tun::stop().await;
+                Err(to_app(error))
+            }
+        };
     }
-    let service_status = match service_instance.confirm_tun_started().await {
-        Ok(status) => status,
-        Err(error) => {
-            let _ = tun_host_stop().await;
-            return Err(to_app(error));
+    // Production path: native Darwin utun through the independent privileged
+    // helper. The unprivileged host runs the existing TunDataPlane over the
+    // helper's framed packet stream; no Packet Tunnel extension is involved.
+    #[cfg(target_os = "macos")]
+    {
+        let helper = muxlayer_network::native_tun::helper_client_from_env();
+        let host = native_tun_host_status(&helper).await;
+        if host.get("embedded").and_then(|value| value.as_bool()) != Some(true) {
+            return Err(AppError::new(
+                "tun_helper_unavailable",
+                "当前未安装或未运行原生 TUN 特权服务",
+            )
+            .with_detail(host.to_string()));
         }
-    };
-    Ok(service_status)
+        let config = service_instance
+            .prepare_native_tun_start()
+            .await
+            .map_err(to_app)?;
+        let session = match muxlayer_network::native_tun::open_session(
+            service_instance.runtime(),
+            &helper,
+            config,
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = service_instance.abort_tun_start("helper_open_failed").await;
+                return Err(to_app(error));
+            }
+        };
+        service_instance
+            .complete_native_tun_start(session)
+            .await
+            .map_err(to_app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(AppError::new(
+            "platform_unsupported",
+            "当前平台不支持原生 TUN",
+        ))
+    }
 }
 
 /// Classify a pasted/Opend import input (subscription URL, import link, node
@@ -699,90 +684,79 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
 }
 
 /// Host status source: debug builds may opt into the local TUN session
-/// simulator (no system extension required); release builds always use the
-/// real Packet Tunnel extension lifecycle.
+/// simulator (no privileged helper required); production uses the native
+/// Darwin utun helper. A Release build never falls back to the simulator.
 async fn tun_host_status() -> serde_json::Value {
     #[cfg(debug_assertions)]
     if crate::app::dev_tun::enabled() {
         return crate::app::dev_tun::status();
     }
-    crate::app::transparent_host::tun_status("").await
-}
-
-async fn tun_host_activate() -> serde_json::Value {
-    #[cfg(debug_assertions)]
-    if crate::app::dev_tun::enabled() {
-        return crate::app::dev_tun::activate().await;
+    #[cfg(target_os = "macos")]
+    {
+        let helper = muxlayer_network::native_tun::helper_client_from_env();
+        return native_tun_host_status(&helper).await;
     }
-    crate::app::transparent_host::tun_activate("").await
-}
-
-async fn tun_host_start(options: &serde_json::Value) -> serde_json::Value {
-    #[cfg(debug_assertions)]
-    if crate::app::dev_tun::enabled() {
-        return crate::app::dev_tun::start(options).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        serde_json::json!({
+            "ok": false,
+            "error": "platform_unsupported",
+            "provider": "native_utun",
+            "simulated": false,
+            "embedded": false,
+            "host_entitlement": false,
+            "system_extension_install_entitlement": false,
+            "activation_state": "unavailable",
+            "configured": false,
+            "enabled": false,
+            "connection_state": "unconfigured",
+        })
     }
-    crate::app::transparent_host::tun_start("", options).await
 }
 
-async fn tun_host_stop() -> serde_json::Value {
-    #[cfg(debug_assertions)]
-    if crate::app::dev_tun::enabled() {
-        return crate::app::dev_tun::stop().await;
-    }
-    crate::app::transparent_host::tun_stop("").await
-}
-
-fn tun_host_error(code: &str, host: &serde_json::Value) -> AppError {
-    let raw_code = host
-        .get("error")
-        .and_then(|value| value.as_str())
-        .unwrap_or("tun_host_failed");
-    let raw_message = host
-        .get("message")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let (message, mapped) = match raw_code {
-        "user_approval_required" | "needs_user_approval" => (
-            "需要在系统设置中批准 MuxLayer 的精简 TUN 网络扩展，然后重试",
-            true,
-        ),
-        "extension_not_embedded" => (
-            "当前应用包未内置 Packet Tunnel 系统扩展（需要 Developer ID 签名与 Packet Tunnel provisioning profile）",
-            true,
-        ),
-        "missing_entitlement" => (
-            "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）",
-            true,
-        ),
-        "missing_packet_tunnel_entitlement" => (
-            "应用缺少 Packet Tunnel 权限（packet-tunnel-provider-systemextension）",
-            true,
-        ),
-        "missing_system_extension_entitlement" => (
-            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install）",
-            true,
-        ),
-        "validation_failed" if raw_message.trim().is_empty() => ("macOS 未通过 TUN 扩展配置校验", true),
-        "validation_failed" => (raw_message, false),
-        "signing_invalid" => ("Packet Tunnel 扩展签名或 provisioning profile 无效", true),
-        "unsupported_bundle_location" => (
-            "请先把 MuxLayer 安装到 /Applications，再启用 Packet Tunnel 扩展",
-            true,
-        ),
-        "forbidden_by_system_policy" => ("系统策略禁止加载该 Packet Tunnel 扩展", true),
-        "preferences_save_failed" | "tunnel_start_failed" | "provider_message_failed" => (
-            "macOS 未授权 MuxLayer 配置网络扩展（请检查系统设置中的网络扩展权限）",
-            true,
-        ),
-        _ if raw_message.is_empty() => ("TUN 系统扩展操作失败", false),
-        _ => (raw_message, false),
-    };
-    let error = AppError::new(code, message);
-    if mapped || raw_message.trim().is_empty() {
-        error
-    } else {
-        error.with_detail(format!("{raw_code}: {raw_message}"))
+#[cfg(target_os = "macos")]
+async fn native_tun_host_status(
+    client: &muxlayer_network::native_tun::HelperClient,
+) -> serde_json::Value {
+    match muxlayer_network::native_tun::helper_status(client).await {
+        Ok(status) => serde_json::json!({
+            "ok": true,
+            "provider": "native_utun",
+            "simulated": false,
+            "embedded": true,
+            "host_entitlement": true,
+            "system_extension_install_entitlement": true,
+            "activation_state": "native_utun",
+            "configured": status.active,
+            "enabled": status.active,
+            "connection_state": if status.active { "connected" } else { "disconnected" },
+            "ifname": status.ifname,
+            "mtu": status.mtu,
+            "addresses": status.addresses,
+            "tunnel_routes": status.tunnel_routes,
+            "bypass_routes": status.bypass_routes,
+            "dns_servers": status.dns_servers,
+            "packets_in": status.packets_in,
+            "packets_out": status.packets_out,
+            "bytes_in": status.bytes_in,
+            "bytes_out": status.bytes_out,
+            "journal_pending": status.journal_pending,
+            "last_recovery": status.last_recovery,
+        }),
+        Err(error) => serde_json::json!({
+            "ok": false,
+            "error": "native_tun_helper_unavailable",
+            "message": error.message,
+            "provider": "native_utun",
+            "simulated": false,
+            "embedded": false,
+            "host_entitlement": false,
+            "system_extension_install_entitlement": false,
+            "activation_state": "unavailable",
+            "configured": false,
+            "enabled": false,
+            "connection_state": "unconfigured",
+        }),
     }
 }
 

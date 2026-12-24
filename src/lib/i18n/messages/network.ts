@@ -1258,8 +1258,8 @@ export const network: MessageTable = {
   ],
   "net.transparent.tun_switch": ["原生 TUN 模式", "Native TUN mode"],
   "net.transparent.tun_hint": [
-    "需要经签名和系统批准的 Packet Tunnel 扩展。TUN 无法可靠识别应用，按应用分流请使用透明应用代理。",
-    "Requires a signed, approved Packet Tunnel extension. Use the transparent app proxy for per-app routing because TUN cannot reliably identify apps.",
+    "使用独立签名的原生 utun 特权服务创建虚拟网卡和路由，代理内核仍在普通用户进程运行。TUN 无法可靠识别应用，按应用分流请使用透明应用代理。",
+    "A separately signed native utun privileged service creates the interface and routes while the proxy core stays unprivileged. Use the transparent app proxy for per-app routing because TUN cannot reliably identify apps.",
   ],
   "net.tun.simulated": [
     "本地 TUN 会话模拟器认证成功也不会接管系统路由、DNS 或真实流量。",
@@ -1275,12 +1275,12 @@ export const network: MessageTable = {
   "net.tun.status.error": ["错误", "Error"],
   "net.tun.status.conflict": ["网络冲突", "Conflict"],
   "net.tun.permission": [
-    "当前构建缺少可用的 Packet Tunnel 扩展",
-    "No usable Packet Tunnel extension in this build",
+    "当前构建缺少可用的原生 TUN 特权服务",
+    "No usable native TUN privileged service in this build",
   ],
   "net.tun.waiting_host": [
-    "等待 Packet Tunnel 扩展确认（activation: {activation} · connection: {connection}）",
-    "Waiting for the Packet Tunnel extension (activation: {activation} · connection: {connection})",
+    "等待原生 TUN 服务确认（activation: {activation} · connection: {connection}）",
+    "Waiting for the native TUN service (activation: {activation} · connection: {connection})",
   ],
   "net.tun.conflict": [
     "检测到 TUN 与其他网络接管/第三方 VPN 冲突，未修改其配置",
@@ -1295,8 +1295,16 @@ export const network: MessageTable = {
     "Routes system IP traffic. Cannot run alongside the system or transparent app proxy.",
   ],
   "net.tun.summary_active": [
-    "Packet Tunnel 已确认 · {clients} 个 IPC 客户端",
-    "Packet Tunnel confirmed · {clients} IPC client(s)",
+    "原生 TUN 已确认 · {clients} 个数据面会话",
+    "Native TUN confirmed · {clients} data-plane session(s)",
+  ],
+  "net.tun.stats_traffic": [
+    "数据面：收 {rx_packets} 包 / {rx_bytes} · 发 {tx_packets} 包 / {tx_bytes}",
+    "Data plane: {rx_packets} in / {rx_bytes} · {tx_packets} out / {tx_bytes}",
+  ],
+  "net.tun.stats_flows": [
+    "TCP 活跃 {tcp_active} / 累计 {tcp_opened} · UDP 活跃 {udp_active} / 累计 {udp_opened} · 无效/丢弃 {dropped}",
+    "TCP active {tcp_active} / total {tcp_opened} · UDP active {udp_active} / total {udp_opened} · invalid/dropped {dropped}",
   ],
   "net.connections.failure.rule_rejected": ["规则拒绝", "Blocked by rule"],
   "net.connections.failure.dns_failure": ["DNS 失败", "DNS failure"],

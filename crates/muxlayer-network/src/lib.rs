@@ -15,6 +15,7 @@ pub mod config;
 pub mod dns;
 pub mod error;
 pub mod import;
+pub mod native_tun;
 pub mod observer;
 pub mod outline;
 pub mod processes;

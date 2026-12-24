@@ -16,6 +16,7 @@ members = [
     "crates/meshvia-desktop",
     "crates/meshvia-p1-node",
     "crates/muxlayer-network",
+    "crates/muxlayer-native-tun",
     "native/windows/meshvia-windows-host",
     "native/macos/meshvia-macos-utun",
     "native/macos/meshvia-utun-helper",
@@ -87,6 +88,7 @@ meshvia-session = { path = "crates/meshvia-session" }
 meshvia-gateway = { path = "crates/meshvia-gateway" }
 meshvia-desktop = { path = "crates/meshvia-desktop" }
 muxlayer-network = { path = "crates/muxlayer-network" }
+muxlayer-native-tun = { path = "crates/muxlayer-native-tun" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

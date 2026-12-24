@@ -47,6 +47,7 @@ extern "C" fn reply_trampoline(
 }
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 mod imp {
     use super::*;
     use std::ffi::CString;
@@ -238,7 +239,6 @@ mod imp {
         })
         .await
     }
-
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -317,10 +317,8 @@ mod imp {
     pub async fn tun_stop(_extension_id: &str) -> Value {
         json!({"ok": false, "error": "platform_unsupported"})
     }
-
 }
 
 pub use imp::{
-    activate, deactivate, remove, send_message, start, status, stop, stop_cached, tun_activate,
-    tun_start, tun_status, tun_stop,
+    activate, deactivate, remove, send_message, start, status, stop, stop_cached, tun_stop,
 };

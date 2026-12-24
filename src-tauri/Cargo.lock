@@ -3790,6 +3790,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshvia-macos-utun"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "libc",
+ "meshvia-platform",
+ "meshvia-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "meshvia-platform"
 version = "0.1.0"
 dependencies = [
@@ -3960,6 +3973,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "muxlayer-native-tun"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "core-foundation 0.10.1",
+ "getrandom 0.4.4",
+ "hex",
+ "libc",
+ "meshvia-macos-utun",
+ "meshvia-platform",
+ "meshvia-types",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "muxlayer-network"
 version = "0.1.0"
 dependencies = [
@@ -3972,6 +4004,7 @@ dependencies = [
  "meshvia-desktop",
  "meshvia-gateway",
  "meshvia-types",
+ "muxlayer-native-tun",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",

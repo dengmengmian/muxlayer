@@ -895,6 +895,33 @@ export interface TransparentCenterView {
   stop_warning?: unknown;
 }
 
+export interface TunStats {
+  packets_in: number;
+  packets_out: number;
+  packets_invalid: number;
+  packets_too_large: number;
+  packets_unsupported: number;
+  packets_dropped: number;
+  rx_queue_full: number;
+  tx_queue_full: number;
+  tcp_connections_opened: number;
+  tcp_connections_active: number;
+  tcp_connections_closed: number;
+  tcp_connections_rejected: number;
+  tcp_connections_failed: number;
+  tcp_bytes_uploaded: number;
+  tcp_bytes_downloaded: number;
+  udp_datagrams_in: number;
+  udp_datagrams_out: number;
+  udp_datagrams_dropped: number;
+  udp_associations_opened: number;
+  udp_associations_active: number;
+  udp_associations_closed: number;
+  udp_ports_active: number;
+  icmp_errors_sent: number;
+  icmp_echo_rejected: number;
+}
+
 export interface TunServiceStatus {
   platform_supported: boolean;
   enabled: boolean;
@@ -904,6 +931,7 @@ export interface TunServiceStatus {
   token_path?: string | null;
   protocol_version: number;
   connected_clients: number;
+  stats?: TunStats | null;
   mode_state:
     | "disconnected"
     | "starting"

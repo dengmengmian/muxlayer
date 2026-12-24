@@ -31,6 +31,7 @@ use meshvia_gateway::transparent::{
     read_json_line, write_json_line, SourceIdentityEvidence, TransparentDecision,
     TransparentDecisionKind, TransparentFlowMeta, TransparentFlowReply, TransparentIdentity,
 };
+use meshvia_gateway::tun::TunDataPlane;
 use meshvia_types::MeshError;
 
 use crate::apps::{app_bundle_path, BundleIdCache};
@@ -438,6 +439,9 @@ struct ServerContext {
     bundle_cache: Arc<BundleIdCache>,
     tun_bypass_interface: Option<String>,
     tun_bypass_sessions: std::sync::Mutex<usize>,
+    /// Live production TUN data plane while a TunSession is attached, so the
+    /// service/UI can read its bounded TunStats without exposing internals.
+    tun_plane: Arc<std::sync::Mutex<Option<Arc<TunDataPlane>>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -710,10 +714,21 @@ async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
                     context.runtime.clone(),
                     meshvia_gateway::tun::TunConfig::default(),
                 );
+                if let Ok(mut slot) = context.tun_plane.lock() {
+                    *slot = Some(plane.clone());
+                }
                 let (reader, writer) = meshvia_gateway::tun::split_framed_packet_stream(stream);
                 let result = plane
                     .run(Box::new(reader), Box::new(writer), CancellationToken::new())
                     .await;
+                if let Ok(mut slot) = context.tun_plane.lock() {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &plane))
+                    {
+                        *slot = None;
+                    }
+                }
                 if let Err(error) = result {
                     eprintln!(
                         "[tun-bridge] packet session ended with error: {} ({})",
@@ -950,6 +965,8 @@ pub(crate) fn spawn_bridge(
         }
     };
     let connected = Arc::new(AtomicU64::new(0));
+    let tun_plane: Arc<std::sync::Mutex<Option<Arc<TunDataPlane>>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let context = Arc::new(ServerContext {
         runtime,
         token: Arc::new(token),
@@ -959,6 +976,7 @@ pub(crate) fn spawn_bridge(
         bundle_cache: Arc::new(BundleIdCache::new()),
         tun_bypass_interface: options.tun_bypass_interface.clone(),
         tun_bypass_sessions: std::sync::Mutex::new(0),
+        tun_plane: tun_plane.clone(),
     });
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
@@ -976,6 +994,7 @@ pub(crate) fn spawn_bridge(
         task,
         socket_path,
         token_path,
+        tun_plane,
     })
 }
 
@@ -993,12 +1012,18 @@ pub(crate) async fn stop_bridge(handle: TransparentBridgeHandle) {
 }
 
 pub(crate) fn bridge_snapshot(handle: &TransparentBridgeHandle) -> TransparentBridgeSnapshot {
+    let tun_stats = handle
+        .tun_plane
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|plane| plane.stats()));
     TransparentBridgeSnapshot {
         running: true,
         socket_path: Some(handle.info.socket_path.clone()),
         token_path: Some(handle.info.token_path.clone()),
         connected_clients: handle.connected.load(Ordering::SeqCst),
         peer_requirement_configured: handle.peer_requirement_configured,
+        tun_stats,
     }
 }
 

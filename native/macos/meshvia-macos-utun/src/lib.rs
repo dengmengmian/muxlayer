@@ -30,6 +30,6 @@ pub use host::{UtunHost, UtunRouteLease};
 pub use state::DevState;
 pub use user::{chown_path, invoking_identity, peer_uid, Identity};
 pub use utun::{
-    decode_header, encode_header, interface_addresses, interface_exists, UtunDevice,
-    UTUN_HEADER_LEN,
+    decode_header, encode_header, interface_addresses, interface_exists, open_utun, OpenedUtun,
+    UtunDevice, UTUN_HEADER_LEN,
 };
