@@ -55,6 +55,7 @@ mod imp {
         recover: bool,
         watchdog: bool,
         interval_secs: u64,
+        deadline_epoch: Option<u64>,
     }
 
     fn usage() -> &'static str {
@@ -72,6 +73,7 @@ mod imp {
         let mut recover = false;
         let mut watchdog_mode = false;
         let mut interval_secs = 5u64;
+        let mut deadline_epoch: Option<u64> = None;
         let mut arguments = std::env::args().skip(1);
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -105,6 +107,16 @@ mod imp {
                 }
                 "--recover" => recover = true,
                 "--watchdog" => watchdog_mode = true,
+                "--deadline-epoch" => {
+                    let value = arguments.next().ok_or("--deadline-epoch needs a value")?;
+                    let epoch = value
+                        .parse::<u64>()
+                        .map_err(|_| "--deadline-epoch must be an epoch second")?;
+                    if epoch < 1_700_000_000 {
+                        return Err("--deadline-epoch is implausibly small".to_owned());
+                    }
+                    deadline_epoch = Some(epoch);
+                }
                 "--interval" => {
                     interval_secs = arguments
                         .next()
@@ -136,6 +148,7 @@ mod imp {
                 recover,
                 watchdog: watchdog_mode && !recover,
                 interval_secs,
+                deadline_epoch,
             });
         }
         let uid = uid.ok_or("--uid is required")?;
@@ -147,6 +160,9 @@ mod imp {
         if !socket.is_absolute() {
             return Err("--socket must be an absolute path".to_owned());
         }
+        if deadline_epoch.is_some() {
+            return Err("--deadline-epoch is only valid with --watchdog".to_owned());
+        }
         Ok(Args {
             socket,
             uid,
@@ -155,6 +171,7 @@ mod imp {
             recover: false,
             watchdog: false,
             interval_secs,
+            deadline_epoch: None,
         })
     }
 
@@ -572,7 +589,25 @@ mod imp {
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
                         .expect("SIGINT handler");
                 let path = args.journal.clone();
+                let deadline_epoch = args.deadline_epoch;
                 loop {
+                    let path_for_deadline = path.clone();
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or(0);
+                    let deadline_result = tokio::task::spawn_blocking(move || {
+                        watchdog::enforce_deadline(
+                            &path_for_deadline,
+                            deadline_epoch,
+                            &muxlayer_native_tun::mac::MacNativeSystem,
+                            now_secs,
+                        )
+                    })
+                    .await;
+                    if let Ok(Err(error)) = deadline_result {
+                        eprintln!("muxlayer-tun-helper: watchdog deadline enforcement refused: {error}");
+                    }
                     let path_for_task = path.clone();
                     let outcome = tokio::task::spawn_blocking(move || {
                         watchdog::run_once(&path_for_task, &muxlayer_native_tun::mac::MacNativeSystem)

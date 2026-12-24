@@ -23,6 +23,105 @@ pub enum WatchdogOutcome {
     Recovered(RecoveryReport),
 }
 
+/// Action required at a test-window deadline. When the helper still holds its
+/// journal lock past the deadline, the watchdog terminates that exact helper
+/// process so its SIGTERM cleanup restores owned state; otherwise normal
+/// recovery handles a stale journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineAction {
+    None,
+    ForceStopOwner { owner_pid: u32 },
+    RecoverStale,
+}
+
+pub fn deadline_action(
+    now_secs: u64,
+    deadline_epoch: Option<u64>,
+    journal_owner: Option<u32>,
+    helper_lock_held: bool,
+) -> DeadlineAction {
+    let Some(deadline) = deadline_epoch else {
+        return DeadlineAction::None;
+    };
+    if now_secs < deadline {
+        return DeadlineAction::None;
+    }
+    match journal_owner {
+        Some(owner_pid) if helper_lock_held => DeadlineAction::ForceStopOwner { owner_pid },
+        Some(_) => DeadlineAction::RecoverStale,
+        None => DeadlineAction::None,
+    }
+}
+
+fn process_matches_started(pid: u32, started: &str) -> bool {
+    let Ok(output) = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart=,stat="])
+        .env_clear()
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if !output.status.success()
+        || parts.len() < 2
+        || parts.last().is_some_and(|s| s.starts_with('Z'))
+    {
+        return false;
+    }
+    parts[..parts.len() - 1].join(" ") == started.trim()
+}
+
+/// Enforces an optional deadline. Returns true when it signalled the recorded
+/// owner; the caller then lets normal recovery clean the journal.
+pub fn enforce_deadline(
+    journal_path: &Path,
+    deadline_epoch: Option<u64>,
+    system: &dyn NativeSystem,
+    now_secs: u64,
+) -> Result<bool, MeshError> {
+    if deadline_epoch.is_none() || now_secs < deadline_epoch.unwrap() {
+        return Ok(false);
+    }
+    let Some(journal) = crate::journal::read_journal(journal_path)? else {
+        return Ok(false);
+    };
+    let lock_held = try_acquire_journal_lock(journal_path)?.is_none();
+    match deadline_action(now_secs, deadline_epoch, Some(journal.owner_pid), lock_held) {
+        DeadlineAction::ForceStopOwner { owner_pid } => {
+            if process_matches_started(owner_pid, &journal.owner_started) {
+                let result = unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) };
+                if result == 0 {
+                    eprintln!(
+                        "muxlayer-tun-watchdog: test window deadline reached; signalled helper pid {owner_pid}"
+                    );
+                    return Ok(true);
+                }
+                eprintln!(
+                    "muxlayer-tun-watchdog: deadline SIGTERM to pid {owner_pid} failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            } else {
+                eprintln!(
+                    "muxlayer-tun-watchdog: deadline owner pid {owner_pid} identity does not match journal; refusing to signal"
+                );
+            }
+            Ok(false)
+        }
+        DeadlineAction::RecoverStale => {
+            let report = recover_journal(journal_path, system)?;
+            eprintln!(
+                "muxlayer-tun-watchdog: deadline recovery removed={} absent={} conflicts={}",
+                report.removed.len(),
+                report.already_absent.len(),
+                report.conflicts.len()
+            );
+            Ok(false)
+        }
+        DeadlineAction::None => Ok(false),
+    }
+}
+
 pub struct JournalLock {
     _file: File,
 }
@@ -253,5 +352,64 @@ mod tests {
         let err = run_once(&link, &system).unwrap_err();
         assert_eq!(err.code, ErrorCode::ControlUnauthorized);
         assert_eq!(std::fs::read(&target).unwrap(), b"not touched");
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use crate::config::NativeTunAddress;
+    use crate::journal::{write_journal, TunJournal};
+    use crate::system::fake::FakeSystem;
+    use crate::system::RouteSpec;
+
+    #[test]
+    fn deadline_decision_is_fail_closed_and_only_targets_recorded_owner() {
+        assert_eq!(
+            deadline_action(100, None, Some(42), true),
+            DeadlineAction::None
+        );
+        assert_eq!(
+            deadline_action(99, Some(100), Some(42), true),
+            DeadlineAction::None
+        );
+        assert_eq!(
+            deadline_action(100, Some(100), None, true),
+            DeadlineAction::None
+        );
+        assert_eq!(
+            deadline_action(100, Some(100), Some(42), true),
+            DeadlineAction::ForceStopOwner { owner_pid: 42 }
+        );
+        assert_eq!(
+            deadline_action(100, Some(100), Some(42), false),
+            DeadlineAction::RecoverStale
+        );
+    }
+
+    #[test]
+    fn deadline_recovery_removes_stale_journal_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::with_physical_default("en1", "10.9.9.1", None);
+        let route = RouteSpec::bypass_route(
+            "203.0.113.7".parse().unwrap(),
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        system.add_route(&route).unwrap();
+        let journal = TunJournal::new(
+            "txn-0123456789abcdef",
+            4242,
+            "Mon Dec 24 00:00:00 2026",
+            "utun7",
+            vec![NativeTunAddress::v4()],
+            vec![route],
+        );
+        write_journal(&path, &journal).unwrap();
+        assert!(!enforce_deadline(&path, Some(200), &system, 100).unwrap());
+        assert!(!enforce_deadline(&path, Some(200), &system, 200).unwrap());
+        assert!(!path.exists());
+        assert!(system.routes.lock().unwrap().is_empty());
     }
 }

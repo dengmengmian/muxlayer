@@ -15,7 +15,7 @@
 # binaries. It never accepts a client-supplied signing requirement.
 #
 # Usage:
-#   sudo ./scripts/install-muxlayer-tun-helper.sh <path-to-muxlayer-tun-helper> --user <desktop-user>
+#   sudo ./scripts/install-muxlayer-tun-helper.sh <path-to-muxlayer-tun-helper> --user <desktop-user> [--window-seconds N]
 #   sudo ./scripts/install-muxlayer-tun-helper.sh --uninstall
 set -euo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
@@ -55,12 +55,27 @@ if [[ -z "${SOURCE}" || ! -f "${SOURCE}" ]]; then
 fi
 shift
 TARGET_USER=""
+WINDOW_SECONDS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --user) TARGET_USER="${2:-}"; shift 2 ;;
+    --window-seconds) WINDOW_SECONDS="${2:-}"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if ! [[ "${WINDOW_SECONDS}" =~ ^[0-9]+$ ]]; then
+  echo "--window-seconds must be a non-negative integer" >&2
+  exit 2
+fi
+WATCHDOG_DEADLINE_ARGS=""
+if [[ "${WINDOW_SECONDS}" -gt 0 ]]; then
+  if [[ "${WINDOW_SECONDS}" -lt 60 || "${WINDOW_SECONDS}" -gt 7200 ]]; then
+    echo "--window-seconds must be 0 (none) or 60..7200" >&2
+    exit 2
+  fi
+  DEADLINE_EPOCH=$(( $(date +%s) + WINDOW_SECONDS ))
+  WATCHDOG_DEADLINE_ARGS="<string>--deadline-epoch</string><string>${DEADLINE_EPOCH}</string>"
+fi
 if [[ -z "${TARGET_USER}" || "${TARGET_USER}" == "root" ]]; then
   echo "--user must name the non-root desktop user" >&2
   exit 2
@@ -155,6 +170,7 @@ cat > "${WATCHDOG_PLIST}" <<PLIST_EOF
     <string>${JOURNAL}</string>
     <string>--interval</string>
     <string>5</string>
+    ${WATCHDOG_DEADLINE_ARGS}
   </array>
   <key>RunAtLoad</key>
   <true/>
