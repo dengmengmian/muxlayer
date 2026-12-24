@@ -183,8 +183,11 @@ PY
 
 SIGN_IDENTITY="${MUXLAYER_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
+  # Prefer the certificate SHA-1 fingerprint: the same Developer ID certificate
+  # can appear in both the login and System keychains, which makes codesign
+  # reject a display-name selector as ambiguous.
   SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null |
-    sed -n "s/^ *[0-9]*) [0-9A-F]* \"\\(Developer ID Application: .*($TEAM_ID)\\)\"/\\1/p" | head -1)"
+    sed -n "s/^ *[0-9]*) \([0-9A-F]\{40\}\) \"Developer ID Application: .*(${TEAM_ID})\"$/\1/p" | head -1)"
 fi
 if [[ -z "$SIGN_IDENTITY" ]]; then
   echo "No Developer ID Application signing identity found for team $TEAM_ID" >&2
