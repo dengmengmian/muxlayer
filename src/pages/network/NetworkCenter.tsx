@@ -1,19 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  Link,
   Navigate,
   NavLink,
   useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
-import { Button, Dot, Tag } from "@/components/ui";
+import { Activity, Bug, Compass, Layers, Settings2, Split } from "lucide-react";
+import { Button, Dialog, Dot, Notice } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { AiPath } from "./AiPath";
 import { Apps } from "./Apps";
-import { Connections } from "./Connections";
+import { Connections, type ConnectionViewState } from "./Connections";
 import { Dns } from "./Dns";
 import { HttpRequests } from "./HttpRequests";
 import { Mitm } from "./Mitm";
@@ -22,17 +24,44 @@ import { Processes } from "./Processes";
 import { Proxy } from "./Proxy";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
-import { notifyNetworkChanged, useResource, useSubmit } from "./shared";
+import {
+  notifyNetworkChanged,
+  useLocalize,
+  useResource,
+  useSubmit,
+} from "./shared";
 
-const PRIMARY = ["proxy", "apps", "connections", "processes", "rules"] as const;
-const SECONDARY = ["http", "dns", "mitm", "modules", "ai", "settings"] as const;
-const ALL = [...PRIMARY, ...SECONDARY, "overview"] as const;
+const groups = [
+  {
+    key: "proxy",
+    icon: Compass,
+    pages: ["proxy", "groups", "subscriptions", "takeover"],
+  },
+  {
+    key: "activity",
+    icon: Activity,
+    pages: ["connections", "processes", "ai"],
+  },
+  { key: "routing", icon: Split, pages: ["apps", "rules", "dns"] },
+  { key: "debug", icon: Bug, pages: ["http", "mitm", "lookup", "diagnostics"] },
+  {
+    key: "settings",
+    icon: Settings2,
+    pages: ["settings", "startup", "terminal", "modules", "extensions"],
+  },
+];
 
 const loadOverview = () => networkApi.overview();
 
 export function NetworkCenter() {
   const { t } = useI18n();
-  const params = useParams();
+  const { section = "" } = useParams();
+  const localize = useLocalize();
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [startScope, setStartScope] = useState<string[]>([]);
+  const [connectionHistory] = useState(
+    () => new Map<string, ConnectionViewState>()
+  );
   const submit = useSubmit();
   const overview = useResource(loadOverview, 2000);
   const navigate = useNavigate();
@@ -72,162 +101,203 @@ export function NetworkCenter() {
       unlisten?.();
     };
   }, [location.pathname, navigate]);
-  const section = ALL.find((key) => key === params.section);
-  if (!section || section === "overview") {
-    return <Navigate replace to="/network/proxy" />;
-  }
+  const group = groups.find((item) => item.pages.includes(section));
+  if (!group)
+    return <Navigate replace to={"/network/proxy" + location.search} />;
   const data = overview.data;
-  const running = data?.gateway.state === "running";
+  const state = data?.gateway.state;
+  const running = state === "running";
   const transitioning =
-    data?.gateway.state === "starting" ||
-    data?.gateway.state === "stopping" ||
-    data?.gateway.state === "recovering";
-  const fullHeight =
-    section === "connections" || section === "processes" || section === "http";
-  const secondaryKey = section === "http" ? "http" : section;
-
+    state === "starting" || state === "stopping" || state === "recovering";
+  const fullHeight = ["apps", "connections", "processes", "http"].includes(
+    section
+  );
+  const toggle = async (confirmed = false) => {
+    await submit.run(async () => {
+      if (!running) {
+        const { inbound } = await networkApi.getActiveProfile();
+        const modes = [];
+        if (inbound.system_proxy) modes.push(t("net.proxy.system_proxy_col"));
+        if (inbound.transparent_enabled) modes.push(t("net.transparent.title"));
+        if (
+          modes.length &&
+          (!confirmed || modes.some((mode) => !startScope.includes(mode)))
+        ) {
+          setStartScope(modes);
+          return;
+        }
+      }
+      setStartScope([]);
+      const outcome = await networkApi.setConnected(!running, false);
+      setWarnings(outcome.warnings);
+      notifyNetworkChanged();
+      await overview.refreshSilent();
+    });
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-none border-b border-border px-6 pb-2.5 pt-3">
-        <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-              {data ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
-                    <Dot
-                      tone={
-                        running ? "live" : transitioning ? "wait" : "neutral"
-                      }
-                    />
-                    {running
-                      ? t("net.header.connected")
-                      : transitioning
-                        ? t(`net.state.${data.gateway.state}`)
-                        : t("net.header.disconnected")}
-                  </span>
-                  <span className="truncate text-xs text-text-secondary">
-                    {t("net.header.profile")}
-                    <span className="ml-1 text-text-primary">
-                      {data.profile_name}
-                    </span>
-                  </span>
-                  <span className="truncate text-xs text-text-secondary">
-                    {t("net.header.current_exit")}
-                    <span className="ml-1 font-medium text-text-primary">
-                      {data.default_target_label}
-                    </span>
-                  </span>
-                  {data.gateway.listen && (
-                    <code className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
-                      {data.gateway.listen}
-                    </code>
-                  )}
-                  <Tag tone={running ? "live" : "neutral"}>
-                    {t(
-                      `net.mode.${data.mode === "global" ? "global" : data.mode === "direct" ? "direct" : "rule"}`
-                    )}
-                  </Tag>
-                </>
-              ) : (
-                <span className="text-sm text-text-secondary">
-                  {overview.error ? t("net.load_failed") : t("net.title")}
-                </span>
+      <div className="flex-none border-b border-border px-5">
+        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-3">
+          <nav aria-label={t("net.title")} className="flex gap-1">
+            {groups.map(({ key, icon: Icon, pages }) => (
+              <Link
+                key={key}
+                to={`/network/${pages[0]}`}
+                aria-current={key === group.key ? "page" : undefined}
+                className={cn(
+                  "relative flex h-11 items-center gap-1.5 px-2.5 text-sm",
+                  key === group.key
+                    ? "font-semibold text-text-primary"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+              >
+                <Icon className="size-4" aria-hidden />
+                {t(`net.group.${key}`)}
+                {key === group.key && (
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-1 bottom-0 h-0.5 bg-accent"
+                  />
+                )}
+              </Link>
+            ))}
+          </nav>
+          {data && (
+            <Link
+              to="/network/settings"
+              className="flex min-w-0 max-w-[230px] items-center gap-1.5 rounded-md px-2 py-1.5 text-xs hover:bg-hover"
+              title={t("net.proxy.manage_profiles")}
+            >
+              <Layers className="size-4 flex-none" />
+              <span className="truncate">{data.profile_name}</span>
+            </Link>
+          )}
+        </div>
+        <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-2 py-2.5">
+          <nav
+            aria-label={t(`net.group.${group.key}`)}
+            className="flex flex-wrap items-center gap-1"
+          >
+            {group.pages.map((page) => (
+              <NavLink
+                key={page}
+                to={`/network/${page}`}
+                className={cn(
+                  "rounded-md px-2.5 py-1.5 text-[13px]",
+                  section === page
+                    ? "bg-selected font-medium"
+                    : "text-text-secondary hover:bg-hover"
+                )}
+              >
+                {t(`net.tab.${page}`)}
+              </NavLink>
+            ))}
+          </nav>
+          {data && (
+            <div className="flex items-center gap-3 text-xs">
+              <Link
+                to="/network/proxy"
+                className="flex items-center gap-1.5 text-text-secondary"
+                title={data.gateway.listen ?? localize(data.gateway.detail)}
+              >
+                <Dot
+                  tone={running ? "live" : transitioning ? "wait" : "neutral"}
+                />
+                {t("net.proxy.local_state", { state: t(`net.state.${state}`) })}
+              </Link>
+              {group.key === "proxy" && (
+                <Button
+                  kind={running ? "default" : "primary"}
+                  busy={submit.busy || transitioning}
+                  disabled={overview.loading}
+                  onClick={() => void toggle()}
+                >
+                  {running ? t("net.disconnect") : t("net.connect")}
+                </Button>
               )}
             </div>
-            {data && (
-              <Button
-                kind={running ? "default" : "primary"}
-                busy={submit.busy || transitioning}
-                disabled={overview.loading}
-                onClick={() =>
-                  void submit
-                    .run(
-                      () => networkApi.setConnected(!running, false),
-                      running ? t("net.disconnect") : t("net.connect")
-                    )
-                    .then(() => {
-                      void overview.refreshSilent();
-                      notifyNetworkChanged();
-                    })
-                }
-              >
-                {running ? t("net.disconnect") : t("net.connect")}
-              </Button>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <nav
-              aria-label={t("net.title")}
-              className="segments flex-none text-sm"
-            >
-              {PRIMARY.map((key) => (
-                <NavLink
-                  key={key}
-                  to={`/network/${key}`}
-                  className={cn(key === section && "font-medium")}
-                >
-                  {t(`net.tab.${key}`)}
-                </NavLink>
-              ))}
-            </nav>
-            <nav
-              aria-label={t("net.advanced")}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-            >
-              <span className="text-text-muted">{t("net.advanced")}</span>
-              {SECONDARY.map((key) => (
-                <NavLink
-                  key={key}
-                  to={`/network/${key}`}
-                  className={({ isActive }) =>
-                    cn(
-                      "link",
-                      (isActive || key === secondaryKey) && key === secondaryKey
-                        ? "font-semibold text-text-primary no-underline"
-                        : "text-text-secondary no-underline hover:text-text-primary hover:underline"
-                    )
-                  }
-                >
-                  {t(`net.tab.${key}`)}
-                </NavLink>
-              ))}
-            </nav>
-          </div>
+          )}
         </div>
       </div>
+      <Dialog
+        open={
+          startScope.length > 0 && (state === "disabled" || state === "failed")
+        }
+        title={t("net.connect")}
+        onClose={() => setStartScope([])}
+        locked={submit.busy}
+        footer={
+          <>
+            <Button onClick={() => setStartScope([])} disabled={submit.busy}>
+              {t("net.cancel")}
+            </Button>
+            <Button
+              kind="primary"
+              busy={submit.busy}
+              onClick={() => void toggle(true)}
+            >
+              {t("net.confirm")}
+            </Button>
+          </>
+        }
+      >
+        {t("net.proxy.start_scope", { modes: startScope.join(" / ") })}
+      </Dialog>
+      {overview.error && <Notice tone="bad">{overview.error}</Notice>}
+      {warnings.length > 0 && (
+        <Notice
+          tone="warn"
+          action={
+            <Button kind="ghost" onClick={() => setWarnings([])}>
+              {t("net.close")}
+            </Button>
+          }
+        >
+          {warnings.map(localize).join(" · ")}
+        </Notice>
+      )}
+      {data?.system_proxy.recovery_pending && section !== "takeover" && (
+        <Notice tone="warn">
+          <Link to="/network/takeover" className="link">
+            {t("net.proxy.recovery_pending")}
+          </Link>
+        </Notice>
+      )}
       <div
+        key={section}
         className={cn(
-          "flex min-h-0 flex-1 flex-col px-6 pt-4",
-          fullHeight ? "overflow-hidden pb-4" : "overflow-y-auto pb-10"
+          "flex min-h-0 flex-1 flex-col px-5 pt-4",
+          fullHeight ? "overflow-hidden pb-4" : "overflow-y-auto pb-8"
         )}
       >
         <div
           className={cn(
-            "min-w-0",
+            "mx-auto w-full min-w-0",
             fullHeight
-              ? "flex min-h-0 flex-1 flex-col"
-              : "mx-auto w-full max-w-[1120px]"
+              ? "relative flex min-h-0 flex-1 flex-col"
+              : "max-w-[1320px]"
           )}
         >
-          {section === "proxy" && <Proxy />}
+          {group.key === "proxy" && <Proxy section={section} />}
           {section === "apps" && <Apps />}
-          {section === "connections" && <Connections />}
+          {section === "connections" && (
+            <Connections history={connectionHistory} />
+          )}
           {section === "processes" && <Processes />}
           {section === "rules" && <Rules />}
-          {section === "http" && (
-            <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 flex-col">
-              <HttpRequests />
-            </div>
+          {section === "http" && <HttpRequests />}
+          {(section === "dns" || section === "lookup") && (
+            <Dns lookupOnly={section === "lookup"} />
           )}
-          {section === "dns" && <Dns />}
           {section === "mitm" && <Mitm />}
           {section === "modules" && <Modules />}
           {section === "ai" && <AiPath />}
-          {section === "settings" && (
-            <div className="mx-auto w-full max-w-[1120px]">
-              <Settings />
-            </div>
+          {((group.key === "settings" && section !== "modules") ||
+            section === "diagnostics") && (
+            <Settings
+              section={section}
+              overview={overview.error ? null : data}
+            />
           )}
         </div>
       </div>

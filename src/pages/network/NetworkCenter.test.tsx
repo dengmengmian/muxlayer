@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPage } from "@/components/test-utils";
 import { networkApi } from "@/lib/networkApi";
@@ -91,7 +97,7 @@ vi.mock("@/lib/networkApi", () => ({
 
 const api = vi.mocked(networkApi);
 
-async function open(section: string) {
+function open(section: string) {
   return renderPage(<NetworkCenter />, {
     path: "/network/:section",
     route: `/network/${section}`,
@@ -313,41 +319,114 @@ beforeEach(() => {
 });
 
 describe("Network shell", () => {
-  it("shows a five-tab primary navigation with advanced entries and connect control", async () => {
+  it("groups legacy network routes by task and separates proxy state from observation", async () => {
     api.overview.mockResolvedValue(
       overview({ gateway: gateway({ state: "disabled", listen: null }) })
     );
     await open("overview");
-    expect(await screen.findByText("未连接")).toBeInTheDocument();
-    const nav = screen.getByRole("navigation", { name: "网络中心" });
-    for (const label of ["代理", "应用", "连接", "进程", "规则"]) {
+    const nav = await screen.findByRole("navigation", { name: "网络中心" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((link) => link.textContent)
+    ).toEqual(["代理", "活动", "分流", "调试", "设置"]);
+    expect(await screen.findByText("本地代理已停止")).toBeInTheDocument();
+    expect(screen.queryByText("当前出口")).toBeNull();
+    expect(await screen.findByText("接管范围")).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "原生 TUN 模式" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "启动本地代理" }));
+    await waitFor(() =>
+      expect(api.setConnected).toHaveBeenCalledWith(true, false)
+    );
+    for (const [group, links] of [
+      ["代理", ["默认出口", "策略组", "订阅", "接管方式"]],
+      ["活动", ["连接", "进程", "AI 链路"]],
+      ["分流", ["应用策略", "规则与规则集", "DNS 策略"]],
+      ["调试", ["HTTP 请求", "HTTPS 授权", "DNS 查询", "网络诊断"]],
+      [
+        "设置",
+        ["配置管理", "启动与端口", "终端代理", "Surge 模块", "系统扩展"],
+      ],
+    ] as const) {
+      fireEvent.click(within(nav).getByRole("link", { name: group }));
+      const sub = await screen.findByRole("navigation", { name: group });
       expect(
-        within(nav).getByRole("link", { name: label })
-      ).toBeInTheDocument();
+        within(sub)
+          .getAllByRole("link")
+          .map((link) => link.textContent)
+      ).toEqual(links);
     }
-    expect(within(nav).queryByRole("link", { name: "概览" })).toBeNull();
-    const advanced = screen.getByRole("navigation", { name: "高级" });
-    for (const label of ["DNS", "HTTPS 调试", "模块", "AI 链路", "网络设置"]) {
-      expect(
-        within(advanced).getByRole("link", { name: label })
-      ).toBeInTheDocument();
-    }
-    // /network/overview redirects to the proxy workspace.
-    expect(await screen.findByText("当前连接")).toBeInTheDocument();
-    // Clicking Connect calls the real setConnected command.
-    fireEvent.click(screen.getByRole("button", { name: "连接" }));
+  });
+
+  it("shows the configured takeover scope before starting from any proxy page", async () => {
+    const prof = profile();
+    prof.inbound.system_proxy = true;
+    prof.inbound.transparent_enabled = true;
+    api.getActiveProfile.mockResolvedValue(prof);
+    api.overview.mockResolvedValue(
+      overview({ gateway: gateway({ state: "disabled" }) })
+    );
+    await open("groups");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "启动本地代理" })
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("系统代理");
+    expect(dialog).toHaveTextContent("透明应用代理");
+    expect(api.setConnected).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(api.setConnected).not.toHaveBeenCalled();
+  });
+
+  it("requires confirmation again if the takeover scope expands", async () => {
+    const prof = profile();
+    prof.inbound.system_proxy = true;
+    prof.inbound.transparent_enabled = false;
+    api.getActiveProfile.mockResolvedValue(prof);
+    api.overview.mockResolvedValue(
+      overview({ gateway: gateway({ state: "disabled" }) })
+    );
+    await open("groups");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "启动本地代理" })
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).not.toHaveTextContent("透明应用代理");
+    prof.inbound.transparent_enabled = true;
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    await waitFor(() => expect(dialog).toHaveTextContent("透明应用代理"));
+    expect(api.setConnected).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
     await waitFor(() =>
       expect(api.setConnected).toHaveBeenCalledWith(true, false)
     );
   });
 
-  it("disconnects from the header while connected", async () => {
+  it("shows partial outcomes when stopping the local proxy", async () => {
+    api.setConnected.mockResolvedValueOnce({
+      status: gateway({ state: "disabled" }),
+      system_proxy: systemProxy(),
+      warnings: ["系统代理未能正常恢复"],
+    });
     await open("proxy");
-    expect(await screen.findByText("已连接")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "断开" }));
-    await waitFor(() =>
-      expect(api.setConnected).toHaveBeenCalledWith(false, false)
+    fireEvent.click(
+      await screen.findByRole("button", { name: "停止本地代理" })
     );
+    expect(await screen.findByText("系统代理未能正常恢复")).toBeInTheDocument();
+    expect(api.setConnected).toHaveBeenCalledWith(false, false);
+  });
+
+  it("keeps node and subscription tools in separate workspaces", async () => {
+    await open("groups");
+    expect(
+      await screen.findByRole("region", { name: /策略组/ })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("88 ms")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "订阅" }));
+    expect(
+      await screen.findByRole("region", { name: /订阅/ })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /策略组/ })).toBeNull();
   });
 });
 
@@ -382,12 +461,21 @@ describe("Proxy workspace", () => {
     >;
     expect(saved.nodes.find((n) => n.id === "node_tokyo")?.favorite).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "强制接管" }));
+    expect(screen.queryByRole("button", { name: "强制接管" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "接管方式" }));
+    fireEvent.click(await screen.findByRole("button", { name: "强制接管" }));
+    expect(api.setSystemProxy).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "确认接管",
+      })
+    );
     await waitFor(() =>
       expect(api.setSystemProxy).toHaveBeenCalledWith(true, true)
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "添加节点" }));
+    fireEvent.click(screen.getByRole("link", { name: "默认出口" }));
+    fireEvent.click(await screen.findByRole("button", { name: "添加节点" }));
     const dialog = screen.getByRole("dialog", { name: "添加节点" });
     fireEvent.change(within(dialog).getByLabelText("名称"), {
       target: { value: "New Socks" },
@@ -654,6 +742,33 @@ describe("Proxy workspace", () => {
     expect(within(dialog).getByText("仅保留元数据（1）")).toBeInTheDocument();
   });
 
+  it("shows one blocker per unavailable mode and omits idle recovery and empty entry points", async () => {
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(profile(), {
+        app_ingresses: [],
+        system_proxy: systemProxy({
+          state: "occupied",
+          detail: "其他应用已占用，接管会覆盖原设置",
+        }),
+      })
+    );
+    await open("takeover");
+    expect(await screen.findByText(/接管会覆盖原设置/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "强制接管" })).toBeVisible();
+    expect(screen.queryByText("网络恢复保护")).toBeNull();
+    expect(screen.queryByText(/应用代理入口 0/)).toBeNull();
+    expect(screen.getAllByText("系统代理")).toHaveLength(1);
+    expect(screen.getByText("当前构建未内置系统扩展")).toBeVisible();
+    expect(
+      screen.getByText("当前构建缺少可用的 Packet Tunnel 扩展")
+    ).toBeVisible();
+    expect(screen.queryByText(/请先.*本地代理/)).toBeNull();
+    const requirements = screen.getByText(/已签名的透明代理系统扩展/);
+    expect(requirements).not.toBeVisible();
+    fireEvent.click(screen.getByText("启用条件"));
+    expect(requirements).toBeVisible();
+  });
+
   it("shows network recovery protection state and retries a pending restore", async () => {
     const prof = profile();
     api.proxyCenter.mockResolvedValue(
@@ -698,12 +813,27 @@ describe("Proxy workspace", () => {
 });
 
 describe("Apps workspace", () => {
+  it("opens the exact app policy with the planned and verified routes together", async () => {
+    await open("apps?app=bundle%3Acom.example.browser");
+    const inspector = await screen.findByRole("complementary", {
+      name: "Browser",
+    });
+    expect(inspector).toHaveTextContent("配置策略");
+    expect(inspector).toHaveTextContent("已验证走 Tokyo");
+    expect(
+      within(inspector).getByRole("link", { name: /进程/ })
+    ).toHaveAttribute(
+      "href",
+      "/network/processes?app=bundle%3Acom.example.browser"
+    );
+  });
+
   it("shows policy status honestly, allows picking an installed app, and saves a policy", async () => {
     await open("apps");
     expect(await screen.findByText("Browser")).toBeInTheDocument();
     expect(screen.getByText("Safari")).toBeInTheDocument();
     expect(
-      screen.getByText(/应用策略通过专用本地代理入口生效/)
+      screen.getByText("仅接入专用代理入口的应用受策略控制")
     ).toBeInTheDocument();
     expect(screen.getAllByText("已验证走 Tokyo").length).toBeGreaterThan(0);
 
@@ -943,7 +1073,7 @@ describe("Apps workspace", () => {
     });
     expect(
       decodeURIComponent(connectionLink.getAttribute("href") ?? "")
-    ).toContain("q=bundle:com.example.browser");
+    ).toContain("app=bundle:com.example.browser");
 
     const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
     expect(within(safariRow).getByText("等待首个请求")).toBeInTheDocument();
@@ -986,7 +1116,7 @@ describe("Apps workspace", () => {
     ).toBeNull();
   });
 
-  it("attributes observed system-proxy apps to global rules instead of claiming they are not proxied", async () => {
+  it("keeps system observations separate from verified proxy routes", async () => {
     const base = appsView();
     api.appsView.mockResolvedValue({
       ...base,
@@ -1008,14 +1138,13 @@ describe("Apps workspace", () => {
     const row = (await screen.findByText("ChatGPT")).closest(
       "tr"
     ) as HTMLElement;
-    expect(
-      within(row).getByText("跟随系统代理 · 全局规则")
-    ).toBeInTheDocument();
+    expect(within(row).getByText("已观测 · 出口未知")).toBeInTheDocument();
     expect(within(row).queryByText("未纳入代理")).toBeNull();
+    expect(within(row).queryByText(/查看连接以核对实际路径/)).toBeNull();
     const processLink = within(row).getByRole("link", { name: /进程/ });
     expect(
       decodeURIComponent(processLink.getAttribute("href") ?? "")
-    ).toContain("q=ChatGPT");
+    ).toContain("app=bundle:com.openai.codex");
     fireEvent.click(screen.getByRole("button", { name: "运行中" }));
     expect(screen.getByText("ChatGPT")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "已配置策略" }));
@@ -1026,10 +1155,73 @@ describe("Apps workspace", () => {
       name: "ChatGPT",
     });
     expect(within(inspector).getByText(/没有独立应用策略/)).toBeInTheDocument();
+    expect(inspector).not.toHaveTextContent("经由系统代理");
+    expect(inspector).toHaveTextContent("查看连接以核对实际路径");
   });
 });
 
 describe("Connections workspace", () => {
+  it("filters PID and app links by identity rather than substring or target port", async () => {
+    const view = connectionsView();
+    view.gateway.connections[0].process_pid = 4321;
+    view.gateway.connections.push({
+      ...view.gateway.connections[0],
+      id: 99,
+      process_pid: 14321,
+      app_key: "bundle:com.example.browser.beta",
+      target_host: "unrelated.test",
+      target_port: 4321,
+    });
+    api.connectionsView.mockResolvedValue(view);
+    const { unmount } = await open("connections?pid=4321");
+    expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
+    expect(screen.getByText("93.184.216.34:443")).toBeInTheDocument();
+    expect(screen.queryByText("unrelated.test:4321")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "清除关联筛选" }));
+    expect(await screen.findByText("unrelated.test:4321")).toBeInTheDocument();
+    unmount();
+    await open("connections?app=bundle%3Acom.example.browser");
+    expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
+    expect(screen.queryByText("unrelated.test:4321")).toBeNull();
+    expect(screen.queryByText("93.184.216.34:443")).toBeNull();
+  });
+
+  it("restores the selected record and search when returning from app policy", async () => {
+    const { router } = await open("connections");
+    await screen.findByText("api.example.com:443");
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), {
+      target: { value: "api.example" },
+    });
+    fireEvent.click(screen.getByText("api.example.com:443"));
+    fireEvent.click(screen.getByRole("link", { name: /应用策略/ }));
+    await screen.findByRole("complementary", { name: "Browser" });
+    await act(() => router.navigate(-1));
+    expect(await screen.findByRole("textbox", { name: "搜索" })).toHaveValue(
+      "api.example"
+    );
+    expect(
+      await screen.findByRole("complementary", { name: "连接详情" })
+    ).toHaveTextContent("example.com");
+  });
+
+  it("retains a selected gateway record when it transitions to history", async () => {
+    await open("connections");
+    fireEvent.click(await screen.findByText("api.example.com:443"));
+    const next = connectionsView();
+    Object.assign(next.gateway.connections[0], {
+      status: "closed",
+      disconnectable: false,
+    });
+    api.connectionsView.mockResolvedValue(next);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "断开" })).toBeNull()
+    );
+    expect(
+      screen.getByRole("complementary", { name: "连接详情" })
+    ).toHaveTextContent("example.com");
+  });
+
   it("shows a unified default view, disconnects gateway rows, and marks observed rows unverified", async () => {
     await open("connections");
     expect(await screen.findByText("api.example.com:443")).toBeInTheDocument();
@@ -1064,7 +1256,7 @@ describe("Connections workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: /^历史连接/ }));
     expect(await screen.findByText("还没有历史连接。")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "HTTP 请求" }));
+    fireEvent.click(screen.getByRole("link", { name: "HTTP 请求" }));
     expect(
       await screen.findByText("https://api.example.com/v1")
     ).toBeInTheDocument();
@@ -1196,7 +1388,7 @@ describe("Processes workspace", () => {
   });
 
   it("shows process detail with policy and connection jumps", async () => {
-    await open("processes");
+    const { router } = await open("processes");
     fireEvent.click(await screen.findByText("Safari"));
     const inspector = await screen.findByRole("complementary", {
       name: "进程详情",
@@ -1210,6 +1402,10 @@ describe("Processes workspace", () => {
     expect(
       within(inspector).getByRole("button", { name: "查看该进程连接" })
     ).toBeInTheDocument();
+    fireEvent.click(
+      within(inspector).getByRole("button", { name: "查看该进程连接" })
+    );
+    await waitFor(() => expect(router.state.location.search).toBe("?pid=4321"));
   });
 
   it("marks processes without an app identity instead of inventing attribution", async () => {
@@ -1287,7 +1483,7 @@ describe("Rules workspace", () => {
 
 describe("Secondary workspaces", () => {
   it("resolves DNS through the runtime and saves DNS policy changes", async () => {
-    await open("dns");
+    await open("lookup");
     const hostInput = await screen.findByLabelText("域名");
     fireEvent.change(hostInput, { target: { value: "example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "在线解析测试" }));
@@ -1296,7 +1492,9 @@ describe("Secondary workspaces", () => {
     );
     expect(await screen.findByText("93.184.216.34")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("switch", { name: "启用 IPv6" }));
+    expect(screen.queryByRole("switch", { name: "启用 IPv6" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "DNS 策略" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "启用 IPv6" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
@@ -1336,7 +1534,7 @@ describe("Secondary workspaces", () => {
         ],
       })
     );
-    await open("dns");
+    await open("lookup");
     expect(
       await screen.findByText(/接管查询 7 · Fake-IP 应答 5/)
     ).toBeInTheDocument();
@@ -1344,7 +1542,13 @@ describe("Secondary workspaces", () => {
     expect(
       await screen.findByText("Fake-IP · 代理节点远端解析")
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("switch", { name: "Fake-IP 域名映射" }));
+    expect(
+      screen.queryByRole("switch", { name: "Fake-IP 域名映射" })
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "DNS 策略" }));
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Fake-IP 域名映射" })
+    );
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
@@ -1418,6 +1622,40 @@ describe("Secondary workspaces", () => {
     await waitFor(() => expect(api.moduleImport).toHaveBeenCalled());
   });
 
+  it("keeps routing help and each unmatched request's evidence behind separate disclosures", async () => {
+    const sample = aiView().correlations[0];
+    api.aiView.mockResolvedValue(
+      aiView({
+        enabled: false,
+        ai_ingress_active: false,
+        correlations: ["req_a", "req_b"].map((request_id) => ({
+          ...sample,
+          request_id,
+          gateway_controlled: false,
+          connections: [],
+          evidence: "未启用路由，使用系统网络",
+          note: "需要固定出口时可开启路由",
+        })),
+      })
+    );
+    await open("ai");
+    expect(await screen.findByText("AI 网络路由未启用")).toBeVisible();
+    expect(screen.getAllByText("未接管")).toHaveLength(2);
+    const help = screen.getByText(/仅基于目标域名与时间窗关联/);
+    expect(help).not.toBeVisible();
+    expect(screen.getByText(/127.0.0.1:41000/)).not.toBeVisible();
+    const notes = screen.getAllByText("需要固定出口时可开启路由");
+    for (const note of notes) expect(note).not.toBeVisible();
+    fireEvent.click(screen.getAllByText("Example AI")[0]);
+    expect(notes[0]).toBeVisible();
+    expect(notes[1]).not.toBeVisible();
+    expect(screen.getByText("req_a")).toBeVisible();
+    expect(screen.getAllByText(/使用系统网络/)[0]).toBeVisible();
+    expect(screen.getAllByText("没有匹配的连接记录")[0]).toBeVisible();
+    fireEvent.click(screen.getByText("关联说明"));
+    expect(help).toBeVisible();
+  });
+
   it("shows correlated AI paths with evidence", async () => {
     await open("ai");
     expect(await screen.findByText("req_1")).toBeInTheDocument();
@@ -1425,6 +1663,13 @@ describe("Secondary workspaces", () => {
     expect(screen.getByText("经网关接管")).toBeInTheDocument();
     expect(screen.getByText(/#9 api\.example\.com:443/)).toBeInTheDocument();
     expect(screen.getByText(/仅基于目标域名与时间窗关联/)).toBeInTheDocument();
+    expect(screen.getByText("Tokyo")).toBeVisible();
+    fireEvent.click(screen.getByText("Example AI"));
+    fireEvent.click(screen.getByRole("link", { name: /#9 api/ }));
+    expect(
+      await screen.findByRole("complementary", { name: "连接详情" })
+    ).toHaveTextContent("DOMAIN-SUFFIX example.com");
+    expect(screen.queryByText("93.184.216.34:443")).toBeNull();
   });
 
   it("manages profiles, warns on terminal env while disconnected, and exports without secrets", async () => {
@@ -1433,19 +1678,36 @@ describe("Secondary workspaces", () => {
     );
     await open("settings");
     expect((await screen.findAllByText("Default")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("link", { name: "终端代理" }));
     expect(
-      screen.getByText("需先连接代理，以下终端命令才会生效。")
+      await screen.findByText("启动本地代理后即可复制终端命令。")
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("switch", { name: "连接时接管系统代理" }));
+    fireEvent.click(screen.getByRole("link", { name: "启动与端口" }));
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "连接时接管系统代理" })
+    );
+    expect(screen.queryByLabelText("默认出口")).toBeNull();
+    expect(screen.queryByLabelText("分流模式")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "保存基本设置" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
     expect(saved.inbound.system_proxy).toBe(true);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "保存基本设置" })
+      ).toBeDisabled()
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "取消" })).toBeNull()
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "导出原生配置" }));
+    fireEvent.click(screen.getByRole("link", { name: "配置管理" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "导出原生配置" })
+    );
     const exportDialog = await screen.findByRole("dialog", {
       name: "导出原生配置",
     });
@@ -1486,6 +1748,7 @@ describe("M1-R9 transparent app proxy UI", () => {
         ok: true,
         embedded: true,
         host_entitlement: true,
+        system_extension_install_entitlement: true,
         activation_state: "activated",
         configured: true,
         enabled: true,
@@ -1522,7 +1785,7 @@ describe("M1-R9 transparent app proxy UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
     await screen.findAllByText("透明应用代理");
 
     const statusRow = await screen.findByTestId("transparent-extension-status");
@@ -1533,7 +1796,7 @@ describe("M1-R9 transparent app proxy UI", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "高级管理" })).toHaveAttribute(
       "href",
-      "/network/settings"
+      "/network/extensions"
     );
 
     fireEvent.click(screen.getByRole("switch", { name: "透明应用代理开关" }));
@@ -1545,7 +1808,7 @@ describe("M1-R9 transparent app proxy UI", () => {
 
   it("moves uninstall to advanced settings behind an explicit confirmation dialog", async () => {
     api.transparentStatus.mockResolvedValue(liveTransparent());
-    await open("settings");
+    await open("extensions");
     const uninstall = await screen.findByRole("button", {
       name: "卸载系统扩展…",
     });
@@ -1583,9 +1846,15 @@ describe("M1-R9 transparent app proxy UI", () => {
     );
   });
 
-  it("shows truthful extension guidance and enables transparent routing through the backend", async () => {
+  it("enables transparent routing with a supported build and ready gateway", async () => {
     api.transparentStatus.mockResolvedValue(
       transparentCenter({
+        host: {
+          ...transparentCenter().host,
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+        },
         service: {
           platform_supported: true,
           enabled: false,
@@ -1625,11 +1894,11 @@ describe("M1-R9 transparent app proxy UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
     expect((await screen.findAllByText("透明应用代理")).length).toBeGreaterThan(
       0
     );
-    expect(screen.getByText(/已签名的透明代理系统扩展/)).toBeInTheDocument();
+    expect(screen.getByText("启用条件")).toBeVisible();
     const toggle = screen.getByRole("switch", { name: "透明应用代理开关" });
     expect(toggle).not.toBeDisabled();
     fireEvent.click(toggle);
@@ -1733,11 +2002,11 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
     const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
     expect(toggle).toBeDisabled();
     expect(
-      screen.getByText(/未内置或未通过签名\/权限校验的 Packet Tunnel 扩展/)
+      screen.getByText("当前构建缺少可用的 Packet Tunnel 扩展")
     ).toBeInTheDocument();
   });
 
@@ -1780,7 +2049,7 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
     const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
     expect(toggle).not.toBeDisabled();
     expect(await screen.findByText("已接管")).toBeInTheDocument();
@@ -1821,13 +2090,25 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
+    expect(await screen.findByText("模拟运行")).toBeVisible();
+    expect(screen.queryByText("已接管")).toBeNull();
     expect(
       await screen.findByText(/本地 TUN 会话模拟器认证/)
     ).toBeInTheDocument();
     expect(
       screen.getByText(/不会接管系统路由、DNS 或真实流量/)
     ).toBeInTheDocument();
+  });
+
+  it("keeps conflicts visible even for a simulated TUN host", async () => {
+    const tun = tunCenter();
+    tun.host.simulated = true;
+    tun.service.mode_state = "conflict";
+    api.tunStatus.mockResolvedValue(tun);
+    await open("takeover");
+    expect(await screen.findByText("模拟运行")).toBeVisible();
+    expect(screen.getByText(/检测到 TUN 与其他网络接管/)).toBeVisible();
   });
 
   it("surfaces a mode conflict without calling transparent proxy or uninstall", async () => {
@@ -1861,10 +2142,314 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
-    await open("proxy");
+    await open("takeover");
     expect(await screen.findByText("网络冲突")).toBeInTheDocument();
     expect(
       screen.getByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
     ).toBeInTheDocument();
+  });
+});
+
+describe("Network interaction safeguards", () => {
+  it("withdraws terminal commands when the local proxy stops outside the page", async () => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = open("terminal");
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(
+        screen.getByRole("button", { name: "复制环境变量" })
+      ).toBeEnabled();
+      api.overview.mockResolvedValue(
+        overview({ gateway: gateway({ state: "disabled", listen: null }) })
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(2100));
+      expect(screen.getByText("本地代理已停止")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "复制环境变量" })).toBeNull();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the known AI routing constraint without internal milestone text", async () => {
+    api.aiView.mockResolvedValue(
+      aiView({
+        limitations: [
+          "M1 按供应商上游域名与全局分流规则选择 AI 出口；Agent 级独立出口在后续阶段提供",
+        ],
+      })
+    );
+    open("ai");
+    fireEvent.click(await screen.findByText("关联说明"));
+    expect(screen.getByText(/供应商上游域名/)).not.toHaveTextContent(
+      /M1|后续阶段/
+    );
+  });
+
+  it("does not send mode overrides or fixed app policies to global rules", async () => {
+    const view = connectionsView();
+    view.gateway.connections[0].rule_id = "app:app_1:policy";
+    const other = {
+      ...view.gateway.connections[0],
+      id: 11,
+      rule_id: "__mode__",
+    };
+    view.gateway.connections.push(other);
+    api.connectionsView.mockResolvedValue(view);
+    const { unmount } = open("connections?connection=9");
+    const app = await screen.findByRole("complementary");
+    expect(within(app).getByRole("link", { name: /应用策略/ })).toHaveAttribute(
+      "href",
+      "/network/apps?app=bundle%3Acom.example.browser"
+    );
+    expect(within(app).queryByRole("link", { name: /^规则 →/ })).toBeNull();
+    unmount();
+    open("connections?connection=11");
+    const mode = await screen.findByRole("complementary");
+    expect(
+      within(mode).getByRole("link", { name: /分流模式/ })
+    ).toHaveAttribute("href", "/network/proxy");
+  });
+
+  it("does not offer system takeover when not supported even with a local listener", async () => {
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(profile(), {
+        system_proxy: systemProxy({ supported: false }),
+      })
+    );
+    open("takeover");
+    expect(
+      await screen.findByRole("switch", { name: "系统代理" })
+    ).toBeDisabled();
+  });
+
+  it("blocks system takeover without a running local listener, but keeps recovery accessible", async () => {
+    const stopped = gateway({ state: "disabled", listen: null });
+    api.overview.mockResolvedValue(overview({ gateway: stopped }));
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(profile(), {
+        gateway: stopped,
+        system_proxy: systemProxy({ state: "occupied" }),
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByRole("switch", { name: "系统代理" })
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "强制接管" })).toBeDisabled();
+    expect(screen.getByText("请先启动本地代理")).toBeVisible();
+  });
+
+  it.each([
+    "embedded",
+    "host_entitlement",
+    "system_extension_install_entitlement",
+    "platform_supported",
+  ] as const)("blocks transparent start when %s is missing", async (flag) => {
+    const state = transparentCenter();
+    state.service.gateway_ready = true;
+    Object.assign(state.host, {
+      embedded: true,
+      host_entitlement: true,
+      system_extension_install_entitlement: true,
+    });
+    Object.assign(flag === "platform_supported" ? state.service : state.host, {
+      [flag]: false,
+    });
+    api.transparentStatus.mockResolvedValue(state);
+    await open("takeover");
+    expect(
+      await screen.findByRole("switch", { name: "透明应用代理开关" })
+    ).toBeDisabled();
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+  });
+
+  it("only offers terminal commands for a real listener", async () => {
+    api.overview.mockResolvedValue(
+      overview({ gateway: gateway({ state: "disabled", listen: null }) })
+    );
+    const { unmount } = open("terminal");
+    await screen.findByText("终端代理命令");
+    expect(screen.queryAllByText(/127\.0\.0\.1:0/)).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "复制环境变量" })).toBeNull();
+    unmount();
+    api.overview.mockResolvedValue(overview());
+    open("terminal");
+    expect(
+      await screen.findByText(/export HTTP_PROXY=http:\/\/127\.0\.0\.1:5353/)
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "复制环境变量" })).toBeEnabled();
+  });
+
+  it("clears DNS results on input and failure", async () => {
+    open("lookup");
+    const input = await screen.findByLabelText("域名");
+    fireEvent.change(input, { target: { value: "first.example" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("93.184.216.34");
+    fireEvent.change(input, { target: { value: "second.example" } });
+    expect(screen.queryByText("93.184.216.34")).toBeNull();
+    api.dnsLookup.mockRejectedValueOnce(new Error("lookup failed"));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("lookup failed")).toBeVisible();
+    expect(screen.queryByText("93.184.216.34")).toBeNull();
+  });
+
+  it("ignores a previous lookup completed after the next one", async () => {
+    let finish!: (value: ReturnType<typeof dnsLookup>) => void;
+    api.dnsLookup.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    open("lookup");
+    const input = await screen.findByLabelText("域名");
+    for (const host of ["first.example", "second.example"]) {
+      fireEvent.change(input, { target: { value: host } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    await screen.findByText("93.184.216.34");
+    await act(async () => finish(dnsLookup({ addresses: ["192.0.2.3"] })));
+    expect(screen.queryByText("192.0.2.3")).toBeNull();
+    expect(screen.getByText("93.184.216.34")).toBeVisible();
+  });
+
+  it("shows a search miss instead of CA instructions or a stale request inspector", async () => {
+    open("http");
+    fireEvent.click(await screen.findByText("https://api.example.com/v1"));
+    await screen.findByRole("complementary", { name: "请求详情" });
+    fireEvent.change(screen.getByLabelText("搜索"), {
+      target: { value: "not-here" },
+    });
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.getByText("没有匹配的请求")).toBeVisible();
+    expect(screen.queryByText(/信任调试 CA/)).toBeNull();
+  });
+
+  it.each(["http", "mitm"])(
+    "confirms clearing the entire capture from %s",
+    async (section) => {
+      open(section);
+      const clear = await screen.findByRole("button", { name: "清空抓包记录" });
+      if (section === "http")
+        fireEvent.change(screen.getByLabelText("搜索"), {
+          target: { value: "not-here" },
+        });
+      fireEvent.click(clear);
+      expect(api.httpsDebugClearCapture).not.toHaveBeenCalled();
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent(/全部.*无法撤销/);
+      fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+      expect(api.httpsDebugClearCapture).not.toHaveBeenCalled();
+      fireEvent.click(clear);
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "确认清空",
+        })
+      );
+      await waitFor(() =>
+        expect(api.httpsDebugClearCapture).toHaveBeenCalledTimes(1)
+      );
+    }
+  );
+
+  it.each([
+    ["startup", "混合端口（0 为自动）"],
+    ["dns", "缓存上限 (秒)"],
+    ["rules", "匹配值"],
+    ["mitm", "授权域名（精确匹配，每行一个）"],
+  ])("protects the %s draft when navigating away", async (section, label) => {
+    open(section);
+    const field = await screen.findByLabelText(label);
+    fireEvent.change(field, { target: { value: "12345" } });
+    const leave = screen.getByRole("link", { name: "活动" });
+    fireEvent.click(leave);
+    const dialog = screen.getByRole("dialog", { name: "放弃没保存的修改？" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续编辑" }));
+    expect((field as HTMLInputElement).value).toBe("12345");
+    fireEvent.click(leave);
+    fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+    expect(await screen.findByText("api.example.com:443")).toBeVisible();
+    expect(api.saveProfile).not.toHaveBeenCalled();
+  });
+
+  it("avoids contradictory connection and source filters", async () => {
+    open("connections");
+    const select = await screen.findByLabelText("来源筛选");
+    expect(within(select).queryByRole("option", { name: "已接管" })).toBeNull();
+    expect(within(select).queryByRole("option", { name: "仅观测" })).toBeNull();
+    fireEvent.change(select, { target: { value: "tun" } });
+    expect(screen.getByRole("button", { name: /^仅观测/ })).toHaveTextContent(
+      "仅观测 1"
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^仅观测/ }));
+    expect(screen.queryByLabelText("来源筛选")).toBeNull();
+    expect(screen.getByText("93.184.216.34:443")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^全部/ }));
+    expect(screen.getByLabelText("来源筛选")).toHaveValue("all");
+  });
+
+  it("counts the actual results for closed deep links and search", async () => {
+    const view = connectionsView();
+    Object.assign(view.gateway.connections[0], {
+      status: "closed",
+      disconnectable: false,
+    });
+    api.connectionsView.mockResolvedValue(view);
+    open("connections?connection=9");
+    await screen.findByRole("complementary");
+    expect(screen.getByRole("button", { name: /^全部/ })).toHaveTextContent(
+      "全部 1"
+    );
+    fireEvent.change(screen.getByLabelText("搜索"), {
+      target: { value: "not-here" },
+    });
+    expect(screen.getByRole("button", { name: /^全部/ })).toHaveTextContent(
+      "全部 0"
+    );
+    expect(screen.getByRole("button", { name: /^历史连接/ })).toHaveTextContent(
+      "历史连接 0"
+    );
+  });
+
+  it("locates the matched rule in the editor", async () => {
+    const prof = profile();
+    prof.rules.unshift({
+      ...prof.rules[0],
+      id: "other",
+      value: "other.example",
+    });
+    api.getActiveProfile.mockResolvedValue(prof);
+    open("connections?connection=9");
+    fireEvent.click(await screen.findByRole("link", { name: /^规则 →/ }));
+    const field = await screen.findByDisplayValue("example.com");
+    expect(field.closest('[aria-current="true"]')).not.toBeNull();
+    expect(field.closest('[aria-current="true"]')).toHaveFocus();
+  });
+
+  it("identifies a missing rule without marking the fallback as a hit", async () => {
+    open("rules?focus=removed");
+    expect(
+      await screen.findByText(/当前全局规则中找不到.*removed/)
+    ).toBeVisible();
+  });
+
+  it("shows startup warnings under a single diagnostics heading", async () => {
+    api.startupWarnings.mockResolvedValue(["启动时恢复失败"]);
+    open("diagnostics");
+    await screen.findByText("启动时恢复失败");
+    expect(screen.getAllByRole("heading", { name: "网络诊断" })).toHaveLength(
+      1
+    );
+    expect(screen.queryByText(/startup_warning/)).toBeNull();
+  });
+  it.each([
+    ["dns", "默认解析方式"],
+    ["startup", "测速目标"],
+    ["mitm", "启用 HTTPS 调试"],
+  ])("avoids milestone names in %s guidance", async (section, label) => {
+    open(section);
+    await screen.findByLabelText(label);
+    expect(screen.queryByText(/\bM1\b/)).toBeNull();
   });
 });

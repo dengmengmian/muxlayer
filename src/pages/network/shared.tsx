@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@/components/common/Toast";
-import { Button, Dot, Notice, type Tone } from "@/components/ui";
+import { Button, Dot, Notice, useConfirm, type Tone } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { errorText, networkApi } from "@/lib/networkApi";
 import { usePolling } from "@/lib/usePolling";
@@ -98,7 +98,7 @@ export function extensionStatus(host: TransparentHostStatus): {
       ready: false,
     };
   }
-  if (!host.host_entitlement) {
+  if (!host.host_entitlement || !host.system_extension_install_entitlement) {
     return {
       labelKey: "net.transparent.extension_permission_missing",
       tone: "warn",
@@ -169,6 +169,40 @@ export function useSubmit() {
     []
   );
   return { busy, run };
+}
+
+export function ClearCaptureButton({
+  onCleared,
+  disabled,
+}: {
+  onCleared: () => Promise<void>;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const [ask, dialog] = useConfirm();
+  return (
+    <>
+      <Button
+        kind="ghost"
+        disabled={disabled}
+        onClick={() =>
+          ask({
+            title: t("net.mitm.clear"),
+            body: t("net.mitm.clear_warning"),
+            confirmLabel: t("net.mitm.clear_confirm"),
+            danger: true,
+            run: async () => {
+              await networkApi.httpsDebugClearCapture();
+              await onCleared();
+            },
+          })
+        }
+      >
+        {t("net.mitm.clear")}
+      </Button>
+      {dialog}
+    </>
+  );
 }
 
 export function newId(prefix: string): string {
@@ -457,6 +491,10 @@ export function ruleKindLabel(kind: string): string {
   }
 }
 
+export function focusMatchedRule(element: HTMLDivElement | null) {
+  element?.focus();
+}
+
 export function RuleEditor({
   rules,
   onChange,
@@ -465,6 +503,7 @@ export function RuleEditor({
   ruleSets,
   showProcessName = false,
   allowReorder = false,
+  focusId,
   hits,
 }: {
   rules: Rule[];
@@ -474,6 +513,7 @@ export function RuleEditor({
   ruleSets: RuleSet[];
   showProcessName?: boolean;
   allowReorder?: boolean;
+  focusId?: string | null;
   hits?: Record<string, number>;
 }) {
   const { t } = useI18n();
@@ -502,7 +542,10 @@ export function RuleEditor({
       {rules.map((rule, index) => (
         <div
           key={rule.id}
-          className="grid grid-cols-[auto_minmax(126px,150px)_minmax(120px,1fr)_minmax(120px,180px)_auto] items-center gap-2"
+          aria-current={rule.id === focusId ? "true" : undefined}
+          ref={rule.id === focusId ? focusMatchedRule : undefined}
+          tabIndex={rule.id === focusId ? -1 : undefined}
+          className="grid scroll-m-4 rounded-md aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent grid-cols-[auto_minmax(126px,150px)_minmax(120px,1fr)_minmax(120px,180px)_auto] items-center gap-2"
         >
           <input
             type="checkbox"

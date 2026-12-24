@@ -881,6 +881,7 @@ export interface TransparentHostStatus {
   extension_bundle_id?: string;
   embedded: boolean;
   host_entitlement: boolean;
+  system_extension_install_entitlement?: boolean;
   activation_state: string;
   configured: boolean;
   enabled: boolean;

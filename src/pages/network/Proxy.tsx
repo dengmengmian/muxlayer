@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import jsQR from "jsqr";
-import { Plus, Search } from "lucide-react";
+import { FolderOpen, Plus, Search } from "lucide-react";
 import {
   LoadFailed,
   Loading,
@@ -175,11 +175,12 @@ export function proxyRecoveryProtection(
   return { state: "idle", tone: "neutral" };
 }
 
-export function Proxy() {
+export function Proxy({ section }: { section: string }) {
   const { t } = useI18n();
   const localize = useLocalize();
   const res = useResource(loadProxy, 3500);
   const submit = useSubmit();
+  const [confirmTakeover, setConfirmTakeover] = useState(false);
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
@@ -298,7 +299,7 @@ export function Proxy() {
   const tunPermissionMissing =
     !tunHost.embedded ||
     !tunHost.host_entitlement ||
-    tunHost.system_extension_install_entitlement === false;
+    !tunHost.system_extension_install_entitlement;
   const tunSimulated = tunHost.simulated === true;
   const tunStatusKey = tunLive
     ? "net.tun.status.active"
@@ -325,7 +326,9 @@ export function Proxy() {
     transparentService.bridge_running &&
     transparentHost.connection_state === "connected";
   const transparentPermissionMissing =
-    !transparentHost.embedded || !transparentHost.host_entitlement;
+    !transparentHost.embedded ||
+    !transparentHost.host_entitlement ||
+    !transparentHost.system_extension_install_entitlement;
   const extension = extensionStatus(transparentHost);
   const recovery = proxyRecoveryProtection(
     center.system_proxy,
@@ -338,6 +341,11 @@ export function Proxy() {
     .filter((group) => group.enabled)
     .map((group) => ({ id: group.id, name: group.name }));
   const running = center.gateway.state === "running";
+  const canStartSystemProxy =
+    running &&
+    Boolean(center.gateway.listen) &&
+    center.system_proxy.supported &&
+    center.system_proxy.state !== "unsupported";
   const mutateProfile = async (next: Profile, success?: string) => {
     const ok = await submit.run(() => networkApi.saveProfile(next), success);
     if (ok) refresh();
@@ -607,375 +615,81 @@ export function Proxy() {
       ...node.tags,
     ].some((part) => part.toLowerCase().includes(q));
   });
+  const defaultTarget = profile.runtime.default_target;
   const sortedNodes = [...filteredNodes].sort((left, right) => {
+    if (defaultTarget.kind === "outbound" && left.id !== right.id) {
+      if (left.id === defaultTarget.id) return -1;
+      if (right.id === defaultTarget.id) return 1;
+    }
     if (left.favorite !== right.favorite) return left.favorite ? -1 : 1;
     if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
     return left.label.localeCompare(right.label);
   });
 
-  const upRate = running
-    ? overview.connections.upload_bytes_per_sec
-    : overview.upload_bytes_per_sec;
-  const downRate = running
-    ? overview.connections.download_bytes_per_sec
-    : overview.download_bytes_per_sec;
-  const upTotal = running ? overview.connections.upload_bytes : undefined;
-  const downTotal = running ? overview.connections.download_bytes : undefined;
-
-  const profileMissing = profile.nodes.length === 0;
-
-  return (
-    <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
-      {res.error && <Notice tone="warn">{res.error}</Notice>}
-      {center.blocking_issues.length > 0 && (
-        <IssueList issues={center.blocking_issues} />
-      )}
-
-      {profileMissing && (
-        <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold">{t("net.proxy.import")}</h2>
-            <p className="text-xs text-text-secondary">
-              {t("net.proxy.no_nodes")}
-            </p>
-          </div>
-          <Button onClick={() => setSubOpen(true)}>
-            {t("net.proxy.add_subscription")}
+  const startModes = [
+    profile.inbound.system_proxy && t("net.proxy.system_proxy_col"),
+    profile.inbound.transparent_enabled && t("net.transparent.title"),
+  ].filter(Boolean);
+  const recoveryStatus = (
+    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
+      <span className="text-text-secondary">
+        {t("net.proxy.recovery_protection")}
+      </span>
+      <Tag tone={recovery.tone}>
+        {t(`net.proxy.recovery_protection_state.${recovery.state}`)}
+      </Tag>
+      <span className="min-w-0 flex-1 text-text-muted">
+        {t(`net.proxy.recovery_protection_detail.${recovery.state}`)}
+      </span>
+      {center.system_proxy.recovery_pending &&
+        center.system_proxy.state !== "overridden" && (
+          <Button
+            kind="ghost"
+            busy={submit.busy}
+            onClick={() =>
+              void submit
+                .run(
+                  () => networkApi.setSystemProxy(false, false),
+                  t("net.proxy.recovery_retry_done")
+                )
+                .then((ok) => {
+                  if (ok) refresh();
+                })
+            }
+          >
+            {t("net.proxy.recovery_retry")}
           </Button>
+        )}
+    </div>
+  );
+  const nodeList =
+    section === "proxy" &&
+    (center.nodes.length === 0 ? (
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-border px-5 py-9 text-center">
+        <FolderOpen className="size-8 text-text-secondary" aria-hidden />
+        <h2 className="text-sm font-semibold">{t("net.proxy.import_title")}</h2>
+        <p className="text-[13px] text-text-secondary">
+          {t("net.proxy.no_nodes")}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
           <Button kind="primary" onClick={() => setImportOpen(true)}>
             {t("net.proxy.import")}
           </Button>
-        </section>
-      )}
-
-      <Panel title={t("net.proxy.session")}>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-5 gap-y-3">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-xs text-text-secondary">
-              {t("net.header.profile")}
-            </span>
-            <span className="truncate font-medium">{center.profile_name}</span>
-            <Link to="/network/settings" className="link w-fit text-xs">
-              {t("net.proxy.manage_profiles")}
-            </Link>
-          </div>
-          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
-            {t("net.proxy.mode_col")}
-            <select
-              className="form-input h-8 py-1 text-[13px] text-text-primary"
-              value={profile.runtime.mode}
-              onChange={(event) =>
-                void saveRouting({
-                  mode: event.target.value as Profile["runtime"]["mode"],
-                })
-              }
-            >
-              <option value="rule">{t("net.mode.rule")}</option>
-              <option value="global">{t("net.mode.global")}</option>
-              <option value="direct">{t("net.mode.direct")}</option>
-            </select>
-          </label>
-          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
-            {t("net.proxy.default_exit_col")}
-            <div className="min-w-0">
-              <TargetSelect
-                label={t("net.proxy.default_exit_col")}
-                value={profile.runtime.default_target}
-                nodes={nodes}
-                groups={groups}
-                allowReject={false}
-                onChange={(target: Target) => void setDefaultExit(target)}
-              />
-            </div>
-          </label>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-xs text-text-secondary">
-              {running
-                ? t("net.proxy.live_traffic")
-                : t("net.proxy.system_traffic")}
-            </span>
-            <div className="flex items-baseline gap-3">
-              <span className="font-medium">↑ {formatRate(upRate)}</span>
-              <span className="font-medium">↓ {formatRate(downRate)}</span>
-            </div>
-            <span className="text-xs text-text-muted">
-              {running && upTotal != null
-                ? `↑ ${formatBytes(upTotal)} · ↓ ${formatBytes(downTotal ?? 0)}`
-                : t("net.proxy.status_connected_hint", {
-                    listen: `127.0.0.1:${profile.inbound.mixed_port || "auto"}`,
-                  })}
-            </span>
-          </div>
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-xs text-text-secondary">
-              {t("net.proxy.system_proxy_col")}
-            </span>
-            <div className="flex items-center gap-2">
-              <Switch
-                label={t("net.proxy.system_proxy_switch")}
-                checked={center.system_proxy.owned}
-                onChange={(checked) =>
-                  void submit
-                    .run(
-                      () => networkApi.setSystemProxy(checked, false),
-                      checked
-                        ? t("net.proxy.system_proxy_owned")
-                        : t("net.proxy.system_proxy_off")
-                    )
-                    .then(() => refresh())
-                }
-              />
-              <span className="text-[13px]">
-                {center.system_proxy.owned
-                  ? t("net.proxy.system_proxy_owned")
-                  : t("net.proxy.system_proxy_off")}
-              </span>
-            </div>
-            {center.system_proxy.target && (
-              <span className="font-mono text-[11px] text-text-muted">
-                {center.system_proxy.target.host}:
-                {center.system_proxy.target.port}
-              </span>
-            )}
-          </div>
-        </div>
-        {center.system_proxy.state !== "active" &&
-          center.system_proxy.state !== "disabled" && (
-            <Notice
-              tone={center.system_proxy.state === "failed" ? "bad" : "warn"}
-              action={
-                center.system_proxy.state === "occupied" ? (
-                  <Button
-                    busy={submit.busy}
-                    onClick={() =>
-                      void submit
-                        .run(() => networkApi.setSystemProxy(true, true))
-                        .then(() => refresh())
-                    }
-                  >
-                    {t("net.proxy.system_proxy_force")}
-                  </Button>
-                ) : undefined
-              }
-            >
-              {localize(center.system_proxy.detail)}
-            </Notice>
-          )}
-        {center.system_proxy.owned && center.system_proxy.recovery_pending && (
-          <Notice tone="warn">{t("net.proxy.recovery_pending")}</Notice>
-        )}
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
-          <span className="text-text-secondary">
-            {t("net.proxy.recovery_protection")}
-          </span>
-          <Tag tone={recovery.tone}>
-            {t(`net.proxy.recovery_protection_state.${recovery.state}`)}
-          </Tag>
-          <span className="min-w-0 flex-1 text-text-muted">
-            {t(`net.proxy.recovery_protection_detail.${recovery.state}`)}
-          </span>
-          {center.system_proxy.recovery_pending &&
-            center.system_proxy.state !== "overridden" && (
-              <Button
-                kind="ghost"
-                busy={submit.busy}
-                onClick={() =>
-                  void submit
-                    .run(
-                      () => networkApi.setSystemProxy(false, false),
-                      t("net.proxy.recovery_retry_done")
-                    )
-                    .then((ok) => {
-                      if (ok) refresh();
-                    })
-                }
-              >
-                {t("net.proxy.recovery_retry")}
-              </Button>
-            )}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
-          <Link to="/network/apps" className="link">
-            {t("net.proxy.app_ingress_link", {
-              n: center.app_ingresses.length,
-            })}
-          </Link>
-          <span>{t("net.proxy.tun_note")}</span>
-          {center.import_issues.length > 0 && (
-            <Link to="/network/settings" className="link">
-              {t("net.proxy.import_issues_link", {
-                n: center.import_issues.length,
-              })}{" "}
-              →
-            </Link>
-          )}
-        </div>
-      </Panel>
-
-      <Panel title={t("net.transparent.title")}>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Switch
-              label={t("net.transparent.switch")}
-              checked={transparentService.enabled}
-              disabled={
-                (!transparentService.gateway_ready &&
-                  !transparentService.enabled) ||
-                submit.busy
-              }
-              onChange={(checked) =>
-                void submit
-                  .run(
-                    () => networkApi.setTransparentEnabled(checked),
-                    checked
-                      ? t("net.transparent.enabled_toast")
-                      : t("net.transparent.disabled_toast")
-                  )
-                  .then(() => {
-                    refresh();
-                  })
-              }
-            />
-            <Tag
-              tone={
-                transparentLive
-                  ? "live"
-                  : transparentService.enabled
-                    ? "warn"
-                    : "neutral"
-              }
-            >
-              {transparentLive
-                ? t("net.transparent.status.active")
-                : transparentService.enabled
-                  ? t("net.transparent.status.pending")
-                  : t("net.transparent.status.off")}
-            </Tag>
-            <span className="min-w-0 flex-1 text-xs text-text-secondary">
-              {transparentLive
-                ? t("net.transparent.summary_active", {
-                    clients: transparentService.connected_clients,
-                  })
-                : t("net.transparent.summary")}
-            </span>
-          </div>
-          <p className="text-xs text-text-secondary">
-            {t("net.transparent.hint")}
-          </p>
-          {!transparentService.gateway_ready && !transparentService.enabled && (
-            <Notice tone="neutral">{t("net.transparent.need_gateway")}</Notice>
-          )}
-          {transparentPermissionMissing && (
-            <Notice tone="warn">{t("net.transparent.permission")}</Notice>
-          )}
-          {transparentService.enabled && !transparentLive && (
-            <Notice tone="warn">
-              {t("net.transparent.waiting_host", {
-                activation: transparentHost.activation_state,
-                connection: transparentHost.connection_state,
-              })}
-            </Notice>
-          )}
-          {transparentLive && (
-            <>
-              <Notice tone="neutral">{t("net.transparent.active_hint")}</Notice>
-              <div className="rounded-lg bg-card-secondary px-3 py-2 text-xs text-text-secondary">
-                {t("net.transparent.dns_summary", {
-                  mode: profile.dns.fake_ip
-                    ? t("net.transparent.dns_mode_fake")
-                    : t("net.transparent.dns_mode_direct"),
-                  queries: dns.ingress.queries,
-                })}
-              </div>
-              <Notice tone="neutral">{t("net.dns.doh_boundary")}</Notice>
-            </>
-          )}
-          {!transparentLive && transparentService.enabled && (
-            <p className="text-xs text-text-secondary">
-              {t("net.transparent.dns_off")}
-            </p>
-          )}
-          <div
-            className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-xs"
-            data-testid="transparent-extension-status"
+          <Button onClick={() => setSubOpen(true)}>
+            {t("net.proxy.add_subscription")}
+          </Button>
+          <Button
+            onClick={() => {
+              setNodeError(null);
+              setNodeForm(emptyNode());
+            }}
           >
-            <span className="text-text-secondary">
-              {t("net.transparent.extension_title")}
-            </span>
-            <Tag tone={extension.tone}>{t(extension.labelKey)}</Tag>
-            {extension.ready && (
-              <span className="text-text-secondary">
-                {t("net.transparent.extension_status_normal")}
-              </span>
-            )}
-            <Link to="/network/settings" className="link ml-auto">
-              {t("net.transparent.advanced_management")}
-            </Link>
-          </div>
-          <div className="flex flex-col gap-2 border-t border-border pt-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Switch
-                label={t("net.transparent.tun_switch")}
-                checked={tunService.enabled}
-                disabled={
-                  submit.busy ||
-                  (!tunService.gateway_ready && !tunService.enabled) ||
-                  (tunPermissionMissing && !tunService.enabled)
-                }
-                onChange={(checked) =>
-                  void submit
-                    .run(
-                      () => networkApi.setTunEnabled(checked),
-                      checked
-                        ? t("net.tun.enabled_toast")
-                        : t("net.tun.disabled_toast")
-                    )
-                    .then(() => {
-                      refresh();
-                    })
-                }
-              />
-              <Tag tone={tunStatusTone}>{t(tunStatusKey)}</Tag>
-              <span className="min-w-0 flex-1 text-xs text-text-secondary">
-                {tunLive
-                  ? t("net.tun.summary_active", {
-                      clients: tunService.connected_clients,
-                    })
-                  : t("net.tun.summary")}
-              </span>
-            </div>
-            <span className="text-xs text-text-secondary">
-              {t("net.transparent.tun_hint")}
-            </span>
-            {tunSimulated && (
-              <Notice tone="warn">{t("net.tun.simulated")}</Notice>
-            )}
-            {!tunService.gateway_ready && !tunService.enabled && (
-              <Notice tone="neutral">{t("net.tun.need_gateway")}</Notice>
-            )}
-            {tunPermissionMissing && !tunLive && (
-              <Notice tone="warn">{t("net.tun.permission")}</Notice>
-            )}
-            {tunService.mode_state === "conflict" && (
-              <Notice tone="bad">{t("net.tun.conflict")}</Notice>
-            )}
-            {tunService.enabled &&
-              !tunLive &&
-              tunService.mode_state !== "conflict" && (
-                <Notice tone="warn">
-                  {t("net.tun.waiting_host", {
-                    activation: tunHost.activation_state,
-                    connection: tunHost.connection_state,
-                  })}
-                </Notice>
-              )}
-            {tunLive && (
-              <Notice tone="neutral">{t("net.tun.active_hint")}</Notice>
-            )}
-          </div>
+            <Plus className="size-4" />
+            {t("net.proxy.add_node")}
+          </Button>
         </div>
-      </Panel>
-
+      </div>
+    ) : (
       <Panel
         title={`${t("net.proxy.nodes")} (${center.nodes.length})`}
         actions={
@@ -984,7 +698,7 @@ export function Proxy() {
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
               <input
                 aria-label={t("net.search")}
-                className="form-input h-8 w-[200px] py-1 pl-7 text-xs"
+                className="form-input h-8 w-[154px] py-1 pl-7! text-xs"
                 placeholder={t("net.proxy.search_node")}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
@@ -1001,42 +715,35 @@ export function Proxy() {
             >
               {t("net.proxy.probe_all")}
             </Button>
-            {center.nodes.length > 0 && (
-              <>
-                <Button
-                  onClick={() => {
-                    setNodeError(null);
-                    setNodeForm(emptyNode());
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("net.proxy.add_node")}
-                </Button>
-                <Button onClick={() => setSubOpen(true)}>
-                  {t("net.proxy.add_subscription")}
-                </Button>
-                <Button kind="primary" onClick={() => setImportOpen(true)}>
-                  {t("net.proxy.import")}
-                </Button>
-              </>
-            )}
+
+            <Button
+              onClick={() => {
+                setNodeError(null);
+                setNodeForm(emptyNode());
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("net.proxy.add_node")}
+            </Button>
+
+            <Button kind="primary" onClick={() => setImportOpen(true)}>
+              {t("net.proxy.import")}
+            </Button>
           </>
         }
       >
-        {center.nodes.length === 0 ? (
-          <Empty>{t("net.proxy.no_nodes")}</Empty>
-        ) : sortedNodes.length === 0 ? (
+        {sortedNodes.length === 0 ? (
           <Empty>{t("net.empty")}</Empty>
         ) : (
-          <div className="surface-scroll max-h-[360px] overflow-y-auto rounded-md border border-border">
-            <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+          <div className="surface-scroll max-h-[max(290px,calc(100dvh-400px))] overflow-auto rounded-md border border-border">
+            <table className="w-full min-w-[565px] border-collapse text-left text-[13px]">
               <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                 <tr className="text-xs text-text-secondary">
                   <th className="w-7 px-2.5 py-1.5" />
                   <th className="px-2.5 py-1.5 font-medium">
                     {t("net.proxy.node_label")}
                   </th>
-                  <th className="hidden px-2.5 py-1.5 font-medium min-[1100px]:table-cell">
+                  <th className="hidden px-2.5 py-1.5 font-medium @min-[1120px]/main:table-cell">
                     {t("net.proxy.protocol")}
                   </th>
                   <th className="px-2.5 py-1.5 font-medium">
@@ -1057,7 +764,11 @@ export function Proxy() {
                   return (
                     <tr
                       key={node.id}
-                      className="border-t border-border hover:bg-hover"
+                      className={
+                        inUse
+                          ? "border-t border-border bg-selected"
+                          : "border-t border-border hover:bg-hover"
+                      }
                     >
                       <td className="px-2.5 py-1.5">
                         <button
@@ -1091,7 +802,7 @@ export function Proxy() {
                           </div>
                         )}
                       </td>
-                      <td className="hidden px-2.5 py-1.5 min-[1100px]:table-cell">
+                      <td className="hidden px-2.5 py-1.5 @min-[1120px]/main:table-cell">
                         <Tag tone="neutral">
                           {PROTOCOL_TEXT[node.protocol] ?? node.protocol}
                         </Tag>
@@ -1124,10 +835,12 @@ export function Proxy() {
                         )}
                       </td>
                       <td className="px-2.5 py-1.5 text-right align-middle">
-                        <div className="flex flex-wrap justify-end gap-1 min-[1100px]:flex-nowrap">
+                        <div className="flex flex-wrap justify-end gap-1 @min-[1180px]/main:flex-nowrap">
                           <Button
                             kind="ghost"
-                            disabled={!node.enabled || !full || inUse}
+                            disabled={
+                              submit.busy || !node.enabled || !full || inUse
+                            }
                             onClick={() =>
                               void setDefaultExit({
                                 kind: "outbound",
@@ -1175,252 +888,712 @@ export function Proxy() {
           </span>
         )}
       </Panel>
-
-      <Panel
-        title={`${t("net.proxy.groups")} (${profile.groups.length})`}
-        actions={
-          <Button
-            onClick={() => {
-              setGroupError(null);
-              setGroupForm({
-                id: newId("group"),
-                name: "",
-                group_type: "select",
-                members: [],
-                selected: null,
-                interval_seconds: 300,
-                timeout_ms: 4000,
-                tolerance_ms: 50,
-                cooldown_seconds: 60,
-                enabled: true,
-              });
-            }}
-          >
-            {t("net.add")}
-          </Button>
-        }
-      >
-        {profile.groups.length === 0 ? (
-          <Empty>{t("net.proxy.no_groups")}</Empty>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {profile.groups.map((group) => {
-              const inUse =
-                profile.runtime.default_target.kind === "group" &&
-                profile.runtime.default_target.id === group.id;
-              const memberLabel = (id: string) =>
-                nodes.find((n) => n.id === id)?.label ??
-                profile.groups.find((g) => g.id === id)?.name ??
-                (id === "direct" ? "DIRECT" : id);
-              return (
-                <div
-                  key={group.id}
-                  className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2"
-                >
-                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                    <span className="font-medium">{group.name}</span>
-                    <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
-                    {inUse && <Tag tone="live">{t("net.proxy.in_use")}</Tag>}
-                    {!group.enabled && <Tag>{t("net.disabled")}</Tag>}
-                    <span className="flex-1" />
-                    {!inUse && group.enabled && (
-                      <Button
-                        kind="ghost"
-                        onClick={() =>
-                          void setDefaultExit({ kind: "group", id: group.id })
-                        }
-                      >
-                        {t("net.proxy.use_node")}
-                      </Button>
-                    )}
-                    <Button
-                      kind="ghost"
-                      onClick={() => {
-                        setGroupError(null);
-                        setGroupForm(group);
-                      }}
-                    >
-                      {t("net.edit")}
-                    </Button>
-                    <Button
-                      kind="ghost"
-                      onClick={() => void removeGroup(group.id)}
-                    >
-                      {t("net.delete")}
-                    </Button>
-                  </div>
-                  {group.group_type === "select" ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {group.members.map((member) => (
-                        <button
-                          key={member}
-                          type="button"
-                          aria-pressed={group.selected === member}
-                          onClick={() => void selectGroupMember(group, member)}
-                          className={
-                            group.selected === member
-                              ? "rounded-md bg-accent px-2 py-0.5 text-xs text-on-accent"
-                              : "rounded-md bg-card-secondary px-2 py-0.5 text-xs text-text-secondary hover:text-text-primary"
-                          }
-                        >
-                          {memberLabel(member)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="truncate text-xs text-text-secondary">
-                      {group.members.map(memberLabel).join(" / ")}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Panel>
-
-      <Panel
-        title={`${t("net.proxy.subscriptions")} (${center.subscriptions.length})`}
-        hint={t("net.proxy.subscriptions_hint")}
-        actions={
-          <Button
-            onClick={() => {
-              setPlan(null);
-              setSubOpen(true);
-            }}
-          >
-            {t("net.proxy.add_subscription")}
-          </Button>
-        }
-      >
-        {center.subscriptions.length === 0 ? (
-          <Empty>{t("net.empty")}</Empty>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {center.subscriptions.map((sub) => (
+    ));
+  const groupList = section === "groups" && (
+    <Panel
+      title={`${t("net.proxy.groups")} (${profile.groups.length})`}
+      actions={
+        <Button
+          onClick={() => {
+            setGroupError(null);
+            setGroupForm({
+              id: newId("group"),
+              name: "",
+              group_type: "select",
+              members: [],
+              selected: null,
+              interval_seconds: 300,
+              timeout_ms: 4000,
+              tolerance_ms: 50,
+              cooldown_seconds: 60,
+              enabled: true,
+            });
+          }}
+        >
+          {t("net.add")}
+        </Button>
+      }
+    >
+      {profile.groups.length === 0 ? (
+        <Empty>{t("net.proxy.no_groups")}</Empty>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {profile.groups.map((group) => {
+            const inUse =
+              profile.runtime.default_target.kind === "group" &&
+              profile.runtime.default_target.id === group.id;
+            const memberLabel = (id: string) =>
+              nodes.find((n) => n.id === id)?.label ??
+              profile.groups.find((g) => g.id === id)?.name ??
+              (id === "direct" ? "DIRECT" : id);
+            return (
               <div
-                key={sub.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2"
+                key={group.id}
+                className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 font-medium">
-                    <span className="truncate">{sub.name}</span>
-                    {sub.kind === "outline_dynamic" && (
-                      <Tag>{t("net.proxy.outline_dynamic")}</Tag>
-                    )}
-                    {!sub.enabled && <Tag>{t("net.disabled")}</Tag>}
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {sub.source_label} · {sub.node_count} {t("net.proxy.nodes")}{" "}
-                    ·{" "}
-                    {t("net.proxy.subscription_available", {
-                      n: sub.available_count,
-                    })}
-                    {sub.unsupported_nodes > 0
-                      ? ` · ${t("net.proxy.subscription_unsupported", {
-                          n: sub.unsupported_nodes,
-                        })}`
-                      : ""}{" "}
-                    · {formatTime(sub.updated_at_ms)}
-                  </div>
-                  {sub.usage && (
-                    <div className="text-xs text-text-muted">
-                      {t("net.proxy.subscription_usage", {
-                        used: formatBytes(
-                          sub.usage.upload_bytes + sub.usage.download_bytes
-                        ),
-                        total: formatBytes(sub.usage.total_bytes),
-                      })}
-                      {sub.usage.expire_at
-                        ? " · " +
-                          t("net.proxy.subscription_expire", {
-                            time: formatTime(sub.usage.expire_at * 1000),
-                          })
-                        : ""}
-                    </div>
-                  )}
-                  {sub.last_error && (
-                    <div className="text-xs text-error">
-                      {localize(sub.last_error)}
-                    </div>
-                  )}
-                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-secondary">
-                    <label className="flex items-center gap-1.5">
-                      <Switch
-                        label={t("net.proxy.subscription_enabled")}
-                        checked={sub.enabled}
-                        disabled={submit.busy}
-                        onChange={(checked) =>
-                          void updateSubscription(sub.id, { enabled: checked })
-                        }
-                      />
-                      {t("net.proxy.subscription_enabled")}
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <Switch
-                        label={t("net.proxy.subscription_auto_refresh")}
-                        checked={sub.auto_refresh}
-                        disabled={submit.busy}
-                        onChange={(checked) =>
-                          void updateSubscription(sub.id, {
-                            auto_refresh: checked,
-                          })
-                        }
-                      />
-                      {t("net.proxy.subscription_auto_refresh")}
-                    </label>
-                    <select
-                      aria-label={t("net.proxy.subscription_interval")}
-                      className="rounded border border-border bg-card px-1 py-0.5 text-[11px]"
-                      value={sub.refresh_interval_hours}
-                      disabled={submit.busy}
-                      onChange={(e) =>
-                        void updateSubscription(sub.id, {
-                          refresh_interval_hours: Number(e.target.value),
-                        })
+                <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                  <span className="font-medium">{group.name}</span>
+                  <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
+                  {inUse && <Tag tone="live">{t("net.proxy.in_use")}</Tag>}
+                  {!group.enabled && <Tag>{t("net.disabled")}</Tag>}
+                  <span className="flex-1" />
+                  {!inUse && group.enabled && (
+                    <Button
+                      kind="ghost"
+                      onClick={() =>
+                        void setDefaultExit({ kind: "group", id: group.id })
                       }
                     >
-                      {[6, 12, 24, 48, 72].map((hours) => (
-                        <option key={hours} value={hours}>
-                          {t("net.proxy.subscription_interval_value", {
-                            hours,
-                          })}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      {t("net.proxy.use_node")}
+                    </Button>
+                  )}
+                  <Button
+                    kind="ghost"
+                    onClick={() => {
+                      setGroupError(null);
+                      setGroupForm(group);
+                    }}
+                  >
+                    {t("net.edit")}
+                  </Button>
+                  <Button
+                    kind="ghost"
+                    onClick={() => void removeGroup(group.id)}
+                  >
+                    {t("net.delete")}
+                  </Button>
                 </div>
-                <Button
-                  kind="ghost"
-                  disabled={submit.busy}
-                  onClick={() => setSubRename({ id: sub.id, name: sub.name })}
-                >
-                  {t("net.rename")}
-                </Button>
-                <Button
-                  busy={submit.busy}
-                  onClick={() => void previewSubscription("refresh", sub.id)}
-                >
-                  {t("net.proxy.update_subscription")}
-                </Button>
-                <Button
-                  kind="ghost"
-                  onClick={() =>
-                    setPendingDelete({
-                      kind: "sub",
-                      id: sub.id,
-                      name: sub.name,
+                {group.group_type === "select" ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.members.map((member) => (
+                      <button
+                        key={member}
+                        type="button"
+                        aria-pressed={group.selected === member}
+                        onClick={() => void selectGroupMember(group, member)}
+                        className={
+                          group.selected === member
+                            ? "rounded-md bg-accent px-2 py-0.5 text-xs text-on-accent"
+                            : "rounded-md bg-card-secondary px-2 py-0.5 text-xs text-text-secondary hover:text-text-primary"
+                        }
+                      >
+                        {memberLabel(member)}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="truncate text-xs text-text-secondary">
+                    {group.members.map(memberLabel).join(" / ")}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
+  );
+  const subscriptionList = section === "subscriptions" && (
+    <Panel
+      title={`${t("net.proxy.subscriptions")} (${center.subscriptions.length})`}
+      hint={t("net.proxy.subscriptions_hint")}
+      actions={
+        <Button
+          onClick={() => {
+            setPlan(null);
+            setSubOpen(true);
+          }}
+        >
+          {t("net.proxy.add_subscription")}
+        </Button>
+      }
+    >
+      {center.subscriptions.length === 0 ? (
+        <Empty>{t("net.empty")}</Empty>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {center.subscriptions.map((sub) => (
+            <div
+              key={sub.id}
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 font-medium">
+                  <span className="truncate">{sub.name}</span>
+                  {sub.kind === "outline_dynamic" && (
+                    <Tag>{t("net.proxy.outline_dynamic")}</Tag>
+                  )}
+                  {!sub.enabled && <Tag>{t("net.disabled")}</Tag>}
+                </div>
+                <div className="text-xs text-text-secondary">
+                  {sub.source_label} · {sub.node_count} {t("net.proxy.nodes")} ·{" "}
+                  {t("net.proxy.subscription_available", {
+                    n: sub.available_count,
+                  })}
+                  {sub.unsupported_nodes > 0
+                    ? ` · ${t("net.proxy.subscription_unsupported", {
+                        n: sub.unsupported_nodes,
+                      })}`
+                    : ""}{" "}
+                  · {formatTime(sub.updated_at_ms)}
+                </div>
+                {sub.usage && (
+                  <div className="text-xs text-text-muted">
+                    {t("net.proxy.subscription_usage", {
+                      used: formatBytes(
+                        sub.usage.upload_bytes + sub.usage.download_bytes
+                      ),
+                      total: formatBytes(sub.usage.total_bytes),
+                    })}
+                    {sub.usage.expire_at
+                      ? " · " +
+                        t("net.proxy.subscription_expire", {
+                          time: formatTime(sub.usage.expire_at * 1000),
+                        })
+                      : ""}
+                  </div>
+                )}
+                {sub.last_error && (
+                  <div className="text-xs text-error">
+                    {localize(sub.last_error)}
+                  </div>
+                )}
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-secondary">
+                  <label className="flex items-center gap-1.5">
+                    <Switch
+                      label={t("net.proxy.subscription_enabled")}
+                      checked={sub.enabled}
+                      disabled={submit.busy}
+                      onChange={(checked) =>
+                        void updateSubscription(sub.id, { enabled: checked })
+                      }
+                    />
+                    {t("net.proxy.subscription_enabled")}
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <Switch
+                      label={t("net.proxy.subscription_auto_refresh")}
+                      checked={sub.auto_refresh}
+                      disabled={submit.busy}
+                      onChange={(checked) =>
+                        void updateSubscription(sub.id, {
+                          auto_refresh: checked,
+                        })
+                      }
+                    />
+                    {t("net.proxy.subscription_auto_refresh")}
+                  </label>
+                  <select
+                    aria-label={t("net.proxy.subscription_interval")}
+                    className="rounded border border-border bg-card px-1 py-0.5 text-[11px]"
+                    value={sub.refresh_interval_hours}
+                    disabled={submit.busy}
+                    onChange={(e) =>
+                      void updateSubscription(sub.id, {
+                        refresh_interval_hours: Number(e.target.value),
+                      })
+                    }
+                  >
+                    {[6, 12, 24, 48, 72].map((hours) => (
+                      <option key={hours} value={hours}>
+                        {t("net.proxy.subscription_interval_value", {
+                          hours,
+                        })}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <Button
+                kind="ghost"
+                disabled={submit.busy}
+                onClick={() => setSubRename({ id: sub.id, name: sub.name })}
+              >
+                {t("net.rename")}
+              </Button>
+              <Button
+                busy={submit.busy}
+                onClick={() => void previewSubscription("refresh", sub.id)}
+              >
+                {t("net.proxy.update_subscription")}
+              </Button>
+              <Button
+                kind="ghost"
+                onClick={() =>
+                  setPendingDelete({
+                    kind: "sub",
+                    id: sub.id,
+                    name: sub.name,
+                  })
+                }
+              >
+                {t("net.delete")}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+  const takeover = section === "takeover" && (
+    <>
+      <Panel
+        title={t("net.proxy.system_proxy_col")}
+        actions={
+          <>
+            {center.system_proxy.target && (
+              <span className="font-mono text-xs text-text-secondary">
+                {center.system_proxy.target.host}:
+                {center.system_proxy.target.port}
+              </span>
+            )}
+            <Tag tone={center.system_proxy.owned ? "live" : "neutral"}>
+              {t(`net.sysproxy.state.${center.system_proxy.state}`)}
+            </Tag>
+            <Switch
+              label={t("net.proxy.system_proxy_switch")}
+              checked={center.system_proxy.owned}
+              disabled={
+                submit.busy ||
+                (!center.system_proxy.owned &&
+                  (!canStartSystemProxy ||
+                    center.system_proxy.state === "occupied"))
+              }
+              onChange={(checked) =>
+                void submit
+                  .run(
+                    () => networkApi.setSystemProxy(checked, false),
+                    checked
+                      ? t("net.proxy.system_proxy_owned")
+                      : t("net.proxy.system_proxy_off")
+                  )
+                  .then(() => refresh())
+              }
+            />
+          </>
+        }
+      >
+        {!center.system_proxy.owned &&
+          center.system_proxy.supported &&
+          center.system_proxy.state !== "unsupported" &&
+          !canStartSystemProxy && (
+            <p className="text-xs text-text-secondary">
+              {t("net.proxy.need_gateway")}
+            </p>
+          )}
+        {center.system_proxy.state !== "active" &&
+          center.system_proxy.state !== "disabled" && (
+            <Notice
+              tone={center.system_proxy.state === "failed" ? "bad" : "warn"}
+              action={
+                center.system_proxy.state === "occupied" ? (
+                  <Button
+                    busy={submit.busy}
+                    disabled={!canStartSystemProxy}
+                    onClick={() => setConfirmTakeover(true)}
+                  >
+                    {t("net.proxy.system_proxy_force")}
+                  </Button>
+                ) : undefined
+              }
+            >
+              {localize(center.system_proxy.detail)}
+            </Notice>
+          )}
+
+        {recovery.state !== "idle" && recoveryStatus}
+        {center.import_issues.length > 0 && (
+          <Link to="/network/settings" className="link text-xs">
+            {t("net.proxy.import_issues_link", {
+              n: center.import_issues.length,
+            })}{" "}
+            →
+          </Link>
+        )}
+      </Panel>
+      <Panel
+        title={t("net.transparent.title")}
+        actions={
+          <>
+            <Tag
+              tone={
+                transparentLive
+                  ? "live"
+                  : transparentService.enabled
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {transparentLive
+                ? t("net.transparent.status.active")
+                : transparentService.enabled
+                  ? t("net.transparent.status.pending")
+                  : t("net.transparent.status.off")}
+            </Tag>
+            <Switch
+              label={t("net.transparent.switch")}
+              checked={transparentService.enabled}
+              disabled={
+                (!transparentService.enabled &&
+                  (!transparentService.gateway_ready ||
+                    transparentPermissionMissing ||
+                    !transparentService.platform_supported)) ||
+                submit.busy
+              }
+              onChange={(checked) =>
+                void submit
+                  .run(
+                    () => networkApi.setTransparentEnabled(checked),
+                    checked
+                      ? t("net.transparent.enabled_toast")
+                      : t("net.transparent.disabled_toast")
+                  )
+                  .then(() => {
+                    refresh();
+                  })
+              }
+            />
+          </>
+        }
+      >
+        <div
+          className="flex flex-wrap items-center gap-2 text-xs"
+          data-testid="transparent-extension-status"
+        >
+          <span className="text-text-secondary">
+            {t("net.transparent.extension_title")}
+          </span>
+          <Tag tone={extension.tone}>
+            {transparentService.platform_supported
+              ? t(extension.labelKey)
+              : t("net.sysproxy.state.unsupported")}
+          </Tag>
+          {transparentService.platform_supported && extension.ready && (
+            <span className="text-text-secondary">
+              {t("net.transparent.extension_status_normal")}
+            </span>
+          )}
+          <Link to="/network/extensions" className="link ml-auto">
+            {t("net.transparent.advanced_management")}
+          </Link>
+        </div>
+        {transparentService.platform_supported &&
+          !transparentPermissionMissing &&
+          !transparentService.gateway_ready &&
+          !transparentService.enabled && (
+            <p className="text-xs text-text-secondary">
+              {t("net.proxy.need_gateway")}
+            </p>
+          )}
+        {transparentService.enabled &&
+          !transparentLive &&
+          !transparentPermissionMissing && (
+            <Notice tone="warn">
+              {t("net.transparent.waiting_host", {
+                activation: transparentHost.activation_state,
+                connection: transparentHost.connection_state,
+              })}
+            </Notice>
+          )}
+        {transparentLive && (
+          <p className="text-xs text-text-secondary">
+            {t("net.transparent.dns_summary", {
+              mode: profile.dns.fake_ip
+                ? t("net.transparent.dns_mode_fake")
+                : t("net.transparent.dns_mode_direct"),
+              queries: dns.ingress.queries,
+            })}
+          </p>
+        )}
+        <details className="text-xs leading-5 text-text-secondary">
+          <summary className="cursor-pointer">
+            {transparentLive
+              ? t("net.transparent.summary_active", {
+                  clients: transparentService.connected_clients,
+                })
+              : t("net.transparent.requirements")}
+          </summary>
+          {transparentLive ? (
+            <>
+              <p>{t("net.transparent.active_hint")}</p>
+              <p>{t("net.dns.doh_boundary")}</p>
+            </>
+          ) : (
+            <>
+              <p>{t("net.transparent.summary")}</p>
+              <p>
+                {transparentPermissionMissing
+                  ? t("net.transparent.permission")
+                  : t("net.transparent.hint")}
+              </p>
+              {transparentService.enabled && (
+                <p>DNS · {t("net.transparent.dns_off")}</p>
+              )}
+            </>
+          )}
+        </details>
+      </Panel>
+      <Panel
+        title={t("net.transparent.tun_switch")}
+        actions={
+          <>
+            <Tag tone={tunSimulated ? "warn" : tunStatusTone}>
+              {tunSimulated ? t("net.proxy.simulation") : t(tunStatusKey)}
+            </Tag>
+            <Switch
+              label={t("net.transparent.tun_switch")}
+              checked={tunService.enabled}
+              disabled={
+                submit.busy ||
+                (!tunService.gateway_ready && !tunService.enabled) ||
+                (tunPermissionMissing && !tunService.enabled)
+              }
+              onChange={(checked) =>
+                void submit
+                  .run(
+                    () => networkApi.setTunEnabled(checked),
+                    checked
+                      ? t("net.tun.enabled_toast")
+                      : t("net.tun.disabled_toast")
+                  )
+                  .then(() => {
+                    refresh();
+                  })
+              }
+            />
+          </>
+        }
+      >
+        {tunSimulated && <Notice tone="warn">{t("net.tun.simulated")}</Notice>}
+        {tunService.mode_state === "conflict" ? (
+          <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+        ) : tunSimulated ? null : tunLive ? (
+          <p className="text-xs text-text-secondary">
+            {t("net.tun.active_hint")}
+          </p>
+        ) : tunPermissionMissing ? (
+          <div>
+            <Tag tone="warn">{t("net.tun.permission")}</Tag>
+          </div>
+        ) : tunService.enabled ? (
+          <Notice tone="warn">
+            {t("net.tun.waiting_host", {
+              activation: tunHost.activation_state,
+              connection: tunHost.connection_state,
+            })}
+          </Notice>
+        ) : (
+          !tunService.gateway_ready && (
+            <p className="text-xs text-text-secondary">
+              {t("net.proxy.need_gateway")}
+            </p>
+          )
+        )}
+        {!tunSimulated && (
+          <details className="text-xs leading-5 text-text-secondary">
+            <summary className="cursor-pointer">
+              {tunLive
+                ? t("net.tun.summary_active", {
+                    clients: tunService.connected_clients,
+                  })
+                : t("net.tun.summary")}
+            </summary>
+            <p>{t("net.transparent.tun_hint")}</p>
+          </details>
+        )}
+      </Panel>
+      {center.app_ingresses.length > 0 && (
+        <Link to="/network/apps" className="link self-start text-xs">
+          {t("net.proxy.app_ingress_link", { n: center.app_ingresses.length })}{" "}
+          →
+        </Link>
+      )}
+    </>
+  );
+  return (
+    <div className="flex w-full flex-col gap-4">
+      {res.error && <Notice tone="warn">{res.error}</Notice>}
+      {center.blocking_issues.length > 0 && (
+        <IssueList issues={center.blocking_issues} />
+      )}
+      {section === "proxy" && (
+        <div className="grid items-start gap-5 @min-[930px]/main:grid-cols-[minmax(0,1fr)_272px] @min-[1200px]/main:grid-cols-[minmax(0,1fr)_308px]">
+          <div className="flex min-w-0 flex-col gap-4">
+            <div className="grid grid-cols-2 gap-4">
+              <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+                {t("net.proxy.mode_col")}
+                <select
+                  className="form-input h-8 py-1 text-[13px] text-text-primary"
+                  value={profile.runtime.mode}
+                  onChange={(event) =>
+                    void saveRouting({
+                      mode: event.target.value as Profile["runtime"]["mode"],
                     })
                   }
                 >
-                  {t("net.delete")}
-                </Button>
-              </div>
-            ))}
+                  <option value="rule">{t("net.mode.rule")}</option>
+                  <option value="global">{t("net.mode.global")}</option>
+                  <option value="direct">{t("net.mode.direct")}</option>
+                </select>
+              </label>
+              <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+                {t("net.proxy.default_exit_col")}
+                <div className="min-w-0">
+                  <TargetSelect
+                    label={t("net.proxy.default_exit_col")}
+                    value={profile.runtime.default_target}
+                    nodes={nodes}
+                    groups={groups}
+                    allowReject={false}
+                    onChange={(target: Target) => void setDefaultExit(target)}
+                  />
+                </div>
+              </label>
+            </div>
+            {profile.runtime.mode === "direct" && (
+              <Notice tone="neutral">{t("net.proxy.direct_mode")}</Notice>
+            )}
+            {nodeList}
+            <div className="flex flex-wrap justify-between gap-2 text-xs">
+              <Link to="/network/rules" className="link">
+                {t("net.tab.rules")} →
+              </Link>
+              <Link to="/network/settings" className="link">
+                {t("net.proxy.manage_profiles")} →
+              </Link>
+            </div>
           </div>
-        )}
-      </Panel>
-
+          <div className="grid min-w-0 gap-4 @max-[930px]/main:grid-cols-2">
+            <Panel
+              title={t("net.proxy.scope")}
+              actions={
+                <Link className="link text-xs" to="/network/takeover">
+                  {t("net.proxy.manage")} →
+                </Link>
+              }
+            >
+              <dl className="divide-y divide-border text-[13px]">
+                <div className="flex items-center justify-between gap-2 py-2.5">
+                  <dt>{t("net.proxy.system_proxy_col")}</dt>
+                  <dd>
+                    <Tag
+                      tone={
+                        center.system_proxy.owned
+                          ? "live"
+                          : center.system_proxy.state === "occupied"
+                            ? "warn"
+                            : "neutral"
+                      }
+                    >
+                      {t(`net.sysproxy.state.${center.system_proxy.state}`)}
+                    </Tag>
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2.5">
+                  <dt>{t("net.transparent.title")}</dt>
+                  <dd>
+                    {transparentLive
+                      ? t("net.transparent.status.active")
+                      : transparentService.enabled
+                        ? t("net.transparent.status.pending")
+                        : transparentPermissionMissing
+                          ? t("net.proxy.unavailable_build")
+                          : t("net.transparent.status.off")}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-2.5">
+                  <dt>TUN</dt>
+                  <dd>
+                    {tunSimulated && tunService.enabled
+                      ? t("net.proxy.simulation")
+                      : t(tunStatusKey)}
+                  </dd>
+                </div>
+              </dl>
+              <p className="rounded-lg bg-card-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
+                {running
+                  ? center.gateway.listen
+                  : startModes.length
+                    ? t("net.proxy.start_scope", {
+                        modes: startModes.join(" / "),
+                      })
+                    : t("net.proxy.local_only")}
+              </p>
+              {(center.system_proxy.owned ||
+                center.system_proxy.recovery_pending ||
+                recovery.state === "conflict") &&
+                recoveryStatus}
+            </Panel>
+            <Panel
+              title={t("net.proxy.system_traffic")}
+              actions={
+                <Link to="/network/connections" className="link text-xs">
+                  {t("net.proxy.view_connections")} →
+                </Link>
+              }
+            >
+              <div className="flex flex-wrap justify-between gap-2 font-medium tabular-nums">
+                <span>↑ {formatRate(overview.upload_bytes_per_sec)}</span>
+                <span>↓ {formatRate(overview.download_bytes_per_sec)}</span>
+              </div>
+              <p className="text-xs leading-5 text-text-secondary">
+                {t("net.proxy.observation_hint")}
+              </p>
+              {running && (
+                <div className="flex flex-col gap-1 border-t border-border pt-3 text-xs text-text-secondary">
+                  <span>{t("net.proxy.live_traffic")}</span>
+                  <span>
+                    ↑ {formatRate(overview.connections.upload_bytes_per_sec)} ·
+                    ↓ {formatRate(overview.connections.download_bytes_per_sec)}
+                  </span>
+                  <span>
+                    ↑ {formatBytes(overview.connections.upload_bytes)} · ↓{" "}
+                    {formatBytes(overview.connections.download_bytes)}
+                  </span>
+                </div>
+              )}
+            </Panel>
+          </div>
+        </div>
+      )}
+      {groupList}
+      {subscriptionList}
+      {takeover}
+      <Dialog
+        open={confirmTakeover}
+        title={t("net.proxy.system_proxy_force")}
+        onClose={() => setConfirmTakeover(false)}
+        locked={submit.busy}
+        footer={
+          <>
+            <Button
+              disabled={submit.busy}
+              onClick={() => setConfirmTakeover(false)}
+            >
+              {t("net.cancel")}
+            </Button>
+            <Button
+              kind="primary"
+              busy={submit.busy}
+              disabled={
+                !canStartSystemProxy || center.system_proxy.state !== "occupied"
+              }
+              onClick={async () => {
+                const ok = await submit.run(() =>
+                  networkApi.setSystemProxy(true, true)
+                );
+                if (ok) setConfirmTakeover(false);
+                refresh();
+              }}
+            >
+              {t("net.proxy.force_confirm")}
+            </Button>
+          </>
+        }
+      >
+        <p>{localize(center.system_proxy.detail)}</p>
+        <p>{t("net.proxy.force_description")}</p>
+      </Dialog>
       <Dialog
         open={subRename !== null}
         title={t("net.proxy.rename_subscription")}

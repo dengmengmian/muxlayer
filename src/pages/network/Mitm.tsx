@@ -4,6 +4,7 @@ import { CopyAction } from "@/components/common/CopyAction";
 import {
   Button,
   Field,
+  UnsavedGuard,
   LoadFailed,
   Loading,
   Notice,
@@ -13,7 +14,13 @@ import {
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type { Profile } from "@/types/network";
-import { Panel, useLocalize, useResource, useSubmit } from "./shared";
+import {
+  ClearCaptureButton,
+  Panel,
+  useLocalize,
+  useResource,
+  useSubmit,
+} from "./shared";
 
 const loadMitm = () =>
   Promise.all([
@@ -120,6 +127,7 @@ export function Mitm() {
 
   return (
     <div className="flex flex-col gap-4">
+      <UnsavedGuard dirty={draft !== null} />
       {res.error && <Notice tone="warn">{res.error}</Notice>}
       <Notice tone="warn">{t("net.mitm.warning")}</Notice>
 
@@ -191,20 +199,10 @@ export function Mitm() {
             <Link to="/network/http" className="btn">
               {t("net.connections.http")}
             </Link>
-            <Button
-              kind="ghost"
-              busy={submit.busy}
-              onClick={() =>
-                void submit
-                  .run(
-                    () => networkApi.httpsDebugClearCapture(),
-                    t("net.mitm.clear")
-                  )
-                  .then(() => res.refreshSilent())
-              }
-            >
-              {t("net.mitm.clear")}
-            </Button>
+            <ClearCaptureButton
+              disabled={submit.busy || view.captured_requests === 0}
+              onCleared={res.refreshSilent}
+            />
           </div>
           <ul className="flex flex-col gap-1 text-xs text-text-secondary">
             {view.limitations.map((item, index) => (

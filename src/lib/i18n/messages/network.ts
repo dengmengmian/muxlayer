@@ -4,8 +4,56 @@ export const network: MessageTable = {
   "shell.network": ["网络", "Network"],
 
   "net.title": ["网络中心", "Network Center"],
-  "net.connect": ["连接", "Connect"],
-  "net.disconnect": ["断开", "Disconnect"],
+  "net.connect": ["启动本地代理", "Start local proxy"],
+  "net.group.proxy": ["代理", "Proxy"],
+  "net.group.activity": ["活动", "Activity"],
+  "net.group.routing": ["分流", "Routing"],
+  "net.group.debug": ["调试", "Debug"],
+  "net.group.settings": ["设置", "Settings"],
+  "net.tab.groups": ["策略组", "Groups"],
+  "net.tab.subscriptions": ["订阅", "Subscriptions"],
+  "net.tab.takeover": ["接管方式", "Traffic capture"],
+  "net.tab.lookup": ["DNS 查询", "DNS lookup"],
+  "net.tab.diagnostics": ["网络诊断", "Diagnostics"],
+  "net.tab.startup": ["启动与端口", "Startup & ports"],
+  "net.tab.terminal": ["终端代理", "Terminal proxy"],
+  "net.tab.extensions": ["系统扩展", "System extensions"],
+  "net.proxy.scope": ["接管范围", "Traffic capture"],
+  "net.proxy.manage": ["管理", "Manage"],
+  "net.proxy.unavailable_build": [
+    "当前构建不可用",
+    "Unavailable in this build",
+  ],
+  "net.proxy.simulation": ["模拟运行", "Simulation"],
+  "net.proxy.force_confirm": ["确认接管", "Confirm takeover"],
+  "net.proxy.force_description": [
+    "MuxLayer 将暂时覆盖其他应用的系统代理设置，停止接管时尝试恢复原设置。",
+    "MuxLayer will replace the other app’s system proxy settings and attempt to restore them when takeover ends.",
+  ],
+  "net.proxy.observation_hint": [
+    "系统观测包含未经过本地代理的流量。",
+    "System activity includes traffic outside the local proxy.",
+  ],
+  "net.proxy.view_connections": ["查看连接", "View connections"],
+  "net.proxy.start_scope": [
+    "启动时同时尝试开启 {modes}",
+    "Also requested on startup: {modes}",
+  ],
+  "net.proxy.local_only": [
+    "启动后仅监听本地端口",
+    "Starts a local listener only",
+  ],
+  "net.proxy.local_state": ["本地代理{state}", "Local proxy · {state}"],
+  "net.proxy.direct_mode": [
+    "直连模式下，默认出口选择暂不生效。",
+    "The default exit is inactive in direct mode.",
+  ],
+  "net.filter.clear": ["清除关联筛选", "Clear linked filter"],
+  "net.ai.evidence": ["关联依据", "Evidence"],
+  "net.connections.path": ["连接路径", "Connection path"],
+  "net.apps.actual": ["已有连接出口", "Existing connection exit"],
+  "net.apps.no_evidence": ["暂无可验证的连接", "No verified connection yet"],
+  "net.disconnect": ["停止本地代理", "Stop local proxy"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
   "net.empty": ["暂无数据", "No data yet"],
   "net.copy": ["复制", "Copy"],
@@ -33,17 +81,17 @@ export const network: MessageTable = {
   "net.state.failed": ["失败", "Failed"],
 
   "net.tab.overview": ["概览", "Overview"],
-  "net.tab.proxy": ["代理", "Proxy"],
-  "net.tab.apps": ["应用", "Apps"],
+  "net.tab.proxy": ["默认出口", "Default exit"],
+  "net.tab.apps": ["应用策略", "App policies"],
   "net.tab.connections": ["连接", "Connections"],
   "net.tab.processes": ["进程", "Processes"],
-  "net.tab.rules": ["规则", "Rules"],
+  "net.tab.rules": ["规则与规则集", "Rules & sets"],
   "net.tab.http": ["HTTP 请求", "HTTP"],
-  "net.tab.dns": ["DNS", "DNS"],
-  "net.tab.mitm": ["HTTPS 调试", "HTTPS debug"],
-  "net.tab.modules": ["模块", "Modules"],
+  "net.tab.dns": ["DNS 策略", "DNS policy"],
+  "net.tab.mitm": ["HTTPS 授权", "HTTPS authorization"],
+  "net.tab.modules": ["Surge 模块", "Surge modules"],
   "net.tab.ai": ["AI 链路", "AI paths"],
-  "net.tab.settings": ["网络设置", "Network settings"],
+  "net.tab.settings": ["配置管理", "Profiles"],
 
   "net.overview.probe": ["测速目标", "Probe target"],
   "net.proxy.group_name": ["策略组名称", "Group name"],
@@ -55,11 +103,6 @@ export const network: MessageTable = {
   "net.overview.observed_conn": ["系统可观测连接", "Observed connections"],
   "net.overview.observed_proc": ["可观测进程", "Observed processes"],
   "net.overview.system_proxy": ["系统代理", "System proxy"],
-  "net.overview.tun": ["通用 TUN", "General TUN"],
-  "net.overview.tun_state": [
-    "由 Packet Tunnel 扩展控制，默认关闭（需签名扩展与系统批准）",
-    "Controlled by the Packet Tunnel extension, off by default (requires signed extension and system approval)",
-  ],
   "net.overview.dns_cache": ["DNS 缓存", "DNS cache"],
   "net.overview.profile": ["当前配置", "Current profile"],
   "net.overview.revision": ["版本 {n}", "Revision {n}"],
@@ -276,10 +319,21 @@ export const network: MessageTable = {
   "net.rules.ai_host": ["上游域名", "Upstream host"],
   "net.rules.ai_add": ["添加供应商路由", "Add provider route"],
 
+  "net.http.detail": ["请求详情", "Request details"],
+  "net.ai.routing_scope": [
+    "按供应商上游域名和全局规则选择出口。暂不支持为每个 Agent 单独指定出口。",
+    "Routes use the provider’s upstream domain and global rules. Per-agent exits are unavailable.",
+  ],
+  "net.http.no_match": ["没有匹配的请求", "No matching requests"],
+  "net.mitm.clear_warning": [
+    "将删除全部抓包记录，包括未显示的记录。此操作无法撤销。",
+    "All captured requests will be deleted, including hidden records. This cannot be undone.",
+  ],
+  "net.mitm.clear_confirm": ["确认清空", "Clear all"],
   "net.http.title": ["HTTP 请求记录", "HTTP requests"],
   "net.http.empty": [
-    "还没有抓包记录。需先在“HTTPS 调试”中生成并信任调试 CA，并授权精确域名。",
-    "No captured requests yet. Generate and trust a debug CA and authorize exact hosts in HTTPS debug first.",
+    "暂无抓包记录。可在「HTTPS 授权」查看抓包设置。",
+    "No captures yet. Check capture settings under HTTPS authorization.",
   ],
   "net.http.url": ["URL", "URL"],
   "net.http.status": ["状态", "Status"],
@@ -323,8 +377,8 @@ export const network: MessageTable = {
     "Import the CA into the system keychain and mark it trusted; this app never modifies system trust automatically.",
   ],
   "net.mitm.limitation_http2": [
-    "M1 仅支持 HTTP/1.1；HTTP/2 会回退为未解密直通或因 ALPN 不匹配而失败。",
-    "M1 supports HTTP/1.1 only; HTTP/2 either stays blind-tunnelled or fails ALPN negotiation.",
+    "仅支持解密 HTTP/1.1。HTTP/2 可能直接通过或协商失败。",
+    "Only HTTP/1.1 can be decrypted. HTTP/2 may pass through or fail negotiation.",
   ],
 
   "net.dns.title": ["DNS 运行时", "DNS runtime"],
@@ -357,8 +411,8 @@ export const network: MessageTable = {
   "net.dns.add_server": ["添加 DNS 服务器", "Add DNS server"],
   "net.dns.add_split": ["添加分流", "Add split rule"],
   "net.dns.outbound_unsupported": [
-    "M1 不支持经代理出口解析 DNS（配置会在生效前被拒绝）",
-    "M1 does not support DNS over proxy outbounds (configs are rejected before activation)",
+    "DNS 查询支持系统解析或直连指定服务器。",
+    "DNS queries use the system resolver or connect directly to configured servers.",
   ],
   "net.dns.ingress_stats": [
     "接管查询 {queries} · Fake-IP 应答 {fake} · 直连解析 {direct} · 原样转发 {forwarded} · 拒绝 {rejected} · 失败 {failures}",
@@ -442,13 +496,14 @@ export const network: MessageTable = {
   "net.modules.preview_only": ["仅预览", "Preview only"],
   "net.modules.blockers": ["阻断原因", "Blockers"],
   "net.modules.external": [
-    "外部脚本（需单独授权，M1 不自动执行）",
-    "External scripts (need explicit approval; not executed in M1)",
+    "外部脚本（需单独授权，不自动执行）",
+    "External scripts (require authorization and do not run automatically)",
   ],
   "net.modules.rule_status": ["规则能力", "Rule support"],
   "net.modules.header_status": ["Header 改写能力", "Header rewrite support"],
 
-  "net.ai.title": ["AI 请求与网络路径", "AI requests & network paths"],
+  "net.ai.help": ["关联说明", "How matching works"],
+  "net.ai.connections": ["{n} 条连接", "{n} connections"],
   "net.ai.enabled": ["AI 网络路由已启用", "AI network routing enabled"],
   "net.ai.disabled": ["AI 网络路由未启用", "AI network routing disabled"],
   "net.ai.ingress": ["AI 入口", "AI ingress"],
@@ -474,8 +529,6 @@ export const network: MessageTable = {
   "net.settings.import_profile": ["导入原生配置", "Import native config"],
   "net.settings.export_profile": ["导出原生配置", "Export native config"],
   "net.settings.port": ["混合端口（0 为自动）", "Mixed port (0 = auto)"],
-  "net.settings.mode": ["分流模式", "Routing mode"],
-  "net.settings.default_target": ["默认出口", "Default exit"],
   "net.settings.system_proxy": [
     "连接时接管系统代理",
     "Take over system proxy when connecting",
@@ -486,13 +539,8 @@ export const network: MessageTable = {
   ],
   "net.settings.lan": ["LAN 代理", "LAN proxy"],
   "net.settings.lan_disabled": [
-    "M1 未实现带认证的 LAN 代理（开启后配置不可生效）",
-    "Authenticated LAN proxy is not implemented in M1 (enabling blocks activation)",
-  ],
-  "net.settings.tun": ["通用代理 TUN", "General proxy TUN"],
-  "net.settings.tun_disabled": [
-    "原生 TUN 默认关闭；由独立 Packet Tunnel 系统扩展控制，需要签名扩展与系统批准",
-    "Native TUN is off by default and controlled by a separate Packet Tunnel system extension requiring a signed extension and system approval",
+    "暂不支持带认证的局域网代理。",
+    "Authenticated LAN proxy is unavailable.",
   ],
   "net.settings.probe": ["测速目标", "Probe target"],
   "net.settings.probe_interval": ["测速间隔 (秒)", "Probe interval (s)"],
@@ -502,21 +550,15 @@ export const network: MessageTable = {
   "net.settings.diagnostics": ["网络诊断", "Diagnostics"],
 
   // ── M1-R2 product UI ───────────────────────────────────────
-  "net.advanced": ["高级", "Advanced"],
   "net.refresh": ["刷新", "Refresh"],
-  "net.header.connected": ["已连接", "Connected"],
-  "net.header.disconnected": ["未连接", "Disconnected"],
-  "net.header.current_exit": ["当前出口", "Current exit"],
-  "net.header.profile": ["当前配置", "Profile"],
-  "net.proxy.session": ["当前连接", "Current session"],
-  "net.proxy.live_traffic": ["实时流量", "Live traffic"],
+  "net.proxy.live_traffic": ["网关流量", "Gateway traffic"],
   "net.proxy.smart_apply": ["启用智能分流", "Enable smart routing"],
   "net.proxy.smart_need_exit": [
     "请选择代理节点或策略组（不能是 DIRECT）",
     "Choose a proxy node or group (not DIRECT)",
   ],
   "net.proxy.use_node": ["设为默认出口", "Set as default exit"],
-  "net.proxy.in_use": ["当前使用", "In use"],
+  "net.proxy.in_use": ["默认出口", "Default exit"],
   "net.proxy.search_node": [
     "搜索节点名称、协议或地址…",
     "Search nodes, protocol or address…",
@@ -557,10 +599,7 @@ export const network: MessageTable = {
     "跳过 TLS 证书校验（仅导入配置明确要求时）",
     "Skip TLS certificate verification (only for imported configs that require it)",
   ],
-  "net.proxy.manage_profiles": [
-    "配置管理与高级设置",
-    "Profiles & advanced settings",
-  ],
+  "net.proxy.manage_profiles": ["管理配置", "Manage profiles"],
   "net.proxy.app_ingress_link": ["应用代理入口 {n} 个", "{n} app ingress(es)"],
   "net.proxy.subscriptions_hint": [
     "更新订阅只替换节点，保留收藏、规则和应用策略。",
@@ -573,14 +612,6 @@ export const network: MessageTable = {
   "net.proxy.import_issues_link": [
     "导入提示 {n} 条 · 查看详情",
     "{n} import notes · View details",
-  ],
-  "net.proxy.tun_note": [
-    "TUN 是独立可选模式，默认关闭；开启后由 Packet Tunnel 系统扩展接管，不修改其他 VPN 配置。",
-    "TUN is a separate optional mode, off by default; when enabled the Packet Tunnel system extension takes over without modifying other VPN configurations.",
-  ],
-  "net.proxy.status_connected_hint": [
-    "连接后本机代理监听 {listen}",
-    "Local proxy listens on {listen} once connected",
   ],
   "net.proxy.system_proxy_off": ["未接管", "Not taken over"],
   "net.proxy.system_proxy_owned": ["已接管系统代理", "System proxy taken over"],
@@ -622,13 +653,13 @@ export const network: MessageTable = {
   ],
 
   "net.apps.scope_short": [
-    "应用策略通过专用本地代理入口生效：应用需指向该入口（复制启动环境或手动设置代理）。不遵循代理设置的应用不会被接管。",
-    "Per-app policies apply through a dedicated local proxy ingress. The app must point at it (copy launch env or set proxy manually); apps that ignore proxy settings are not intercepted.",
+    "仅接入专用代理入口的应用受策略控制",
+    "Policies apply only to apps using their dedicated proxy",
   ],
   "net.apps.why_not_all": ["为什么不是所有流量？", "Why not all traffic?"],
   "net.apps.why_detail": [
-    "透明应用代理尚未启用（需在代理页开启并完成 macOS 网络扩展授权），当前只有指向专用入口的应用流量会被策略约束；系统观测到的其他连接在连接页会标记为“仅观测”。",
-    "Transparent app proxy is not enabled yet (enable it on the Proxy page and complete the macOS Network Extension authorization). Only traffic pointed at the dedicated ingress follows the policy; other observed connections are marked “Observed only” on the Connections page.",
+    "在应用内设置代理或复制启动环境即可接入。忽略代理设置的应用需要在「代理 → 接管方式」开启透明应用代理并完成 macOS 授权。",
+    "Set the app proxy or copy the launch environment. For apps that ignore proxy settings, enable the transparent app proxy under Proxy → Traffic capture and approve it in macOS.",
   ],
   "net.apps.filter_active": ["已观测与策略", "Active & policies"],
   "net.apps.filter_running": ["运行中", "Running"],
@@ -648,8 +679,8 @@ export const network: MessageTable = {
   "net.apps.tag_observed": ["观测到", "Observed"],
   "net.apps.select_policy": ["网络策略", "Policy"],
   "net.apps.mode_help": [
-    "选择策略后立即保存；指定出口与自定义规则会打开详细设置。",
-    "Choosing a policy saves immediately; fixed exit and custom rules open detailed settings.",
+    "选择后自动保存，固定出口和自定义规则需另行设置。",
+    "Selections save automatically. Fixed exits and custom rules need setup.",
   ],
   "net.apps.exit_label": ["实际出口", "Actual exit"],
   "net.apps.guide_title": ["让应用使用该入口", "Point the app at this ingress"],
@@ -705,7 +736,6 @@ export const network: MessageTable = {
   "net.connections.tab.controlled": ["已接管", "Controlled"],
   "net.connections.tab.observed": ["仅观测", "Observed"],
   "net.connections.tab.history": ["历史连接", "History"],
-  "net.connections.tab.http": ["HTTP 请求", "HTTP"],
   "net.connections.sample": [
     "采样于 {time}，约每 2 秒刷新",
     "Sampled at {time}, refreshed about every 2s",
@@ -753,10 +783,6 @@ export const network: MessageTable = {
   "net.connections.observed_only_reason": [
     "仅系统观测，不经过代理网关，无法在此断开",
     "Observed only; not routed through the proxy, cannot disconnect here",
-  ],
-  "net.connections.stats": [
-    "已接管 {controlled} · 仅观测 {observed}",
-    "Controlled {controlled} · Observed {observed}",
   ],
   "net.connections.limitations_toggle": [
     "观测限制（{n}）",
@@ -830,9 +856,9 @@ export const network: MessageTable = {
     "Built-in v2fly CN domains (MIT) and APNIC CN prefixes; read-only, usable in rules and Clash GEOIP/GEOSITE import.",
   ],
   "net.rules.entries": ["{n} 条", "{n} entries"],
-  "net.rules.explain_body": [
-    "规则自上而下，先命中先生效。可在连接页查看每条连接实际命中的规则与出口。",
-    "Rules run top to bottom, first match wins. Open Connections to see each connection's matched rule and exit.",
+  "net.rules.missing": [
+    "当前全局规则中找不到「{id}」。",
+    "Rule “{id}” was not found in the current global rules.",
   ],
   "net.rules.builtin_cn_domains": ["国内域名", "CN domains"],
   "net.rules.builtin_cn_cidr": ["国内 IP", "CN IPs"],
@@ -851,8 +877,8 @@ export const network: MessageTable = {
   ],
 
   "net.settings.terminal_hint": [
-    "需先连接代理，以下终端命令才会生效。",
-    "Connect the proxy first; these terminal commands only work while connected.",
+    "启动本地代理后即可复制终端命令。",
+    "Start the local proxy to copy terminal commands.",
   ],
   "net.modules.status_effective": ["生效中", "Effective"],
   "net.modules.status_enabled_pending": [
@@ -968,16 +994,16 @@ export const network: MessageTable = {
   "net.apps.col.next": ["下一步", "Next step"],
   "net.apps.status.not_included": ["未纳入代理", "Not proxied"],
   "net.apps.status.system_route": [
-    "跟随系统代理 · 全局规则",
-    "Via system proxy · global rules",
+    "已观测 · 出口未知",
+    "Observed · exit unknown",
   ],
   "net.apps.status.system_route_hint": [
-    "当前经系统代理命中全局规则；要独立分流，请在上方选择策略并使用专用入口。",
-    "Connections follow the system proxy and global rules; choose a policy above and use its dedicated ingress for per-app routing.",
+    "查看连接以核对实际路径。",
+    "Inspect connections to verify the path.",
   ],
   "net.apps.system_route_note": [
-    "该应用当前没有独立应用策略。它的连接经由系统代理并按全局规则/域名规则分流，不属于独立 App 入口策略。",
-    "This app has no dedicated policy. Its connections follow the system proxy and global/domain rules, not a per-app ingress policy.",
+    "该应用当前没有独立应用策略。系统观测记录无法确认是否经过网关或使用了哪个出口。",
+    "No app policy is configured. System observations alone cannot verify gateway handling or the actual exit.",
   ],
   "net.apps.status.saved": ["已保存策略", "Policy saved"],
   "net.apps.status.waiting": ["等待首个请求", "Waiting for first request"],
@@ -1038,7 +1064,7 @@ export const network: MessageTable = {
     "The ingress becomes available after the proxy connects; the launch env can then be copied.",
   ],
   "net.apps.verified_title": ["最近真实连接", "Latest real connection"],
-  "net.apps.planned_title": ["线路策略（未验证）", "Route policy (unverified)"],
+  "net.apps.planned_title": ["配置策略", "Configured policy"],
   "net.apps.no_policy_title": ["尚未纳入代理", "Not proxied yet"],
   "net.apps.no_policy_body": [
     "此应用还没有应用策略。在列表的“线路策略”中选择直连、固定出口、智能分流或阻止；或先让应用显式使用顶部全局代理入口 127.0.0.1:{port}（仅对遵循代理设置的应用有效）。",
@@ -1180,24 +1206,22 @@ export const network: MessageTable = {
   "net.transparent.status.pending": ["等待系统扩展", "Waiting for extension"],
   "net.transparent.status.off": ["未启用", "Off"],
   "net.transparent.summary": [
-    "按应用策略接管不读取代理设置的软件；无需系统代理或 TUN。",
-    "Applies per-app policy to apps that ignore proxy settings, without the system proxy or TUN.",
+    "按应用策略接管忽略代理设置的软件，无需开启系统代理或 TUN。",
+    "Route apps that ignore proxy settings by policy without the system proxy or TUN.",
   ],
   "net.transparent.summary_active": [
     "内核流量正按应用策略接管（当前 IPC 客户端 {clients}）。",
     "App flows are being routed by policy (IPC clients: {clients}).",
   ],
+  "net.transparent.requirements": ["启用条件", "Requirements"],
   "net.transparent.hint": [
-    "启用应用分流需要 macOS 网络权限。完成授权后，你可以为不同软件选择不同网络线路；应用正常打开即可生效。",
-    "Enabling app routing needs macOS network permission. Once approved, each app uses its selected route when opened normally.",
+    "启动本地代理后，在 macOS 中批准网络扩展。",
+    "Start the local proxy and approve the network extension in macOS.",
   ],
-  "net.transparent.need_gateway": [
-    "请先在代理页连接本地代理，再开启透明应用代理。",
-    "Connect the local proxy first, then enable the transparent app proxy.",
-  ],
+  "net.proxy.need_gateway": ["请先启动本地代理", "Start the local proxy first"],
   "net.transparent.permission": [
-    "当前构建缺少已签名的透明代理系统扩展或 Network Extension 授权（entitlement / provisioning profile）。需要 Developer ID 签名与 macOS 系统批准后才能启用；在此之前不会伪造接管状态。",
-    "This build is missing the signed transparent proxy system extension or the Network Extension authorization (entitlement / provisioning profile). A Developer ID signature and macOS approval are required before it can be enabled; no takeover state is faked meanwhile.",
+    "需要已签名的透明代理系统扩展、网络扩展权限和 macOS 批准。",
+    "Requires a signed transparent proxy extension, Network Extension entitlements and macOS approval.",
   ],
   "net.transparent.waiting_host": [
     "已保存启用意图，但系统扩展尚未连接（激活：{activation}，连接：{connection}）。",
@@ -1225,12 +1249,12 @@ export const network: MessageTable = {
   ],
   "net.transparent.tun_switch": ["原生 TUN 模式", "Native TUN mode"],
   "net.transparent.tun_hint": [
-    "通过 Packet Tunnel 系统扩展接管系统 IP 数据包；与透明应用代理/系统代理互斥，应用身份只能标记为未知。未签名或未批准的扩展无法开启。",
-    "Takes over system IP packets via a Packet Tunnel system extension; mutually exclusive with transparent/system proxy, and app identity is unknown. Unsigned or unapproved extensions cannot start.",
+    "需要经签名和系统批准的 Packet Tunnel 扩展。TUN 无法可靠识别应用，按应用分流请使用透明应用代理。",
+    "Requires a signed, approved Packet Tunnel extension. Use the transparent app proxy for per-app routing because TUN cannot reliably identify apps.",
   ],
   "net.tun.simulated": [
-    "开发模式：当前使用本地 TUN 会话模拟器认证并连接 IPC 桥接；不会接管系统路由、DNS 或真实流量，也不是已签名的系统扩展。",
-    "Development mode: a local TUN session simulator authenticates to the IPC bridge; it does not take over routes, DNS or real traffic and is not a signed system extension.",
+    "本地 TUN 会话模拟器认证成功也不会接管系统路由、DNS 或真实流量。",
+    "The local TUN simulator does not take over system routes, DNS or real traffic, even after authentication.",
   ],
   "net.tun.enabled_toast": ["TUN 已启动", "TUN started"],
   "net.tun.disabled_toast": ["TUN 已停止", "TUN stopped"],
@@ -1240,13 +1264,9 @@ export const network: MessageTable = {
   "net.tun.status.stopping": ["停止中", "Stopping"],
   "net.tun.status.error": ["错误", "Error"],
   "net.tun.status.conflict": ["网络冲突", "Conflict"],
-  "net.tun.need_gateway": [
-    "请先连接本地代理，再开启 TUN",
-    "Connect the local gateway before enabling TUN",
-  ],
   "net.tun.permission": [
-    "当前应用包未内置或未通过签名/权限校验的 Packet Tunnel 扩展，无法开启 TUN",
-    "This app bundle does not contain a signed Packet Tunnel extension with the required entitlements; TUN cannot start",
+    "当前构建缺少可用的 Packet Tunnel 扩展",
+    "No usable Packet Tunnel extension in this build",
   ],
   "net.tun.waiting_host": [
     "等待 Packet Tunnel 扩展确认（activation: {activation} · connection: {connection}）",
@@ -1261,8 +1281,8 @@ export const network: MessageTable = {
     "TUN owns system traffic. TUN ingress cannot reliably identify apps; use the transparent app proxy for per-app policies.",
   ],
   "net.tun.summary": [
-    "独立 Packet Tunnel 数据面，默认关闭",
-    "Separate Packet Tunnel data plane, off by default",
+    "接管系统 IP 流量，与系统代理和透明应用代理互斥",
+    "Routes system IP traffic. Cannot run alongside the system or transparent app proxy.",
   ],
   "net.tun.summary_active": [
     "Packet Tunnel 已确认 · {clients} 个 IPC 客户端",
@@ -1303,8 +1323,6 @@ export const network: MessageTable = {
   "net.connections.failure.internal": ["内部错误", "Internal error"],
   "net.connections.source_filter": ["来源筛选", "Source filter"],
   "net.connections.source_filter.all": ["全部", "All"],
-  "net.connections.source_filter.controlled": ["已接管", "Controlled"],
-  "net.connections.source_filter.observed": ["仅观测", "Observed"],
   "net.connections.source_filter.transparent": [
     "Transparent Proxy",
     "Transparent Proxy",
@@ -1328,8 +1346,8 @@ export const network: MessageTable = {
   "net.connections.ingress.system_proxy": ["系统代理", "System proxy"],
   "net.connections.ingress.explicit": ["显式代理", "Explicit proxy"],
   "net.apps.scope_short_transparent": [
-    "透明应用代理已启用：按应用策略接管已授权软件的流量，无需环境变量或应用内代理设置。",
-    "Transparent app proxy is active: authorised apps follow their policy without env vars or in-app proxy settings.",
+    "透明应用代理已启用，已授权应用自动分流",
+    "Transparent proxy active for authorized apps",
   ],
   "net.apps.why_transparent_title": [
     "为什么需要系统扩展？",

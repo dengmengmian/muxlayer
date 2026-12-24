@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { PanelLeft, Settings, Plus } from "lucide-react";
 import { CLIENTS_NAV, PRIMARY_NAV, type NavEntry } from "@/app/routes";
@@ -23,6 +24,10 @@ function itemClass(compact: boolean, active: boolean) {
 export function Sidebar() {
   const { t } = useI18n();
   const { pathname, search } = useLocation();
+  const [networkPath, setNetworkPath] = useState("/network/proxy");
+  if (pathname.startsWith("/network/") && pathname !== networkPath) {
+    setNetworkPath(pathname);
+  }
   const current =
     pathname === "/" ? new URLSearchParams(search).get("client") : null;
   const clients = useClients((s) => s.value);
@@ -35,7 +40,7 @@ export function Sidebar() {
   const link = ({ to, labelKey, icon: Icon }: NavEntry) => (
     <NavLink
       key={to}
-      to={to}
+      to={to === "/network/proxy" ? networkPath : to}
       end={to === "/"}
       title={compact ? t(labelKey) : undefined}
       aria-label={t(labelKey)}

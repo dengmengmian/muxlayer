@@ -56,6 +56,15 @@ describe("Sidebar", () => {
     ]);
   });
 
+  it("returns to the last network section without replaying its search", () => {
+    renderWithProviders(<Sidebar />, { route: "/network/processes?pid=4321" });
+    fireEvent.click(screen.getByRole("link", { name: "Providers" }));
+    expect(screen.getByRole("link", { name: "Network" })).toHaveAttribute(
+      "href",
+      "/network/processes"
+    );
+  });
+
   it("links to usage and agent service from their workspaces", () => {
     const { unmount } = renderWithProviders(
       <TopBar onOpenSearch={() => {}} />,

@@ -90,7 +90,9 @@ export function Processes() {
   const { reveal } = useFiles();
   const res = useResource(loadProcesses, 3000);
   const submit = useSubmit();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pid = searchParams.get("pid");
+  const app = searchParams.get("app");
   const [tab, setTab] = useState<Tab>("all");
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [networkOnly, setNetworkOnly] = useState(false);
@@ -143,10 +145,12 @@ export function Processes() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allRows.filter((row) => {
+      if (pid !== null && String(row.proc.pid) !== pid) return false;
+      if (app !== null && row.appKey !== app) return false;
       if (networkOnly && !(row.traffic || row.conns > 0)) return false;
       return matches(row, q);
     });
-  }, [allRows, networkOnly, query]);
+  }, [allRows, networkOnly, query, pid, app]);
 
   const sortedRows = useMemo(() => {
     const compare = (left: ProcessRow, right: ProcessRow): number => {
@@ -456,6 +460,23 @@ export function Processes() {
             {localize(result.detail)} · PID {result.pid} · {result.waited_ms} ms
           </Notice>
         )}
+        {(pid !== null || app !== null) && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="truncate rounded-md bg-selected px-2 py-1.5">
+              {app ?? `PID ${pid}`}
+            </span>
+            <Button
+              kind="ghost"
+              onClick={() => {
+                setSearchParams({}, { replace: true });
+                setSelectedPid(null);
+                setSelectedAppKey(null);
+              }}
+            >
+              {t("net.filter.clear")}
+            </Button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
             label={t("net.tab.processes")}
@@ -475,7 +496,7 @@ export function Processes() {
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
             <input
               aria-label={t("net.search")}
-              className="form-input h-8 w-[230px] py-1 pl-7 text-xs"
+              className="form-input h-8 w-[230px] py-1 pl-7! text-xs"
               placeholder={t("net.processes.search")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -724,7 +745,7 @@ export function Processes() {
                 kind="ghost"
                 onClick={() =>
                   navigate(
-                    `/network/apps?q=${encodeURIComponent(
+                    `/network/apps?${selectedProcess.appKey ? "app" : "q"}=${encodeURIComponent(
                       selectedProcess.appKey ??
                         selectedProcess.appLabel ??
                         selectedProcess.proc.name
@@ -737,7 +758,9 @@ export function Processes() {
               <Button
                 kind="ghost"
                 onClick={() =>
-                  navigate(`/network/connections?q=${selectedProcess.proc.pid}`)
+                  navigate(
+                    `/network/connections?pid=${selectedProcess.proc.pid}`
+                  )
                 }
               >
                 {t("net.processes.view_connections")}
@@ -798,7 +821,7 @@ export function Processes() {
               <Button
                 onClick={() =>
                   navigate(
-                    `/network/apps?q=${encodeURIComponent(selectedApp.identityKey)}`
+                    `/network/apps?app=${encodeURIComponent(selectedApp.identityKey)}`
                   )
                 }
               >

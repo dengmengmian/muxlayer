@@ -4,6 +4,7 @@ import {
   Button,
   Dialog,
   Field,
+  UnsavedGuard,
   LoadFailed,
   Loading,
   Notice,
@@ -20,6 +21,7 @@ import type {
   Target,
 } from "@/types/network";
 import {
+  focusMatchedRule,
   configGroups,
   configNodes,
   Empty,
@@ -237,6 +239,7 @@ export function Rules() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
+      <UnsavedGuard dirty={rulesDraft !== null || aiDraft !== null} />
       {res.error && <Notice tone="warn">{res.error}</Notice>}
 
       <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
@@ -277,7 +280,15 @@ export function Rules() {
           </>
         }
       >
+        {focusId &&
+          focusId !== "__default__" &&
+          !rules.some((rule) => rule.id === focusId) && (
+            <Notice tone="warn">
+              {t("net.rules.missing", { id: focusId })}
+            </Notice>
+          )}
         <RuleEditor
+          focusId={focusId}
           rules={rules}
           onChange={setRulesDraft}
           nodes={nodes}
@@ -286,7 +297,12 @@ export function Rules() {
           allowReorder
           hits={hits}
         />
-        <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-xs text-text-secondary">
+        <div
+          aria-current={focusId === "__default__" ? "true" : undefined}
+          ref={focusId === "__default__" ? focusMatchedRule : undefined}
+          tabIndex={focusId === "__default__" ? -1 : undefined}
+          className="mt-1 flex scroll-m-4 flex-wrap items-center gap-2 rounded-md aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent border-t border-border pt-3 text-xs text-text-secondary"
+        >
           <span className="font-medium text-text-primary">
             {t("net.rules.default_rule")}
           </span>
@@ -314,13 +330,7 @@ export function Rules() {
               n: res.data.connections.gateway.connections.length,
             })}
           </span>
-          {focusId && (
-            <Tag tone="wait">
-              {t("net.connections.rule")} {focusId}
-            </Tag>
-          )}
         </div>
-        <p className="text-xs text-text-muted">{t("net.rules.explain_body")}</p>
       </Panel>
 
       <Panel
@@ -418,7 +428,7 @@ export function Rules() {
           </div>
         )}
         <div>
-          <Link to="/network/proxy" className="link text-[13px]">
+          <Link to="/network/groups" className="link text-[13px]">
             {t("net.proxy.groups")} →
           </Link>
         </div>

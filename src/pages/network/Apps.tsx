@@ -165,12 +165,13 @@ export function Apps() {
   const localize = useLocalize();
   const res = useResource(loadApps, 3000);
   const submit = useSubmit();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedApp = searchParams.get("app");
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [filter, setFilter] = useState<
     "active" | "running" | "policies" | "all"
-  >("active");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  >(linkedApp ? "all" : "active");
+  const [selectedKey, setSelectedKey] = useState<string | null>(linkedApp);
   const [form, setForm] = useState<PolicyForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -281,6 +282,7 @@ export function Apps() {
 
   const visible = catalog
     .filter((entry) => {
+      if (linkedApp !== null && entry.identityKey !== linkedApp) return false;
       if (filter === "active") {
         return Boolean(entry.policy || entry.observed);
       }
@@ -796,13 +798,10 @@ export function Apps() {
       .then(() => refresh());
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1120px] flex-1 gap-0">
+    <div className="mx-auto flex min-h-0 w-full flex-1 gap-0 [&>.inspector]:w-[42%] [&>.inspector]:min-w-[352px] [&>.inspector]:max-w-[560px]">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {res.error && <Notice tone="warn">{res.error}</Notice>}
-        <details
-          className="rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-[13px]"
-          open={transparentActive}
-        >
+        <details className="rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-[13px]">
           <summary className="cursor-pointer select-none text-text-secondary">
             {transparentActive
               ? t("net.apps.scope_short_transparent")
@@ -822,6 +821,22 @@ export function Apps() {
           </div>
         </details>
 
+        {linkedApp !== null && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="truncate rounded-md bg-selected px-2 py-1.5">
+              {linkedApp}
+            </span>
+            <Button
+              kind="ghost"
+              onClick={() => {
+                setSearchParams({}, { replace: true });
+                setSelectedKey(null);
+              }}
+            >
+              {t("net.filter.clear")}
+            </Button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
             label={t("net.apps.filter_active")}
@@ -838,7 +853,7 @@ export function Apps() {
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
             <input
               aria-label={t("net.search")}
-              className="form-input h-8 w-[240px] py-1 pl-7 text-xs"
+              className="form-input h-8 w-[240px] py-1 pl-7! text-xs"
               placeholder={t("net.apps.search_app")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -863,7 +878,14 @@ export function Apps() {
             <Empty>{t("net.apps.no_policies")}</Empty>
           ) : (
             <div className="surface-scroll min-h-0 flex-1 overflow-y-auto">
-              <table className="w-full min-w-[540px] border-collapse text-left text-[13px]">
+              <table
+                className={cn(
+                  "w-full border-collapse text-left text-[13px]",
+                  selected
+                    ? "@min-[941px]/main:[&_tr>*:nth-child(n+3)]:hidden"
+                    : "min-w-[540px]"
+                )}
+              >
                 <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                   <tr className="text-xs text-text-secondary">
                     <th className="px-4 py-2 font-medium">
@@ -884,7 +906,7 @@ export function Apps() {
                   {visible.map((entry) => {
                     const status = statusOf(entry);
                     const next = nextStepOf(entry, status);
-                    const connectionsTo = `/network/connections?q=${encodeURIComponent(entry.identityKey)}`;
+                    const connectionsTo = `/network/connections?app=${encodeURIComponent(entry.identityKey)}`;
                     return (
                       <tr
                         key={entry.identityKey}
@@ -954,14 +976,18 @@ export function Apps() {
                           onClick={(event) => event.stopPropagation()}
                         >
                           <div className="flex flex-col items-start gap-1">
-                            <span
-                              className={cn(
-                                "text-text-secondary [overflow-wrap:anywhere]",
-                                status.kind === "failed" && "text-error"
-                              )}
-                            >
-                              {next.hint}
-                            </span>
+                            {(status.kind === "failed" ||
+                              status.kind === "waiting" ||
+                              status.kind === "saved") && (
+                              <span
+                                className={cn(
+                                  "text-text-secondary [overflow-wrap:anywhere]",
+                                  status.kind === "failed" && "text-error"
+                                )}
+                              >
+                                {next.hint}
+                              </span>
+                            )}
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               {next.action && next.onAction && (
                                 <Button kind="ghost" onClick={next.onAction}>
@@ -976,7 +1002,7 @@ export function Apps() {
                                 {t("net.apps.next.connections")} →
                               </Link>
                               <Link
-                                to={`/network/processes?q=${encodeURIComponent(entry.label)}`}
+                                to={`/network/processes?app=${encodeURIComponent(entry.identityKey)}`}
                                 className="link text-xs"
                                 onClick={(event) => event.stopPropagation()}
                               >
@@ -1017,29 +1043,64 @@ export function Apps() {
       {selected && (
         <Inspector
           title={selected.label}
-          subtitle={selected.identityKey}
+          subtitle={
+            <span className="block truncate" title={selected.identityKey}>
+              {selected.identityKey}
+            </span>
+          }
+          actions={
+            selected.policy ? (
+              <Button kind="ghost" onClick={() => openEdit(selected.policy!)}>
+                {t("net.edit")}
+              </Button>
+            ) : undefined
+          }
           onClose={() => setSelectedKey(null)}
         >
           <InspectorSection title={t("net.apps.details")}>
-            <div className="flex items-center gap-2.5">
-              <AppIcon
-                identityKey={selected.identityKey}
-                label={selected.label}
-                size={36}
-              />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">{selected.label}</div>
-                <div className="font-mono text-[11px] text-text-muted [overflow-wrap:anywhere]">
-                  {selected.identityKey}
-                </div>
+            <div className="grid min-w-0 grid-cols-2 gap-3 rounded-lg bg-card-secondary p-3 text-[13px]">
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <p className="mb-1 text-xs text-text-secondary">
+                  {t("net.apps.planned_title")}
+                </p>
+                {exitOf(selected)}
               </div>
-              {selectedState && (
-                <Tag tone={selectedState.tone}>{selectedState.label}</Tag>
-              )}
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <p className="mb-1 text-xs text-text-secondary">
+                  {t("net.apps.actual")}
+                </p>
+                {selectedState?.kind === "verified" && selectedState.connection
+                  ? connectionExit(selectedState.connection)
+                  : selectedState?.oldConnection
+                    ? connectionExit(selectedState.oldConnection)
+                    : t("net.apps.no_evidence")}
+              </div>
             </div>
-            <KeyValue label={t("net.apps.planned_title")}>
-              {exitOf(selected)}
-            </KeyValue>
+            {selectedState && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Tag tone={selectedState.tone}>{selectedState.label}</Tag>
+                <span className="text-xs leading-5 text-text-secondary">
+                  {nextStepOf(selected, selectedState).hint}
+                </span>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-3 text-xs">
+              <Link
+                className="link"
+                to={`/network/connections?app=${encodeURIComponent(selected.identityKey)}`}
+              >
+                {t("net.apps.next.connections")} →
+              </Link>
+              <Link
+                className="link"
+                to={`/network/processes?app=${encodeURIComponent(selected.identityKey)}`}
+              >
+                {t("net.tab.processes")} →
+              </Link>
+              <Link className="link" to="/network/takeover">
+                {t("net.tab.takeover")} →
+              </Link>
+            </div>
             <KeyValue label={t("net.apps.ingress")} mono>
               {selected.policy
                 ? (selected.policyView?.listen ??
@@ -1102,12 +1163,6 @@ export function Apps() {
                   )}
                 </Notice>
               )}
-              <Link
-                to={`/network/connections?q=${encodeURIComponent(selected.identityKey)}`}
-                className="link text-xs"
-              >
-                {t("net.apps.next.connections")} →
-              </Link>
             </InspectorSection>
           )}
 
@@ -1124,12 +1179,6 @@ export function Apps() {
               <Notice tone="neutral">
                 {t("net.apps.connection_before_policy")}
               </Notice>
-              <Link
-                to={`/network/connections?q=${encodeURIComponent(selected.identityKey)}`}
-                className="link text-xs"
-              >
-                {t("net.apps.next.connections")} →
-              </Link>
             </InspectorSection>
           )}
 
@@ -1139,12 +1188,6 @@ export function Apps() {
                 title={t("net.apps.select_policy")}
                 action={
                   <div className="flex gap-1.5">
-                    <Button
-                      kind="ghost"
-                      onClick={() => openEdit(selected.policy!)}
-                    >
-                      {t("net.edit")}
-                    </Button>
                     <Button
                       kind="ghost"
                       onClick={() =>
@@ -1347,7 +1390,7 @@ export function Apps() {
                     <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
                     <input
                       aria-label={t("net.apps.pick_search")}
-                      className="form-input h-8 w-full py-1 pl-7 text-xs"
+                      className="form-input h-8 w-full py-1 pl-7! text-xs"
                       placeholder={t("net.apps.pick_search")}
                       value={pickerQuery}
                       onChange={(event) => setPickerQuery(event.target.value)}

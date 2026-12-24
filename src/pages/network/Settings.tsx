@@ -1,9 +1,11 @@
+import { Link } from "react-router-dom";
 import { useState } from "react";
 import { CopyAction } from "@/components/common/CopyAction";
 import {
   Button,
   Dialog,
   Field,
+  UnsavedGuard,
   LoadFailed,
   Loading,
   Notice,
@@ -12,14 +14,11 @@ import {
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
-import type { Profile, Target } from "@/types/network";
+import type { NetworkOverview, Profile } from "@/types/network";
 import {
-  configGroups,
-  configNodes,
   extensionStatus,
   IssueList,
   Panel,
-  TargetSelect,
   useLocalize,
   useNetworkChanged,
   useResource,
@@ -30,13 +29,11 @@ const loadSettings = () =>
   Promise.all([
     networkApi.getConfig(),
     networkApi.getActiveProfile(),
-    networkApi.overview(),
     networkApi.startupWarnings(),
     networkApi.transparentStatus(),
-  ]).then(([config, profile, overview, startupWarnings, transparent]) => ({
+  ]).then(([config, profile, startupWarnings, transparent]) => ({
     config,
     profile,
-    overview,
     startupWarnings,
     transparent,
   }));
@@ -47,8 +44,6 @@ interface SettingsForm {
   auto_connect: boolean;
   probe_target: string;
   probe_interval: string;
-  mode: Profile["runtime"]["mode"];
-  default_target: Target;
 }
 
 function toForm(profile: Profile): SettingsForm {
@@ -58,12 +53,16 @@ function toForm(profile: Profile): SettingsForm {
     auto_connect: profile.inbound.auto_connect,
     probe_target: profile.runtime.probe_target,
     probe_interval: String(profile.runtime.probe_interval_seconds),
-    mode: profile.runtime.mode,
-    default_target: profile.runtime.default_target,
   };
 }
 
-export function Settings() {
+export function Settings({
+  section,
+  overview,
+}: {
+  section: string;
+  overview: NetworkOverview | null;
+}) {
   const { t } = useI18n();
   const localize = useLocalize();
   const res = useResource(loadSettings, 0);
@@ -91,7 +90,7 @@ export function Settings() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { config, profile, overview, startupWarnings, transparent } = res.data;
+  const { config, profile, startupWarnings, transparent } = res.data;
   const extension = extensionStatus(transparent.host);
   const extensionPresent = Boolean(
     transparent.host.embedded &&
@@ -99,8 +98,6 @@ export function Settings() {
       transparent.host.activation_state === "activated")
   );
   const form = draft ?? toForm(profile);
-  const nodes = configNodes(profile.nodes);
-  const groups = configGroups(profile.groups);
   const refresh = () => void res.refreshSilent();
 
   const save = async () => {
@@ -129,8 +126,6 @@ export function Settings() {
       },
       runtime: {
         ...profile.runtime,
-        mode: form.mode,
-        default_target: form.default_target,
         probe_target: form.probe_target.trim(),
         probe_interval_seconds: interval,
       },
@@ -212,22 +207,26 @@ export function Settings() {
   };
 
   const listen =
-    overview.gateway.listen ?? `127.0.0.1:${profile.inbound.mixed_port}`;
-  const terminalEnv = [
-    `export HTTP_PROXY=http://${listen}`,
-    `export HTTPS_PROXY=http://${listen}`,
-    `export ALL_PROXY=socks5h://${listen}`,
-    `export NO_PROXY=localhost,127.0.0.1,::1`,
-    `export http_proxy=http://${listen}`,
-    `export https_proxy=http://${listen}`,
-    `export all_proxy=socks5h://${listen}`,
-    `export no_proxy=localhost,127.0.0.1,::1`,
-  ].join("\n");
+    overview?.gateway.state === "running" ? overview.gateway.listen : null;
+  const terminalEnv =
+    listen && !listen.endsWith(":0")
+      ? [
+          `export HTTP_PROXY=http://${listen}`,
+          `export HTTPS_PROXY=http://${listen}`,
+          `export ALL_PROXY=socks5h://${listen}`,
+          `export NO_PROXY=localhost,127.0.0.1,::1`,
+          `export http_proxy=http://${listen}`,
+          `export https_proxy=http://${listen}`,
+          `export all_proxy=socks5h://${listen}`,
+          `export no_proxy=localhost,127.0.0.1,::1`,
+        ].join("\n")
+      : null;
 
   return (
     <div className="flex flex-col gap-4">
+      <UnsavedGuard dirty={draft !== null} />
       {res.error && <Notice tone="warn">{res.error}</Notice>}
-      {overview.blocking_issues.length > 0 && (
+      {overview && overview.blocking_issues.length > 0 && (
         <Panel title={t("net.blocking_issues")}>
           <IssueList issues={overview.blocking_issues} />
         </Panel>
@@ -237,242 +236,215 @@ export function Settings() {
           <IssueList issues={profile.import_issues} />
         </Panel>
       )}
-      {startupWarnings.length > 0 && (
-        <Panel title={t("net.settings.diagnostics")}>
-          <IssueList
-            issues={startupWarnings.map((message) => ({
-              severity: "warning" as const,
-              code: "startup_warning",
-              field: "service",
-              message,
-            }))}
-          />
+      {section === "settings" && (
+        <Panel
+          title={t("net.settings.profile")}
+          hint={`${t("net.overview.profile")}: ${profile.name} · ${t("net.overview.revision", { n: profile.revision })}`}
+          actions={
+            <>
+              <Button onClick={() => setNewName("")}>
+                {t("net.settings.new_profile")}
+              </Button>
+              <Button kind="ghost" onClick={() => setImportText("")}>
+                {t("net.settings.import_profile")}
+              </Button>
+              <Button kind="ghost" onClick={() => void exportConfig()}>
+                {t("net.settings.export_profile")}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-1.5">
+            {config.profiles.map((item) => {
+              const active = item.id === config.active_profile;
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
+                >
+                  <span className="font-medium">{item.name}</span>
+                  {active && <Tag tone="live">{t("net.active")}</Tag>}
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-text-muted">
+                    {item.id}
+                  </span>
+                  <span className="text-xs text-text-secondary">
+                    {t("net.settings.profile_counts", {
+                      nodes: item.nodes.length,
+                      groups: item.groups.length,
+                      rules: item.rules.length,
+                    })}
+                  </span>
+                  {!active && (
+                    <Button
+                      kind="ghost"
+                      busy={submit.busy}
+                      onClick={() => setActive(item.id)}
+                    >
+                      {t("net.settings.active_profile")}
+                    </Button>
+                  )}
+                  {config.profiles.length > 1 && (
+                    <Button
+                      kind="ghost"
+                      disabled={active}
+                      onClick={() => setPendingDelete(item)}
+                    >
+                      {t("net.delete")}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </Panel>
       )}
 
-      <Panel
-        title={t("net.settings.profile")}
-        hint={`${t("net.overview.profile")}: ${profile.name} · ${t("net.overview.revision", { n: profile.revision })}`}
-        actions={
-          <>
-            <Button onClick={() => setNewName("")}>
-              {t("net.settings.new_profile")}
-            </Button>
-            <Button kind="ghost" onClick={() => setImportText("")}>
-              {t("net.settings.import_profile")}
-            </Button>
-            <Button kind="ghost" onClick={() => void exportConfig()}>
-              {t("net.settings.export_profile")}
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-1.5">
-          {config.profiles.map((item) => {
-            const active = item.id === config.active_profile;
-            return (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
+      {section === "startup" && (
+        <Panel
+          title={t("net.tab.startup")}
+          actions={
+            <>
+              {draft && (
+                <Button kind="ghost" onClick={() => setDraft(null)}>
+                  {t("net.cancel")}
+                </Button>
+              )}
+              <Button
+                kind="primary"
+                busy={submit.busy}
+                disabled={!draft}
+                onClick={() => void save()}
               >
-                <span className="font-medium">{item.name}</span>
-                {active && <Tag tone="live">{t("net.active")}</Tag>}
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-text-muted">
-                  {item.id}
-                </span>
-                <span className="text-xs text-text-secondary">
-                  {t("net.settings.profile_counts", {
-                    nodes: item.nodes.length,
-                    groups: item.groups.length,
-                    rules: item.rules.length,
-                  })}
-                </span>
-                {!active && (
-                  <Button
-                    kind="ghost"
-                    busy={submit.busy}
-                    onClick={() => setActive(item.id)}
-                  >
-                    {t("net.settings.active_profile")}
-                  </Button>
-                )}
-                {config.profiles.length > 1 && (
-                  <Button
-                    kind="ghost"
-                    disabled={active}
-                    onClick={() => setPendingDelete(item)}
-                  >
-                    {t("net.delete")}
-                  </Button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </Panel>
-
-      <Panel
-        title={t("net.tab.settings")}
-        actions={
-          <>
-            {draft && (
-              <Button kind="ghost" onClick={() => setDraft(null)}>
-                {t("net.cancel")}
+                {t("net.settings.save_basic")}
               </Button>
-            )}
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={!draft}
-              onClick={() => void save()}
-            >
-              {t("net.settings.save_basic")}
-            </Button>
-          </>
-        }
-      >
-        <Field label={t("net.settings.port")}>
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input w-[120px]"
-              inputMode="numeric"
-              value={form.mixed_port}
-              onChange={(e) =>
-                setDraft({ ...form, mixed_port: e.target.value })
-              }
-            />
-          )}
-        </Field>
-        <Field label={t("net.settings.mode")}>
-          {({ id }) => (
-            <select
-              id={id}
-              className="form-input"
-              value={form.mode}
-              onChange={(e) =>
-                setDraft({
-                  ...form,
-                  mode: e.target.value as Profile["runtime"]["mode"],
-                })
-              }
-            >
-              <option value="rule">{t("net.mode.rule")}</option>
-              <option value="global">{t("net.mode.global")}</option>
-              <option value="direct">{t("net.mode.direct")}</option>
-            </select>
-          )}
-        </Field>
-        <Field label={t("net.settings.default_target")}>
-          {() => (
-            <div className="min-w-0 flex-1">
-              <TargetSelect
-                label={t("net.settings.default_target")}
-                value={form.default_target}
-                nodes={nodes}
-                groups={groups}
-                allowReject={false}
-                onChange={(default_target) =>
-                  setDraft({ ...form, default_target })
+            </>
+          }
+        >
+          <Field label={t("net.settings.port")}>
+            {({ id }) => (
+              <input
+                id={id}
+                className="form-input w-[120px]"
+                inputMode="numeric"
+                value={form.mixed_port}
+                onChange={(e) =>
+                  setDraft({ ...form, mixed_port: e.target.value })
                 }
               />
+            )}
+          </Field>
+          <Field label={t("net.settings.probe")}>
+            {({ id }) => (
+              <input
+                id={id}
+                className="form-input font-mono text-xs"
+                value={form.probe_target}
+                onChange={(e) =>
+                  setDraft({ ...form, probe_target: e.target.value })
+                }
+              />
+            )}
+          </Field>
+          <Field label={t("net.settings.probe_interval")}>
+            {({ id }) => (
+              <input
+                id={id}
+                className="form-input w-[120px]"
+                inputMode="numeric"
+                value={form.probe_interval}
+                onChange={(e) =>
+                  setDraft({ ...form, probe_interval: e.target.value })
+                }
+              />
+            )}
+          </Field>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <label className="flex items-center gap-2">
+              <Switch
+                label={t("net.settings.system_proxy")}
+                checked={form.system_proxy}
+                onChange={(checked) =>
+                  setDraft({ ...form, system_proxy: checked })
+                }
+              />
+              {t("net.settings.system_proxy")}
+            </label>
+            <label className="flex items-center gap-2">
+              <Switch
+                label={t("net.settings.auto_connect")}
+                checked={form.auto_connect}
+                onChange={(checked) =>
+                  setDraft({ ...form, auto_connect: checked })
+                }
+              />
+              {t("net.settings.auto_connect")}
+            </label>
+          </div>
+          <div className="flex flex-col gap-1.5 rounded-lg bg-card-secondary p-3 text-xs">
+            <div>
+              <Tag>{t("net.disabled")}</Tag> {t("net.settings.lan")} —{" "}
+              {t("net.settings.lan_disabled")}
             </div>
-          )}
-        </Field>
-        <Field label={t("net.settings.probe")}>
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input font-mono text-xs"
-              value={form.probe_target}
-              onChange={(e) =>
-                setDraft({ ...form, probe_target: e.target.value })
-              }
-            />
-          )}
-        </Field>
-        <Field label={t("net.settings.probe_interval")}>
-          {({ id }) => (
-            <input
-              id={id}
-              className="form-input w-[120px]"
-              inputMode="numeric"
-              value={form.probe_interval}
-              onChange={(e) =>
-                setDraft({ ...form, probe_interval: e.target.value })
-              }
-            />
-          )}
-        </Field>
-        <div className="flex flex-wrap gap-x-5 gap-y-2">
-          <label className="flex items-center gap-2">
-            <Switch
-              label={t("net.settings.system_proxy")}
-              checked={form.system_proxy}
-              onChange={(checked) =>
-                setDraft({ ...form, system_proxy: checked })
-              }
-            />
-            {t("net.settings.system_proxy")}
-          </label>
-          <label className="flex items-center gap-2">
-            <Switch
-              label={t("net.settings.auto_connect")}
-              checked={form.auto_connect}
-              onChange={(checked) =>
-                setDraft({ ...form, auto_connect: checked })
-              }
-            />
-            {t("net.settings.auto_connect")}
-          </label>
-        </div>
-        <div className="flex flex-col gap-1.5 rounded-lg bg-card-secondary p-3 text-xs">
-          <div>
-            <Tag>{t("net.disabled")}</Tag> {t("net.settings.lan")} —{" "}
-            {t("net.settings.lan_disabled")}
+            <Link to="/network/takeover" className="link">
+              {t("net.tab.takeover")} →
+            </Link>
           </div>
-          <div>
-            <Tag>{t("net.disabled")}</Tag> {t("net.settings.tun")} —{" "}
-            {t("net.settings.tun_disabled")}
+          {formError && <Notice tone="bad">{formError}</Notice>}
+        </Panel>
+      )}
+
+      {section === "terminal" && overview && (
+        <Panel
+          title={t("net.settings.terminal_env")}
+          actions={
+            terminalEnv && (
+              <CopyAction
+                text={terminalEnv}
+                label={t("net.settings.copy_env")}
+              />
+            )
+          }
+        >
+          {terminalEnv ? (
+            <pre className="overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
+              {terminalEnv}
+            </pre>
+          ) : (
+            <Notice tone="neutral">
+              <Link className="link" to="/network/proxy">
+                {t("net.settings.terminal_hint")}
+              </Link>
+            </Notice>
+          )}
+        </Panel>
+      )}
+
+      {section === "diagnostics" && overview && (
+        <Panel title={t("net.settings.diagnostics")}>
+          {startupWarnings.map((message, index) => (
+            <Notice key={index} tone="warn">
+              {localize(message)}
+            </Notice>
+          ))}
+          <div className="flex flex-col gap-1 text-xs text-text-secondary">
+            <span>
+              {t("net.overview.system_proxy")}:{" "}
+              {t(`net.sysproxy.state.${overview.system_proxy.state}`)} ·{" "}
+              {localize(overview.system_proxy.detail)}
+            </span>
+            <span>
+              {t("net.overview.dns_cache")}: {overview.dns_cache_entries}
+            </span>
+            <span>
+              {t("net.overview.observed_conn")}: {overview.observed_connections}{" "}
+              · {t("net.overview.observed_proc")}: {overview.observed_processes}
+            </span>
+            <Link to="/network/takeover" className="link">
+              {t("net.tab.takeover")} →
+            </Link>
           </div>
-        </div>
-        {formError && <Notice tone="bad">{formError}</Notice>}
-      </Panel>
-
-      <Panel
-        title={t("net.settings.terminal_env")}
-        hint={`${listen} · ${profile.runtime.probe_target}`}
-        actions={
-          <CopyAction text={terminalEnv} label={t("net.settings.copy_env")} />
-        }
-      >
-        {overview.gateway.state !== "running" && (
-          <Notice tone="warn">{t("net.settings.terminal_hint")}</Notice>
-        )}
-        <pre className="overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
-          {terminalEnv}
-        </pre>
-      </Panel>
-
-      <Panel title={t("net.settings.diagnostics")}>
-        <div className="flex flex-col gap-1 text-xs text-text-secondary">
-          <span>
-            {t("net.overview.system_proxy")}:{" "}
-            {t(`net.sysproxy.state.${overview.system_proxy.state}`)} ·{" "}
-            {localize(overview.system_proxy.detail)}
-          </span>
-          <span>
-            {t("net.overview.dns_cache")}: {overview.dns_cache_entries}
-          </span>
-          <span>
-            {t("net.overview.observed_conn")}: {overview.observed_connections} ·{" "}
-            {t("net.overview.observed_proc")}: {overview.observed_processes}
-          </span>
-          <span>
-            {t("net.overview.tun")}: {t("net.overview.tun_state")}
-          </span>
-        </div>
-      </Panel>
+        </Panel>
+      )}
 
       <Dialog
         open={newName !== null}
@@ -554,41 +526,43 @@ export function Settings() {
         />
       </Dialog>
 
-      <Panel title={t("net.transparent.advanced_title")}>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm">
-              {t("net.transparent.extension_title")}
-            </span>
-            <Tag tone={extension.tone}>{t(extension.labelKey)}</Tag>
-            {extension.ready && (
-              <span className="text-xs text-text-secondary">
-                {t("net.transparent.extension_status_normal")}
+      {section === "extensions" && (
+        <Panel title={t("net.transparent.advanced_title")}>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm">
+                {t("net.transparent.extension_title")}
               </span>
-            )}
+              <Tag tone={extension.tone}>{t(extension.labelKey)}</Tag>
+              {extension.ready && (
+                <span className="text-xs text-text-secondary">
+                  {t("net.transparent.extension_status_normal")}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-text-secondary">
+              {t("net.transparent.advanced_hint")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+              <Button
+                kind="danger"
+                disabled={!extensionPresent}
+                onClick={() => {
+                  setUninstallAck(false);
+                  setUninstallOpen(true);
+                }}
+              >
+                {t("net.transparent.uninstall")}
+              </Button>
+              {!extensionPresent && (
+                <span className="text-xs text-text-secondary">
+                  {t("net.transparent.uninstall_unavailable")}
+                </span>
+              )}
+            </div>
           </div>
-          <p className="text-xs text-text-secondary">
-            {t("net.transparent.advanced_hint")}
-          </p>
-          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-            <Button
-              kind="danger"
-              disabled={!extensionPresent}
-              onClick={() => {
-                setUninstallAck(false);
-                setUninstallOpen(true);
-              }}
-            >
-              {t("net.transparent.uninstall")}
-            </Button>
-            {!extensionPresent && (
-              <span className="text-xs text-text-secondary">
-                {t("net.transparent.uninstall_unavailable")}
-              </span>
-            )}
-          </div>
-        </div>
-      </Panel>
+        </Panel>
+      )}
 
       <Dialog
         open={uninstallOpen}

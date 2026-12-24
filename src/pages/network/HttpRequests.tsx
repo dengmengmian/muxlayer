@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  Button,
   Inspector,
   InspectorSection,
   LoadFailed,
@@ -17,7 +16,7 @@ import {
   KeyValue,
   Panel,
   useResource,
-  useSubmit,
+  ClearCaptureButton,
 } from "./shared";
 
 const loadRequests = () => networkApi.httpsDebugRequests();
@@ -43,7 +42,6 @@ function HeaderList({
 export function HttpRequests() {
   const { t } = useI18n();
   const res = useResource(loadRequests, 2500);
-  const submit = useSubmit();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
@@ -74,38 +72,38 @@ export function HttpRequests() {
         onRetry={() => void res.refresh()}
       />
     );
-  const selected = res.data.find((item) => item.id === selectedId) ?? null;
+  const selected = rows.find((item) => item.id === selectedId) ?? null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label={t("net.search")}
+          placeholder={t("net.search")}
           className="form-input h-8 max-w-[280px] py-1"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelectedId(null);
+          }}
         />
         <span className="flex-1" />
-        <Button
-          busy={submit.busy}
-          onClick={() =>
-            void submit
-              .run(
-                () => networkApi.httpsDebugClearCapture(),
-                t("net.mitm.clear")
-              )
-              .then(() => res.refreshSilent())
-          }
-        >
-          {t("net.mitm.clear")}
-        </Button>
+        <ClearCaptureButton
+          disabled={res.data.length === 0}
+          onCleared={async () => {
+            setSelectedId(null);
+            await res.refreshSilent();
+          }}
+        />
       </div>
       {res.error && <Notice tone="warn">{res.error}</Notice>}
       <div className="flex min-h-0 flex-1 gap-0">
         <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
           {rows.length === 0 ? (
             <Panel title={t("net.http.title")}>
-              <Empty>{t("net.http.empty")}</Empty>
+              <Empty>
+                {t(res.data.length ? "net.http.no_match" : "net.http.empty")}
+              </Empty>
             </Panel>
           ) : (
             <div className="surface-panel surface-scroll">
@@ -176,7 +174,7 @@ export function HttpRequests() {
         </div>
         {selected && (
           <Inspector
-            title={t("net.connections.detail")}
+            title={t("net.http.detail")}
             subtitle={`${selected.method} ${selected.host} · ${formatTime(selected.started_at_ms)}`}
             onClose={() => setSelectedId(null)}
           >
