@@ -2747,6 +2747,22 @@ async networkTransparentUninstall(confirm: boolean) : Promise<Result<string, App
     else return { status: "error", error: e  as any };
 }
 },
+async networkTunStatus() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_tun_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async networkSetTunEnabled(enabled: boolean) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_set_tun_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkProbeNode(nodeId: string) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_probe_node", { nodeId }) };

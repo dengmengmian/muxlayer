@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use meshvia_types::IpFamily;
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpStream;
 
 use crate::snapshot::{InterfaceKind, NetworkSnapshot, ProxyEndpoint, RouteDestination};
 
@@ -321,7 +320,7 @@ async fn detect_proxy_conflicts(
         }
         let reachable = tokio::time::timeout(
             PROXY_PROBE_TIMEOUT,
-            TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+            meshvia_connect::platform::connect_tcp(&endpoint.host, endpoint.port),
         )
         .await
         .map(|result| result.is_ok())

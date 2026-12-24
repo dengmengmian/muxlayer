@@ -119,6 +119,10 @@ pub struct TransparentBridgeOptions {
     /// Code-signing requirement the extension process must satisfy. `None` is
     /// only for local tests; production defaults to a fail-closed requirement.
     pub peer_requirement: Option<String>,
+    /// Physical interface used to bind gateway outbound sockets while a TUN
+    /// session is active. `None` auto-selects the underlay interface; tests
+    /// may pin `lo0` to keep loopback fixtures isolated.
+    pub tun_bypass_interface: Option<String>,
 }
 
 impl TransparentBridgeOptions {
@@ -128,8 +132,13 @@ impl TransparentBridgeOptions {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_TRANSPARENT_PEER_REQUIREMENT.to_owned());
+        let tun_bypass_interface = std::env::var("MUXLAYER_TUN_BYPASS_INTERFACE")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         Self {
             peer_requirement: Some(requirement),
+            tun_bypass_interface,
         }
     }
 }
@@ -427,6 +436,67 @@ struct ServerContext {
     peer_requirement: Option<String>,
     connected: Arc<AtomicU64>,
     bundle_cache: Arc<BundleIdCache>,
+    tun_bypass_interface: Option<String>,
+    tun_bypass_sessions: std::sync::Mutex<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunSessionReply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Holds the process-global gateway outbound bypass while one or more TUN
+/// sessions are active on this bridge. Reference counted per bridge so a
+/// disconnect of one session cannot unprotect another.
+struct TunBypassSession {
+    context: Arc<ServerContext>,
+}
+
+impl TunBypassSession {
+    fn acquire(context: &Arc<ServerContext>) -> Result<Self, MeshError> {
+        let mut sessions = context
+            .tun_bypass_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *sessions == 0 {
+            let interface =
+                match context.tun_bypass_interface.as_deref() {
+                    Some(name) => name.to_owned(),
+                    None => match meshvia_connect::platform::select_underlay_interface(None) {
+                        Ok(Some(interface)) => interface.name,
+                        Ok(None) => return Err(MeshError::with_context(
+                            meshvia_types::ErrorCode::PlatformUnsupported,
+                            "no physical underlay interface is available for TUN outbound bypass",
+                        )),
+                        Err(error) => return Err(error),
+                    },
+                };
+            meshvia_connect::platform::set_outbound_bypass_interface(&interface)?;
+        }
+        *sessions += 1;
+        drop(sessions);
+        Ok(Self {
+            context: context.clone(),
+        })
+    }
+}
+
+impl Drop for TunBypassSession {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .context
+            .tun_bypass_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *sessions > 0 {
+            *sessions -= 1;
+        }
+        if *sessions == 0 {
+            meshvia_connect::platform::clear_outbound_bypass_interface();
+        }
+    }
 }
 
 struct ClientGuard {
@@ -607,6 +677,35 @@ async fn handle_client(mut stream: UnixStream, context: Arc<ServerContext>) {
                 }
             }
             TransparentRequest::TunSession => {
+                let _bypass_guard = match TunBypassSession::acquire(&context) {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        let reply = TunSessionReply {
+                            ok: false,
+                            error: Some(
+                                error
+                                    .context
+                                    .clone()
+                                    .unwrap_or_else(|| error.code.name().to_owned()),
+                            ),
+                        };
+                        let _ = send_json_line(&mut stream, &reply).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                };
+                if send_json_line(
+                    &mut stream,
+                    &TunSessionReply {
+                        ok: true,
+                        error: None,
+                    },
+                )
+                .await
+                .is_err()
+                {
+                    return;
+                }
                 let plane = meshvia_gateway::tun::TunDataPlane::new(
                     context.runtime.clone(),
                     meshvia_gateway::tun::TunConfig::default(),
@@ -858,6 +957,8 @@ pub(crate) fn spawn_bridge(
         peer_requirement: options.peer_requirement.clone(),
         connected: connected.clone(),
         bundle_cache: Arc::new(BundleIdCache::new()),
+        tun_bypass_interface: options.tun_bypass_interface.clone(),
+        tun_bypass_sessions: std::sync::Mutex::new(0),
     });
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
@@ -949,6 +1050,7 @@ mod tests {
     fn production_options_require_a_signature_requirement() {
         let options = TransparentBridgeOptions {
             peer_requirement: None,
+            tun_bypass_interface: None,
         };
         assert!(options.peer_requirement.is_none());
         let default = TransparentBridgeOptions::production_default();

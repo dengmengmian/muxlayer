@@ -79,12 +79,14 @@ const loadProxy = () =>
     networkApi.getActiveProfile(),
     networkApi.overview(),
     networkApi.transparentStatus(),
+    networkApi.tunStatus(),
     networkApi.dnsState(),
-  ]).then(([center, profile, overview, transparent, dns]) => ({
+  ]).then(([center, profile, overview, transparent, tun, dns]) => ({
     center,
     profile,
     overview,
     transparent,
+    tun,
     dns,
   }));
 
@@ -283,9 +285,41 @@ export function Proxy() {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile, overview, transparent, dns } = res.data;
+  const { center, profile, overview, transparent, tun, dns } = res.data;
   const transparentService = transparent.service;
   const transparentHost = transparent.host;
+  const tunService = tun.service;
+  const tunHost = tun.host;
+  const tunLive =
+    tunService.enabled &&
+    tunService.bridge_running &&
+    tunService.mode_state === "connected" &&
+    tunHost.connection_state === "connected";
+  const tunPermissionMissing =
+    !tunHost.embedded ||
+    !tunHost.host_entitlement ||
+    tunHost.system_extension_install_entitlement === false;
+  const tunSimulated = tunHost.simulated === true;
+  const tunStatusKey = tunLive
+    ? "net.tun.status.active"
+    : tunService.mode_state === "conflict"
+      ? "net.tun.status.conflict"
+      : tunService.mode_state === "error"
+        ? "net.tun.status.error"
+        : tunService.mode_state === "stopping"
+          ? "net.tun.status.stopping"
+          : tunService.enabled || tunService.mode_state === "starting"
+            ? "net.tun.status.starting"
+            : "net.tun.status.off";
+  const tunStatusTone = tunLive
+    ? "live"
+    : tunService.mode_state === "conflict" || tunService.mode_state === "error"
+      ? "bad"
+      : tunService.enabled ||
+          tunService.mode_state === "starting" ||
+          tunService.mode_state === "stopping"
+        ? "warn"
+        : "neutral";
   const transparentLive =
     transparentService.enabled &&
     transparentService.bridge_running &&
@@ -878,16 +912,66 @@ export function Proxy() {
               {t("net.transparent.advanced_management")}
             </Link>
           </div>
-          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-            <Switch
-              label={t("net.transparent.tun_switch")}
-              checked={false}
-              disabled
-              onChange={() => {}}
-            />
+          <div className="flex flex-col gap-2 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Switch
+                label={t("net.transparent.tun_switch")}
+                checked={tunService.enabled}
+                disabled={
+                  submit.busy ||
+                  (!tunService.gateway_ready && !tunService.enabled) ||
+                  (tunPermissionMissing && !tunService.enabled)
+                }
+                onChange={(checked) =>
+                  void submit
+                    .run(
+                      () => networkApi.setTunEnabled(checked),
+                      checked
+                        ? t("net.tun.enabled_toast")
+                        : t("net.tun.disabled_toast")
+                    )
+                    .then(() => {
+                      refresh();
+                    })
+                }
+              />
+              <Tag tone={tunStatusTone}>{t(tunStatusKey)}</Tag>
+              <span className="min-w-0 flex-1 text-xs text-text-secondary">
+                {tunLive
+                  ? t("net.tun.summary_active", {
+                      clients: tunService.connected_clients,
+                    })
+                  : t("net.tun.summary")}
+              </span>
+            </div>
             <span className="text-xs text-text-secondary">
               {t("net.transparent.tun_hint")}
             </span>
+            {tunSimulated && (
+              <Notice tone="warn">{t("net.tun.simulated")}</Notice>
+            )}
+            {!tunService.gateway_ready && !tunService.enabled && (
+              <Notice tone="neutral">{t("net.tun.need_gateway")}</Notice>
+            )}
+            {tunPermissionMissing && !tunLive && (
+              <Notice tone="warn">{t("net.tun.permission")}</Notice>
+            )}
+            {tunService.mode_state === "conflict" && (
+              <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+            )}
+            {tunService.enabled &&
+              !tunLive &&
+              tunService.mode_state !== "conflict" && (
+                <Notice tone="warn">
+                  {t("net.tun.waiting_host", {
+                    activation: tunHost.activation_state,
+                    connection: tunHost.connection_state,
+                  })}
+                </Notice>
+              )}
+            {tunLive && (
+              <Notice tone="neutral">{t("net.tun.active_hint")}</Notice>
+            )}
           </div>
         </div>
       </Panel>

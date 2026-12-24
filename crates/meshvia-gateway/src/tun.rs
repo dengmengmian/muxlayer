@@ -15,8 +15,13 @@
 //!   and is recorded with ingress `tun` / protocol `tun_tcp` or `tun_udp`.
 //! - Inbound queues, concurrent flows, sockets, UDP ports and per-flow buffers
 //!   are bounded. Overflow is counted and dropped, never queued without bound.
-//! - Unsupported protocols and unsupported IPv6 extension/fragment headers are
-//!   rejected and counted, not forwarded around policy.
+//! - Unsupported protocols and unsupported IPv6 extension headers are
+//!   rejected with real ICMP/ICMPv6 errors (or counted when an error is
+//!   forbidden) instead of being silently forwarded around policy. IPv6
+//!   Fragment headers are bounded-reassembled; IPv4 fragmentation uses
+//!   smoltcp's bounded reassembler. ICMP Echo is not tunnelled over
+//!   application proxy protocols and returns an explicit administratively
+//!   prohibited error rather than a fabricated success or DIRECT fallback.
 //! - Route installation and bypass of the gateway's own upstream endpoints
 //!   belong to [`crate::mode`] and the platform adapter; this module never
 //!   mutates host networking.
@@ -70,6 +75,11 @@ pub const TUN_DEFAULT_TCP_CLOSING_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TUN_DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const TUN_DEFAULT_MAX_UDP_DATAGRAMS_PER_ASSOC: usize = 256;
 pub const TUN_DEFAULT_MAX_PENDING_UDP_RESPONSES: usize = 64;
+pub const TUN_DEFAULT_MAX_IPV6_REASSEMBLIES: usize = 8;
+pub const TUN_DEFAULT_IPV6_FRAGMENT_BUFFER_BYTES: usize = 65_535;
+pub const TUN_DEFAULT_MAX_IPV6_FRAGMENTS_PER_DATAGRAM: usize = 64;
+pub const TUN_DEFAULT_IPV6_FRAGMENT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const TUN_DEFAULT_IPV4_FRAGMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const TUN_IPV4_ADDRESS: Ipv4Address = Ipv4Address::new(192, 0, 2, 1);
 const TUN_IPV6_ADDRESS: Ipv6Address = Ipv6Address::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
@@ -92,6 +102,11 @@ pub struct TunConfig {
     pub duplex_bytes: usize,
     pub max_udp_datagrams_per_assoc: usize,
     pub max_pending_udp_responses: usize,
+    pub max_ipv6_reassemblies: usize,
+    pub ipv6_fragment_buffer_bytes: usize,
+    pub max_ipv6_fragments_per_datagram: usize,
+    pub ipv6_fragment_timeout: Duration,
+    pub ipv4_fragment_timeout: Duration,
     pub tcp_handshake_timeout: Duration,
     pub tcp_connect_timeout: Duration,
     pub tcp_idle_timeout: Duration,
@@ -117,6 +132,11 @@ impl Default for TunConfig {
             duplex_bytes: TUN_DEFAULT_DUPLEX_BYTES,
             max_udp_datagrams_per_assoc: TUN_DEFAULT_MAX_UDP_DATAGRAMS_PER_ASSOC,
             max_pending_udp_responses: TUN_DEFAULT_MAX_PENDING_UDP_RESPONSES,
+            max_ipv6_reassemblies: TUN_DEFAULT_MAX_IPV6_REASSEMBLIES,
+            ipv6_fragment_buffer_bytes: TUN_DEFAULT_IPV6_FRAGMENT_BUFFER_BYTES,
+            max_ipv6_fragments_per_datagram: TUN_DEFAULT_MAX_IPV6_FRAGMENTS_PER_DATAGRAM,
+            ipv6_fragment_timeout: TUN_DEFAULT_IPV6_FRAGMENT_TIMEOUT,
+            ipv4_fragment_timeout: TUN_DEFAULT_IPV4_FRAGMENT_TIMEOUT,
             tcp_handshake_timeout: TUN_DEFAULT_HANDSHAKE_TIMEOUT,
             tcp_connect_timeout: TUN_DEFAULT_CONNECT_TIMEOUT,
             tcp_idle_timeout: TUN_DEFAULT_TCP_IDLE_TIMEOUT,
@@ -155,6 +175,15 @@ impl TunConfig {
                 self.max_udp_datagrams_per_assoc,
             ),
             ("max_pending_udp_responses", self.max_pending_udp_responses),
+            ("max_ipv6_reassemblies", self.max_ipv6_reassemblies),
+            (
+                "ipv6_fragment_buffer_bytes",
+                self.ipv6_fragment_buffer_bytes,
+            ),
+            (
+                "max_ipv6_fragments_per_datagram",
+                self.max_ipv6_fragments_per_datagram,
+            ),
         ];
         for (name, value) in positive {
             if value == 0 {
@@ -186,6 +215,8 @@ impl TunConfig {
             || self.tcp_idle_timeout.is_zero()
             || self.tcp_closing_timeout.is_zero()
             || self.udp_idle_timeout.is_zero()
+            || self.ipv6_fragment_timeout.is_zero()
+            || self.ipv4_fragment_timeout.is_zero()
         {
             return Err(MeshError::with_context(
                 ErrorCode::InvalidConfiguration,
@@ -220,6 +251,18 @@ pub struct TunStats {
     pub udp_associations_active: u64,
     pub udp_associations_closed: u64,
     pub udp_ports_active: u64,
+    #[serde(default)]
+    pub ipv6_fragments_received: u64,
+    #[serde(default)]
+    pub ipv6_fragments_reassembled: u64,
+    #[serde(default)]
+    pub ipv6_fragments_dropped: u64,
+    #[serde(default)]
+    pub ipv6_fragment_reassembly_active: u64,
+    #[serde(default)]
+    pub icmp_errors_sent: u64,
+    #[serde(default)]
+    pub icmp_echo_rejected: u64,
 }
 
 #[derive(Clone)]
@@ -397,6 +440,8 @@ enum FragmentKind {
 enum L4Header {
     Tcp { src: u16, dst: u16, flags: u8 },
     Udp { src: u16, dst: u16 },
+    IcmpEchoRequest,
+    IcmpOther,
     FragmentedTcp,
     FragmentedUdp,
     LaterFragment { protocol: u8 },
@@ -414,8 +459,50 @@ struct ParsedPacket {
 enum PacketReject {
     TooLarge,
     Invalid(&'static str),
-    UnsupportedProtocol(u8),
-    UnsupportedExtension(u8),
+    UnsupportedProtocol { protocol: u8, pointer: usize },
+    UnsupportedExtension { value: u8, pointer: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ipv6FragmentHeader {
+    header_offset: usize,
+    /// Offset of the Next Header byte in the preceding header that points at
+    /// the Fragment header. Rewriting this byte removes the Fragment header.
+    previous_next_header_field: usize,
+    next_header: u8,
+    fragment_offset: usize,
+    more_fragments: bool,
+    identification: u32,
+}
+
+enum Ipv6Parse {
+    NoFragment {
+        next_header: u8,
+        transport_pointer: usize,
+    },
+    Fragment(Ipv6FragmentHeader),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Ipv6FragmentKey {
+    src: Ipv6Addr,
+    dst: Ipv6Addr,
+    identification: u32,
+    next_header: u8,
+}
+
+struct Ipv6FragmentAssembly {
+    unfragmentable: Vec<u8>,
+    total_len: Option<usize>,
+    fragments: BTreeMap<usize, Vec<u8>>,
+    received_bytes: usize,
+    updated: Instant,
+}
+
+enum FragmentedPacket {
+    Pass { packet: Vec<u8>, reassembled: bool },
+    Pending,
+    Drop,
 }
 
 fn parse_packet(packet: &[u8], mtu: usize) -> Result<ParsedPacket, PacketReject> {
@@ -467,7 +554,7 @@ fn parse_ipv4(packet: &[u8]) -> Result<ParsedPacket, PacketReject> {
     } else {
         FragmentKind::Unfragmented
     };
-    let l4 = parse_l4(packet, ihl, protocol, fragment, src, dst)?;
+    let l4 = parse_l4(packet, ihl, protocol, 9, fragment, src, dst)?;
     Ok(ParsedPacket {
         src,
         dst,
@@ -476,41 +563,109 @@ fn parse_ipv4(packet: &[u8]) -> Result<ParsedPacket, PacketReject> {
     })
 }
 
-fn parse_ipv6(packet: &[u8]) -> Result<ParsedPacket, PacketReject> {
+/// Validates the IPv6 base header and extension chain up to the transport.
+/// Only one leading Hop-by-Hop header is accepted because that is the limit
+/// of smoltcp 0.12; every other extension is reported with the exact Next
+/// Header field offset so the caller can emit ICMPv6 Parameter Problem.
+fn inspect_ipv6(packet: &[u8]) -> Result<Ipv6Parse, PacketReject> {
     if packet.len() < 40 {
         return Err(PacketReject::Invalid("ipv6 header short"));
     }
     let payload_len = usize::from(u16::from_be_bytes([packet[4], packet[5]]));
     if payload_len == 0 {
-        return Err(PacketReject::UnsupportedProtocol(0));
+        return Err(PacketReject::UnsupportedExtension {
+            value: 0,
+            pointer: 4,
+        });
     }
     if 40 + payload_len != packet.len() {
         return Err(PacketReject::Invalid("ipv6 payload length"));
     }
     let mut next_header = packet[6];
     let mut offset = 40usize;
-    let mut extension_headers = 0u8;
-    // smoltcp 0.12 parses a single Hop-by-Hop header and no other IPv6
-    // extension header. Anything else is rejected up front rather than fed to
-    // a stack that would silently drop it or misparse the transport.
-    while next_header == 0 {
-        extension_headers += 1;
-        if extension_headers > 1 {
-            return Err(PacketReject::UnsupportedExtension(next_header));
+    let mut transport_pointer = 6usize;
+    let mut hbh_seen = false;
+    loop {
+        match next_header {
+            0 => {
+                if hbh_seen || offset != 40 {
+                    return Err(PacketReject::UnsupportedExtension {
+                        value: 0,
+                        pointer: transport_pointer,
+                    });
+                }
+                hbh_seen = true;
+                if offset + 2 > packet.len() {
+                    return Err(PacketReject::Invalid("ipv6 hop-by-hop short"));
+                }
+                let extension_len = (usize::from(packet[offset + 1]) + 1) * 8;
+                if offset + extension_len > packet.len() {
+                    return Err(PacketReject::Invalid("ipv6 hop-by-hop length"));
+                }
+                transport_pointer = offset;
+                next_header = packet[offset];
+                offset += extension_len;
+            }
+            44 => {
+                if offset + 8 > packet.len() {
+                    return Err(PacketReject::Invalid("ipv6 fragment header short"));
+                }
+                let fragment_next = packet[offset];
+                let offset_flags = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+                let fragment_offset = usize::from(offset_flags >> 3) * 8;
+                let more_fragments = offset_flags & 0x0001 != 0;
+                let identification = u32::from_be_bytes([
+                    packet[offset + 4],
+                    packet[offset + 5],
+                    packet[offset + 6],
+                    packet[offset + 7],
+                ]);
+                return Ok(Ipv6Parse::Fragment(Ipv6FragmentHeader {
+                    header_offset: offset,
+                    previous_next_header_field: transport_pointer,
+                    next_header: fragment_next,
+                    fragment_offset,
+                    more_fragments,
+                    identification,
+                }));
+            }
+            43 | 50 | 51 | 59 | 60 => {
+                return Err(PacketReject::UnsupportedExtension {
+                    value: next_header,
+                    pointer: transport_pointer,
+                });
+            }
+            _ => break,
         }
-        if offset + 2 > packet.len() {
-            return Err(PacketReject::Invalid("ipv6 hop-by-hop short"));
-        }
-        let extension_len = (usize::from(packet[offset + 1]) + 1) * 8;
-        if offset + extension_len > packet.len() {
-            return Err(PacketReject::Invalid("ipv6 hop-by-hop length"));
-        }
-        next_header = packet[offset];
-        offset += extension_len;
     }
-    if matches!(next_header, 43 | 44 | 50 | 51 | 60 | 59) {
-        return Err(PacketReject::UnsupportedExtension(next_header));
-    }
+    Ok(Ipv6Parse::NoFragment {
+        next_header,
+        transport_pointer,
+    })
+}
+
+fn parse_ipv6(packet: &[u8]) -> Result<ParsedPacket, PacketReject> {
+    let (next_header, transport_pointer, offset) = match inspect_ipv6(packet)? {
+        Ipv6Parse::NoFragment {
+            next_header,
+            transport_pointer,
+        } => {
+            // Recompute the transport offset from the accepted extension
+            // chain. A Fragment header reaching parse_packet would mean the
+            // caller skipped reassembly, which must fail closed.
+            let mut offset = 40usize;
+            if packet[6] == 0 {
+                offset += (usize::from(packet[offset + 1]) + 1) * 8;
+            }
+            (next_header, transport_pointer, offset)
+        }
+        Ipv6Parse::Fragment(_) => {
+            return Err(PacketReject::UnsupportedExtension {
+                value: 44,
+                pointer: 6,
+            })
+        }
+    };
     let mut src_bytes = [0u8; 16];
     let mut dst_bytes = [0u8; 16];
     src_bytes.copy_from_slice(&packet[8..24]);
@@ -519,7 +674,15 @@ fn parse_ipv6(packet: &[u8]) -> Result<ParsedPacket, PacketReject> {
     let dst = IpAddr::V6(Ipv6Addr::from(dst_bytes));
     validate_ip_unicast(src, dst)?;
     let fragment = FragmentKind::Unfragmented;
-    let l4 = parse_l4(packet, offset, next_header, fragment, src, dst)?;
+    let l4 = parse_l4(
+        packet,
+        offset,
+        next_header,
+        transport_pointer,
+        fragment,
+        src,
+        dst,
+    )?;
     Ok(ParsedPacket {
         src,
         dst,
@@ -549,12 +712,42 @@ fn parse_l4(
     packet: &[u8],
     offset: usize,
     protocol: u8,
+    transport_pointer: usize,
     fragment: FragmentKind,
     src: IpAddr,
     dst: IpAddr,
 ) -> Result<L4Header, PacketReject> {
-    if !matches!(protocol, 6 | 17) {
-        return Err(PacketReject::UnsupportedProtocol(protocol));
+    if !matches!(protocol, 1 | 6 | 17 | 58) {
+        return Err(PacketReject::UnsupportedProtocol {
+            protocol,
+            pointer: transport_pointer,
+        });
+    }
+    if matches!(protocol, 1 | 58) {
+        if fragment != FragmentKind::Unfragmented {
+            // Fragmented ICMP to the TUN cannot be answered safely without
+            // reassembly; drop and count rather than emit an error about an
+            // incomplete message.
+            return Ok(L4Header::IcmpOther);
+        }
+        let payload = &packet[offset..];
+        if payload.len() < 8 {
+            return Err(PacketReject::Invalid("icmp header short"));
+        }
+        let valid = match (protocol, src, dst) {
+            (1, IpAddr::V4(_), IpAddr::V4(_)) => fold_sum(transport_sum(0, payload)) == 0xffff,
+            (58, IpAddr::V6(_), IpAddr::V6(_)) => transport_checksum_valid(58, src, dst, payload),
+            _ => false,
+        };
+        if !valid {
+            return Err(PacketReject::Invalid("icmp checksum"));
+        }
+        let echo_request = matches!((protocol, payload[0], payload[1]), (1, 8, 0) | (58, 128, 0));
+        return Ok(if echo_request {
+            L4Header::IcmpEchoRequest
+        } else {
+            L4Header::IcmpOther
+        });
     }
     if fragment == FragmentKind::Later {
         return Ok(match protocol {
@@ -623,7 +816,10 @@ fn parse_l4(
                 dst: dst_port,
             })
         }
-        _ => Err(PacketReject::UnsupportedProtocol(protocol)),
+        _ => Err(PacketReject::UnsupportedProtocol {
+            protocol,
+            pointer: transport_pointer,
+        }),
     }
 }
 
@@ -682,6 +878,223 @@ fn transport_checksum_valid(protocol: u8, src: IpAddr, dst: IpAddr, segment: &[u
     }
     sum = transport_sum(sum, segment);
     fold_sum(sum) == 0xffff
+}
+
+// ── ICMP / ICMPv6 error generation ───────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IcmpReplyKind {
+    AdministrativelyProhibited,
+    ProtocolUnreachable { pointer: usize },
+    FragmentationNeeded { mtu: u32 },
+    PacketTooBig { mtu: u32 },
+    ParameterProblem { code: u8, pointer: u32 },
+}
+
+fn ipv4_header_checksum(header: &mut [u8]) {
+    header[10] = 0;
+    header[11] = 0;
+    let checksum = !ones_complement_sum(header);
+    let bytes = checksum.to_be_bytes();
+    header[10] = bytes[0];
+    header[11] = bytes[1];
+}
+
+fn icmpv4_checksum(message: &mut [u8]) {
+    message[2] = 0;
+    message[3] = 0;
+    let checksum = !ones_complement_sum(message);
+    let bytes = checksum.to_be_bytes();
+    message[2] = bytes[0];
+    message[3] = bytes[1];
+}
+
+fn icmpv6_checksum(src: Ipv6Addr, dst: Ipv6Addr, message: &mut [u8]) {
+    message[2] = 0;
+    message[3] = 0;
+    let mut sum = 0u32;
+    sum = transport_sum(sum, &src.octets());
+    sum = transport_sum(sum, &dst.octets());
+    sum = transport_sum(sum, &(message.len() as u32).to_be_bytes());
+    sum = transport_sum(sum, &[0, 0, 0, 58]);
+    sum = transport_sum(sum, message);
+    let checksum = !fold_sum(sum);
+    let bytes = checksum.to_be_bytes();
+    message[2] = bytes[0];
+    message[3] = bytes[1];
+}
+
+/// RFC 1122/4443 forbid generating an ICMP error in response to another
+/// ICMP error. This inspects only the fixed header fields; malformed packets
+/// are not errors and can still receive a protocol/parameter error.
+fn is_icmp_error_packet(packet: &[u8]) -> bool {
+    let Some(first) = packet.first() else {
+        return false;
+    };
+    match first >> 4 {
+        4 if packet.len() >= 20 => {
+            let ihl = usize::from(packet[0] & 0x0f) * 4;
+            if packet[9] != 1 || ihl < 20 || packet.len() <= ihl {
+                return false;
+            }
+            matches!(packet[ihl], 3 | 4 | 5 | 11 | 12)
+        }
+        6 if packet.len() >= 48 && packet[6] == 58 => matches!(packet[40], 1..=4),
+        _ => false,
+    }
+}
+
+/// Builds a standards-shaped ICMPv4/ICMPv6 error for an offending packet.
+/// Returns `None` when an error must not be emitted (non-unicast source,
+/// non-initial fragment, truncated header, or unrepresentable family).
+fn build_icmp_reply(original: &[u8], kind: IcmpReplyKind) -> Option<Vec<u8>> {
+    let version = original.first()? >> 4;
+    match version {
+        4 => build_icmpv4_reply(original, kind),
+        6 => build_icmpv6_reply(original, kind),
+        _ => None,
+    }
+}
+
+fn build_icmpv4_reply(original: &[u8], kind: IcmpReplyKind) -> Option<Vec<u8>> {
+    if original.len() < 20 {
+        return None;
+    }
+    let ihl = usize::from(original[0] & 0x0f) * 4;
+    if ihl < 20 || ihl > original.len() {
+        return None;
+    }
+    let src = Ipv4Addr::new(original[12], original[13], original[14], original[15]);
+    let dst = Ipv4Addr::new(original[16], original[17], original[18], original[19]);
+    let unicast = |address: Ipv4Addr| {
+        !address.is_unspecified()
+            && !address.is_multicast()
+            && !address.is_broadcast()
+            && address != Ipv4Addr::BROADCAST
+    };
+    if !unicast(src) || !unicast(dst) {
+        return None;
+    }
+    let flags_fragment = u16::from_be_bytes([original[6], original[7]]);
+    if flags_fragment & 0x1fff != 0 {
+        // RFC 1122: never send an ICMP error about a non-initial fragment.
+        return None;
+    }
+    let (icmp_type, icmp_code, rest): (u8, u8, [u8; 4]) = match kind {
+        IcmpReplyKind::AdministrativelyProhibited => (3, 13, [0, 0, 0, 0]),
+        IcmpReplyKind::ProtocolUnreachable { .. } => (3, 2, [0, 0, 0, 0]),
+        IcmpReplyKind::FragmentationNeeded { mtu } | IcmpReplyKind::PacketTooBig { mtu } => {
+            let mtu = mtu.min(u32::from(u16::MAX)) as u16;
+            let bytes = mtu.to_be_bytes();
+            (3, 4, [0, 0, bytes[0], bytes[1]])
+        }
+        IcmpReplyKind::ParameterProblem { pointer, .. } => (12, 0, pointer.to_be_bytes()),
+    };
+    let copy_len = original.len().min(ihl + 8);
+    let icmp_len = 8 + copy_len;
+    let total_len = 20 + icmp_len;
+    if total_len > 576 || total_len > usize::from(u16::MAX) {
+        return None;
+    }
+    let mut response = vec![0u8; total_len];
+    response[0] = 0x45;
+    response[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+    response[8] = 64;
+    response[9] = 1;
+    response[12..16].copy_from_slice(&dst.octets());
+    response[16..20].copy_from_slice(&src.octets());
+    ipv4_header_checksum(&mut response[..20]);
+    response[20] = icmp_type;
+    response[21] = icmp_code;
+    response[24..28].copy_from_slice(&rest);
+    response[28..28 + copy_len].copy_from_slice(&original[..copy_len]);
+    icmpv4_checksum(&mut response[20..]);
+    Some(response)
+}
+
+fn build_icmpv6_reply(original: &[u8], kind: IcmpReplyKind) -> Option<Vec<u8>> {
+    if original.len() < 40 {
+        return None;
+    }
+    let src = Ipv6Addr::from(<[u8; 16]>::try_from(&original[8..24]).ok()?);
+    let dst = Ipv6Addr::from(<[u8; 16]>::try_from(&original[24..40]).ok()?);
+    let unicast = |address: Ipv6Addr| address != Ipv6Addr::UNSPECIFIED && !address.is_multicast();
+    if !unicast(src) || !unicast(dst) {
+        return None;
+    }
+    // Only the first fragment carries a Fragment header at offset 0; a
+    // nonzero fragment offset in the first extension slot must not provoke
+    // an ICMPv6 error (RFC 4443 §2.4(e)).
+    let (icmp_type, icmp_code, rest): (u8, u8, [u8; 4]) = match kind {
+        IcmpReplyKind::AdministrativelyProhibited => (1, 1, [0, 0, 0, 0]),
+        IcmpReplyKind::ProtocolUnreachable { pointer } => (4, 1, (pointer as u32).to_be_bytes()),
+        IcmpReplyKind::FragmentationNeeded { mtu } | IcmpReplyKind::PacketTooBig { mtu } => {
+            (2, 0, mtu.to_be_bytes())
+        }
+        IcmpReplyKind::ParameterProblem { code, pointer } => (4, code, pointer.to_be_bytes()),
+    };
+    let copy_len = original.len().min(1232);
+    let payload_len = 8 + copy_len;
+    if payload_len > usize::from(u16::MAX) {
+        return None;
+    }
+    let mut response = vec![0u8; 40 + payload_len];
+    response[0] = 0x60;
+    response[4..6].copy_from_slice(&(payload_len as u16).to_be_bytes());
+    response[6] = 58;
+    response[7] = 64;
+    response[8..24].copy_from_slice(&dst.octets());
+    response[24..40].copy_from_slice(&src.octets());
+    response[40] = icmp_type;
+    response[41] = icmp_code;
+    response[44..48].copy_from_slice(&rest);
+    response[48..48 + copy_len].copy_from_slice(&original[..copy_len]);
+    icmpv6_checksum(dst, src, &mut response[40..]);
+    Some(response)
+}
+
+/// Splits an IPv6 packet larger than the interface MTU into RFC 8200
+/// fragments. Only extension-free stack output is fragmented; a packet whose
+/// base Next Header is an extension header is dropped by returning no
+/// fragments so an unfragmentable header chain is never mis-split.
+fn fragment_ipv6_outbound(packet: &[u8], mtu: usize, identification: u32) -> Vec<Vec<u8>> {
+    if packet.len() < 40 || packet[0] >> 4 != 6 || mtu < 1280 {
+        return Vec::new();
+    }
+    let next_header = packet[6];
+    if !matches!(next_header, 1 | 6 | 17 | 58) {
+        return Vec::new();
+    }
+    let payload = &packet[40..];
+    if payload.len() + 40 <= mtu {
+        return vec![packet.to_vec()];
+    }
+    let chunk = ((mtu - 48) / 8) * 8;
+    if !(8..=65_528).contains(&chunk) {
+        return Vec::new();
+    }
+    let mut fragments = Vec::new();
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let end = (offset + chunk).min(payload.len());
+        let more_fragments = end < payload.len();
+        let fragment_payload = &payload[offset..end];
+        let mut fragment = vec![0u8; 48 + fragment_payload.len()];
+        fragment[0] = 0x60;
+        fragment[4..6].copy_from_slice(&((8 + fragment_payload.len()) as u16).to_be_bytes());
+        fragment[6] = 44;
+        fragment[7] = packet[7];
+        fragment[8..40].copy_from_slice(&packet[8..40]);
+        fragment[40] = next_header;
+        fragment[41] = 0;
+        let offset_flags = ((offset / 8) as u16) << 3 | u16::from(more_fragments);
+        fragment[42..44].copy_from_slice(&offset_flags.to_be_bytes());
+        fragment[44..48].copy_from_slice(&identification.to_be_bytes());
+        fragment[48..].copy_from_slice(fragment_payload);
+        fragments.push(fragment);
+        offset = end;
+    }
+    fragments
 }
 
 // ── bounded queue device for smoltcp ─────────────────────────────
@@ -1107,6 +1520,8 @@ struct TunCore {
     tcp_flows: BTreeMap<smoltcp::iface::SocketHandle, TcpFlow>,
     udp_ports: BTreeMap<u16, smoltcp::iface::SocketHandle>,
     udp_associations: BTreeMap<UdpKey, UdpAssociation>,
+    ipv6_fragments: BTreeMap<Ipv6FragmentKey, Ipv6FragmentAssembly>,
+    next_ipv6_fragment_id: u32,
     stats: StatsHandle,
     wake: Arc<Notify>,
 }
@@ -1139,6 +1554,12 @@ impl TunCore {
         // still has to exist because that is how smoltcp decides whether the
         // host would have sent the packet into this interface.
         iface.set_any_ip(true);
+        let reassembly_micros = config
+            .ipv4_fragment_timeout
+            .min(Duration::from_secs(60))
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        iface.set_reassembly_timeout(smoltcp::time::Duration::from_micros(reassembly_micros));
         Self {
             plane,
             iface,
@@ -1148,6 +1569,8 @@ impl TunCore {
             tcp_flows: BTreeMap::new(),
             udp_ports: BTreeMap::new(),
             udp_associations: BTreeMap::new(),
+            ipv6_fragments: BTreeMap::new(),
+            next_ipv6_fragment_id: (random_seed() as u32) | 1,
             stats,
             wake,
         }
@@ -1186,12 +1609,264 @@ impl TunCore {
         Some(handle)
     }
 
+    fn send_icmp_reply(&mut self, original: &[u8], kind: IcmpReplyKind) -> bool {
+        if is_icmp_error_packet(original) {
+            return false;
+        }
+        let Some(response) = build_icmp_reply(original, kind) else {
+            return false;
+        };
+        if self.device.tx.len() >= TUN_DEFAULT_DEVICE_TX_PACKETS {
+            self.stats.bump(|stats| {
+                stats.tx_queue_full = stats.tx_queue_full.saturating_add(1);
+            });
+            return false;
+        }
+        self.device.tx.push_back(response);
+        self.stats.bump(|stats| {
+            stats.icmp_errors_sent = stats.icmp_errors_sent.saturating_add(1);
+        });
+        true
+    }
+
+    fn expire_ipv6_fragments(&mut self, now: Instant) {
+        let timeout = self.plane.config.ipv6_fragment_timeout;
+        let before = self.ipv6_fragments.len();
+        self.ipv6_fragments
+            .retain(|_, assembly| now.saturating_duration_since(assembly.updated) < timeout);
+        let expired = before - self.ipv6_fragments.len();
+        if expired > 0 {
+            let active = self.ipv6_fragments.len() as u64;
+            self.stats.bump(|stats| {
+                stats.ipv6_fragments_dropped =
+                    stats.ipv6_fragments_dropped.saturating_add(expired as u64);
+                stats.ipv6_fragment_reassembly_active = active;
+            });
+        }
+    }
+
+    fn remove_ipv6_fragment(&mut self, key: &Ipv6FragmentKey) {
+        if self.ipv6_fragments.remove(key).is_some() {
+            let active = self.ipv6_fragments.len() as u64;
+            self.stats.bump(|stats| {
+                stats.ipv6_fragment_reassembly_active = active;
+            });
+        }
+    }
+
+    fn finish_ipv6_fragments(
+        &mut self,
+        unfragmentable: Vec<u8>,
+        payload: &[u8],
+    ) -> FragmentedPacket {
+        let total_len = unfragmentable.len().saturating_add(payload.len());
+        if !(40..=TUN_FRAME_MAX_PACKET).contains(&total_len) {
+            self.stats.bump(|stats| {
+                stats.ipv6_fragments_dropped = stats.ipv6_fragments_dropped.saturating_add(1);
+            });
+            return FragmentedPacket::Drop;
+        }
+        let payload_len = (total_len - 40) as u16;
+        let mut rebuilt = unfragmentable;
+        rebuilt[4..6].copy_from_slice(&payload_len.to_be_bytes());
+        rebuilt.extend_from_slice(payload);
+        FragmentedPacket::Pass {
+            packet: rebuilt,
+            reassembled: true,
+        }
+    }
+
+    fn handle_ipv6_fragment(&mut self, packet: Vec<u8>) -> FragmentedPacket {
+        if packet.first().map(|byte| byte >> 4) != Some(6) {
+            return FragmentedPacket::Pass {
+                packet,
+                reassembled: false,
+            };
+        }
+        let fragment = match inspect_ipv6(&packet) {
+            Ok(Ipv6Parse::NoFragment { .. }) => {
+                return FragmentedPacket::Pass {
+                    packet,
+                    reassembled: false,
+                }
+            }
+            Ok(Ipv6Parse::Fragment(fragment)) => fragment,
+            // Let parse_packet classify malformed/unsupported headers so a
+            // single place owns stats and error generation.
+            Err(_) => {
+                return FragmentedPacket::Pass {
+                    packet,
+                    reassembled: false,
+                }
+            }
+        };
+        let payload_start = fragment.header_offset + 8;
+        if payload_start > packet.len() {
+            self.stats.bump(|stats| {
+                stats.ipv6_fragments_dropped = stats.ipv6_fragments_dropped.saturating_add(1);
+            });
+            return FragmentedPacket::Drop;
+        }
+        let payload = &packet[payload_start..];
+        if fragment.previous_next_header_field >= fragment.header_offset
+            || payload.is_empty()
+            || fragment.fragment_offset.saturating_add(payload.len()) > TUN_FRAME_MAX_PACKET - 40
+            || (fragment.more_fragments && payload.len() % 8 != 0)
+        {
+            self.stats.bump(|stats| {
+                stats.ipv6_fragments_dropped = stats.ipv6_fragments_dropped.saturating_add(1);
+            });
+            return FragmentedPacket::Drop;
+        }
+        let mut unfragmentable = packet[..fragment.header_offset].to_vec();
+        // Removing the Fragment header means re-linking the previous header
+        // straight to the fragmentable payload's first Next Header.
+        unfragmentable[fragment.previous_next_header_field] = fragment.next_header;
+
+        // An atomic fragment (offset 0, M=0) is semantically unfragmented.
+        if fragment.fragment_offset == 0 && !fragment.more_fragments {
+            return self.finish_ipv6_fragments(unfragmentable, payload);
+        }
+
+        let src = Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24]).unwrap_or([0; 16]));
+        let dst = Ipv6Addr::from(<[u8; 16]>::try_from(&packet[24..40]).unwrap_or([0; 16]));
+        let key = Ipv6FragmentKey {
+            src,
+            dst,
+            identification: fragment.identification,
+            next_header: fragment.next_header,
+        };
+        self.stats.bump(|stats| {
+            stats.ipv6_fragments_received = stats.ipv6_fragments_received.saturating_add(1);
+        });
+        if !self.ipv6_fragments.contains_key(&key) {
+            if self.ipv6_fragments.len() >= self.plane.config.max_ipv6_reassemblies {
+                self.stats.bump(|stats| {
+                    stats.ipv6_fragments_dropped = stats.ipv6_fragments_dropped.saturating_add(1);
+                });
+                return FragmentedPacket::Drop;
+            }
+            self.ipv6_fragments.insert(
+                key.clone(),
+                Ipv6FragmentAssembly {
+                    unfragmentable,
+                    total_len: None,
+                    fragments: BTreeMap::new(),
+                    received_bytes: 0,
+                    updated: Instant::now(),
+                },
+            );
+            let active = self.ipv6_fragments.len() as u64;
+            self.stats.bump(|stats| {
+                stats.ipv6_fragment_reassembly_active = active;
+            });
+        }
+
+        let max_fragments = self.plane.config.max_ipv6_fragments_per_datagram;
+        let max_bytes = self.plane.config.ipv6_fragment_buffer_bytes;
+        let mut drop_reason: Option<&'static str> = None;
+        let mut complete_payload: Option<Vec<u8>> = None;
+        {
+            let Some(entry) = self.ipv6_fragments.get_mut(&key) else {
+                return FragmentedPacket::Drop;
+            };
+            entry.updated = Instant::now();
+            let new_start = fragment.fragment_offset;
+            let new_end = new_start.saturating_add(payload.len());
+            let overlaps = entry.fragments.iter().any(|(&offset, existing)| {
+                new_start < offset.saturating_add(existing.len()) && offset < new_end
+            });
+            if overlaps {
+                drop_reason = Some("ipv6 fragment overlap");
+            } else if !entry.fragments.contains_key(&new_start)
+                && entry.fragments.len() >= max_fragments
+            {
+                drop_reason = Some("ipv6 fragment count limit");
+            } else if entry.received_bytes.saturating_add(payload.len()) > max_bytes {
+                drop_reason = Some("ipv6 fragment buffer limit");
+            } else if !fragment.more_fragments {
+                let total = new_start.saturating_add(payload.len());
+                match entry.total_len {
+                    Some(existing) if existing != total => {
+                        drop_reason = Some("ipv6 fragment total mismatch");
+                    }
+                    None => entry.total_len = Some(total),
+                    Some(_) => {}
+                }
+            } else if let Some(total) = entry.total_len {
+                if new_end > total {
+                    drop_reason = Some("ipv6 fragment beyond total");
+                }
+            }
+            if drop_reason.is_none() {
+                entry.received_bytes = entry.received_bytes.saturating_add(payload.len());
+                entry
+                    .fragments
+                    .insert(fragment.fragment_offset, payload.to_vec());
+                if let Some(total) = entry.total_len {
+                    let mut cursor = 0usize;
+                    let mut contiguous = true;
+                    for (&offset, data) in &entry.fragments {
+                        if offset != cursor {
+                            contiguous = false;
+                            break;
+                        }
+                        cursor = cursor.saturating_add(data.len());
+                    }
+                    if contiguous && cursor == total {
+                        let mut assembled = Vec::with_capacity(total);
+                        for data in entry.fragments.values() {
+                            assembled.extend_from_slice(data);
+                        }
+                        complete_payload = Some(assembled);
+                    }
+                }
+            }
+        }
+        if let Some(reason) = drop_reason {
+            self.remove_ipv6_fragment(&key);
+            self.stats.bump(|stats| {
+                stats.ipv6_fragments_dropped = stats.ipv6_fragments_dropped.saturating_add(1);
+            });
+            let _ = reason;
+            return FragmentedPacket::Drop;
+        }
+        if let Some(payload) = complete_payload {
+            let Some(entry) = self.ipv6_fragments.remove(&key) else {
+                return FragmentedPacket::Drop;
+            };
+            let active = self.ipv6_fragments.len() as u64;
+            self.stats.bump(|stats| {
+                stats.ipv6_fragment_reassembly_active = active;
+                stats.ipv6_fragments_reassembled =
+                    stats.ipv6_fragments_reassembled.saturating_add(1);
+            });
+            return self.finish_ipv6_fragments(entry.unfragmentable, &payload);
+        }
+        FragmentedPacket::Pending
+    }
+
     fn process_inbound(&mut self, packet: Vec<u8>) {
         self.stats
             .bump(|stats| stats.packets_in = stats.packets_in.saturating_add(1));
-        let parsed = match parse_packet(&packet, self.plane.config.mtu) {
+        self.expire_ipv6_fragments(Instant::now());
+        let (packet, reassembled) = match self.handle_ipv6_fragment(packet) {
+            FragmentedPacket::Pass {
+                packet,
+                reassembled,
+            } => (packet, reassembled),
+            FragmentedPacket::Pending => return,
+            FragmentedPacket::Drop => return,
+        };
+        let parse_limit = if reassembled {
+            TUN_FRAME_MAX_PACKET
+        } else {
+            self.plane.config.mtu
+        };
+        let parsed = match parse_packet(&packet, parse_limit) {
             Ok(parsed) => parsed,
             Err(reject) => {
+                let version = packet.first().map(|byte| byte >> 4);
                 self.stats.bump(|stats| match reject {
                     PacketReject::TooLarge => {
                         stats.packets_too_large = stats.packets_too_large.saturating_add(1)
@@ -1199,16 +1874,59 @@ impl TunCore {
                     PacketReject::Invalid(_) => {
                         stats.packets_invalid = stats.packets_invalid.saturating_add(1)
                     }
-                    PacketReject::UnsupportedProtocol(_)
-                    | PacketReject::UnsupportedExtension(_) => {
+                    PacketReject::UnsupportedProtocol { .. }
+                    | PacketReject::UnsupportedExtension { .. } => {
                         stats.packets_unsupported = stats.packets_unsupported.saturating_add(1)
                     }
                 });
+                match reject {
+                    PacketReject::TooLarge => {
+                        let mtu = self.plane.config.mtu as u32;
+                        let kind = if version == Some(6) {
+                            IcmpReplyKind::PacketTooBig { mtu }
+                        } else {
+                            IcmpReplyKind::FragmentationNeeded { mtu }
+                        };
+                        self.send_icmp_reply(&packet, kind);
+                    }
+                    PacketReject::UnsupportedProtocol { pointer, .. } => {
+                        self.send_icmp_reply(
+                            &packet,
+                            IcmpReplyKind::ProtocolUnreachable { pointer },
+                        );
+                    }
+                    PacketReject::UnsupportedExtension { pointer, .. } => {
+                        if version == Some(6) {
+                            self.send_icmp_reply(
+                                &packet,
+                                IcmpReplyKind::ParameterProblem {
+                                    code: 1,
+                                    pointer: pointer as u32,
+                                },
+                            );
+                        }
+                    }
+                    PacketReject::Invalid(_) => {}
+                }
                 return;
             }
         };
 
         match parsed.l4 {
+            L4Header::IcmpEchoRequest => {
+                // Application proxy protocols cannot carry ICMP. Returning an
+                // explicit administratively prohibited error is policy-safe
+                // (never a fabricated echo reply and never a DIRECT fallback).
+                self.stats.bump(|stats| {
+                    stats.icmp_echo_rejected = stats.icmp_echo_rejected.saturating_add(1);
+                });
+                self.send_icmp_reply(&packet, IcmpReplyKind::AdministrativelyProhibited);
+            }
+            L4Header::IcmpOther => {
+                self.stats.bump(|stats| {
+                    stats.packets_unsupported = stats.packets_unsupported.saturating_add(1);
+                });
+            }
             L4Header::Tcp { dst, flags, .. } => {
                 let is_syn = flags & 0x02 != 0 && flags & 0x10 == 0;
                 if is_syn && parsed.fragment != FragmentKind::Later {
@@ -1891,7 +2609,36 @@ impl TunCore {
 
     fn drain_outbound(&mut self, outbound: &mut mpsc::Sender<Vec<u8>>) -> bool {
         let mut progressed = false;
+        let mtu = self.plane.config.mtu;
         while let Some(packet) = self.device.tx.pop_front() {
+            let packet = if packet.first().map(|byte| byte >> 4) == Some(6) && packet.len() > mtu {
+                // smoltcp 0.12 can emit an IPv6 datagram larger than the
+                // interface MTU (for example a large UDP reply) but does not
+                // fragment IPv6 itself. Split it here with bounded fragments;
+                // extension-carrying output is dropped rather than mis-split.
+                let identification = self.next_ipv6_fragment_id;
+                self.next_ipv6_fragment_id = self.next_ipv6_fragment_id.wrapping_add(1);
+                let mut fragments = fragment_ipv6_outbound(&packet, mtu, identification);
+                let Some(first) = fragments.first().cloned() else {
+                    self.stats.bump(|stats| {
+                        stats.packets_dropped = stats.packets_dropped.saturating_add(1);
+                    });
+                    continue;
+                };
+                for extra in fragments.drain(1..).rev() {
+                    if self.device.tx.len() < TUN_DEFAULT_DEVICE_TX_PACKETS * 2 {
+                        self.device.tx.push_front(extra);
+                    } else {
+                        self.stats.bump(|stats| {
+                            stats.tx_queue_full = stats.tx_queue_full.saturating_add(1);
+                        });
+                        break;
+                    }
+                }
+                first
+            } else {
+                packet
+            };
             match outbound.try_send(packet) {
                 Ok(()) => progressed = true,
                 Err(mpsc::error::TrySendError::Full(packet)) => {
@@ -1968,10 +2715,21 @@ impl TunCore {
                 );
             }
         }
+        for assembly in self.ipv6_fragments.values() {
+            consider(
+                config
+                    .ipv6_fragment_timeout
+                    .saturating_sub(now.saturating_duration_since(assembly.updated)),
+            );
+        }
         next
     }
 
     async fn cleanup_all(&mut self) {
+        self.ipv6_fragments.clear();
+        self.stats.bump(|stats| {
+            stats.ipv6_fragment_reassembly_active = 0;
+        });
         let mut tasks = Vec::new();
         for (_, flow) in std::mem::take(&mut self.tcp_flows) {
             if let Some(task) = flow.relay_task {
@@ -2158,6 +2916,7 @@ impl TunDataPlane {
             }
             let mut worked = false;
             let mut inbound_closed = false;
+            core.expire_ipv6_fragments(Instant::now());
             for _ in 0..self.config.inbound_queue_packets {
                 match inbound_rx.try_recv() {
                     Ok(packet) => {
@@ -2381,6 +3140,60 @@ mod tests {
             parse_packet(&vec![0u8; 1501], 1500),
             Err(PacketReject::TooLarge)
         ));
+    }
+
+    #[test]
+    fn outbound_ipv6_fragmentation_respects_mtu_and_reassembles_payload() {
+        let src = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let dst = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+        let transport: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+        let mut packet = vec![0u8; 40 + transport.len()];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&(transport.len() as u16).to_be_bytes());
+        packet[6] = 17;
+        packet[7] = 63;
+        packet[8..24].copy_from_slice(&src.octets());
+        packet[24..40].copy_from_slice(&dst.octets());
+        packet[40..].copy_from_slice(&transport);
+
+        let fragments = fragment_ipv6_outbound(&packet, 1280, 0xdead_beef);
+        assert_eq!(fragments.len(), 3);
+        let mut reassembled = Vec::new();
+        for (index, fragment) in fragments.iter().enumerate() {
+            assert!(fragment.len() <= 1280);
+            assert_eq!(fragment[0] >> 4, 6);
+            assert_eq!(fragment[6], 44);
+            assert_eq!(fragment[7], 63);
+            assert_eq!(fragment[40], 17);
+            assert_eq!(&fragment[8..24], &src.octets());
+            assert_eq!(&fragment[24..40], &dst.octets());
+            assert_eq!(
+                u32::from_be_bytes([fragment[44], fragment[45], fragment[46], fragment[47]]),
+                0xdead_beef
+            );
+            let offset_flags = u16::from_be_bytes([fragment[42], fragment[43]]);
+            let offset = usize::from(offset_flags >> 3) * 8;
+            let more = offset_flags & 1 != 0;
+            assert_eq!(offset, reassembled.len());
+            assert_eq!(more, index + 1 < fragments.len());
+            reassembled.extend_from_slice(&fragment[48..]);
+        }
+        assert_eq!(reassembled, transport);
+
+        // Packets already within MTU stay unfragmented.
+        let small = vec![0u8; 1280];
+        let mut small_packet = small;
+        small_packet[0] = 0x60;
+        small_packet[4..6].copy_from_slice(&1240u16.to_be_bytes());
+        small_packet[6] = 17;
+        let unchanged = fragment_ipv6_outbound(&small_packet, 1280, 1);
+        assert_eq!(unchanged.len(), 1);
+        assert_eq!(unchanged[0], small_packet);
+
+        // Extension-carrying and invalid-MTU inputs are never mis-fragmented.
+        small_packet[6] = 0;
+        assert!(fragment_ipv6_outbound(&small_packet, 1280, 1).is_empty());
+        assert!(fragment_ipv6_outbound(&packet, 1024, 1).is_empty());
     }
 
     #[test]

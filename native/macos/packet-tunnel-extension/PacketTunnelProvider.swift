@@ -19,6 +19,11 @@ import Network
 import NetworkExtension
 import os
 
+private struct TunSessionReply: Codable {
+    let ok: Bool
+    let error: String?
+}
+
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.mengmian.agentgate.tun", category: "provider")
     private let stateQueue = DispatchQueue(label: "com.mengmian.agentgate.tun.state")
@@ -31,6 +36,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var pendingStart: ((Error?) -> Void)?
     private var tunnelSettings: NEPacketTunnelNetworkSettings?
     private var authenticated = false
+    private var sessionAccepted = false
     private var readInFlight = false
     private let maxPacketSize = 65_535
     private let highWaterBytes = 2 * 1024 * 1024
@@ -64,6 +70,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.pendingStart = completionHandler
             self.tunnelSettings = settings
             self.authenticated = false
+            self.sessionAccepted = false
             self.readInFlight = false
             self.lineAccumulator = LineAccumulator()
             self.frameAccumulator = FrameAccumulator()
@@ -109,6 +116,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             self.authenticated = false
+            self.sessionAccepted = false
             self.readInFlight = false
             let pending = self.pendingStart
             self.pendingStart = nil
@@ -136,12 +144,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if let object = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any],
            (object["op"] as? String) == "health" {
             let (alive, stoppingNow) = stateQueue.sync { (running, stopping) }
-            let (socketPresent, authed) = ioQueue.sync { (socket != nil, authenticated) }
+            let (socketPresent, authed, accepted) = ioQueue.sync {
+                (socket != nil, authenticated, sessionAccepted)
+            }
             reply = [
                 "ok": true,
                 "running": alive,
                 "healthy": !stoppingNow && socketPresent,
                 "authenticated": authed,
+                "session_accepted": accepted,
             ]
         }
         completionHandler?(try? JSONSerialization.data(withJSONObject: reply))
@@ -160,7 +171,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
                 authenticated = true
+                lineAccumulator = LineAccumulator()
                 socket?.write(Data("{\"op\":\"tun_session\"}\n".utf8))
+                return
+            }
+            return
+        }
+        if !sessionAccepted {
+            // The bridge only acknowledges the TUN session after the gateway
+            // outbound bypass is active; installing routes before this ack
+            // would blackhole traffic if the interface binding failed.
+            for line in lineAccumulator.append(data) {
+                guard let reply = try? IPCFrame.decode(TunSessionReply.self, from: line),
+                      reply.ok else {
+                    failStart("tun_session_rejected")
+                    return
+                }
+                sessionAccepted = true
+                lineAccumulator = LineAccumulator()
                 configureTunnel()
                 return
             }
@@ -254,6 +282,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         socket = nil
         tunnelSettings = nil
         authenticated = false
+        sessionAccepted = false
         logger.error("TUN start failed: \(reason, privacy: .public)")
         completion?(Self.tunnelError(code: 4, reason))
     }
@@ -268,6 +297,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         socket?.close()
         socket = nil
         authenticated = false
+        sessionAccepted = false
         logger.error("TUN bridge closed: \(reason, privacy: .public)")
         cancelTunnelWithError(Self.tunnelError(code: 5, "bridge_connection_closed"))
     }

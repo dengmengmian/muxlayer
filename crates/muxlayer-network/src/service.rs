@@ -20,6 +20,9 @@ use meshvia_gateway::dns_ingress::{
 };
 use meshvia_gateway::https_debug::{DebugCa, HttpRequestView, HttpsDebugSettings, HttpsDebugView};
 use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
+use meshvia_gateway::mode::{
+    EnvironmentOwnership, ModeError, ModeState, NetworkMode, NetworkModeOwnership,
+};
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
     AppIngressRuntimeView, GatewayConfig, GatewayOptions, GatewayProbe, GatewayRuntime,
@@ -29,7 +32,7 @@ use meshvia_gateway::sgmodule::{
     capabilities as module_capabilities, parse_module, preview as module_preview, InstalledModule,
     ModuleRegistry,
 };
-use meshvia_gateway::snapshot::ProxyEndpoint;
+use meshvia_gateway::snapshot::{InterfaceKind, ProxyEndpoint, RouteDestination};
 use meshvia_types::{ErrorCode, MeshError};
 use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
@@ -64,6 +67,17 @@ use crate::util::{
     generate_id, node_secret_reference, now_ms, rotated_node_secret_reference, secret_fingerprint,
     subscription_secret_reference,
 };
+
+fn mode_error_to_network(error: ModeError) -> NetworkError {
+    let code = match &error {
+        ModeError::UnsupportedCombination { .. } | ModeError::ExternalConflict { .. } => {
+            "network_mode_conflict"
+        }
+        ModeError::InvalidTransition { .. } => "network_mode_invalid_transition",
+        ModeError::InvalidBypassPlan(_) => "network_bypass_plan_invalid",
+    };
+    NetworkError::with_detail(code, "当前网络模式组合不允许", error.to_string())
+}
 
 const OBSERVER_INTERVAL: Duration = Duration::from_secs(2);
 const PROBE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -326,6 +340,22 @@ pub struct TransparentBridgeInfo {
     pub socket_path: String,
     pub token_path: String,
     pub protocol_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TunStatus {
+    pub platform_supported: bool,
+    pub enabled: bool,
+    pub bridge_running: bool,
+    pub gateway_ready: bool,
+    pub socket_path: Option<String>,
+    pub token_path: Option<String>,
+    pub protocol_version: u16,
+    pub connected_clients: u64,
+    pub mode_state: ModeState,
+    pub mode_detail: Option<String>,
+    pub detail: Option<String>,
+    pub bridge: Option<TransparentBridgeInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -737,6 +767,7 @@ pub struct NetworkService {
     ai_correlations: StdMutex<std::collections::VecDeque<AiCorrelation>>,
     transparent_bridge: StdMutex<Option<TransparentBridgeHandle>>,
     transparent_options: StdMutex<TransparentBridgeOptions>,
+    mode_ownership: StdMutex<NetworkModeOwnership>,
 }
 
 /// Spawn a detached same-user watchdog once per process. It waits for this
@@ -955,6 +986,7 @@ impl NetworkService {
             ai_correlations: StdMutex::new(std::collections::VecDeque::new()),
             transparent_bridge: StdMutex::new(None),
             transparent_options: StdMutex::new(TransparentBridgeOptions::production_default()),
+            mode_ownership: StdMutex::new(NetworkModeOwnership::new()),
         });
         {
             let hooks: Arc<dyn AiHooks> = service.clone();
@@ -3013,34 +3045,57 @@ impl NetworkService {
                     if self.spawn_watchdog {
                         spawn_proxy_watchdog_process(&self.state_dir);
                     }
-                    let manager = self.system_proxy.clone();
-                    let target_for_task = target.clone();
-                    let outcome = tokio::task::spawn_blocking(move || {
-                        manager.enable(&target_for_task, force_proxy)
-                    })
-                    .await
-                    .map_err(|error| {
-                        NetworkError::with_detail(
-                            "system_proxy_failed",
-                            "系统代理任务失败",
-                            error.to_string(),
-                        )
-                    })?;
-                    if let Err(error) = outcome {
+                    if let Err(error) =
+                        self.mode_start(NetworkMode::SystemProxy, &EnvironmentOwnership::default())
+                    {
                         warnings.push(format!(
                             "本地代理已启动，但系统代理未接管：{}",
-                            mesh_error_text(&error)
+                            error.message
                         ));
+                    } else {
+                        let manager = self.system_proxy.clone();
+                        let target_for_task = target.clone();
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            manager.enable(&target_for_task, force_proxy)
+                        })
+                        .await
+                        .map_err(|error| {
+                            NetworkError::with_detail(
+                                "system_proxy_failed",
+                                "系统代理任务失败",
+                                error.to_string(),
+                            )
+                        })?;
+                        match outcome {
+                            Ok(_) => self.mode_confirm_connected(NetworkMode::SystemProxy),
+                            Err(error) => {
+                                let detail = mesh_error_text(&error);
+                                self.mode_fail_start(NetworkMode::SystemProxy, &detail);
+                                warnings
+                                    .push(format!("本地代理已启动，但系统代理未接管：{detail}"));
+                            }
+                        }
                     }
                 }
             }
             if crate::transparent::platform_supported() {
                 if profile.inbound.transparent_enabled {
-                    if let Err(error) = self.start_transparent_bridge_inner() {
+                    if let Err(error) = self.mode_start(
+                        NetworkMode::TransparentProxy,
+                        &EnvironmentOwnership::default(),
+                    ) {
                         warnings.push(format!("透明应用代理桥接未能启动：{}", error.message));
+                    } else if let Err(error) = self.start_transparent_bridge_inner() {
+                        self.mode_fail_start(NetworkMode::TransparentProxy, &error.message);
+                        warnings.push(format!("透明应用代理桥接未能启动：{}", error.message));
+                    } else {
+                        self.runtime.resume_dns_ingress();
+                        self.mode_confirm_connected(NetworkMode::TransparentProxy);
                     }
-                } else {
+                } else if !self.mode_owns(NetworkMode::Tun) {
+                    self.mode_request_stop(NetworkMode::TransparentProxy);
                     self.stop_transparent_bridge_inner().await;
+                    self.mode_confirm_stopped(NetworkMode::TransparentProxy);
                 }
             }
             let system_proxy = self.system_proxy_status_async(&status).await?;
@@ -3050,19 +3105,33 @@ impl NetworkService {
                 warnings,
             })
         } else {
-            self.stop_transparent_bridge_inner().await;
+            if !self.mode_owns(NetworkMode::Tun) {
+                self.mode_request_stop(NetworkMode::TransparentProxy);
+                self.stop_transparent_bridge_inner().await;
+                self.mode_confirm_stopped(NetworkMode::TransparentProxy);
+            }
             // Restore the system proxy before the listener disappears.
             let status = self.runtime.status().await;
             let proxy_status = self.system_proxy_status_async(&status).await?;
             if proxy_status.owned {
+                self.mode_request_stop(NetworkMode::SystemProxy);
                 let manager = self.system_proxy.clone();
                 match tokio::task::spawn_blocking(move || manager.disable(false)).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => warnings.push(format!(
-                        "系统代理未能正常恢复：{}（已保留恢复记录）",
-                        mesh_error_text(&error)
-                    )),
-                    Err(error) => warnings.push(format!("系统代理恢复任务失败：{error}")),
+                    Ok(Ok(_)) => self.mode_confirm_stopped(NetworkMode::SystemProxy),
+                    Ok(Err(error)) => {
+                        self.mode_fail_connected(
+                            NetworkMode::SystemProxy,
+                            &mesh_error_text(&error),
+                        );
+                        warnings.push(format!(
+                            "系统代理未能正常恢复：{}（已保留恢复记录）",
+                            mesh_error_text(&error)
+                        ));
+                    }
+                    Err(error) => {
+                        self.mode_fail_connected(NetworkMode::SystemProxy, &error.to_string());
+                        warnings.push(format!("系统代理恢复任务失败：{error}"));
+                    }
                 }
             }
             let status = self.runtime.stop().await.map_err(NetworkError::from)?;
@@ -3221,7 +3290,21 @@ impl NetworkService {
                     "请先启动本地代理，再开启透明应用代理",
                 ));
             }
+            if self.mode_state(NetworkMode::TransparentProxy) == ModeState::Connected
+                && self.mode_owns(NetworkMode::TransparentProxy)
+                && self.transparent_bridge_status().running
+            {
+                // set_connected(true) may have already restored a persisted
+                // transparent intent; enabling again is idempotent.
+                drop(_op);
+                return self.transparent_status().await;
+            }
+            self.mode_start(
+                NetworkMode::TransparentProxy,
+                &EnvironmentOwnership::default(),
+            )?;
             if let Err(error) = self.start_transparent_bridge_inner() {
+                self.mode_fail_start(NetworkMode::TransparentProxy, &error.message);
                 self.runtime.begin_dns_ingress_stop();
                 return Err(error);
             }
@@ -3229,21 +3312,109 @@ impl NetworkService {
             if let Err(error) = self.persist_transparent_intent(true) {
                 self.stop_transparent_bridge_inner().await;
                 self.runtime.begin_dns_ingress_stop();
+                self.mode_fail_start(NetworkMode::TransparentProxy, &error.message);
                 return Err(error);
             }
+            self.mode_confirm_connected(NetworkMode::TransparentProxy);
         } else {
             // STOP_REQUESTED → STOP_NEW_MAPPINGS → DRAIN_OR_INVALIDATE →
             // RELEASE_OWNED_STATE. Gate new mappings before draining sessions;
             // once the bridge is stopped, quarantine active Fake-IPs (so stale
             // caches fail closed instead of reaching another domain) and
             // persist the empty mapping state.
+            let tun_owns_bridge = self.mode_owns(NetworkMode::Tun);
+            let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
+            self.mode_request_stop(NetworkMode::TransparentProxy);
+            if tun_owns_bridge && !transparent_owned {
+                // TUN reuses the same authenticated IPC bridge; a stale
+                // transparent off call must not tear down the TUN session.
+                self.persist_transparent_intent(false)?;
+                drop(_op);
+                return self.transparent_status().await;
+            }
             self.runtime.begin_dns_ingress_stop();
             self.stop_transparent_bridge_inner().await;
             self.runtime.invalidate_dns_state_for_stop();
             self.persist_transparent_intent(false)?;
+            self.mode_confirm_stopped(NetworkMode::TransparentProxy);
         }
         drop(_op);
         self.transparent_status().await
+    }
+
+    fn mode_start(
+        &self,
+        mode: NetworkMode,
+        environment: &EnvironmentOwnership,
+    ) -> NetworkResult<()> {
+        let mut ownership = self
+            .mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        ownership
+            .request_start(mode, environment)
+            .map_err(mode_error_to_network)?;
+        Ok(())
+    }
+
+    fn mode_confirm_connected(&self, mode: NetworkMode) {
+        let _ = self
+            .mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .confirm_connected(mode);
+    }
+
+    fn mode_fail_start(&self, mode: NetworkMode, detail: &str) {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .fail_start(mode, detail);
+    }
+
+    fn mode_fail_connected(&self, mode: NetworkMode, detail: &str) {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .fail_connected(mode, detail);
+    }
+
+    fn mode_request_stop(&self, mode: NetworkMode) {
+        let _ = self
+            .mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .request_stop(mode);
+    }
+
+    fn mode_confirm_stopped(&self, mode: NetworkMode) {
+        let _ = self
+            .mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .confirm_stopped(mode);
+    }
+
+    fn mode_owns(&self, mode: NetworkMode) -> bool {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .owns_resources(mode)
+    }
+
+    pub fn mode_state(&self, mode: NetworkMode) -> ModeState {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .state(mode)
+    }
+
+    fn mode_detail(&self, mode: NetworkMode) -> Option<String> {
+        self.mode_ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_error(mode)
+            .map(str::to_owned)
     }
 
     pub async fn transparent_status(&self) -> NetworkResult<TransparentStatus> {
@@ -3286,6 +3457,297 @@ impl NetworkService {
         })
     }
 
+    /// Reads the real platform routes/interfaces/VPN processes and derives the
+    /// ownership facts TUN start must check. An unreadable snapshot fails
+    /// closed instead of starting a tunnel over unknown third-party state.
+    pub async fn tun_environment_ownership(&self) -> NetworkResult<EnvironmentOwnership> {
+        if !cfg!(target_os = "macos") {
+            return Err(NetworkError::new(
+                "platform_unsupported",
+                "当前平台不支持原生 TUN",
+            ));
+        }
+        let snapshot =
+            meshvia_gateway::macos::collect(&meshvia_gateway::macos::SystemCommandRunner, None)
+                .await
+                .map_err(NetworkError::from)?;
+        // A bare down/link-local utun does not own user traffic. Only a
+        // running VPN provider, or an up utun with a non-link-local address,
+        // counts as a third-party tunnel that TUN must not fight.
+        let active_utuns: Vec<&str> = snapshot
+            .interfaces
+            .iter()
+            .filter(|interface| {
+                if interface.kind != InterfaceKind::Utun || !interface.up {
+                    return false;
+                }
+                interface
+                    .addresses
+                    .iter()
+                    .any(|address| match address.address {
+                        IpAddr::V4(v4) => {
+                            !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified()
+                        }
+                        IpAddr::V6(v6) => {
+                            !v6.is_loopback()
+                                && !v6.is_unspecified()
+                                && (v6.segments()[0] & 0xffc0) != 0xfe80
+                        }
+                    })
+            })
+            .map(|interface| interface.name.as_str())
+            .collect();
+        let third_party_vpn = !active_utuns.is_empty()
+            || snapshot
+                .vpn_providers
+                .iter()
+                .any(|provider| provider.running);
+        let external_default_route_owner = snapshot
+            .default_routes
+            .iter()
+            .find(|route| {
+                snapshot.interface_kind(&route.interface) == InterfaceKind::Utun
+                    || route.interface.starts_with("utun")
+            })
+            .map(|route| route.interface.clone());
+        let conflicting_routes = snapshot.routes.iter().any(|route| {
+            let utun_owned = snapshot.interface_kind(&route.interface) == InterfaceKind::Utun
+                || route.interface.starts_with("utun");
+            if !utun_owned {
+                return false;
+            }
+            matches!(
+                route.destination,
+                RouteDestination::Prefix { prefix_len, .. } if prefix_len <= 1
+            )
+        });
+        Ok(EnvironmentOwnership {
+            third_party_vpn,
+            external_default_route_owner,
+            conflicting_routes,
+        })
+    }
+
+    /// Validates mode ownership, starts the shared authenticated IPC bridge
+    /// and leaves the TUN mode in `Starting` until the host confirms the real
+    /// extension accepted the session.
+    pub async fn prepare_tun_start(&self) -> NetworkResult<TransparentBridgeInfo> {
+        if !cfg!(target_os = "macos") {
+            return Err(NetworkError::new(
+                "platform_unsupported",
+                "当前平台不支持原生 TUN",
+            ));
+        }
+        let environment = self.tun_environment_ownership().await?;
+        let _op = self.op.lock().await;
+        let status = self.runtime.status().await;
+        if status.state != GatewayState::Running {
+            return Err(NetworkError::new(
+                "gateway_not_running",
+                "请先启动本地代理，再开启 TUN",
+            ));
+        }
+        self.mode_start(NetworkMode::Tun, &environment)?;
+        if let Err(error) = self.start_transparent_bridge_inner() {
+            self.mode_fail_start(NetworkMode::Tun, &error.message);
+            return Err(error);
+        }
+        self.runtime.resume_dns_ingress();
+        let snapshot = self.transparent_bridge_status();
+        Ok(TransparentBridgeInfo {
+            socket_path: snapshot.socket_path.unwrap_or_default(),
+            token_path: snapshot.token_path.unwrap_or_default(),
+            protocol_version: TRANSPARENT_IPC_VERSION,
+        })
+    }
+
+    pub async fn confirm_tun_started(&self) -> NetworkResult<TunStatus> {
+        let _op = self.op.lock().await;
+        if self.mode_state(NetworkMode::Tun) != ModeState::Starting {
+            return Err(NetworkError::new(
+                "network_mode_invalid_transition",
+                "TUN 启动状态不一致，无法确认连接",
+            ));
+        }
+        self.mode_confirm_connected(NetworkMode::Tun);
+        if let Err(error) = self.persist_tun_intent(true) {
+            self.mode_fail_connected(NetworkMode::Tun, &error.message);
+            self.runtime.begin_dns_ingress_stop();
+            self.stop_transparent_bridge_inner().await;
+            self.runtime.invalidate_dns_state_for_stop();
+            self.mode_confirm_stopped(NetworkMode::Tun);
+            return Err(error);
+        }
+        drop(_op);
+        self.tun_status().await
+    }
+
+    /// Rolls back a start that failed before the host confirmed the tunnel.
+    pub async fn abort_tun_start(&self, detail: &str) -> NetworkResult<TunStatus> {
+        let _op = self.op.lock().await;
+        let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
+        self.mode_fail_start(NetworkMode::Tun, detail);
+        if !transparent_owned {
+            self.stop_transparent_bridge_inner().await;
+            self.runtime.invalidate_dns_state_for_stop();
+        }
+        drop(_op);
+        self.tun_status().await
+    }
+
+    /// Gates new Fake-IP mappings and moves TUN into `Stopping` before the
+    /// host asks the extension to stop.
+    pub async fn begin_tun_stop(&self) -> NetworkResult<()> {
+        let _op = self.op.lock().await;
+        let state = self.mode_state(NetworkMode::Tun);
+        if matches!(
+            state,
+            ModeState::Starting | ModeState::Connected | ModeState::Error
+        ) && self.mode_owns(NetworkMode::Tun)
+        {
+            self.runtime.begin_dns_ingress_stop();
+        }
+        self.mode_request_stop(NetworkMode::Tun);
+        Ok(())
+    }
+
+    pub async fn finish_tun_stop(&self) -> NetworkResult<TunStatus> {
+        let _op = self.op.lock().await;
+        let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
+        if !transparent_owned {
+            self.stop_transparent_bridge_inner().await;
+        }
+        self.runtime.invalidate_dns_state_for_stop();
+        self.persist_tun_intent(false)?;
+        self.mode_confirm_stopped(NetworkMode::Tun);
+        drop(_op);
+        self.tun_status().await
+    }
+
+    pub async fn fail_tun_stop(&self, detail: &str) -> NetworkResult<TunStatus> {
+        let _op = self.op.lock().await;
+        if self.mode_owns(NetworkMode::Tun) {
+            self.mode_fail_connected(NetworkMode::Tun, detail);
+        }
+        drop(_op);
+        self.tun_status().await
+    }
+
+    pub async fn tun_status(&self) -> NetworkResult<TunStatus> {
+        let profile = self.get_active_profile()?;
+        let gateway = self.runtime.status().await;
+        let snapshot = self.transparent_bridge_status();
+        let mode_state = self.mode_state(NetworkMode::Tun);
+        let mode_detail = self.mode_detail(NetworkMode::Tun);
+        let owns = self.mode_owns(NetworkMode::Tun);
+        let enabled = profile.inbound.tun_enabled || owns;
+        let gateway_ready = gateway.state == GatewayState::Running;
+        let detail = if !cfg!(target_os = "macos") {
+            Some("platform_unsupported".to_owned())
+        } else if mode_state == ModeState::Conflict {
+            Some(
+                mode_detail
+                    .clone()
+                    .unwrap_or_else(|| "mode_conflict".to_owned()),
+            )
+        } else if enabled && !gateway_ready {
+            Some("gateway_unavailable".to_owned())
+        } else if mode_state == ModeState::Connected && !snapshot.running {
+            Some("bridge_not_started".to_owned())
+        } else if mode_state == ModeState::Starting {
+            Some("starting".to_owned())
+        } else if mode_state == ModeState::Stopping {
+            Some("stopping".to_owned())
+        } else if mode_state == ModeState::Error {
+            Some(mode_detail.clone().unwrap_or_else(|| "error".to_owned()))
+        } else if mode_state == ModeState::Connected {
+            Some("active".to_owned())
+        } else {
+            None
+        };
+        let bridge = snapshot.running.then(|| TransparentBridgeInfo {
+            socket_path: snapshot.socket_path.clone().unwrap_or_default(),
+            token_path: snapshot.token_path.clone().unwrap_or_default(),
+            protocol_version: TRANSPARENT_IPC_VERSION,
+        });
+        Ok(TunStatus {
+            platform_supported: cfg!(target_os = "macos"),
+            enabled,
+            bridge_running: snapshot.running,
+            gateway_ready,
+            socket_path: snapshot.socket_path,
+            token_path: snapshot.token_path,
+            protocol_version: TRANSPARENT_IPC_VERSION,
+            connected_clients: snapshot.connected_clients,
+            mode_state,
+            mode_detail,
+            detail,
+            bridge,
+        })
+    }
+
+    /// Explicit per-address Packet Tunnel excluded routes derived from
+    /// configured upstream/DNS literals. Private ranges are never bypassed.
+    pub fn tun_excluded_routes(&self) -> NetworkResult<Vec<String>> {
+        let profile = self.get_active_profile()?;
+        let mut upstream = Vec::new();
+        for node in profile.nodes.iter().filter(|node| node.enabled) {
+            if let Ok(address) = node.host.trim().parse::<IpAddr>() {
+                upstream.push(address);
+            }
+        }
+        let mut dns = Vec::new();
+        for server in &profile.dns.servers {
+            let literal = server
+                .address
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or(&server.address)
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            let host = literal.rsplit_once(':').map(|(host, port)| {
+                if port.chars().all(|c| c.is_ascii_digit()) {
+                    host
+                } else {
+                    literal
+                }
+            });
+            if let Ok(address) = host.unwrap_or(literal).parse::<IpAddr>() {
+                dns.push(address);
+            }
+        }
+        let plan = meshvia_gateway::mode::plan_tun_bypass(&upstream, &dns)
+            .map_err(mode_error_to_network)?;
+        Ok(plan
+            .excluded_ips
+            .into_iter()
+            .map(|address| match address {
+                IpAddr::V4(v4) => format!("{v4}/32"),
+                IpAddr::V6(v6) => format!("{v6}/128"),
+            })
+            .collect())
+    }
+
+    fn persist_tun_intent(&self, enabled: bool) -> NetworkResult<()> {
+        let mut config = self.store.load()?;
+        if let Some(active_id) = config.active_profile.clone() {
+            if let Some(profile) = config.profile_mut(&active_id) {
+                if profile.inbound.tun_enabled != enabled {
+                    profile.inbound.tun_enabled = enabled;
+                    profile.revision = profile.revision.saturating_add(1);
+                    profile.updated_at_ms = now_ms();
+                    self.store.save(&config)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn system_proxy_status(&self) -> NetworkResult<SystemProxyStatus> {
         let status = self.runtime.status().await;
         self.system_proxy_status_async(&status).await
@@ -3305,6 +3767,7 @@ impl NetworkService {
                     "请先启动本地代理，再接管系统代理",
                 ));
             };
+            self.mode_start(NetworkMode::SystemProxy, &EnvironmentOwnership::default())?;
             if self.spawn_watchdog {
                 spawn_proxy_watchdog_process(&self.state_dir);
             }
@@ -3319,8 +3782,13 @@ impl NetworkService {
                         error.to_string(),
                     )
                 })?;
-            result.map_err(NetworkError::from)?;
+            if let Err(error) = result.map_err(NetworkError::from) {
+                self.mode_fail_start(NetworkMode::SystemProxy, &error.message);
+                return Err(error);
+            }
+            self.mode_confirm_connected(NetworkMode::SystemProxy);
         } else {
+            self.mode_request_stop(NetworkMode::SystemProxy);
             let manager = self.system_proxy.clone();
             let result = tokio::task::spawn_blocking(move || manager.disable(force))
                 .await
@@ -3331,7 +3799,11 @@ impl NetworkService {
                         error.to_string(),
                     )
                 })?;
-            result.map_err(NetworkError::from)?;
+            if let Err(error) = result.map_err(NetworkError::from) {
+                self.mode_fail_connected(NetworkMode::SystemProxy, &error.message);
+                return Err(error);
+            }
+            self.mode_confirm_stopped(NetworkMode::SystemProxy);
         }
         // Persist the user's intent on the active profile without re-applying
         // the runtime (the takeover itself is already in effect). Bump the
@@ -4805,7 +5277,8 @@ async fn handle_ai_shim_connection(mut client: tokio::net::TcpStream, weak: Weak
         if let Some(ai_listen) = ai_listen {
             // Fail closed: the dedicated AI ingress is expected but could not
             // be reached; never silently fall back to direct egress.
-            let Ok(mut upstream) = tokio::net::TcpStream::connect(ai_listen).await else {
+            let Ok(mut upstream) = meshvia_connect::platform::connect_tcp_addr(ai_listen).await
+            else {
                 let _ = client
                     .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await;
@@ -4821,7 +5294,7 @@ async fn handle_ai_shim_connection(mut client: tokio::net::TcpStream, weak: Weak
             let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
             return;
         };
-        match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+        match meshvia_connect::platform::connect_tcp(host.as_str(), port).await {
             Ok(mut upstream) => {
                 if client
                     .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -4842,7 +5315,7 @@ async fn handle_ai_shim_connection(mut client: tokio::net::TcpStream, weak: Weak
     }
     // Absolute-form HTTP proxy request.
     if let Some(ai_listen) = ai_listen {
-        let Ok(mut upstream) = tokio::net::TcpStream::connect(ai_listen).await else {
+        let Ok(mut upstream) = meshvia_connect::platform::connect_tcp_addr(ai_listen).await else {
             let _ = client
                 .write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -4864,7 +5337,7 @@ async fn handle_ai_shim_connection(mut client: tokio::net::TcpStream, weak: Weak
             .await;
         return;
     };
-    match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+    match meshvia_connect::platform::connect_tcp(host.as_str(), port).await {
         Ok(mut upstream) => {
             let rest = text
                 .split_once("\r\n")
@@ -5123,6 +5596,150 @@ mod outline_service_tests {
             profile.revision, old_revision,
             "a failed refresh must not bump the profile revision"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tun_control_tests {
+    use super::*;
+    use crate::config::{DnsServer, DnsServerProtocol, ProxyNode, ProxyProtocol};
+    use crate::secret::MemorySecretStore;
+
+    fn temp_service_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "muxlayer-tun-control-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn test_service(dir: &PathBuf) -> Arc<NetworkService> {
+        let secrets = Arc::new(MemorySecretStore::default());
+        NetworkService::open_with(dir, secrets, SystemProxyManager::new(dir)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tun_mode_ownership_rejects_overlap_and_external_conflicts() {
+        let dir = temp_service_dir("ownership");
+        let service = test_service(&dir);
+        service
+            .mode_start(
+                NetworkMode::TransparentProxy,
+                &EnvironmentOwnership::default(),
+            )
+            .unwrap();
+        service.mode_confirm_connected(NetworkMode::TransparentProxy);
+        let error = service
+            .mode_start(NetworkMode::Tun, &EnvironmentOwnership::default())
+            .unwrap_err();
+        assert_eq!(error.code, "network_mode_conflict");
+        assert_eq!(
+            service.mode_state(NetworkMode::Tun),
+            ModeState::Disconnected
+        );
+        assert!(service.mode_owns(NetworkMode::TransparentProxy));
+
+        service.mode_request_stop(NetworkMode::TransparentProxy);
+        service.mode_confirm_stopped(NetworkMode::TransparentProxy);
+        let conflict = EnvironmentOwnership {
+            third_party_vpn: true,
+            external_default_route_owner: None,
+            conflicting_routes: false,
+        };
+        let error = service.mode_start(NetworkMode::Tun, &conflict).unwrap_err();
+        assert_eq!(error.code, "network_mode_conflict");
+        assert_eq!(service.mode_state(NetworkMode::Tun), ModeState::Conflict);
+        assert!(!service.mode_owns(NetworkMode::Tun));
+
+        // Clean environment recovers from CONFLICT, then blocks system proxy.
+        service
+            .mode_start(NetworkMode::Tun, &EnvironmentOwnership::default())
+            .unwrap();
+        service.mode_confirm_connected(NetworkMode::Tun);
+        assert_eq!(service.mode_state(NetworkMode::Tun), ModeState::Connected);
+        let error = service
+            .mode_start(NetworkMode::SystemProxy, &EnvironmentOwnership::default())
+            .unwrap_err();
+        assert_eq!(error.code, "network_mode_conflict");
+        service.mode_request_stop(NetworkMode::Tun);
+        service.mode_confirm_stopped(NetworkMode::Tun);
+        assert_eq!(
+            service.mode_state(NetworkMode::Tun),
+            ModeState::Disconnected
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tun_excluded_routes_only_use_explicit_unicast_endpoints() {
+        let dir = temp_service_dir("bypass");
+        let service = test_service(&dir);
+        let profile = Profile {
+            nodes: vec![
+                ProxyNode {
+                    id: "node_v4".to_owned(),
+                    label: "v4".to_owned(),
+                    protocol: ProxyProtocol::Socks5,
+                    host: "203.0.113.10".to_owned(),
+                    port: 1080,
+                    method: None,
+                    secret_ref: None,
+                    tls_sni: None,
+                    tls_insecure: false,
+                    credential_fingerprint: None,
+                    enabled: true,
+                    favorite: false,
+                    tags: Vec::new(),
+                    subscription_id: None,
+                    source: "manual".to_owned(),
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+                ProxyNode {
+                    id: "node_domain".to_owned(),
+                    label: "domain".to_owned(),
+                    protocol: ProxyProtocol::Socks5,
+                    host: "node.example".to_owned(),
+                    port: 443,
+                    method: None,
+                    secret_ref: None,
+                    tls_sni: None,
+                    tls_insecure: false,
+                    credential_fingerprint: None,
+                    enabled: true,
+                    favorite: false,
+                    tags: Vec::new(),
+                    subscription_id: None,
+                    source: "manual".to_owned(),
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+            ],
+            dns: DnsConfig {
+                servers: vec![DnsServer {
+                    id: "dns_1".to_owned(),
+                    name: "DNS".to_owned(),
+                    protocol: DnsServerProtocol::Udp,
+                    address: "192.0.2.53".to_owned(),
+                    via: None,
+                }],
+                ..DnsConfig::default()
+            },
+            ..Profile::default()
+        };
+        service.save_profile(profile).await.unwrap();
+        let routes = service.tun_excluded_routes().unwrap();
+        assert_eq!(
+            routes,
+            vec!["192.0.2.53/32".to_owned(), "203.0.113.10/32".to_owned()]
+        );
+        assert!(!routes.iter().any(|route| route == "0.0.0.0/0"));
+        assert!(!routes.iter().any(|route| route == "10.0.0.0/8"));
+        assert!(!routes.iter().any(|route| route == "192.168.0.0/16"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

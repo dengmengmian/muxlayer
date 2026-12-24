@@ -415,6 +415,33 @@ pub async fn network_set_connected(
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
     let service_instance = service(&state)?;
+    if !enabled {
+        // Stop an active Packet Tunnel before the gateway disappears so the
+        // ownership state machine and bridge shutdown stay ordered.
+        if let Ok(status) = service_instance.tun_status().await {
+            if status.enabled {
+                let _ = service_instance.begin_tun_stop().await;
+                let stopped = tun_host_stop().await;
+                if stopped.get("ok").and_then(|value| value.as_bool()) == Some(true) {
+                    let mut host = tun_host_status().await;
+                    for _ in 0..5 {
+                        if !transparent_host_transitional(&host) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        host = tun_host_status().await;
+                    }
+                    if transparent_host_transitional(&host) {
+                        let _ = service_instance.fail_tun_stop("host_stop_still_connected").await;
+                    } else {
+                        let _ = service_instance.finish_tun_stop().await;
+                    }
+                } else {
+                    let _ = service_instance.fail_tun_stop("host_stop_failed").await;
+                }
+            }
+        }
+    }
     let outcome = service_instance
         .set_connected(enabled, force_proxy)
         .await
@@ -428,10 +455,95 @@ pub async fn network_set_connected(
                 let _ = crate::app::transparent_host::stop("").await;
             }
         }
+        // A persisted TUN intent is restored only after the gateway is ready.
+        // Failure is reported in tun_status, never treated as active.
+        if let Ok(status) = service_instance.tun_status().await {
+            if status.enabled && status.gateway_ready {
+                restore_tun_host_after_connect(&service_instance).await;
+            }
+        }
     } else {
         let _ = crate::app::transparent_host::stop("").await;
+        let _ = tun_host_stop().await;
     }
     json(&outcome)
+}
+
+async fn restore_tun_host_after_connect(
+    service_instance: &muxlayer_network::service::NetworkService,
+) {
+    let Ok(status) = service_instance.tun_status().await else {
+        return;
+    };
+    if !status.enabled || !status.gateway_ready {
+        return;
+    }
+    let host = tun_host_status().await;
+    if host.get("connection_state").and_then(|value| value.as_str()) == Some("connected")
+        && status.connected_clients > 0
+    {
+        return;
+    }
+    if host.get("embedded").and_then(|value| value.as_bool()) != Some(true)
+        || host
+            .get("host_entitlement")
+            .and_then(|value| value.as_bool())
+            != Some(true)
+    {
+        eprintln!("[tun] restore skipped: extension missing or entitlement unavailable");
+        return;
+    }
+    let activated = tun_host_activate().await;
+    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        eprintln!("[tun] restore activate failed: {activated}");
+        return;
+    }
+    let bridge = match service_instance.prepare_tun_start().await {
+        Ok(bridge) => bridge,
+        Err(error) => {
+            eprintln!("[tun] restore prepare failed: {error}");
+            return;
+        }
+    };
+    let token = match std::fs::read_to_string(&bridge.token_path) {
+        Ok(token) => token,
+        Err(error) => {
+            let _ = service_instance.abort_tun_start("token_read_failed").await;
+            eprintln!("[tun] restore token read failed: {error}");
+            return;
+        }
+    };
+    let excluded_routes = match service_instance.tun_excluded_routes() {
+        Ok(routes) => routes,
+        Err(error) => {
+            let _ = service_instance.abort_tun_start("bypass_plan_invalid").await;
+            eprintln!("[tun] restore bypass plan failed: {error}");
+            return;
+        }
+    };
+    let options = serde_json::json!({
+        "socketPath": bridge.socket_path,
+        "token": token,
+        "tunnelRemoteAddress": "192.0.2.1",
+        "tunAddress": "192.0.2.1",
+        "tunSubnetMask": "255.255.255.255",
+        "tunIPv6Address": "2001:db8::1",
+        "tunIPv6PrefixLength": 128,
+        "includeIPv6": true,
+        "mtu": 1500,
+        "excludedRoutes": excluded_routes,
+        "dnsServers": ["192.0.2.1", "2001:db8::1"],
+    });
+    let started = tun_host_start(&options).await;
+    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        let _ = service_instance.abort_tun_start("host_start_failed").await;
+        eprintln!("[tun] restore start failed: {started}");
+        return;
+    }
+    if let Err(error) = service_instance.confirm_tun_started().await {
+        let _ = tun_host_stop().await;
+        eprintln!("[tun] restore confirm failed: {error}");
+    }
 }
 
 #[tauri::command]
@@ -458,6 +570,160 @@ pub async fn network_set_system_proxy(
         .await
         .map_err(to_app)?;
     json(&status)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_tun_status(state: State<'_, NetworkManager>) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    let service_status = service_instance.tun_status().await.map_err(to_app)?;
+    let host = tun_host_status().await;
+    tun_view(service_status, host)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_set_tun_enabled(
+    enabled: bool,
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let service_instance = service(&state)?;
+    if !enabled {
+        service_instance
+            .begin_tun_stop()
+            .await
+            .map_err(to_app)?;
+        let stopped = tun_host_stop().await;
+        let stopped_ok = stopped.get("ok").and_then(|value| value.as_bool()) == Some(true);
+        if !stopped_ok {
+            let _ = service_instance.fail_tun_stop("host_stop_failed").await;
+            return Err(AppError::new(
+                "tun_stop_incomplete",
+                "TUN 已停止新的映射，但 Packet Tunnel 扩展未能确认停止",
+            )
+            .with_detail(stopped.to_string()));
+        }
+        let mut host = tun_host_status().await;
+        for _ in 0..15 {
+            if !transparent_host_transitional(&host) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            host = tun_host_status().await;
+        }
+        if transparent_host_transitional(&host) {
+            let _ = service_instance.fail_tun_stop("host_stop_still_connected").await;
+            return Err(AppError::new(
+                "tun_stop_incomplete",
+                "Packet Tunnel 扩展仍处于连接状态，请稍后重试停止",
+            )
+            .with_detail(host.to_string()));
+        }
+        let service_status = service_instance.finish_tun_stop().await.map_err(to_app)?;
+        return tun_view(service_status, host);
+    }
+
+    let current = service_instance.tun_status().await.map_err(to_app)?;
+    if !current.platform_supported {
+        return Err(AppError::new(
+            "platform_unsupported",
+            "当前平台不支持原生 TUN",
+        ));
+    }
+    if !current.gateway_ready {
+        return Err(AppError::new(
+            "gateway_not_running",
+            "请先连接本地代理，再开启 TUN",
+        ));
+    }
+    let host = tun_host_status().await;
+    if host.get("embedded").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(tun_host_error(
+            "tun_extension_missing",
+            &serde_json::json!({"error": "extension_not_embedded"}),
+        ));
+    }
+    if host
+        .get("host_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Err(tun_host_error(
+            "tun_entitlement_missing",
+            &serde_json::json!({"error": "missing_packet_tunnel_entitlement"}),
+        ));
+    }
+    if host
+        .get("system_extension_install_entitlement")
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Err(tun_host_error(
+            "tun_entitlement_missing",
+            &serde_json::json!({"error": "missing_system_extension_entitlement"}),
+        ));
+    }
+    let activated = tun_host_activate().await;
+    let state_name = activated
+        .get("state")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if state_name == "will_activate_after_reboot" {
+        return Err(AppError::new(
+            "tun_reboot_required",
+            "Packet Tunnel 扩展将在下次重启后生效，请重启 Mac 后再开启 TUN",
+        ));
+    }
+    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(tun_host_error("tun_activation_failed", &activated));
+    }
+
+    let bridge = service_instance.prepare_tun_start().await.map_err(to_app)?;
+    let token = match std::fs::read_to_string(&bridge.token_path) {
+        Ok(token) => token,
+        Err(error) => {
+            let _ = service_instance.abort_tun_start("token_read_failed").await;
+            return Err(AppError::new(
+                "tun_bridge_unavailable",
+                "无法读取 TUN 本地令牌",
+            )
+            .with_detail(error.to_string()));
+        }
+    };
+    let excluded_routes = match service_instance.tun_excluded_routes() {
+        Ok(routes) => routes,
+        Err(error) => {
+            let _ = service_instance.abort_tun_start("bypass_plan_invalid").await;
+            return Err(to_app(error));
+        }
+    };
+    let options = serde_json::json!({
+        "socketPath": bridge.socket_path,
+        "token": token,
+        "tunnelRemoteAddress": "192.0.2.1",
+        "tunAddress": "192.0.2.1",
+        "tunSubnetMask": "255.255.255.255",
+        "tunIPv6Address": "2001:db8::1",
+        "tunIPv6PrefixLength": 128,
+        "includeIPv6": true,
+        "mtu": 1500,
+        "excludedRoutes": excluded_routes,
+        "dnsServers": ["192.0.2.1", "2001:db8::1"],
+    });
+    let started = tun_host_start(&options).await;
+    if started.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        let _ = service_instance.abort_tun_start("host_start_failed").await;
+        return Err(tun_host_error("tun_start_failed", &started));
+    }
+    let service_status = match service_instance.confirm_tun_started().await {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = tun_host_stop().await;
+            return Err(to_app(error));
+        }
+    };
+    let host = tun_host_status().await;
+    tun_view(service_status, host)
 }
 
 /// Classify a pasted/Opend import input (subscription URL, import link, node
@@ -509,6 +775,106 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
     } else {
         error.with_detail(format!("{raw_code}: {raw_message}"))
     }
+}
+
+/// Host status source: debug builds may opt into the local TUN session
+/// simulator (no system extension required); release builds always use the
+/// real Packet Tunnel extension lifecycle.
+async fn tun_host_status() -> serde_json::Value {
+    if crate::app::dev_tun::enabled() {
+        crate::app::dev_tun::status()
+    } else {
+        crate::app::transparent_host::tun_status("").await
+    }
+}
+
+async fn tun_host_activate() -> serde_json::Value {
+    if crate::app::dev_tun::enabled() {
+        crate::app::dev_tun::activate().await
+    } else {
+        crate::app::transparent_host::tun_activate("").await
+    }
+}
+
+async fn tun_host_start(options: &serde_json::Value) -> serde_json::Value {
+    if crate::app::dev_tun::enabled() {
+        crate::app::dev_tun::start(options).await
+    } else {
+        crate::app::transparent_host::tun_start("", options).await
+    }
+}
+
+async fn tun_host_stop() -> serde_json::Value {
+    if crate::app::dev_tun::enabled() {
+        crate::app::dev_tun::stop().await
+    } else {
+        crate::app::transparent_host::tun_stop("").await
+    }
+}
+
+fn tun_host_error(code: &str, host: &serde_json::Value) -> AppError {
+    let raw_code = host
+        .get("error")
+        .and_then(|value| value.as_str())
+        .unwrap_or("tun_host_failed");
+    let raw_message = host
+        .get("message")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let (message, mapped) = match raw_code {
+        "user_approval_required" | "needs_user_approval" => (
+            "需要在系统设置中批准 MuxLayer 的精简 TUN 网络扩展，然后重试",
+            true,
+        ),
+        "extension_not_embedded" => (
+            "当前应用包未内置 Packet Tunnel 系统扩展（需要 Developer ID 签名与 Packet Tunnel provisioning profile）",
+            true,
+        ),
+        "missing_entitlement" => (
+            "应用缺少 Network Extension 权限配置（entitlement / provisioning profile）",
+            true,
+        ),
+        "missing_packet_tunnel_entitlement" => (
+            "应用缺少 Packet Tunnel 权限（packet-tunnel-provider-systemextension）",
+            true,
+        ),
+        "missing_system_extension_entitlement" => (
+            "应用缺少系统扩展安装权限（com.apple.developer.system-extension.install）",
+            true,
+        ),
+        "validation_failed" if raw_message.trim().is_empty() => ("macOS 未通过 TUN 扩展配置校验", true),
+        "validation_failed" => (raw_message, false),
+        "signing_invalid" => ("Packet Tunnel 扩展签名或 provisioning profile 无效", true),
+        "unsupported_bundle_location" => (
+            "请先把 MuxLayer 安装到 /Applications，再启用 Packet Tunnel 扩展",
+            true,
+        ),
+        "forbidden_by_system_policy" => ("系统策略禁止加载该 Packet Tunnel 扩展", true),
+        "preferences_save_failed" | "tunnel_start_failed" | "provider_message_failed" => (
+            "macOS 未授权 MuxLayer 配置网络扩展（请检查系统设置中的网络扩展权限）",
+            true,
+        ),
+        _ if raw_message.is_empty() => ("TUN 系统扩展操作失败", false),
+        _ => (raw_message, false),
+    };
+    let error = AppError::new(code, message);
+    if mapped || raw_message.trim().is_empty() {
+        error
+    } else {
+        error.with_detail(format!("{raw_code}: {raw_message}"))
+    }
+}
+
+fn tun_view(
+    service_status: muxlayer_network::service::TunStatus,
+    host: serde_json::Value,
+) -> Result<String, AppError> {
+    let transitional = transparent_host_transitional(&host);
+    json(&serde_json::json!({
+        "service": service_status,
+        "host": host,
+        "host_transitional": transitional,
+    }))
 }
 
 /// Host connection states that mean the tunnel has not finished stopping.

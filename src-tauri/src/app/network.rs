@@ -119,8 +119,21 @@ pub fn configure_transparent_bridge(service: &NetworkService) {
     let requirement = format!(
         "identifier \"{extension_id}\" and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
     );
+    let peer_requirement = if crate::app::dev_tun::local_bridge_auth_enabled() {
+        // Debug-only local development: allow the same-UID local bridge
+        // client (the dev TUN session simulator / local packet probe) without
+        // an Apple-signed extension. Release builds always require the
+        // Developer ID signature requirement above.
+        eprintln!(
+            "[dev-auth] local bridge peer signature requirement disabled (debug build, flag enabled)"
+        );
+        None
+    } else {
+        Some(requirement)
+    };
     service.set_transparent_bridge_options(TransparentBridgeOptions {
-        peer_requirement: Some(requirement),
+        peer_requirement,
+        tun_bypass_interface: None,
     });
 }
 

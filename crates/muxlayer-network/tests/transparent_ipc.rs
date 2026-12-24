@@ -30,7 +30,7 @@ use muxlayer_network::service::NetworkService;
 use muxlayer_network::transparent::{
     resolve_flow_identity, IdentityEvidenceTrust, TransparentAuthReply, TransparentBridgeOptions,
     TransparentEvaluateReply, TransparentHello, TransparentRequest, TransparentStatusReply,
-    TRANSPARENT_IPC_VERSION,
+    TunSessionReply, TRANSPARENT_IPC_VERSION,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket, UnixStream};
@@ -277,6 +277,7 @@ async fn open_service(state_dir: &Path) -> Arc<NetworkService> {
     let service = NetworkService::open_with(state_dir, secrets, manager).unwrap();
     service.set_transparent_bridge_options(TransparentBridgeOptions {
         peer_requirement: None,
+        tun_bypass_interface: Some("lo0".to_owned()),
     });
     service
 }
@@ -653,6 +654,7 @@ async fn ipc_enforces_code_signature_requirement_for_extension_clients() {
             "identifier \"com.muxlayer.transparent-extension\" and anchor apple generic and certificate leaf[subject.OU] = \"ZZZZZZZZZZ\""
                 .to_owned(),
         ),
+        tun_bypass_interface: Some("lo0".to_owned()),
     });
     let mut profile = build_profile(proxy.addr, echo.addr.port());
     profile.inbound.transparent_enabled = true;
@@ -685,6 +687,7 @@ async fn ipc_enforces_code_signature_requirement_for_extension_clients() {
     service.stop_transparent_bridge().await.unwrap();
     service.set_transparent_bridge_options(TransparentBridgeOptions {
         peer_requirement: Some("not a valid requirement ((".to_owned()),
+        tun_bypass_interface: Some("lo0".to_owned()),
     });
     assert!(service.start_transparent_bridge().await.is_err());
 
@@ -1389,6 +1392,16 @@ async fn authenticated_bridge_tun_session_exchanges_raw_packets() {
     assert!(auth.ok, "authenticated bridge hello");
     assert!(auth.gateway_available);
     write_line(&mut stream, &TransparentRequest::TunSession).await;
+    let line = read_line(&mut stream)
+        .await
+        .expect("TUN session acknowledgement");
+    let ack: TunSessionReply = serde_json::from_slice(&line).unwrap();
+    assert!(ack.ok, "TUN session rejected: {:?}", ack.error);
+    assert_eq!(
+        meshvia_connect::platform::outbound_bypass_interface().as_deref(),
+        Some("lo0"),
+        "bridge must require physical outbound binding while TUN owns the route"
+    );
 
     let syn = ipv4_tcp_syn();
     stream
@@ -1404,7 +1417,7 @@ async fn authenticated_bridge_tun_session_exchanges_raw_packets() {
         .expect("TUN reply length before timeout")
         .expect("TUN reply length");
     let reply_len = u32::from_be_bytes(length) as usize;
-    assert!(reply_len >= 40 && reply_len <= 65_535);
+    assert!((40..=65_535).contains(&reply_len));
     let mut reply = vec![0u8; reply_len];
     tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut reply))
         .await
@@ -1418,6 +1431,17 @@ async fn authenticated_bridge_tun_session_exchanges_raw_packets() {
     assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 9);
     assert_eq!(u16::from_be_bytes([tcp[2], tcp[3]]), 40_000);
     assert_eq!(tcp[13] & 0x12, 0x12, "SYN-ACK flags");
-    // Dropping the authenticated stream ends the tunnel session cleanly.
+    // Dropping the authenticated stream ends the tunnel session cleanly and
+    // releases the process-global outbound bypass.
     drop(stream);
+    let cleared = tokio::time::timeout(Duration::from_secs(3), async {
+        while meshvia_connect::platform::outbound_bypass_interface().is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        cleared.is_ok(),
+        "TUN outbound bypass must clear after session close"
+    );
 }

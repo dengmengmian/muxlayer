@@ -108,6 +108,7 @@ fn open_service(state_dir: &Path) -> Arc<NetworkService> {
     let service = NetworkService::open_with(state_dir, secrets, manager).unwrap();
     service.set_transparent_bridge_options(TransparentBridgeOptions {
         peer_requirement: None,
+        tun_bypass_interface: Some("lo0".to_owned()),
     });
     service
 }

@@ -91,6 +91,27 @@ mod imp {
             callback: HostCallback,
             context: *mut c_void,
         );
+        fn mux_tun_host_status(
+            extension_id: *const c_char,
+            callback: HostCallback,
+            context: *mut c_void,
+        );
+        fn mux_tun_host_activate(
+            extension_id: *const c_char,
+            callback: HostCallback,
+            context: *mut c_void,
+        );
+        fn mux_tun_host_start(
+            extension_id: *const c_char,
+            options_json: *const c_char,
+            callback: HostCallback,
+            context: *mut c_void,
+        );
+        fn mux_tun_host_stop_with_callback(
+            extension_id: *const c_char,
+            callback: HostCallback,
+            context: *mut c_void,
+        );
     }
 
     async fn await_reply<F>(launch: F) -> Value
@@ -184,6 +205,40 @@ mod imp {
         })
         .await
     }
+
+    pub async fn tun_status(extension_id: &str) -> Value {
+        let extension_id = c_string(extension_id);
+        await_reply(|callback, context| unsafe {
+            mux_tun_host_status(extension_id.as_ptr(), callback, context)
+        })
+        .await
+    }
+
+    pub async fn tun_activate(extension_id: &str) -> Value {
+        let extension_id = c_string(extension_id);
+        await_reply(|callback, context| unsafe {
+            mux_tun_host_activate(extension_id.as_ptr(), callback, context)
+        })
+        .await
+    }
+
+    pub async fn tun_start(extension_id: &str, options: &Value) -> Value {
+        let extension_id = c_string(extension_id);
+        let options = c_string(&options.to_string());
+        await_reply(|callback, context| unsafe {
+            mux_tun_host_start(extension_id.as_ptr(), options.as_ptr(), callback, context)
+        })
+        .await
+    }
+
+    pub async fn tun_stop(extension_id: &str) -> Value {
+        let extension_id = c_string(extension_id);
+        await_reply(|callback, context| unsafe {
+            mux_tun_host_stop_with_callback(extension_id.as_ptr(), callback, context)
+        })
+        .await
+    }
+
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -232,6 +287,40 @@ mod imp {
     pub async fn send_message(_extension_id: &str, _message: &Value) -> Value {
         json!({"ok": false, "error": "platform_unsupported"})
     }
+
+    fn tun_unsupported_status() -> Value {
+        json!({
+            "ok": false,
+            "error": "platform_unsupported",
+            "provider": "packet_tunnel",
+            "embedded": false,
+            "host_entitlement": false,
+            "activation_state": "unsupported_platform",
+            "configured": false,
+            "enabled": false,
+            "connection_state": "unsupported_platform",
+        })
+    }
+
+    pub async fn tun_status(_extension_id: &str) -> Value {
+        tun_unsupported_status()
+    }
+
+    pub async fn tun_activate(_extension_id: &str) -> Value {
+        json!({"ok": false, "error": "platform_unsupported"})
+    }
+
+    pub async fn tun_start(_extension_id: &str, _options: &Value) -> Value {
+        json!({"ok": false, "error": "platform_unsupported"})
+    }
+
+    pub async fn tun_stop(_extension_id: &str) -> Value {
+        json!({"ok": false, "error": "platform_unsupported"})
+    }
+
 }
 
-pub use imp::{activate, deactivate, remove, send_message, start, status, stop, stop_cached};
+pub use imp::{
+    activate, deactivate, remove, send_message, start, status, stop, stop_cached, tun_activate,
+    tun_start, tun_status, tun_stop,
+};

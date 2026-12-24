@@ -391,7 +391,7 @@ pub(crate) async fn connect_proxy(
 ) -> Result<TcpStream, MeshError> {
     match tokio::time::timeout(
         timeout,
-        TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+        meshvia_connect::platform::connect_tcp(&endpoint.host, endpoint.port),
     )
     .await
     {
@@ -1505,16 +1505,18 @@ impl Socks5UdpClient {
             )
         })?;
         let bind = if relay.is_ipv4() {
-            "127.0.0.1:0"
+            std::net::SocketAddr::from(([0, 0, 0, 0], 0))
         } else {
-            "[::1]:0"
+            std::net::SocketAddr::from(([0u16; 8], 0))
         };
-        let socket = UdpSocket::bind(bind).await.map_err(|error| {
-            MeshError::with_context(
-                ErrorCode::PlatformIo,
-                format!("binding the SOCKS5 UDP client failed: {error}"),
-            )
-        })?;
+        let socket = meshvia_connect::platform::bind_udp(bind)
+            .await
+            .map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("binding the SOCKS5 UDP client failed: {error}"),
+                )
+            })?;
         socket.connect(relay).await.map_err(|error| {
             MeshError::with_context(
                 ErrorCode::PlatformIo,

@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
 
 use crate::config::{DnsConfig, DnsLeakPolicy, DnsRoute, DnsServer, DnsServerProtocol};
 use crate::error::{NetworkError, NetworkResult};
@@ -1110,13 +1109,15 @@ async fn query_udp_tcp(
         return query_tcp_at(address, query, expected_id).await;
     }
     let bind = if address.is_ipv4() {
-        "0.0.0.0:0"
+        SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
-        "[::]:0"
+        SocketAddr::from(([0u16; 8], 0))
     };
-    let socket = UdpSocket::bind(bind).await.map_err(|error| {
-        NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
-    })?;
+    let socket = meshvia_connect::platform::bind_udp(bind)
+        .await
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
+        })?;
     socket.send_to(query, address).await.map_err(|error| {
         NetworkError::with_detail("dns_io_error", "发送 DNS 查询失败", error.to_string())
     })?;
@@ -1144,12 +1145,15 @@ async fn query_tcp_at(
     query: &[u8],
     expected_id: u16,
 ) -> NetworkResult<ParsedResponse> {
-    let mut stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| NetworkError::new("dns_timeout", "连接 DNS TCP 服务器超时"))?
-        .map_err(|error| {
-            NetworkError::with_detail("dns_io_error", "连接 DNS TCP 服务器失败", error.to_string())
-        })?;
+    let mut stream = tokio::time::timeout(
+        DNS_TIMEOUT,
+        meshvia_connect::platform::connect_tcp_addr(address),
+    )
+    .await
+    .map_err(|_| NetworkError::new("dns_timeout", "连接 DNS TCP 服务器超时"))?
+    .map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "连接 DNS TCP 服务器失败", error.to_string())
+    })?;
     let length = (query.len() as u16).to_be_bytes();
     stream.write_all(&length).await.map_err(|error| {
         NetworkError::with_detail("dns_io_error", "写入 DNS TCP 长度失败", error.to_string())
@@ -1219,12 +1223,15 @@ async fn query_dot(
         .trim_end_matches(']')
         .to_owned();
     let address = resolve_server_socket(server).await?;
-    let stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| NetworkError::new("dns_timeout", "连接 DoT 服务器超时"))?
-        .map_err(|error| {
-            NetworkError::with_detail("dns_io_error", "连接 DoT 服务器失败", error.to_string())
-        })?;
+    let stream = tokio::time::timeout(
+        DNS_TIMEOUT,
+        meshvia_connect::platform::connect_tcp_addr(address),
+    )
+    .await
+    .map_err(|_| NetworkError::new("dns_timeout", "连接 DoT 服务器超时"))?
+    .map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "连接 DoT 服务器失败", error.to_string())
+    })?;
     let server_name = rustls::pki_types::ServerName::try_from(bare)
         .map_err(|_| NetworkError::new("dns_server_invalid", "DoT 服务器名称无效"))?;
     let connector = tokio_rustls::TlsConnector::from(dot_tls_config());
@@ -1672,13 +1679,15 @@ async fn query_addr_detailed(
         return query_tcp_at(address, query, expected_id).await;
     }
     let bind = if address.is_ipv4() {
-        "0.0.0.0:0"
+        SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
-        "[::]:0"
+        SocketAddr::from(([0u16; 8], 0))
     };
-    let socket = UdpSocket::bind(bind).await.map_err(|error| {
-        NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
-    })?;
+    let socket = meshvia_connect::platform::bind_udp(bind)
+        .await
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
+        })?;
     socket.send_to(query, address).await.map_err(|error| {
         NetworkError::with_detail("dns_io_error", "发送 DNS 查询失败", error.to_string())
     })?;
@@ -1734,13 +1743,15 @@ async fn raw_exchange_addr(
         return raw_tcp_validated(address, query, question).await;
     }
     let bind = if address.is_ipv4() {
-        "0.0.0.0:0"
+        SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
-        "[::]:0"
+        SocketAddr::from(([0u16; 8], 0))
     };
-    let socket = UdpSocket::bind(bind).await.map_err(|error| {
-        NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
-    })?;
+    let socket = meshvia_connect::platform::bind_udp(bind)
+        .await
+        .map_err(|error| {
+            NetworkError::with_detail("dns_io_error", "绑定 DNS UDP 套接字失败", error.to_string())
+        })?;
     socket.send_to(query, address).await.map_err(|error| {
         NetworkError::with_detail("dns_io_error", "发送 DNS 查询失败", error.to_string())
     })?;
@@ -1763,12 +1774,15 @@ async fn raw_exchange_addr(
 }
 
 async fn raw_tcp_exchange(address: SocketAddr, query: &[u8]) -> NetworkResult<Vec<u8>> {
-    let mut stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| NetworkError::new("dns_timeout", "连接 DNS TCP 服务器超时"))?
-        .map_err(|error| {
-            NetworkError::with_detail("dns_io_error", "连接 DNS TCP 服务器失败", error.to_string())
-        })?;
+    let mut stream = tokio::time::timeout(
+        DNS_TIMEOUT,
+        meshvia_connect::platform::connect_tcp_addr(address),
+    )
+    .await
+    .map_err(|_| NetworkError::new("dns_timeout", "连接 DNS TCP 服务器超时"))?
+    .map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "连接 DNS TCP 服务器失败", error.to_string())
+    })?;
     let length = (query.len() as u16).to_be_bytes();
     stream.write_all(&length).await.map_err(|error| {
         NetworkError::with_detail("dns_io_error", "写入 DNS TCP 长度失败", error.to_string())
@@ -1861,12 +1875,15 @@ async fn raw_dot_exchange(server: &DnsServer, query: &[u8]) -> NetworkResult<Vec
         .trim_end_matches(']')
         .to_owned();
     let address = resolve_server_socket(server).await?;
-    let stream = tokio::time::timeout(DNS_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| NetworkError::new("dns_timeout", "连接 DoT 服务器超时"))?
-        .map_err(|error| {
-            NetworkError::with_detail("dns_io_error", "连接 DoT 服务器失败", error.to_string())
-        })?;
+    let stream = tokio::time::timeout(
+        DNS_TIMEOUT,
+        meshvia_connect::platform::connect_tcp_addr(address),
+    )
+    .await
+    .map_err(|_| NetworkError::new("dns_timeout", "连接 DoT 服务器超时"))?
+    .map_err(|error| {
+        NetworkError::with_detail("dns_io_error", "连接 DoT 服务器失败", error.to_string())
+    })?;
     let server_name = rustls::pki_types::ServerName::try_from(bare)
         .map_err(|_| NetworkError::new("dns_server_invalid", "DoT 服务器名称无效"))?;
     let connector = tokio_rustls::TlsConnector::from(dot_tls_config());
@@ -1909,6 +1926,7 @@ mod tests {
     use super::*;
     use crate::config::{DnsServer, DnsServerProtocol};
     use std::sync::atomic::AtomicUsize;
+    use tokio::net::UdpSocket;
 
     struct TestDnsServer {
         addr: SocketAddr,

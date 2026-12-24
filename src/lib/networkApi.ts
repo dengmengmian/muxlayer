@@ -28,6 +28,7 @@ import type {
   TerminateResult,
   TransparentCenterView,
   TransparentUninstallResult,
+  TunCenterView,
   UnifiedConnectionsView,
 } from "@/types/network";
 
@@ -160,6 +161,9 @@ export const networkApi = {
     unwrapJson<TransparentUninstallResult>(
       commands.networkTransparentUninstall(confirm)
     ),
+  tunStatus: () => unwrapJson<TunCenterView>(commands.networkTunStatus()),
+  setTunEnabled: (enabled: boolean) =>
+    unwrapJson<TunCenterView>(commands.networkSetTunEnabled(enabled)),
   probeNode: (nodeId: string) =>
     unwrapJson<unknown>(commands.networkProbeNode(nodeId)),
   probeAll: () => unwrapJson<unknown>(commands.networkProbeAll()),

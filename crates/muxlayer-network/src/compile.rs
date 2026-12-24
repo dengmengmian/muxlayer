@@ -176,13 +176,6 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             "M1 未实现带认证的 LAN 代理，开启 allow_lan 的配置不能生效",
         ));
     }
-    if profile.inbound.tun_enabled {
-        issues.push(ConfigIssue::blocking(
-            "tun_not_implemented",
-            "inbound.tun_enabled",
-            "M1 通用代理 TUN 尚未完成真机验收，开启 tun 的配置不能生效",
-        ));
-    }
     if matches!(profile.dns.default_route, DnsRoute::Outbound { .. }) {
         issues.push(ConfigIssue::blocking(
             "dns_outbound_route_unsupported",
@@ -891,11 +884,11 @@ mod tests {
             .iter()
             .any(|issue| issue.code == "lan_proxy_not_supported"));
         profile.inbound.allow_lan = false;
+        // TUN is an explicit runtime mode owned by the desktop service; the
+        // profile flag itself compiles and never silently starts a tunnel.
         profile.inbound.tun_enabled = true;
-        let issues = compile_profile(&profile).unwrap_err();
-        assert!(issues
-            .iter()
-            .any(|issue| issue.code == "tun_not_implemented"));
+        let compiled = compile_profile(&profile).unwrap();
+        assert!(compiled.config.validate().is_ok());
     }
 
     #[test]

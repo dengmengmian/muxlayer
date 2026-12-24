@@ -18,6 +18,7 @@ use meshvia_types::{ErrorCode, MeshError};
 use shadowsocks::config::{ServerAddr, ServerConfig, ServerType};
 use shadowsocks::context::{Context, SharedContext};
 use shadowsocks::crypto::CipherKind;
+use shadowsocks::net::ConnectOpts;
 use shadowsocks::relay::socks5::Address;
 use shadowsocks::relay::tcprelay::proxy_stream::ProxyClientStream;
 use shadowsocks::relay::udprelay::proxy_socket::ProxySocket;
@@ -79,17 +80,26 @@ impl ShadowsocksClient {
     /// callers that need end-to-end proof must exchange bytes (`probe`).
     pub async fn connect_stream(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError> {
         let address = address_for(target);
-        let stream = ProxyClientStream::connect(self.context.clone(), &self.config, address)
-            .await
-            .map_err(|error| {
-                MeshError::with_context(
-                    ErrorCode::PlatformIo,
-                    format!(
-                        "Shadowsocks connection to {} failed: {error}",
-                        self.endpoint.label()
-                    ),
-                )
-            })?;
+        let opts = ConnectOpts {
+            bind_interface: meshvia_connect::platform::outbound_bypass_interface(),
+            ..ConnectOpts::default()
+        };
+        let stream = ProxyClientStream::connect_with_opts(
+            self.context.clone(),
+            &self.config,
+            address,
+            &opts,
+        )
+        .await
+        .map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!(
+                    "Shadowsocks connection to {} failed: {error}",
+                    self.endpoint.label()
+                ),
+            )
+        })?;
         Ok(Box::pin(stream))
     }
 
@@ -97,7 +107,11 @@ impl ShadowsocksClient {
     /// `ServerConfig` (and therefore the derived key) is reused without
     /// retaining the plaintext password.
     pub async fn udp_client(&self) -> Result<ShadowsocksUdpClient, MeshError> {
-        let socket = ProxySocket::connect(self.context.clone(), &self.config)
+        let opts = ConnectOpts {
+            bind_interface: meshvia_connect::platform::outbound_bypass_interface(),
+            ..ConnectOpts::default()
+        };
+        let socket = ProxySocket::connect_with_opts(self.context.clone(), &self.config, &opts)
             .await
             .map_err(|error| {
                 MeshError::with_context(

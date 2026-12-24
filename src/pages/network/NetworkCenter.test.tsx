@@ -20,6 +20,7 @@ import {
   proxyCenter,
   systemProxy,
   transparentCenter,
+  tunCenter,
 } from "./testFixtures";
 
 vi.mock("@/lib/networkApi", () => ({
@@ -56,6 +57,8 @@ vi.mock("@/lib/networkApi", () => ({
     transparentStatus: vi.fn(),
     setTransparentEnabled: vi.fn(),
     transparentUninstall: vi.fn(),
+    tunStatus: vi.fn(),
+    setTunEnabled: vi.fn(),
     probeNode: vi.fn(),
     probeAll: vi.fn(),
     terminateProcess: vi.fn(),
@@ -114,6 +117,8 @@ beforeEach(() => {
   api.proxyCenter.mockResolvedValue(proxyCenter(prof));
   api.transparentStatus.mockResolvedValue(transparentCenter());
   api.setTransparentEnabled.mockResolvedValue(transparentCenter());
+  api.tunStatus.mockResolvedValue(tunCenter());
+  api.setTunEnabled.mockResolvedValue(tunCenter());
   api.transparentUninstall.mockResolvedValue({
     removed: { ok: true },
     deactivated: { ok: true },
@@ -1705,5 +1710,161 @@ describe("M1-R9 transparent app proxy UI", () => {
     expect(
       screen.getAllByText("混合入口（显式/系统代理）").length
     ).toBeGreaterThan(0);
+  });
+});
+
+describe("M1-R9 native TUN control plane UI", () => {
+  it("does not pretend TUN is available when the Packet Tunnel extension is unsigned or missing", async () => {
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: false,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          token_path: null,
+          protocol_version: 1,
+          connected_clients: 0,
+          mode_state: "disconnected",
+          mode_detail: null,
+          detail: null,
+          bridge: null,
+        },
+      })
+    );
+    await open("proxy");
+    const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(/未内置或未通过签名\/权限校验的 Packet Tunnel 扩展/)
+    ).toBeInTheDocument();
+  });
+
+  it("shows a live TUN session and calls the backend to stop it", async () => {
+    const live = tunCenter({
+      service: {
+        platform_supported: true,
+        enabled: true,
+        bridge_running: true,
+        gateway_ready: true,
+        socket_path: "/tmp/tun-bridge.sock",
+        token_path: "/tmp/tun-bridge.token",
+        protocol_version: 1,
+        connected_clients: 1,
+        mode_state: "connected",
+        mode_detail: null,
+        detail: "active",
+        bridge: null,
+      },
+      host: {
+        ok: true,
+        provider: "packet_tunnel",
+        embedded: true,
+        host_entitlement: true,
+        system_extension_install_entitlement: true,
+        activation_state: "activated",
+        configured: true,
+        enabled: true,
+        connection_state: "connected",
+      },
+    });
+    api.tunStatus.mockResolvedValue(live);
+    api.setTunEnabled.mockResolvedValue(
+      tunCenter({
+        ...live,
+        service: {
+          ...live.service,
+          enabled: false,
+          mode_state: "disconnected",
+        },
+      })
+    );
+    await open("proxy");
+    const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
+    expect(toggle).not.toBeDisabled();
+    expect(await screen.findByText("已接管")).toBeInTheDocument();
+    expect(screen.getByText(/无法提供可靠的软件身份/)).toBeInTheDocument();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.setTunEnabled).toHaveBeenCalledWith(false));
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+  });
+
+  it("labels the development TUN simulator honestly instead of claiming system takeover", async () => {
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: true,
+          bridge_running: true,
+          gateway_ready: true,
+          socket_path: "/tmp/tun-bridge.sock",
+          token_path: "/tmp/tun-bridge.token",
+          protocol_version: 1,
+          connected_clients: 1,
+          mode_state: "connected",
+          mode_detail: null,
+          detail: "active",
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          provider: "packet_tunnel",
+          simulated: true,
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "dev_simulated",
+          configured: true,
+          enabled: true,
+          connection_state: "connected",
+        },
+      })
+    );
+    await open("proxy");
+    expect(
+      await screen.findByText(/本地 TUN 会话模拟器认证/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/不会接管系统路由、DNS 或真实流量/)
+    ).toBeInTheDocument();
+  });
+
+  it("surfaces a mode conflict without calling transparent proxy or uninstall", async () => {
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: false,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          token_path: null,
+          protocol_version: 1,
+          connected_clients: 0,
+          mode_state: "conflict",
+          mode_detail:
+            "mode tun conflicts with external state: third_party_vpn",
+          detail: "mode tun conflicts with external state: third_party_vpn",
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          provider: "packet_tunnel",
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "activated",
+          configured: true,
+          enabled: false,
+          connection_state: "disconnected",
+        },
+      })
+    );
+    await open("proxy");
+    expect(await screen.findByText("网络冲突")).toBeInTheDocument();
+    expect(
+      screen.getByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
+    ).toBeInTheDocument();
   });
 });

@@ -1777,23 +1777,32 @@ async fn malformed_and_unsupported_packets_are_rejected_and_plane_stays_healthy(
         harness.to_plane.send(packet).await.unwrap();
     }
 
-    let mut unexpected = Vec::new();
+    let mut replies = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
     while tokio::time::Instant::now() < deadline {
         while let Ok(packet) = harness.from_plane.try_recv() {
-            unexpected.push(packet);
+            replies.push(packet);
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(
-        unexpected.is_empty(),
-        "malformed packets must not be answered"
-    );
+    // Malformed frames (bad checksum, multicast, short, zero version) are
+    // never answered. Unsupported IPv6 extension/fragment headers must get an
+    // explicit ICMPv6 Parameter Problem instead of silent forwarding.
+    assert_eq!(replies.len(), 1, "replies={replies:?}");
+    for reply in &replies {
+        assert_eq!(reply[0] >> 4, 6);
+        assert_eq!(reply[6], 58, "ICMPv6");
+        assert_eq!(reply[40], 4, "Parameter Problem");
+        assert_eq!(reply[41], 1, "unrecognized Next Header");
+        assert_eq!(&reply[24..40], &PEER_V6.octets());
+    }
     let stats = harness.stats();
     assert!(stats.packets_invalid >= 4, "{stats:?}");
     assert!(stats.packets_too_large >= 1, "{stats:?}");
-    assert!(stats.packets_unsupported >= 3, "{stats:?}");
-    assert_eq!(stats.packets_out, 0);
+    assert!(stats.packets_unsupported >= 1, "{stats:?}");
+    assert!(stats.ipv6_fragments_dropped >= 1, "{stats:?}");
+    assert_eq!(stats.packets_out, replies.len() as u64);
+    assert_eq!(stats.icmp_errors_sent, replies.len() as u64);
 
     // The data plane must still carry a normal connection afterwards.
     let echo = spawn_echo_ipv4().await;
@@ -1883,6 +1892,751 @@ async fn fragmented_ipv4_udp_roundtrips_in_both_directions() {
     assert_eq!(echo.hits.load(Ordering::SeqCst), 1);
     assert!(harness.stats().udp_datagrams_in >= 1);
     assert!(harness.stats().udp_datagrams_out >= 1);
+    harness.stop().await.unwrap();
+}
+
+fn icmpv4_echo_request(src: Ipv4Addr, dst: Ipv4Addr, id: u16, seq: u16) -> Vec<u8> {
+    let mut payload = vec![8u8, 0, 0, 0, 0, 0, 0, 0];
+    payload.extend_from_slice(b"muxlayer-icmp");
+    payload[4..6].copy_from_slice(&id.to_be_bytes());
+    payload[6..8].copy_from_slice(&seq.to_be_bytes());
+    let checksum = checksum16(&payload);
+    payload[2..4].copy_from_slice(&checksum.to_be_bytes());
+    build_ipv4_packet(src, dst, 1, &payload)
+}
+
+fn icmpv6_echo_request(src: Ipv6Addr, dst: Ipv6Addr, id: u16, seq: u16) -> Vec<u8> {
+    let mut payload = vec![128u8, 0, 0, 0, 0, 0, 0, 0];
+    payload.extend_from_slice(b"muxlayer-icmp6");
+    payload[4..6].copy_from_slice(&id.to_be_bytes());
+    payload[6..8].copy_from_slice(&seq.to_be_bytes());
+    let mut pseudo = Vec::new();
+    pseudo.extend_from_slice(&src.octets());
+    pseudo.extend_from_slice(&dst.octets());
+    pseudo.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    pseudo.extend_from_slice(&[0, 0, 0, 58]);
+    pseudo.extend_from_slice(&payload);
+    let checksum = checksum16(&pseudo);
+    payload[2..4].copy_from_slice(&checksum.to_be_bytes());
+    build_ipv6_packet(src, dst, 58, &payload)
+}
+
+fn build_ipv6_udp_datagram(
+    src: Ipv6Addr,
+    dst: Ipv6Addr,
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut udp = vec![0u8; 8 + payload.len()];
+    udp[0..2].copy_from_slice(&src_port.to_be_bytes());
+    udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+    udp[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    udp[8..].copy_from_slice(payload);
+    let mut pseudo = Vec::new();
+    pseudo.extend_from_slice(&src.octets());
+    pseudo.extend_from_slice(&dst.octets());
+    pseudo.extend_from_slice(&(udp.len() as u32).to_be_bytes());
+    pseudo.extend_from_slice(&[0, 0, 0, 17]);
+    pseudo.extend_from_slice(&udp);
+    let checksum = checksum16(&pseudo);
+    let checksum = if checksum == 0 { 0xffff } else { checksum };
+    udp[6..8].copy_from_slice(&checksum.to_be_bytes());
+    let mut packet = build_ipv6_packet(src, dst, 17, &udp);
+    packet.truncate(48 + payload.len());
+    packet
+}
+
+fn fragment_ipv6(packet: &[u8], identification: u32, chunk: usize) -> Vec<Vec<u8>> {
+    assert_eq!(packet[6], 17);
+    assert_eq!(chunk % 8, 0);
+    let payload = &packet[40..];
+    let mut fragments = Vec::new();
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let end = (offset + chunk).min(payload.len());
+        let more = end < payload.len();
+        let mut fragment = vec![0u8; 48 + (end - offset)];
+        fragment[0] = 0x60;
+        fragment[4..6].copy_from_slice(&((8 + end - offset) as u16).to_be_bytes());
+        fragment[6] = 44;
+        fragment[7] = 64;
+        fragment[8..24].copy_from_slice(&packet[8..24]);
+        fragment[24..40].copy_from_slice(&packet[24..40]);
+        fragment[40] = 17;
+        fragment[41] = 0;
+        let offset_flags = ((offset / 8) as u16) << 3 | u16::from(more);
+        fragment[42..44].copy_from_slice(&offset_flags.to_be_bytes());
+        fragment[44..48].copy_from_slice(&identification.to_be_bytes());
+        fragment[48..].copy_from_slice(&payload[offset..end]);
+        fragments.push(fragment);
+        offset = end;
+    }
+    fragments
+}
+
+fn verify_ipv4_checksum(packet: &[u8], header_len: usize) -> bool {
+    let mut sum = 0u32;
+    let mut chunks = packet[..header_len].chunks_exact(2);
+    for chunk in &mut chunks {
+        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum == 0xffff
+}
+
+#[tokio::test]
+async fn icmp_and_icmpv6_echo_are_rejected_with_errors_without_breaking_data() {
+    let runtime = start_runtime(direct_config()).await;
+    let mut harness = TunHarness::start(runtime, test_config()).await;
+
+    let v4 = icmpv4_echo_request(PEER_V4, Ipv4Addr::new(192, 0, 2, 1), 0x1111, 1);
+    let v6 = icmpv6_echo_request(
+        PEER_V6,
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+        0x2222,
+        1,
+    );
+    harness.to_plane.send(v4).await.unwrap();
+    harness.to_plane.send(v6).await.unwrap();
+    let mut replies = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while replies.len() < 2 && tokio::time::Instant::now() < deadline {
+        if let Ok(Some(packet)) =
+            tokio::time::timeout(Duration::from_millis(100), harness.from_plane.recv()).await
+        {
+            replies.push(packet);
+        }
+    }
+    assert_eq!(replies.len(), 2, "both echo requests must receive errors");
+    let v4_reply = replies
+        .iter()
+        .find(|packet| packet[0] >> 4 == 4)
+        .expect("ICMPv4 error");
+    assert_eq!(v4_reply[9], 1);
+    assert_eq!(v4_reply[20], 3, "Destination Unreachable");
+    assert_eq!(v4_reply[21], 13, "Administratively Prohibited");
+    assert!(verify_ipv4_checksum(v4_reply, 20));
+    assert_eq!(&v4_reply[12..16], &[192, 0, 2, 1]);
+    assert_eq!(&v4_reply[16..20], &PEER_V4.octets());
+    assert_eq!(v4_reply[28 + 9], 1, "original protocol copied");
+
+    let v6_reply = replies
+        .iter()
+        .find(|packet| packet[0] >> 4 == 6)
+        .expect("ICMPv6 error");
+    assert_eq!(v6_reply[6], 58);
+    assert_eq!(v6_reply[40], 1, "Destination Unreachable");
+    assert_eq!(v6_reply[41], 1, "Administratively Prohibited");
+    assert_eq!(
+        &v6_reply[8..24],
+        &Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).octets()
+    );
+    assert_eq!(&v6_reply[24..40], &PEER_V6.octets());
+
+    let stats = harness.stats();
+    assert_eq!(stats.icmp_echo_rejected, 2, "{stats:?}");
+    assert_eq!(stats.icmp_errors_sent, 2, "{stats:?}");
+
+    // Suffix bytes from the echo payload must never be interpreted as real
+    // TCP/UDP flows; ordinary IPv4 UDP still works after ICMP rejection.
+    let echo = spawn_udp_echo("127.0.0.1:0").await;
+    let mut peer = PeerStack::new();
+    let (handle, _) = peer.udp_bind(None, 16 * 1024);
+    peer.udp(handle)
+        .send_slice(
+            b"alive-after-icmp",
+            UdpMetadata::from(IpEndpoint {
+                addr: test_ip(echo.addr.ip()),
+                port: echo.addr.port(),
+            }),
+        )
+        .unwrap();
+    assert!(
+        pump_until(
+            &mut peer,
+            &mut harness,
+            Duration::from_secs(3),
+            |peer, _| {
+                let mut buffer = [0u8; 64];
+                matches!(peer.udp(handle).recv_slice(&mut buffer), Ok((len, _)) if &buffer[..len] == b"alive-after-icmp")
+            }
+        )
+        .await
+    );
+    harness.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_fragments_reassemble_out_of_order_and_enforce_overlap_and_timeout_bounds() {
+    let echo = spawn_udp_echo("[::1]:0").await;
+    let echo_v6 = match echo.addr.ip() {
+        IpAddr::V6(address) => address,
+        other => panic!("expected IPv6 echo address, got {other}"),
+    };
+    let runtime = start_runtime(direct_config()).await;
+    let config = TunConfig {
+        ipv6_fragment_timeout: Duration::from_millis(120),
+        max_ipv6_reassemblies: 2,
+        ..test_config()
+    };
+    let mut harness = TunHarness::start(runtime, config).await;
+    let mut peer = PeerStack::new();
+    let source_port = 48_100u16;
+    let (handle, _) = peer.udp_bind(Some(source_port), 128 * 1024);
+    let payload: Vec<u8> = (0..600).map(|index| (index % 239) as u8).collect();
+    let datagram =
+        build_ipv6_udp_datagram(PEER_V6, echo_v6, source_port, echo.addr.port(), &payload);
+    let fragments = fragment_ipv6(&datagram, 0x1020_3040, 304);
+    assert_eq!(fragments.len(), 2);
+    // Out-of-order arrival: second fragment before the first.
+    for index in [1usize, 0] {
+        harness
+            .to_plane
+            .send(fragments[index].clone())
+            .await
+            .unwrap();
+    }
+    let mut received = Vec::new();
+    let reassembled = pump_until(
+        &mut peer,
+        &mut harness,
+        Duration::from_secs(5),
+        |peer, _| {
+            let socket = peer.udp(handle);
+            let mut buffer = vec![0u8; 2048];
+            while let Ok((count, meta)) = socket.recv_slice(&mut buffer) {
+                if SocketAddr::new(ip_from_smol(meta.endpoint.addr), meta.endpoint.port)
+                    == echo.addr
+                {
+                    received.extend_from_slice(&buffer[..count]);
+                }
+            }
+            received.len() >= payload.len()
+        },
+    )
+    .await;
+    assert!(
+        reassembled,
+        "reassembled IPv6 datagram should round-trip: stats={:?} received={}",
+        harness.stats(),
+        received.len()
+    );
+    assert_eq!(received, payload);
+    let stats = harness.stats();
+    assert_eq!(stats.ipv6_fragments_received, 2, "{stats:?}");
+    assert_eq!(stats.ipv6_fragments_reassembled, 1, "{stats:?}");
+    assert_eq!(stats.ipv6_fragment_reassembly_active, 0, "{stats:?}");
+
+    // Overlapping fragments poison and drop that assembly; a fresh datagram
+    // with a new identification still succeeds.
+    let overlap_fragments = fragment_ipv6(&datagram, 0x5566_7788, 304);
+    harness
+        .to_plane
+        .send(overlap_fragments[0].clone())
+        .await
+        .unwrap();
+    let mut overlapping = overlap_fragments[1].clone();
+    // Shift the second fragment backwards so it overlaps the first one.
+    overlapping[42..44].copy_from_slice(&((296u16 / 8) << 3).to_be_bytes());
+    harness.to_plane.send(overlapping).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let stats = harness.stats();
+    assert!(stats.ipv6_fragments_dropped >= 1, "{stats:?}");
+    assert_eq!(stats.ipv6_fragment_reassembly_active, 0, "{stats:?}");
+
+    // Incomplete fragments expire without leaking reassembly state.
+    harness
+        .to_plane
+        .send(overlap_fragments[0].clone())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stats = harness.stats();
+    assert_eq!(stats.ipv6_fragment_reassembly_active, 0, "{stats:?}");
+    assert!(stats.ipv6_fragments_dropped >= 2, "{stats:?}");
+
+    // Reassembly slot bound: two incomplete datagrams fill the configured
+    // capacity; a third is dropped, and existing slots still time out.
+    let other_echo = spawn_udp_echo("[::1]:0").await;
+    let other_v6 = match other_echo.addr.ip() {
+        IpAddr::V6(address) => address,
+        other => panic!("expected IPv6 echo address, got {other}"),
+    };
+    let other_port = 48_101u16;
+    let (other_handle, _) = peer.udp_bind(Some(other_port), 32 * 1024);
+    let base_b = build_ipv6_udp_datagram(
+        PEER_V6,
+        other_v6,
+        other_port,
+        other_echo.addr.port(),
+        &payload,
+    );
+    let split_a = fragment_ipv6(&datagram, 0xA1A1_A1A1, 304);
+    let split_b = fragment_ipv6(&base_b, 0xB2B2_B2B2, 304);
+    let split_c = fragment_ipv6(&datagram, 0xC3C3_C3C3, 304);
+    harness.to_plane.send(split_a[0].clone()).await.unwrap();
+    harness.to_plane.send(split_b[0].clone()).await.unwrap();
+    harness.to_plane.send(split_c[0].clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let stats = harness.stats();
+    assert!(stats.ipv6_fragments_dropped >= 3, "{stats:?}");
+    assert!(stats.ipv6_fragment_reassembly_active <= 2, "{stats:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(harness.stats().ipv6_fragment_reassembly_active, 0);
+    // After expiry a complete fresh split datagram reassembles again.
+    let fresh = fragment_ipv6(&datagram, 0xD4D4_D4D4, 304);
+    for fragment in fresh {
+        harness.to_plane.send(fragment).await.unwrap();
+    }
+    let mut second_received = Vec::new();
+    let ok = pump_until(
+        &mut peer,
+        &mut harness,
+        Duration::from_secs(3),
+        |peer, _| {
+            let socket = peer.udp(handle);
+            let mut buffer = vec![0u8; 1024];
+            while let Ok((count, meta)) = socket.recv_slice(&mut buffer) {
+                if SocketAddr::new(ip_from_smol(meta.endpoint.addr), meta.endpoint.port)
+                    == echo.addr
+                    && &buffer[..count] == payload.as_slice()
+                {
+                    second_received.extend_from_slice(&buffer[..count]);
+                }
+            }
+            second_received.len() >= payload.len()
+        },
+    )
+    .await;
+    assert!(ok, "complete datagram after limits/expiry must reassemble");
+    let _ = other_handle;
+    let _ = other_handle;
+    harness.stop().await.unwrap();
+}
+
+fn tcp_mss_option(packet: &[u8]) -> Option<u16> {
+    let (ip_header, tcp_offset) = match packet.first()? >> 4 {
+        4 => (usize::from(packet[0] & 0x0f) * 4, 20usize),
+        6 => (40, 20usize),
+        _ => return None,
+    };
+    let tcp = packet.get(ip_header..)?;
+    let data_offset = usize::from(tcp[12] >> 4) * 4;
+    if data_offset < tcp_offset || data_offset > tcp.len() {
+        return None;
+    }
+    let mut index = tcp_offset;
+    while index < data_offset {
+        match *tcp.get(index)? {
+            0 => break,
+            1 => index += 1,
+            kind => {
+                let length = usize::from(*tcp.get(index + 1)?);
+                if length < 2 || index + length > data_offset {
+                    return None;
+                }
+                if kind == 2 && length == 4 {
+                    return Some(u16::from_be_bytes([
+                        *tcp.get(index + 2)?,
+                        *tcp.get(index + 3)?,
+                    ]));
+                }
+                index += length;
+            }
+        }
+    }
+    None
+}
+
+async fn read_from_plane_until(
+    harness: &mut TunHarness,
+    timeout: Duration,
+    mut predicate: impl FnMut(&[u8]) -> bool,
+) -> Vec<Vec<u8>> {
+    let mut packets = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(packet)) =
+            tokio::time::timeout(Duration::from_millis(50), harness.from_plane.recv()).await
+        {
+            let matched = predicate(&packet);
+            packets.push(packet);
+            if matched {
+                break;
+            }
+        }
+    }
+    packets
+}
+
+#[tokio::test]
+async fn mtu_mss_and_pmtu_boundaries_are_enforced_for_ipv4_and_ipv6() {
+    let echo_v4 = spawn_echo_ipv4().await;
+    let echo_v6 = spawn_echo_ipv6().await;
+    let runtime = start_runtime(direct_config()).await;
+    let config = TunConfig {
+        mtu: 1280,
+        ..test_config()
+    };
+    assert!(config.validate().is_ok());
+    let mut harness = TunHarness::start(runtime, config).await;
+
+    // IPv4 MSS advertisement: MTU - IPv4 header - TCP header = 1240.
+    let mut peer_v4 = PeerStack::new();
+    let _handle = peer_v4.tcp_connect(echo_v4.addr, 16 * 1024);
+    let syn = peer_v4.poll();
+    assert!(!syn.is_empty());
+    for packet in syn {
+        harness.to_plane.send(packet).await.unwrap();
+    }
+    let packets = read_from_plane_until(&mut harness, Duration::from_secs(2), |packet| {
+        packet[0] >> 4 == 4
+            && packet.get(9) == Some(&6)
+            && packet.get(33).is_some_and(|flags| flags & 0x12 == 0x12)
+    })
+    .await;
+    let syn_ack = packets
+        .iter()
+        .find(|packet| packet[0] >> 4 == 4 && packet[9] == 6 && packet[33] & 0x12 == 0x12)
+        .expect("IPv4 SYN-ACK");
+    assert_eq!(tcp_mss_option(syn_ack), Some(1240));
+
+    // IPv6 MSS advertisement: MTU - IPv6 header - TCP header = 1220.
+    let mut peer_v6 = PeerStack::new();
+    let _handle = peer_v6.tcp_connect(echo_v6.addr, 16 * 1024);
+    let syn = peer_v6.poll();
+    assert!(!syn.is_empty());
+    for packet in syn {
+        harness.to_plane.send(packet).await.unwrap();
+    }
+    let packets = read_from_plane_until(&mut harness, Duration::from_secs(2), |packet| {
+        packet[0] >> 4 == 6
+            && packet.get(6) == Some(&6)
+            && packet.get(53).is_some_and(|flags| flags & 0x12 == 0x12)
+    })
+    .await;
+    let syn_ack = packets
+        .iter()
+        .find(|packet| packet[0] >> 4 == 6 && packet[6] == 6 && packet[53] & 0x12 == 0x12)
+        .expect("IPv6 SYN-ACK");
+    assert_eq!(tcp_mss_option(syn_ack), Some(1220));
+
+    // Oversized IPv4 packet (DF set) gets Fragmentation Needed with the next-hop MTU.
+    let oversized_v4 =
+        build_ipv4_packet(PEER_V4, Ipv4Addr::new(192, 0, 2, 1), 17, &vec![0u8; 1280]);
+    assert_eq!(oversized_v4.len(), 1300);
+    harness.to_plane.send(oversized_v4).await.unwrap();
+    let replies = read_from_plane_until(&mut harness, Duration::from_secs(2), |packet| {
+        packet[0] >> 4 == 4 && packet.get(9) == Some(&1)
+    })
+    .await;
+    let icmp_v4 = replies
+        .iter()
+        .find(|packet| packet[0] >> 4 == 4 && packet[9] == 1)
+        .expect("ICMPv4 Fragmentation Needed");
+    assert_eq!(icmp_v4[20], 3);
+    assert_eq!(icmp_v4[21], 4);
+    assert_eq!(u16::from_be_bytes([icmp_v4[26], icmp_v4[27]]), 1280);
+    assert!(verify_ipv4_checksum(icmp_v4, 20));
+
+    // Oversized IPv6 packet gets Packet Too Big with the link MTU.
+    let oversized_v6 = build_ipv6_packet(
+        PEER_V6,
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+        17,
+        &vec![0u8; 1260],
+    );
+    assert_eq!(oversized_v6.len(), 1300);
+    harness.to_plane.send(oversized_v6).await.unwrap();
+    let replies = read_from_plane_until(&mut harness, Duration::from_secs(2), |packet| {
+        packet[0] >> 4 == 6 && packet.get(6) == Some(&58)
+    })
+    .await;
+    let icmp_v6 = replies
+        .iter()
+        .find(|packet| packet[0] >> 4 == 6 && packet[6] == 58)
+        .expect("ICMPv6 Packet Too Big");
+    assert_eq!(icmp_v6[40], 2);
+    assert_eq!(icmp_v6[41], 0);
+    assert_eq!(
+        u32::from_be_bytes([icmp_v6[44], icmp_v6[45], icmp_v6[46], icmp_v6[47]]),
+        1280
+    );
+
+    // Raw IPv4/IPv6 inputs never reached the echo servers.
+    assert_eq!(echo_v4.accepted.load(Ordering::SeqCst), 0);
+    assert_eq!(echo_v6.accepted.load(Ordering::SeqCst), 0);
+    harness.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn large_ipv6_fragmented_udp_is_reassembled_above_mtu_and_reply_is_fragmented() {
+    let echo = spawn_udp_echo("[::1]:0").await;
+    let echo_v6 = match echo.addr.ip() {
+        IpAddr::V6(address) => address,
+        other => panic!("expected IPv6 echo address, got {other}"),
+    };
+    let runtime = start_runtime(direct_config()).await;
+    let mut harness = TunHarness::start(runtime, test_config()).await;
+    let source_port = 48_120u16;
+    let payload: Vec<u8> = (0..1800).map(|index| (index % 241) as u8).collect();
+    let datagram =
+        build_ipv6_udp_datagram(PEER_V6, echo_v6, source_port, echo.addr.port(), &payload);
+    assert!(datagram.len() > 1500);
+    let fragments = fragment_ipv6(&datagram, 0x7777_8888, 1200);
+    assert_eq!(fragments.len(), 2);
+    for fragment in fragments {
+        harness.to_plane.send(fragment).await.unwrap();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while echo.hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        echo.hits.load(Ordering::SeqCst),
+        1,
+        "echo server must receive the large datagram"
+    );
+    let stats = harness.stats();
+    assert_eq!(stats.ipv6_fragments_reassembled, 1, "{stats:?}");
+    assert_eq!(stats.udp_datagrams_in, 1, "{stats:?}");
+
+    // The 1808-byte UDP reply must be emitted as bounded IPv6 fragments.
+    let mut collected: Vec<Vec<u8>> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(packet)) =
+            tokio::time::timeout(Duration::from_millis(100), harness.from_plane.recv()).await
+        {
+            if packet[0] >> 4 == 6 {
+                collected.push(packet);
+                let reassembled: usize = collected
+                    .iter()
+                    .map(|packet| packet.len().saturating_sub(48))
+                    .sum();
+                if reassembled >= 1808 && collected.len() >= 2 {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        collected.len() >= 2,
+        "reply should use IPv6 fragments: {}",
+        collected.len()
+    );
+    let identification = u32::from_be_bytes([
+        collected[0][44],
+        collected[0][45],
+        collected[0][46],
+        collected[0][47],
+    ]);
+    let mut ordered: Vec<(usize, &Vec<u8>)> = Vec::new();
+    for fragment in &collected {
+        assert!(
+            fragment.len() <= 1500,
+            "fragment exceeds MTU: {}",
+            fragment.len()
+        );
+        assert_eq!(fragment[6], 44, "fragment header");
+        assert_eq!(fragment[40], 17, "UDP next header");
+        assert_eq!(
+            u32::from_be_bytes([fragment[44], fragment[45], fragment[46], fragment[47]]),
+            identification
+        );
+        let offset_flags = u16::from_be_bytes([fragment[42], fragment[43]]);
+        ordered.push((usize::from(offset_flags >> 3) * 8, fragment));
+    }
+    ordered.sort_by_key(|(offset, _)| *offset);
+    let mut udp_reply = Vec::new();
+    for (offset, fragment) in ordered {
+        assert_eq!(offset, udp_reply.len());
+        udp_reply.extend_from_slice(&fragment[48..]);
+    }
+    assert_eq!(udp_reply.len(), 8 + payload.len());
+    assert_eq!(
+        u16::from_be_bytes([udp_reply[0], udp_reply[1]]),
+        echo.addr.port()
+    );
+    assert_eq!(
+        u16::from_be_bytes([udp_reply[2], udp_reply[3]]),
+        source_port
+    );
+    assert_eq!(&udp_reply[8..], payload.as_slice());
+    let stats = harness.stats();
+    assert_eq!(stats.udp_datagrams_out, 1, "{stats:?}");
+    harness.stop().await.unwrap();
+}
+
+fn build_ipv4_udp_datagram(
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut udp = vec![0u8; 8 + payload.len()];
+    udp[0..2].copy_from_slice(&src_port.to_be_bytes());
+    udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+    udp[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    // IPv4 UDP checksum 0 is legal (no checksum).
+    udp[8..].copy_from_slice(payload);
+    build_ipv4_packet(src, dst, 17, &udp)
+}
+
+fn fragment_ipv4(packet: &[u8], identification: u16, chunk: usize) -> Vec<Vec<u8>> {
+    assert_eq!(packet[9], 17);
+    assert_eq!(chunk % 8, 0);
+    let payload = &packet[20..];
+    let mut fragments = Vec::new();
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let end = (offset + chunk).min(payload.len());
+        let more = end < payload.len();
+        let fragment_payload = &payload[offset..end];
+        let total_len = 20 + fragment_payload.len();
+        let mut fragment = vec![0u8; total_len];
+        fragment[0] = 0x45;
+        fragment[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+        fragment[4..6].copy_from_slice(&identification.to_be_bytes());
+        let offset_flags = ((offset / 8) as u16) | if more { 0x2000 } else { 0 };
+        fragment[6..8].copy_from_slice(&offset_flags.to_be_bytes());
+        fragment[8] = 64;
+        fragment[9] = 17;
+        fragment[12..16].copy_from_slice(&packet[12..16]);
+        fragment[16..20].copy_from_slice(&packet[16..20]);
+        let checksum = checksum16(&fragment[..20]);
+        fragment[10..12].copy_from_slice(&checksum.to_be_bytes());
+        fragment[20..].copy_from_slice(fragment_payload);
+        fragments.push(fragment);
+        offset = end;
+    }
+    fragments
+}
+
+#[tokio::test]
+async fn ipv4_fragments_handle_out_of_order_overlap_and_timeout() {
+    let echo = spawn_udp_echo("127.0.0.1:0").await;
+    let echo_v4 = match echo.addr.ip() {
+        IpAddr::V4(address) => address,
+        other => panic!("expected IPv4 echo address, got {other}"),
+    };
+    let runtime = start_runtime(direct_config()).await;
+    let config = TunConfig {
+        ipv4_fragment_timeout: Duration::from_millis(120),
+        ..test_config()
+    };
+    let mut harness = TunHarness::start(runtime, config).await;
+    let mut peer = PeerStack::new();
+    let source_port = 48_130u16;
+    let (handle, _) = peer.udp_bind(Some(source_port), 64 * 1024);
+    let payload: Vec<u8> = (0..600).map(|index| (index % 233) as u8).collect();
+    let datagram =
+        build_ipv4_udp_datagram(PEER_V4, echo_v4, source_port, echo.addr.port(), &payload);
+
+    // Out-of-order reassembly succeeds.
+    let fragments = fragment_ipv4(&datagram, 0x1111, 304);
+    assert_eq!(fragments.len(), 2);
+    for index in [1usize, 0] {
+        harness
+            .to_plane
+            .send(fragments[index].clone())
+            .await
+            .unwrap();
+    }
+    let mut received = Vec::new();
+    let ok = pump_until(
+        &mut peer,
+        &mut harness,
+        Duration::from_secs(3),
+        |peer, _| {
+            let socket = peer.udp(handle);
+            let mut buffer = vec![0u8; 1024];
+            while let Ok((count, meta)) = socket.recv_slice(&mut buffer) {
+                if SocketAddr::new(ip_from_smol(meta.endpoint.addr), meta.endpoint.port)
+                    == echo.addr
+                {
+                    received.extend_from_slice(&buffer[..count]);
+                }
+            }
+            received.len() >= payload.len()
+        },
+    )
+    .await;
+    assert!(ok, "out-of-order IPv4 fragments should reassemble");
+    assert_eq!(received, payload);
+    assert_eq!(echo.hits.load(Ordering::SeqCst), 1);
+
+    // Overlap is rejected: the original payload must not be delivered again.
+    let overlap_fragments = fragment_ipv4(&datagram, 0x2222, 304);
+    harness
+        .to_plane
+        .send(overlap_fragments[0].clone())
+        .await
+        .unwrap();
+    let mut overlapping = overlap_fragments[1].clone();
+    overlapping[6..8].copy_from_slice(&((296u16 / 8) << 3).to_be_bytes());
+    let overlap_check = checksum16(&overlapping[..20]);
+    overlapping[10..12].copy_from_slice(&overlap_check.to_be_bytes());
+    harness.to_plane.send(overlapping).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        echo.hits.load(Ordering::SeqCst),
+        1,
+        "overlap must be dropped"
+    );
+
+    // Incomplete fragments expire instead of lingering.
+    let timeout_fragments = fragment_ipv4(&datagram, 0x3333, 304);
+    harness
+        .to_plane
+        .send(timeout_fragments[0].clone())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    harness
+        .to_plane
+        .send(timeout_fragments[1].clone())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        echo.hits.load(Ordering::SeqCst),
+        1,
+        "expired fragments must not complete"
+    );
+
+    // A fresh datagram with a new identification still reassembles after the
+    // overlap and timeout events.
+    let fresh = fragment_ipv4(&datagram, 0x4444, 304);
+    for fragment in fresh {
+        harness.to_plane.send(fragment).await.unwrap();
+    }
+    let mut second = Vec::new();
+    let ok = pump_until(
+        &mut peer,
+        &mut harness,
+        Duration::from_secs(3),
+        |peer, _| {
+            let socket = peer.udp(handle);
+            let mut buffer = vec![0u8; 1024];
+            while let Ok((count, meta)) = socket.recv_slice(&mut buffer) {
+                if SocketAddr::new(ip_from_smol(meta.endpoint.addr), meta.endpoint.port)
+                    == echo.addr
+                {
+                    second.extend_from_slice(&buffer[..count]);
+                }
+            }
+            second.len() >= payload.len()
+        },
+    )
+    .await;
+    assert!(ok, "fresh IPv4 fragmented datagram must reassemble");
+    assert_eq!(second, payload);
+    assert_eq!(echo.hits.load(Ordering::SeqCst), 2);
     harness.stop().await.unwrap();
 }
 

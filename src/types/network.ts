@@ -894,6 +894,51 @@ export interface TransparentCenterView {
   stop_warning?: unknown;
 }
 
+export interface TunServiceStatus {
+  platform_supported: boolean;
+  enabled: boolean;
+  bridge_running: boolean;
+  gateway_ready: boolean;
+  socket_path?: string | null;
+  token_path?: string | null;
+  protocol_version: number;
+  connected_clients: number;
+  mode_state:
+    | "disconnected"
+    | "starting"
+    | "connected"
+    | "stopping"
+    | "recovering"
+    | "error"
+    | "conflict";
+  mode_detail?: string | null;
+  detail?: string | null;
+  bridge?: TransparentBridgeInfo | null;
+}
+
+export interface TunHostStatus {
+  ok?: boolean;
+  error?: string;
+  provider?: string;
+  simulated?: boolean;
+  host_bundle_id?: string;
+  extension_bundle_id?: string;
+  embedded: boolean;
+  host_entitlement: boolean;
+  system_extension_install_entitlement?: boolean;
+  activation_state: string;
+  configured: boolean;
+  enabled: boolean;
+  connection_state: string;
+  last_error?: string | null;
+}
+
+export interface TunCenterView {
+  service: TunServiceStatus;
+  host: TunHostStatus;
+  host_transitional: boolean;
+}
+
 export interface TransparentUninstallResult {
   removed: unknown;
   deactivated: unknown;

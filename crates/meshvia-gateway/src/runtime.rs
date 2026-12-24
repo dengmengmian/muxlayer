@@ -3440,7 +3440,7 @@ async fn probe_direct(target: &ProxyTarget, timeout: Duration) -> GatewayProbe {
     let started = Instant::now();
     let outcome = tokio::time::timeout(
         timeout,
-        tokio::net::TcpStream::connect((target.host.as_str(), target.port)),
+        meshvia_connect::platform::connect_tcp(&target.host, target.port),
     )
     .await;
     let (handshake, detail) = match outcome {
