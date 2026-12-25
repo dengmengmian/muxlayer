@@ -82,6 +82,7 @@ async fn cancel_before_first_byte_is_recorded_as_cancelled() {
         .unwrap();
 
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(300))
         .build()
         .unwrap();

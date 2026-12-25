@@ -254,6 +254,7 @@ async fn release_preflight_smoke() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let base = format!("http://{}:{}", host, port);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(smoke_timeout())
         .build()
         .expect("build http client");
