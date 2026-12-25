@@ -37,7 +37,7 @@ async fn copilot_token_exchange_ok_sends_required_headers() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (token, expires_at) =
         copilot::exchange_copilot_token(&client, "gho_exchange_ok", &server.uri())
             .await
@@ -57,7 +57,7 @@ async fn copilot_token_exchange_401_maps_to_actionable_error() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let err = copilot::exchange_copilot_token(&client, "gho_bad", &server.uri())
         .await
         .expect_err("401 must be an error");
@@ -82,7 +82,7 @@ async fn copilot_token_exchange_403_means_no_subscription() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let err = copilot::exchange_copilot_token(&client, "gho_no_sub", &server.uri())
         .await
         .expect_err("403 must be an error");
@@ -103,7 +103,7 @@ async fn copilot_token_exchange_5xx_keeps_body_detail() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let err = copilot::exchange_copilot_token(&client, "gho_5xx", &server.uri())
         .await
         .expect_err("500 must be an error");
