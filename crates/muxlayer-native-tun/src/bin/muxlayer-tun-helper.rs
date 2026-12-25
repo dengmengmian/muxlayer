@@ -346,12 +346,22 @@ mod imp {
                 };
                 match packet {
                     Ok(Some(packet)) => {
-                        if write_packet_frame(&mut write_half, &packet).await.is_err() {
+                        if let Err(error) = write_packet_frame(&mut write_half, &packet).await {
+                            eprintln!(
+                                "muxlayer-tun-helper: relay write to client failed: {error:?}"
+                            );
                             break;
                         }
                         counters_out.record_out(packet.len());
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        eprintln!("muxlayer-tun-helper: utun read reached clean EOF");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("muxlayer-tun-helper: utun read failed: {error:?}");
+                        break;
+                    }
                 }
             }
             cancel_out.cancel();
@@ -367,19 +377,28 @@ mod imp {
                 };
                 match packet {
                     Ok(Some(packet)) => {
-                        if validate_ip_packet(&packet).is_err() {
+                        if let Err(error) = validate_ip_packet(&packet) {
+                            eprintln!("muxlayer-tun-helper: invalid client packet: {error:?}");
                             break;
                         }
                         let result = tokio::select! {
                             _ = cancel_in.cancelled() => break,
                             result = writer_task.write_packet(&packet) => result,
                         };
-                        if result.is_err() {
+                        if let Err(error) = result {
+                            eprintln!("muxlayer-tun-helper: relay write to utun failed: {error:?}");
                             break;
                         }
                         counters_in.record_in(packet.len());
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        eprintln!("muxlayer-tun-helper: client packet stream reached clean EOF");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("muxlayer-tun-helper: client packet read failed: {error:?}");
+                        break;
+                    }
                 }
             }
             cancel_in.cancel();

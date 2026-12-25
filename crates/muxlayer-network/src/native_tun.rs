@@ -64,13 +64,21 @@ impl NativeTunSession {
         let run_plane = plane.clone();
         let run_cancel = cancel.clone();
         let task = tokio::spawn(async move {
-            run_plane
+            let result = run_plane
                 .run(
                     Box::new(HelperPacketReader(reader)),
                     Box::new(HelperPacketWriter(writer)),
                     run_cancel,
                 )
-                .await
+                .await;
+            match &result {
+                Ok(stats) => eprintln!(
+                    "[network] native TUN data plane stopped cleanly: packets_in={} packets_out={} tcp_opened={}",
+                    stats.packets_in, stats.packets_out, stats.tcp_connections_opened
+                ),
+                Err(error) => eprintln!("[network] native TUN data plane failed: {error:?}"),
+            }
+            result
         });
         Self {
             txn_id: config.txn_id.clone(),

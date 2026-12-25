@@ -4155,6 +4155,10 @@ impl NetworkService {
             }
         };
         if finished || inventory.interface(&ifname).is_none() {
+            let interface_present = inventory.interface(&ifname).is_some();
+            eprintln!(
+                "[network] native TUN session lost: finished={finished} ifname={ifname} interface_present={interface_present}"
+            );
             self.stop_tun_for_reconcile_conflict(
                 "native_tun_session_lost",
                 Some(format!("{ifname} 已消失或数据面已结束")),
