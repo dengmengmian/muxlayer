@@ -4127,16 +4127,19 @@ impl NetworkService {
             return;
         }
         let _guard = ReconcileGuard(&self.reconcile_running);
-        let session_alive = {
+        // Liveness snapshot: the data-plane task finishing early or the utun
+        // interface disappearing means our own session is no longer valid.
+        // `is_finished()` is the finished flag; do not invert it here.
+        let session_state = {
             let guard = self
                 .native_tun
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard
                 .as_ref()
-                .map(|session| (!session.is_finished(), session.ifname().to_owned()))
+                .map(|session| (session.is_finished(), session.ifname().to_owned()))
         };
-        let Some((finished, ifname)) = session_alive else {
+        let Some((session_finished, ifname)) = session_state else {
             return;
         };
         let profile = match self.get_active_profile() {
@@ -4154,10 +4157,10 @@ impl NetworkService {
                 return;
             }
         };
-        if finished || inventory.interface(&ifname).is_none() {
+        if session_finished || inventory.interface(&ifname).is_none() {
             let interface_present = inventory.interface(&ifname).is_some();
             eprintln!(
-                "[network] native TUN session lost: finished={finished} ifname={ifname} interface_present={interface_present}"
+                "[network] native TUN session lost: session_finished={session_finished} ifname={ifname} interface_present={interface_present}"
             );
             self.stop_tun_for_reconcile_conflict(
                 "native_tun_session_lost",
