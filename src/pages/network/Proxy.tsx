@@ -488,26 +488,54 @@ export function Proxy({ section }: { section: string }) {
     !tunHost.host_entitlement ||
     !tunHost.system_extension_install_entitlement;
   const tunSimulated = tunHost.simulated === true;
+  const tunRecoveryDetail =
+    typeof tunHost.last_recovery === "string" &&
+    tunHost.last_recovery.trim().length > 0
+      ? tunHost.last_recovery.trim()
+      : null;
+  const tunRecoveryConflict =
+    tunRecoveryDetail !== null &&
+    (tunRecoveryDetail.startsWith("cleanup_conflicts=") ||
+      tunRecoveryDetail.startsWith("recovery_conflicts="));
+  const tunRecovering =
+    !tunSimulated &&
+    (tunService.mode_state === "recovering" ||
+      (tunHost.journal_pending === true &&
+        !tunRecoveryConflict &&
+        tunService.mode_state !== "error"));
+  const tunRecoveryCompleted =
+    tunRecoveryDetail !== null &&
+    (tunRecoveryDetail.startsWith("cleanup: removed=") ||
+      tunRecoveryDetail.startsWith("recovered: removed="));
+  const tunRecoveryFailed =
+    !tunSimulated &&
+    !tunRecovering &&
+    !tunRecoveryConflict &&
+    (tunService.mode_state === "error" ||
+      (tunHost.journal_pending === true && !tunRecoveryCompleted));
   const tunStatusKey = tunLive
     ? "net.tun.status.active"
     : tunService.mode_state === "conflict"
       ? "net.tun.status.conflict"
       : tunService.mode_state === "error"
         ? "net.tun.status.error"
-        : tunService.mode_state === "stopping"
-          ? "net.tun.status.stopping"
-          : tunService.mode_state === "starting"
-            ? "net.tun.status.starting"
-            : tunService.enabled
-              ? "net.tun.status.pending"
-              : "net.tun.status.off";
+        : tunService.mode_state === "recovering"
+          ? "net.tun.status.recovering"
+          : tunService.mode_state === "stopping"
+            ? "net.tun.status.stopping"
+            : tunService.mode_state === "starting"
+              ? "net.tun.status.starting"
+              : tunService.enabled
+                ? "net.tun.status.pending"
+                : "net.tun.status.off";
   const tunStatusTone = tunLive
     ? "live"
     : tunService.mode_state === "conflict" || tunService.mode_state === "error"
       ? "bad"
       : tunService.enabled ||
           tunService.mode_state === "starting" ||
-          tunService.mode_state === "stopping"
+          tunService.mode_state === "stopping" ||
+          tunService.mode_state === "recovering"
         ? "warn"
         : "neutral";
   const coexStatus = coexistenceStatus(coexistence);
@@ -1570,6 +1598,27 @@ export function Proxy({ section }: { section: string }) {
             </p>
           )
         )}
+        {!tunSimulated && tunRecoveryConflict ? (
+          <Notice tone="bad">
+            {t("net.tun.recovery.conflict", {
+              detail: tunRecoveryDetail ?? "",
+            })}
+          </Notice>
+        ) : !tunSimulated && tunRecovering ? (
+          <Notice tone="warn">{t("net.tun.recovery.recovering")}</Notice>
+        ) : !tunSimulated && tunRecoveryFailed ? (
+          <Notice tone="bad">
+            {t("net.tun.recovery.failed", {
+              detail: tunService.mode_detail ?? tunRecoveryDetail ?? "",
+            })}
+          </Notice>
+        ) : !tunSimulated && tunRecoveryCompleted ? (
+          <Notice tone="neutral">
+            {t("net.tun.recovery.completed", {
+              detail: tunRecoveryDetail ?? "",
+            })}
+          </Notice>
+        ) : null}
         {!tunSimulated && (
           <details className="text-xs leading-5 text-text-secondary">
             <summary className="cursor-pointer">

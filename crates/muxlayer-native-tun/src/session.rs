@@ -235,6 +235,30 @@ impl SessionManager {
         status
     }
 
+    /// Production takeover entry point: refuse to open a utun unless the
+    /// independent watchdog has published a fresh heartbeat, proving an
+    /// out-of-process recovery path exists if this helper or its client dies.
+    pub fn open_with_recovery_guard(
+        &self,
+        config: &NativeTunConfig,
+    ) -> Result<OpenedSession, MeshError> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_millis() as u64)
+            .unwrap_or(0);
+        if !crate::watchdog::watchdog_heartbeat_allows_takeover(
+            &self.journal_path,
+            now_ms,
+            crate::watchdog::WATCHDOG_HEARTBEAT_MAX_AGE_MS,
+        ) {
+            return Err(MeshError::with_context(
+                ErrorCode::NativeHostUnavailable,
+                "independent watchdog heartbeat is missing/stale or its authorized window expired; refusing native TUN takeover without verified recovery",
+            ));
+        }
+        self.open(config)
+    }
+
     pub fn open(&self, config: &NativeTunConfig) -> Result<OpenedSession, MeshError> {
         config.validate()?;
         let mut state = self
@@ -461,7 +485,75 @@ impl SessionManager {
         })
     }
 
+    /// Recovery safety preflight: prove the write-ahead journal target is a
+    /// regular, writable location BEFORE opening a utun or changing routes.
+    /// If we cannot persist recovery state, we must not take over networking.
+    fn check_journal_writable(&self) -> Result<(), MeshError> {
+        let path = &self.journal_path;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(MeshError::with_context(
+                    ErrorCode::ControlUnauthorized,
+                    format!("journal {} is a symlink; refusing to start", path.display()),
+                ));
+            }
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!(
+                        "preparing journal directory {} failed before takeover: {error}",
+                        parent.display()
+                    ),
+                )
+            })?;
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0);
+            let probe = parent.join(format!(
+                ".journal-writable-probe-{}-{nonce}",
+                self.owner_pid
+            ));
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&probe)
+                    .map_err(|error| {
+                        MeshError::with_context(
+                            ErrorCode::PlatformIo,
+                            format!(
+                                "journal directory {} is not writable before takeover: {error}",
+                                parent.display()
+                            ),
+                        )
+                    })?;
+                let write_result = file.write_all(b"journal-writable-probe");
+                drop(file);
+                let _ = std::fs::remove_file(&probe);
+                write_result.map_err(|error| {
+                    MeshError::with_context(
+                        ErrorCode::PlatformIo,
+                        format!(
+                            "journal directory {} failed a write probe before takeover: {error}",
+                            parent.display()
+                        ),
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn preflight(&self, config: &NativeTunConfig) -> Result<Preflight, MeshError> {
+        self.check_journal_writable()?;
         let default_v4 = if config.ipv4.is_some() || config.excluded_ips.iter().any(IpAddr::is_ipv4)
         {
             self.physical_default(Family::V4)?
@@ -1354,5 +1446,60 @@ mod tests {
         let error = harness.manager.open(&config).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidConfiguration);
         assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+    }
+    #[test]
+    fn journal_write_permission_is_checked_before_opening_the_utun() {
+        let harness = make_harness();
+        let blocker = harness._dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"blocker").unwrap();
+        let manager = SessionManager::new(
+            harness.system.clone(),
+            harness.dns.clone(),
+            harness.utun.clone(),
+            blocker.join("native-tun-journal.json"),
+            4242,
+            "started-now",
+        );
+        let error = manager.open(&full_config()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PlatformIo, "{error:?}");
+        let opened = *harness.utun.opens.lock().unwrap();
+        assert_eq!(
+            opened, 0,
+            "journal preflight must run before opening the utun"
+        );
+        assert!(harness.system.route_strings().is_empty());
+    }
+
+    #[test]
+    fn fresh_watchdog_heartbeat_is_required_before_takeover() {
+        let harness = make_harness();
+        let error = harness
+            .manager
+            .open_with_recovery_guard(&full_config())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NativeHostUnavailable, "{error:?}");
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert!(harness.system.route_strings().is_empty());
+        crate::watchdog::write_watchdog_heartbeat(&harness.journal_path, None).unwrap();
+        let opened = harness
+            .manager
+            .open_with_recovery_guard(&full_config())
+            .unwrap();
+        assert_eq!(opened.info.ifname, "utun7");
+        let report = harness.manager.cleanup(&opened.info.txn_id).unwrap();
+        assert!(report.clean(), "{report:?}");
+    }
+
+    #[test]
+    fn expired_authorization_window_heartbeat_blocks_new_takeover() {
+        let harness = make_harness();
+        crate::watchdog::write_watchdog_heartbeat(&harness.journal_path, Some(1)).unwrap();
+        let error = harness
+            .manager
+            .open_with_recovery_guard(&full_config())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NativeHostUnavailable, "{error:?}");
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert!(harness.system.route_strings().is_empty());
     }
 }

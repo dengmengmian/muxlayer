@@ -1273,6 +1273,7 @@ export const network: MessageTable = {
   "net.tun.status.starting": ["启动中", "Starting"],
   "net.tun.status.active": ["已接管", "Active"],
   "net.tun.status.stopping": ["停止中", "Stopping"],
+  "net.tun.status.recovering": ["正在恢复", "Recovering"],
   "net.tun.status.error": ["错误", "Error"],
   "net.tun.status.conflict": ["网络冲突", "Conflict"],
   "net.tun.permission": [
@@ -1298,6 +1299,22 @@ export const network: MessageTable = {
   "net.tun.conflict.unconfirmed": [
     "检测到 VPN 进程正在运行，但无法确认其路由所有权。请在系统网络设置中检查后再启动 TUN。",
     "A VPN process is running but its route ownership could not be confirmed. Inspect System Network settings before starting TUN.",
+  ],
+  "net.tun.recovery.recovering": [
+    "检测到未完成的 TUN 网络事务，正在等待独立恢复完成；恢复前不会启动新的接管。",
+    "An unfinished TUN network transaction was detected; waiting for independent recovery before any new takeover.",
+  ],
+  "net.tun.recovery.completed": [
+    "网络恢复完成：{detail}",
+    "Network recovery completed: {detail}",
+  ],
+  "net.tun.recovery.failed": [
+    "网络恢复失败或需要处理：{detail}",
+    "Network recovery failed or needs attention: {detail}",
+  ],
+  "net.tun.recovery.conflict": [
+    "网络恢复遇到第三方冲突，第三方设置已保留；请检查后运行恢复脚本：{detail}",
+    "Network recovery hit a third-party conflict; third-party settings were preserved. Inspect and run the recovery script: {detail}",
   ],
   "net.tun.active_hint": [
     "TUN 已接管系统流量。TUN 入口无法提供可靠的软件身份，应用专属策略请使用透明应用代理。",

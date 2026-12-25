@@ -2299,6 +2299,147 @@ describe("M1-R9 native TUN control plane UI", () => {
     expect(api.setTransparentEnabled).not.toHaveBeenCalled();
   });
 
+  it("shows a real TUN recovery-in-progress state while waiting for independent recovery", async () => {
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: true,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          token_path: null,
+          protocol_version: 1,
+          connected_clients: 0,
+          mode_state: "recovering",
+          mode_detail: null,
+          detail: "recovery_pending",
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          provider: "native_utun",
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "native_utun",
+          configured: false,
+          enabled: false,
+          connection_state: "disconnected",
+          journal_pending: true,
+          last_recovery: null,
+        },
+      })
+    );
+    await open("takeover");
+    expect(await screen.findByText(/正在等待独立恢复完成/)).toBeInTheDocument();
+    expect(screen.getAllByText("正在恢复").length).toBeGreaterThan(0);
+  });
+
+  it("shows completed, failed and third-party conflict TUN recovery states truthfully", async () => {
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ok: true,
+          provider: "native_utun",
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "native_utun",
+          configured: false,
+          enabled: false,
+          connection_state: "disconnected",
+          journal_pending: false,
+          last_recovery: "cleanup: removed=6 absent=0",
+        },
+      })
+    );
+    const completed = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText("网络恢复完成：cleanup: removed=6 absent=0")
+    ).toBeInTheDocument();
+    completed.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: false,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          token_path: null,
+          protocol_version: 1,
+          connected_clients: 0,
+          mode_state: "error",
+          mode_detail: "tun_stop_incomplete: helper timeout",
+          detail: null,
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          provider: "native_utun",
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "native_utun",
+          configured: false,
+          enabled: false,
+          connection_state: "disconnected",
+          journal_pending: true,
+          last_recovery: "cleanup_conflicts=2",
+        },
+      })
+    );
+    const conflict = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText(/网络恢复遇到第三方冲突.*cleanup_conflicts=2/)
+    ).toBeInTheDocument();
+    conflict.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        service: {
+          platform_supported: true,
+          enabled: true,
+          bridge_running: false,
+          gateway_ready: true,
+          socket_path: null,
+          token_path: null,
+          protocol_version: 1,
+          connected_clients: 0,
+          mode_state: "error",
+          mode_detail: "tun_stop_incomplete: helper timeout",
+          detail: null,
+          bridge: null,
+        },
+        host: {
+          ok: true,
+          provider: "native_utun",
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "native_utun",
+          configured: false,
+          enabled: false,
+          connection_state: "disconnected",
+          journal_pending: true,
+          last_recovery: null,
+        },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByText(/网络恢复失败或需要处理：tun_stop_incomplete/)
+    ).toBeInTheDocument();
+  });
+
   it("shows verified coexistence evidence, preserved networks and DNS", async () => {
     await open("takeover");
     expect(await screen.findByTestId("coexistence-summary")).toHaveTextContent(

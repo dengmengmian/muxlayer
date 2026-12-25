@@ -964,6 +964,14 @@ export interface TunHostStatus {
   enabled: boolean;
   connection_state: string;
   last_error?: string | null;
+  ifname?: string | null;
+  mtu?: number | null;
+  journal_pending?: boolean;
+  last_recovery?: string | null;
+  addresses?: Array<{ address: string; prefix_len: number }>;
+  tunnel_routes?: string[];
+  bypass_routes?: string[];
+  dns_servers?: string[];
 }
 
 export interface CoexistenceEvidence {

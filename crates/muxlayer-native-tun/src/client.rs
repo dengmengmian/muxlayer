@@ -20,6 +20,18 @@ use crate::protocol::{
 
 pub const DEFAULT_SOCKET_PATH: &str = "/var/run/muxlayer/tun.sock";
 
+/// Bounds for control round-trips so a stalled/blocked helper can never pin
+/// the desktop process, a stop command or cleanup indefinitely.
+pub const HELPER_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const HELPER_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn control_timeout(operation: &str) -> MeshError {
+    MeshError::with_context(
+        ErrorCode::PlatformTimeout,
+        format!("native TUN helper {operation} timed out"),
+    )
+}
+
 pub fn default_socket_path() -> PathBuf {
     std::env::var_os("MUXLAYER_TUN_HELPER_SOCKET")
         .map(PathBuf::from)
@@ -60,6 +72,12 @@ impl HelperClient {
     }
 
     pub async fn status(&self) -> Result<HelperStatus, MeshError> {
+        tokio::time::timeout(HELPER_STATUS_TIMEOUT, self.status_inner())
+            .await
+            .map_err(|_| control_timeout("status"))?
+    }
+
+    async fn status_inner(&self) -> Result<HelperStatus, MeshError> {
         let mut stream = self.connect().await?;
         write_control_line(&mut stream, &HelperRequest::Status).await?;
         let line = read_control_line(&mut stream).await?.ok_or_else(|| {
@@ -90,6 +108,15 @@ impl HelperClient {
         config: NativeTunConfig,
     ) -> Result<(NativeTunConnection, OpenInfo), MeshError> {
         config.validate()?;
+        tokio::time::timeout(HELPER_OPEN_TIMEOUT, self.open_inner(config))
+            .await
+            .map_err(|_| control_timeout("open"))?
+    }
+
+    async fn open_inner(
+        &self,
+        config: NativeTunConfig,
+    ) -> Result<(NativeTunConnection, OpenInfo), MeshError> {
         let mut stream = self.connect().await?;
         write_control_line(&mut stream, &HelperRequest::Status).await?;
         let line = read_control_line(&mut stream).await?.ok_or_else(|| {
@@ -400,6 +427,51 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::ControlUnauthorized);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn helper_status_is_bounded_when_helper_never_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stalled-status.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let client = HelperClient::new(&path);
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_secs(4), client.status()).await;
+        assert!(
+            outcome.is_ok(),
+            "status must be bounded and return before the outer timeout"
+        );
+        let error = outcome.unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::PlatformTimeout, "{error:?}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn helper_open_is_bounded_when_helper_never_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stalled-open.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let client = HelperClient::new(&path);
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(7),
+            client.open(NativeTunConfig::default_config("txn-0123456789abcdef")),
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "open must be bounded and return before the outer timeout"
+        );
+        let error = outcome.unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::PlatformTimeout, "{error:?}");
+        server.abort();
     }
 
     #[tokio::test]

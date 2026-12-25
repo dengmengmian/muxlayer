@@ -2920,3 +2920,268 @@ async fn live_outline_wrong_password_fails_without_direct_fallback() {
     }));
     let _ = service.set_connected(false, false).await.unwrap();
 }
+
+#[tokio::test]
+async fn subscription_refresh_and_node_switch_hot_apply_while_gateway_is_running() {
+    let dir = temp_dir("hot-reload");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+    let echo = spawn_echo().await;
+    let proxy_a = spawn_http_proxy_with_mapping(false).await;
+    let proxy_b = spawn_http_proxy_with_mapping(false).await;
+    let payload = |label: &str, port: u16| {
+        format!(
+            "proxies:\n  - name: \"{label}\"\n    type: http\n    server: 127.0.0.1\n    port: {port}\nproxy-groups:\n  - name: auto\n    type: select\n    proxies:\n      - {label}\nrules:\n  - MATCH,auto\n"
+        )
+    };
+    let server = spawn_subscription_server(&payload("订阅出口A", proxy_a.addr.port())).await;
+    let url = format!("http://{}/sub?token=secret", server.addr);
+    let preview = service
+        .subscription_preview_new(&url, Some("热更新订阅".to_owned()))
+        .await
+        .unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    let saved = service
+        .subscription_confirm(&preview.plan_id)
+        .await
+        .unwrap();
+    let active = saved.active().unwrap().clone();
+    let node_id = active.nodes[0].id.clone();
+    let subscription_id = active.subscriptions[0].id.clone();
+    let mut profile = active;
+    profile.runtime.mode = muxlayer_network::config::RuntimeMode::Global;
+    profile.runtime.default_target = Target::Outbound {
+        id: node_id.clone(),
+    };
+    profile.runtime.probe_target = format!("127.0.0.1:{}", echo.addr.port());
+    service.save_profile(profile).await.unwrap();
+    service.set_connected(true, false).await.unwrap();
+    let listen = service.runtime().status().await.listen.unwrap();
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"before-refresh")
+            .await
+            .unwrap(),
+        b"before-refresh"
+    );
+    let hits_a = proxy_a.hits.load(Ordering::SeqCst);
+    assert_eq!(hits_a, 1, "initial flow must use the old subscription node");
+
+    // Keep a long-lived tunnel open across subscription refresh and node switch.
+    let mut old_stream = TcpStream::connect(listen).await.unwrap();
+    let authority = format!("127.0.0.1:{}", echo.addr.port());
+    old_stream
+        .write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+        old_stream.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
+    old_stream.write_all(b"old-before").await.unwrap();
+    let mut echoed = [0u8; 10];
+    old_stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"old-before");
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), hits_a + 1);
+
+    // Refresh: rename the existing node (same natural key) and add a second
+    // node pointing at proxy B, without restarting the running gateway.
+    *server.payload.lock().unwrap() = format!(
+        "proxies:\n  - name: \"订阅出口A改名\"\n    type: http\n    server: 127.0.0.1\n    port: {}\n  - name: \"新增出口B\"\n    type: http\n    server: 127.0.0.1\n    port: {}\nproxy-groups:\n  - name: auto\n    type: select\n    proxies:\n      - 订阅出口A改名\n      - 新增出口B\nrules:\n  - MATCH,auto\n",
+        proxy_a.addr.port(),
+        proxy_b.addr.port()
+    );
+    let refresh = service
+        .subscription_preview_refresh(&subscription_id)
+        .await
+        .unwrap();
+    assert!(refresh.can_confirm, "{:?}", refresh.blocking_issues);
+    assert_eq!(refresh.summary.added, 1);
+    assert_eq!(refresh.summary.updated, 1);
+    let refreshed = service
+        .subscription_confirm(&refresh.plan_id)
+        .await
+        .unwrap();
+    let refreshed_active = refreshed.active().unwrap().clone();
+    assert_eq!(refreshed_active.nodes.len(), 2);
+    assert_eq!(refreshed_active.nodes[0].id, node_id);
+    assert_eq!(refreshed_active.nodes[0].label, "订阅出口A改名");
+    let new_node_id = refreshed_active.nodes[1].id.clone();
+    let status = service.runtime().status().await;
+    assert_eq!(
+        status.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    assert_eq!(
+        status.listen,
+        Some(listen),
+        "hot reload must reuse the running listener"
+    );
+
+    // Old established flow keeps its original outbound.
+    old_stream.write_all(b"old-after").await.unwrap();
+    let mut echoed = [0u8; 9];
+    old_stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"old-after");
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), hits_a + 1);
+
+    // New connections observe the refreshed node label/policy without restart.
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"after-refresh")
+            .await
+            .unwrap(),
+        b"after-refresh"
+    );
+    assert_eq!(
+        proxy_a.hits.load(Ordering::SeqCst),
+        hits_a + 2,
+        "new connection after refresh still uses the (renamed) retained node"
+    );
+    let snapshot = service.runtime().connections();
+    assert!(
+        snapshot.connections.iter().any(|connection| {
+            connection.target_port == echo.addr.port()
+                && connection.outbound_label.as_deref() == Some("订阅出口A改名")
+        }),
+        "new connection must be recorded on the refreshed node label"
+    );
+
+    // Hot-switch the default exit to the newly added subscription node.
+    let mut switched = refreshed_active.clone();
+    switched.runtime.default_target = Target::Outbound {
+        id: new_node_id.clone(),
+    };
+    service.save_profile(switched).await.unwrap();
+    let status = service.runtime().status().await;
+    assert_eq!(
+        status.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    assert_eq!(
+        status.listen,
+        Some(listen),
+        "node switch must reuse the running listener"
+    );
+    old_stream.write_all(b"old-still").await.unwrap();
+    let mut echoed = [0u8; 9];
+    old_stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"old-still");
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), hits_a + 2);
+    let hits_b_before = proxy_b.hits.load(Ordering::SeqCst);
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"after-switch")
+            .await
+            .unwrap(),
+        b"after-switch"
+    );
+    assert_eq!(proxy_b.hits.load(Ordering::SeqCst), hits_b_before + 1);
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), hits_a + 2);
+    assert!(service
+        .runtime()
+        .connections()
+        .connections
+        .iter()
+        .any(|connection| {
+            connection.target_port == echo.addr.port()
+                && connection.outbound_label.as_deref() == Some("新增出口B")
+        }));
+
+    // A failing refresh must leave the previous runtime and config untouched.
+    *server.payload.lock().unwrap() = payload("另一个节点", proxy_a.addr.port());
+    let refused = service
+        .subscription_preview_refresh(&subscription_id)
+        .await
+        .unwrap();
+    assert!(!refused.can_confirm);
+    assert!(refused
+        .blocking_issues
+        .iter()
+        .any(|issue| issue.code == "removed_node_referenced"));
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"still-good")
+            .await
+            .unwrap(),
+        b"still-good"
+    );
+    assert_eq!(proxy_b.hits.load(Ordering::SeqCst), hits_b_before + 2);
+    assert_eq!(service.get_active_profile().unwrap().nodes.len(), 2);
+    drop(old_stream);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn clash_subscription_import_hot_applies_without_restarting_gateway() {
+    let dir = temp_dir("import-hot");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake);
+    let echo = spawn_echo().await;
+    let proxy_a = spawn_http_proxy_with_mapping(false).await;
+    let proxy_b = spawn_http_proxy_with_mapping(false).await;
+    let mut initial = Profile {
+        nodes: vec![http_node("node_old", "旧出口", proxy_a.addr)],
+        ..Profile::default()
+    };
+    initial.runtime.mode = muxlayer_network::config::RuntimeMode::Global;
+    initial.runtime.default_target = Target::Outbound {
+        id: "node_old".to_owned(),
+    };
+    service.save_profile(initial).await.unwrap();
+    service.set_connected(true, false).await.unwrap();
+    let listen = service.runtime().status().await.listen.unwrap();
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"before-import")
+            .await
+            .unwrap(),
+        b"before-import"
+    );
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), 1);
+
+    let yaml = format!(
+        "proxies:\n  - name: \"导入出口\"\n    type: http\n    server: 127.0.0.1\n    port: {}\nproxy-groups:\n  - name: 导入选择\n    type: select\n    proxies:\n      - 导入出口\nrules:\n  - MATCH,导入选择\n",
+        proxy_b.addr.port()
+    );
+    let preview = service
+        .import_clash_preview(&yaml, Some("运行中导入".to_owned()), None)
+        .unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.blocking_issues);
+    let saved = service
+        .import_clash_confirm(preview.preview_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let active = saved.active().unwrap();
+    assert_eq!(active.name, "运行中导入");
+    assert_eq!(active.nodes.len(), 1);
+    assert_eq!(active.nodes[0].port, proxy_b.addr.port());
+    let status = service.runtime().status().await;
+    assert_eq!(
+        status.state,
+        meshvia_gateway::runtime::GatewayState::Running
+    );
+    assert_eq!(
+        status.listen,
+        Some(listen),
+        "import must reuse the running listener without restarting"
+    );
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"after-import")
+            .await
+            .unwrap(),
+        b"after-import"
+    );
+    assert_eq!(proxy_b.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_a.hits.load(Ordering::SeqCst), 1);
+    assert!(service
+        .runtime()
+        .connections()
+        .connections
+        .iter()
+        .any(|connection| {
+            connection.target_port == echo.addr.port()
+                && connection.outbound_label.as_deref() == Some("导入出口")
+        }));
+    service.set_connected(false, false).await.unwrap();
+}

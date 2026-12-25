@@ -810,6 +810,9 @@ impl Drop for ReconcileGuard<'_> {
 
 const TUN_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 const HELPER_STATUS_TIMEOUT: Duration = Duration::from_millis(400);
+const CONTROL_STATE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const CONTROL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const TUN_HELPER_STOP_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Spawn a detached same-user watchdog once per process. It waits for this
 /// process to exit (including SIGKILL, where no in-process cleanup can run)
@@ -1857,7 +1860,7 @@ impl NetworkService {
     }
 
     pub async fn save_profile(&self, incoming: Profile) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let (candidate, old_profile, removed) = self.build_candidate_with_profile(incoming)?;
         self.commit_candidate(candidate, old_profile.as_ref(), &removed)
             .await
@@ -1868,7 +1871,7 @@ impl NetworkService {
         mut node: ProxyNode,
         secret: Option<String>,
     ) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let config = self.store.load()?;
         let active = config
             .active()
@@ -1983,7 +1986,7 @@ impl NetworkService {
     }
 
     pub async fn create_profile(&self, name: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
             return Err(NetworkError::invalid("配置名称需为 1..=64 个字符"));
@@ -2009,7 +2012,7 @@ impl NetworkService {
     }
 
     pub async fn delete_profile(&self, id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let config = self.store.load()?;
         if config.profiles.len() <= 1 {
             return Err(NetworkError::new("last_profile", "至少保留一份网络配置"));
@@ -2041,7 +2044,7 @@ impl NetworkService {
     }
 
     pub async fn set_active_profile(&self, id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let mut config = self.store.load()?;
         if config.profile(id).is_none() {
             return Err(NetworkError::new("profile_not_found", "网络配置不存在"));
@@ -2053,7 +2056,7 @@ impl NetworkService {
     }
 
     pub async fn import_native_config(&self, json: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let imported = import_config(json)?;
         let merged = self.store.load()?;
         let old_active = merged.active().cloned();
@@ -2431,7 +2434,7 @@ impl NetworkService {
     }
 
     pub async fn import_clash_confirm(&self, preview_id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let pending = {
             let mut guard = self
                 .pending_imports
@@ -2763,7 +2766,7 @@ impl NetworkService {
     }
 
     pub async fn subscription_confirm(&self, plan_id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let pending = {
             let mut guard = self
                 .pending_subscriptions
@@ -2836,7 +2839,7 @@ impl NetworkService {
     }
 
     pub async fn delete_subscription(&self, subscription_id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let config = self.store.load()?;
         let active = config
             .active()
@@ -3164,7 +3167,7 @@ impl NetworkService {
         enabled: bool,
         force_proxy: bool,
     ) -> NetworkResult<ConnectOutcome> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let mut warnings = Vec::new();
         if enabled {
             let mut config = self.store.load()?;
@@ -3379,7 +3382,7 @@ impl NetworkService {
 
     /// Start the authenticated local IPC bridge. Requires a running gateway.
     pub async fn start_transparent_bridge(&self) -> NetworkResult<TransparentBridgeInfo> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let status = self.runtime.status().await;
         if status.state != GatewayState::Running {
             return Err(NetworkError::new(
@@ -3391,7 +3394,7 @@ impl NetworkService {
     }
 
     pub async fn stop_transparent_bridge(&self) -> NetworkResult<()> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         self.stop_transparent_bridge_inner().await;
         Ok(())
     }
@@ -3414,7 +3417,7 @@ impl NetworkService {
     /// STOP_REQUESTED → STOP_NEW_MAPPINGS: called before the host stops the
     /// extension so no new Fake-IP mapping can be created while draining.
     pub async fn begin_transparent_stop(&self) -> NetworkResult<()> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         self.runtime.begin_dns_ingress_stop();
         Ok(())
     }
@@ -3423,7 +3426,7 @@ impl NetworkService {
     /// Enabling requires a running gateway and a startable bridge; failure
     /// leaves the intent unchanged.
     pub async fn set_transparent_enabled(&self, enabled: bool) -> NetworkResult<TransparentStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         if enabled {
             if !crate::transparent::platform_supported() {
                 return Err(NetworkError::new(
@@ -3850,7 +3853,7 @@ impl NetworkService {
         let profile = self.get_active_profile().unwrap_or_default();
         let inventory = self.collect_inventory().await?;
         let (plan, request) = self.plan_for_profile(&profile, inventory)?;
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let status = self.runtime.status().await;
         if status.state != GatewayState::Running {
             return Err(NetworkError::new(
@@ -3950,7 +3953,7 @@ impl NetworkService {
         &self,
         session: crate::native_tun::NativeTunSession,
     ) -> NetworkResult<TunStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         if self.mode_state(NetworkMode::Tun) != ModeState::Starting {
             let _ = session.stop().await;
             return Err(NetworkError::new(
@@ -4280,8 +4283,14 @@ impl NetworkService {
     /// Stops the native TUN data plane, waits for the privileged helper to
     /// confirm route/DNS restoration (including conditional conflict
     /// detection), then confirms the mode stopped.
+    ///
+    /// Network recovery is kicked off before taking the serialized state
+    /// lock: a slow DNS query or another control operation holding that lock
+    /// must never delay cancelling the data plane or waiting for the
+    /// independent helper to restore routes/DNS. Only the final bookkeeping
+    /// uses the bounded state lock.
     pub async fn stop_native_tun(&self) -> NetworkResult<TunStatus> {
-        self.begin_tun_stop().await?;
+        self.signal_tun_stop_without_state_lock();
         let session = self
             .native_tun
             .lock()
@@ -4294,21 +4303,74 @@ impl NetworkService {
             }
             let client = crate::native_tun::helper_client_from_env();
             if let Err(error) =
-                crate::native_tun::wait_helper_stopped(&client, std::time::Duration::from_secs(6))
-                    .await
+                crate::native_tun::wait_helper_stopped(&client, TUN_HELPER_STOP_TIMEOUT).await
             {
                 stop_detail = Some(format!("{}: {}", error.code, error.message));
             }
         }
+        let _op = match tokio::time::timeout(CONTROL_STATE_LOCK_TIMEOUT, self.op.lock()).await {
+            Ok(guard) => guard,
+            Err(_) => {
+                return Err(NetworkError::new(
+                    "tun_stop_state_busy",
+                    "网络状态更新较慢，请重试停止以确认恢复结果",
+                ));
+            }
+        };
         if let Some(detail) = stop_detail {
-            self.fail_tun_stop(&detail).await?;
+            if self.mode_owns(NetworkMode::Tun) {
+                self.mode_fail_connected(NetworkMode::Tun, &detail);
+            }
+            drop(_op);
             return Err(NetworkError::with_detail(
                 "tun_stop_incomplete",
                 "原生 TUN 数据面已停止，但特权服务未能确认路由与 DNS 已恢复",
                 detail,
             ));
         }
-        self.finish_tun_stop().await
+        let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
+        if !transparent_owned {
+            self.stop_transparent_bridge_inner().await;
+        }
+        self.clear_tun_coexistence_state();
+        self.runtime.invalidate_dns_state_for_stop();
+        self.persist_tun_intent(false)?;
+        self.mode_confirm_stopped(NetworkMode::Tun);
+        drop(_op);
+        self.tun_status().await
+    }
+
+    /// Acquires the serialized control-state lock with a bound so a stuck or
+    /// slow network operation can never pin every UI/control command forever.
+    async fn lock_control_state(&self) -> NetworkResult<tokio::sync::MutexGuard<'_, ()>> {
+        tokio::time::timeout(CONTROL_LOCK_TIMEOUT, self.op.lock())
+            .await
+            .map_err(|_| {
+                NetworkError::new(
+                    "network_control_busy",
+                    "网络控制操作仍在进行或等待超时，请稍后重试",
+                )
+            })
+    }
+
+    /// Marks the TUN stop intent and gates DNS ingress without waiting for
+    /// the serialized state lock. Safe to call from the stop path before the
+    /// data plane/helper cleanup begins.
+    fn signal_tun_stop_without_state_lock(&self) {
+        let state = self.mode_state(NetworkMode::Tun);
+        if matches!(
+            state,
+            ModeState::Starting
+                | ModeState::Connected
+                | ModeState::Stopping
+                | ModeState::Recovering
+                | ModeState::Error
+                | ModeState::Conflict
+        ) && self.mode_owns(NetworkMode::Tun)
+        {
+            self.runtime.begin_dns_ingress_stop();
+        }
+        self.mode_request_stop(NetworkMode::Tun);
     }
 
     /// Validates mode ownership, starts the shared authenticated IPC bridge
@@ -4322,7 +4384,7 @@ impl NetworkService {
             ));
         }
         let environment = self.tun_environment_ownership().await?;
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let status = self.runtime.status().await;
         if status.state != GatewayState::Running {
             return Err(NetworkError::new(
@@ -4345,7 +4407,7 @@ impl NetworkService {
     }
 
     pub async fn confirm_tun_started(&self) -> NetworkResult<TunStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         if self.mode_state(NetworkMode::Tun) != ModeState::Starting {
             return Err(NetworkError::new(
                 "network_mode_invalid_transition",
@@ -4367,7 +4429,7 @@ impl NetworkService {
 
     /// Rolls back a start that failed before the host confirmed the tunnel.
     pub async fn abort_tun_start(&self, detail: &str) -> NetworkResult<TunStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
         self.clear_tun_coexistence_state();
         self.mode_fail_start(NetworkMode::Tun, detail);
@@ -4382,7 +4444,7 @@ impl NetworkService {
     /// Gates new Fake-IP mappings and moves TUN into `Stopping` before the
     /// host asks the extension to stop.
     pub async fn begin_tun_stop(&self) -> NetworkResult<()> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let state = self.mode_state(NetworkMode::Tun);
         if matches!(
             state,
@@ -4396,7 +4458,7 @@ impl NetworkService {
     }
 
     pub async fn finish_tun_stop(&self) -> NetworkResult<TunStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let transparent_owned = self.mode_owns(NetworkMode::TransparentProxy);
         if !transparent_owned {
             self.stop_transparent_bridge_inner().await;
@@ -4410,7 +4472,7 @@ impl NetworkService {
     }
 
     pub async fn fail_tun_stop(&self, detail: &str) -> NetworkResult<TunStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         if self.mode_owns(NetworkMode::Tun) {
             self.mode_fail_connected(NetworkMode::Tun, detail);
         }
@@ -4530,7 +4592,7 @@ impl NetworkService {
         enabled: bool,
         force: bool,
     ) -> NetworkResult<SystemProxyStatus> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let status = self.runtime.status().await;
         if enabled {
             let Some(target) = self.current_target(&status) else {
@@ -4771,7 +4833,7 @@ impl NetworkService {
     }
 
     pub async fn reset_policy_quota(&self, policy_id: &str) -> NetworkResult<NativeConfig> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         {
             let mut state = self
                 .quota_state
@@ -5387,7 +5449,7 @@ impl NetworkService {
     }
 
     pub async fn generate_https_debug_ca(&self) -> NetworkResult<HttpsDebugView> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let ca = Arc::new(DebugCa::generate().map_err(NetworkError::from)?);
         let payload = serde_json::json!({
             "cert_pem": ca.cert_pem(),
@@ -5409,7 +5471,7 @@ impl NetworkService {
     }
 
     pub async fn remove_https_debug_ca(&self) -> NetworkResult<HttpsDebugView> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         self.runtime.https_debug().remove_ca();
         let store = self.secrets.clone();
         tokio::task::spawn_blocking(move || store.delete(CA_SECRET_REFERENCE))
@@ -5616,7 +5678,7 @@ impl NetworkService {
     }
 
     pub async fn import_module(&self, text: &str) -> NetworkResult<ModuleSetView> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let manifest = parse_module(text).map_err(NetworkError::from)?;
         let id = format!("m-{}", manifest.name);
         let module = InstalledModule {
@@ -5647,7 +5709,7 @@ impl NetworkService {
         id: &str,
         enabled: bool,
     ) -> NetworkResult<ModuleSetView> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let previous = self.runtime.https_debug().modules();
         let Some(module) = previous
             .installed()
@@ -5676,7 +5738,7 @@ impl NetworkService {
     }
 
     pub async fn remove_module(&self, id: &str) -> NetworkResult<ModuleSetView> {
-        let _op = self.op.lock().await;
+        let _op = self.lock_control_state().await?;
         let previous = self.runtime.https_debug().modules();
         let mut registry = previous.clone();
         if !registry.remove(id) {
@@ -6392,6 +6454,26 @@ mod tun_control_tests {
     fn test_service(dir: &PathBuf) -> Arc<NetworkService> {
         let secrets = Arc::new(MemorySecretStore::default());
         NetworkService::open_with(dir, secrets, SystemProxyManager::new(dir)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn stop_native_tun_is_bounded_while_the_state_lock_is_busy() {
+        let dir = temp_service_dir("stop-lock");
+        let service = test_service(&dir);
+        let held = service.op.lock().await;
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_secs(3), service.stop_native_tun())
+                .await;
+        drop(held);
+        assert!(
+            outcome.is_ok(),
+            "stop must be bounded and must not wait indefinitely for the state lock"
+        );
+        let error = outcome
+            .unwrap()
+            .expect_err("bookkeeping cannot complete while the state lock is held");
+        assert_eq!(error.code, "tun_stop_state_busy");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

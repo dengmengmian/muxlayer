@@ -236,6 +236,160 @@ pub fn journal_lock_path(journal: &Path) -> PathBuf {
     journal.with_extension("lock")
 }
 
+/// Maximum age of the independent watchdog heartbeat that still proves a
+/// watchdog process is alive. The installed watchdog runs every 5 seconds.
+pub const WATCHDOG_HEARTBEAT_MAX_AGE_MS: u64 = 20_000;
+
+pub fn watchdog_heartbeat_path(journal: &Path) -> PathBuf {
+    journal.with_extension("watchdog-heartbeat")
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Written by the independent watchdog on every pass. The privileged helper
+/// refuses a new takeover when this heartbeat is missing/stale, so recovery
+/// availability is proven before routes or DNS are changed.
+pub fn write_watchdog_heartbeat(
+    journal: &Path,
+    deadline_epoch: Option<u64>,
+) -> Result<(), MeshError> {
+    let path = watchdog_heartbeat_path(journal);
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(MeshError::with_context(
+                ErrorCode::ControlUnauthorized,
+                format!(
+                    "watchdog heartbeat {} is a symlink; refusing to write",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!(
+                    "creating watchdog heartbeat directory {} failed: {error}",
+                    parent.display()
+                ),
+            )
+        })?;
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.{nonce}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("watchdog"),
+        std::process::id()
+    ));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+            .map_err(|error| {
+                MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    format!("creating watchdog heartbeat temp file failed: {error}"),
+                )
+            })?;
+        let deadline = deadline_epoch
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let content = format!("{} {} {deadline}\n", std::process::id(), epoch_ms());
+        if let Err(error) = file.write_all(content.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("writing watchdog heartbeat failed: {error}"),
+            ));
+        }
+        drop(file);
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!("publishing watchdog heartbeat failed: {error}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_watchdog_heartbeat(journal: &Path) -> Option<(u64, Option<u64>)> {
+    let path = watchdog_heartbeat_path(journal);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut fields = text.split_whitespace();
+    let _pid = fields.next()?;
+    let updated = fields.next()?.parse::<u64>().ok()?;
+    let deadline = match fields.next() {
+        Some("-") | None => None,
+        Some(value) => Some(value.parse::<u64>().ok()?),
+    };
+    if fields.next().is_some() {
+        return None;
+    }
+    Some((updated, deadline))
+}
+
+/// Returns the heartbeat age in milliseconds; `None` when unreadable or not
+/// a regular file; a far-future timestamp is treated as stale.
+pub fn watchdog_heartbeat_age_ms(journal: &Path, now_ms: u64) -> Option<u64> {
+    let (updated, _deadline) = read_watchdog_heartbeat(journal)?;
+    if updated > now_ms {
+        let future = updated - now_ms;
+        return if future <= 2_000 {
+            Some(0)
+        } else {
+            Some(u64::MAX)
+        };
+    }
+    Some(now_ms - updated)
+}
+
+pub fn watchdog_heartbeat_fresh(journal: &Path, now_ms: u64, max_age_ms: u64) -> bool {
+    watchdog_heartbeat_age_ms(journal, now_ms).is_some_and(|age| age <= max_age_ms)
+}
+
+/// A takeover is allowed only when a live watchdog heartbeat is fresh AND
+/// its test-window deadline has not expired. Expired windows stay fail-closed
+/// even while launchd keeps the helper/watchdog processes alive.
+pub fn watchdog_heartbeat_allows_takeover(journal: &Path, now_ms: u64, max_age_ms: u64) -> bool {
+    let Some(age) = watchdog_heartbeat_age_ms(journal, now_ms) else {
+        return false;
+    };
+    if age > max_age_ms {
+        return false;
+    }
+    let Some((_updated, deadline)) = read_watchdog_heartbeat(journal) else {
+        return false;
+    };
+    match deadline {
+        Some(epoch_secs) => now_ms / 1000 < epoch_secs,
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +565,61 @@ mod deadline_tests {
         assert!(!enforce_deadline(&path, Some(200), &system, 200).unwrap());
         assert!(!path.exists());
         assert!(system.routes.lock().unwrap().is_empty());
+    }
+    #[cfg(test)]
+    mod heartbeat_tests {
+        use super::*;
+
+        #[test]
+        fn heartbeat_must_be_regular_fresh_and_not_a_symlink() {
+            let dir = tempfile::tempdir().unwrap();
+            let journal = dir.path().join("native-tun-journal.json");
+            assert!(!watchdog_heartbeat_fresh(
+                &journal,
+                epoch_ms(),
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+            write_watchdog_heartbeat(&journal, None).unwrap();
+            let now = epoch_ms();
+            assert!(watchdog_heartbeat_fresh(
+                &journal,
+                now,
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+            assert!(!watchdog_heartbeat_fresh(
+                &journal,
+                now + 60_000,
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+
+            let other = dir.path().join("other-journal.json");
+            let heartbeat = watchdog_heartbeat_path(&other);
+            let target = dir.path().join("target");
+            std::fs::write(&target, b"x").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &heartbeat).unwrap();
+            assert!(write_watchdog_heartbeat(&other, Some(1)).is_err());
+            assert!(!watchdog_heartbeat_fresh(
+                &other,
+                epoch_ms(),
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+
+            let guarded = dir.path().join("guarded-journal.json");
+            let future = epoch_ms() / 1000 + 60;
+            write_watchdog_heartbeat(&guarded, Some(future)).unwrap();
+            assert!(watchdog_heartbeat_allows_takeover(
+                &guarded,
+                epoch_ms(),
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+            let expired = guarded.with_file_name("expired-journal.json");
+            write_watchdog_heartbeat(&expired, Some(epoch_ms() / 1000 - 1)).unwrap();
+            assert!(!watchdog_heartbeat_allows_takeover(
+                &expired,
+                epoch_ms(),
+                WATCHDOG_HEARTBEAT_MAX_AGE_MS
+            ));
+        }
     }
 }

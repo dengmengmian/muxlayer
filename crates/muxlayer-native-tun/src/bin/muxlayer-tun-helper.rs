@@ -539,7 +539,9 @@ mod imp {
         };
         let (config, _consumed_token) = request;
         let open_manager = manager.clone();
-        let result = tokio::task::spawn_blocking(move || open_manager.open(&config)).await;
+        let result =
+            tokio::task::spawn_blocking(move || open_manager.open_with_recovery_guard(&config))
+                .await;
         let opened = match result {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => {
@@ -610,6 +612,10 @@ mod imp {
                 let path = args.journal.clone();
                 let deadline_epoch = args.deadline_epoch;
                 loop {
+                    if let Err(error) = watchdog::write_watchdog_heartbeat(&path, deadline_epoch)
+                    {
+                        eprintln!("muxlayer-tun-helper: watchdog heartbeat failed: {error}");
+                    }
                     let path_for_deadline = path.clone();
                     let now_secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
