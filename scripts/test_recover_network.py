@@ -31,6 +31,10 @@ class RecoverNetworkTests(unittest.TestCase):
         self.env["MUXLAYER_NETWORKSETUP_BIN"] = str(MOCK)
         self.env["HOME"] = str(self.tmp / "home")
         (self.tmp / "home").mkdir()
+        # Isolate the host's root-only helper journal/helper so these tests do
+        # not depend on whether the real machine has a readable TUN state dir.
+        self.env["MUXLAYER_NATIVE_TUN_JOURNAL"] = str(self.tmp / "native-tun-journal.json")
+        self.env["MUXLAYER_TUN_HELPER_BIN"] = str(self.tmp / "muxlayer-tun-helper")
 
     def tearDown(self):
         self.write_state(base_state())

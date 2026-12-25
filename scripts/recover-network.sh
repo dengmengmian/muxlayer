@@ -151,6 +151,30 @@ diagnose() {
   echo "  bash scripts/recover-network.sh --capture-baseline <file>"
 }
 
+# Distinguishes a genuinely missing journal from one whose parent directory
+# cannot be inspected (for example the root-only helper state dir when this
+# script runs as a regular user). Reporting "none" on EACCES would hide a
+# pending takeover transaction.
+native_tun_journal_state() {
+  local journal="$1" state
+  state="$(python3 - "$journal" <<'PYSTATE' 2>/dev/null
+import os, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    print("missing")
+except OSError:
+    print("unreadable")
+else:
+    print("present")
+PYSTATE
+)"
+  case "$state" in
+    present|missing|unreadable) printf '%s\n' "$state" ;;
+    *) printf 'unreadable\n' ;;
+  esac
+}
+
 native_tun_validate() {
   local journal="$1"
   [[ -e "$journal" ]] || return 0
@@ -177,9 +201,14 @@ PYNATIVE
 }
 
 native_tun_summary() {
-  local journal="$1"
-  if [[ ! -e "$journal" ]]; then
+  local journal="$1" state
+  state="$(native_tun_journal_state "$journal")"
+  if [[ "$state" == "missing" ]]; then
     echo "none ($journal not found)"
+    return 0
+  fi
+  if [[ "$state" == "unreadable" ]]; then
+    echo "unreadable (cannot inspect $journal: permission denied; run with sudo; do not assume none)"
     return 0
   fi
   if [[ -L "$journal" || ! -f "$journal" ]]; then
@@ -215,7 +244,15 @@ PYNATIVE
 
 restore_native_tun_journal() {
   local journal="$NATIVE_TUN_JOURNAL"
-  [[ -e "$journal" ]] || return 0
+  local state
+  state="$(native_tun_journal_state "$journal")"
+  if [[ "$state" == "missing" ]]; then
+    return 0
+  fi
+  if [[ "$state" == "unreadable" ]]; then
+    echo "native TUN journal cannot be inspected ($journal): permission denied; run with sudo; refusing to assume there is no journal" >&2
+    return 3
+  fi
   if [[ -L "$journal" || ! -f "$journal" ]]; then
     echo "native TUN journal is a symlink or non-regular file; refusing to touch $journal" >&2
     return 3
@@ -304,7 +341,12 @@ preflight() {
     echo "  journal state dir writable: NO ($STATE_DIR)"
     rc=1
   fi
-  if [[ -e "$NATIVE_TUN_JOURNAL" ]]; then
+  local native_state
+  native_state="$(native_tun_journal_state "$NATIVE_TUN_JOURNAL")"
+  if [[ "$native_state" == "unreadable" ]]; then
+    echo "  native TUN journal: UNKNOWN (cannot inspect $NATIVE_TUN_JOURNAL: permission denied; run with sudo)"
+    rc=1
+  elif [[ "$native_state" == "present" ]]; then
     if [[ -L "$NATIVE_TUN_JOURNAL" || ! -f "$NATIVE_TUN_JOURNAL" ]]; then
       echo "  native TUN journal: UNSAFE (symlink or non-regular): $NATIVE_TUN_JOURNAL"
       rc=1
@@ -430,7 +472,9 @@ verify_baseline() {
 apply_journals() {
   local rc=0
   local found=0
-  if [[ -e "$NATIVE_TUN_JOURNAL" ]]; then
+  local native_state
+  native_state="$(native_tun_journal_state "$NATIVE_TUN_JOURNAL")"
+  if [[ "$native_state" == "present" ]]; then
     found=1
     local native_rc=0
     restore_native_tun_journal || native_rc=$?
@@ -438,6 +482,10 @@ apply_journals() {
       echo "native TUN journal restore did not complete (rc=$native_rc); journal kept for review" >&2
       [[ "$rc" -eq 0 ]] && rc="$native_rc"
     fi
+  elif [[ "$native_state" == "unreadable" ]]; then
+    found=1
+    echo "native TUN journal cannot be inspected ($NATIVE_TUN_JOURNAL): permission denied; run with sudo; not assuming absence" >&2
+    [[ "$rc" -eq 0 ]] && rc=3
   fi
   if [[ -n "$EXTRA_JOURNAL" ]]; then
     found=1

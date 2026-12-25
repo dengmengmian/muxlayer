@@ -178,6 +178,51 @@ class NativeTunRecoveryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("native TUN journal: INVALID", result.stdout)
 
+    def test_unreadable_journal_directory_is_not_reported_as_none(self):
+        if os.geteuid() == 0:
+            self.skipTest("permission checks do not apply as root")
+        hidden = self.base / "root-only"
+        hidden.mkdir()
+        journal = hidden / "native-tun-journal.json"
+        write_journal(journal)
+        before = journal.read_bytes()
+        os.chmod(hidden, 0o000)
+        extra = {"MUXLAYER_NATIVE_TUN_JOURNAL": str(journal)}
+        try:
+            diag = self.run_script([], extra=extra)
+            self.assertEqual(diag.returncode, 0, diag.stderr)
+            self.assertIn("native TUN journal", diag.stdout)
+            self.assertIn("unreadable", diag.stdout)
+            self.assertNotIn("native TUN journal --\nnone", diag.stdout)
+            self.assertNotIn("--recover --journal", diag.stdout)
+
+            pre = self.run_script(["--preflight"], extra=extra)
+            self.assertNotEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+            self.assertIn("native TUN journal: UNKNOWN", pre.stdout)
+            self.assertNotIn("native TUN journal: none", pre.stdout)
+
+            applied = self.run_script(["--apply"], extra=extra)
+            self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertNotIn("No journals found", applied.stdout)
+            self.assertIn("cannot be inspected", applied.stderr)
+            self.assertFalse(self.helper_log.exists())
+        finally:
+            os.chmod(hidden, 0o700)
+        self.assertTrue(journal.exists())
+        self.assertEqual(journal.read_bytes(), before)
+
+    def test_accessible_missing_journal_still_reports_none(self):
+        accessible = self.base / "accessible"
+        accessible.mkdir()
+        journal = accessible / "native-tun-journal.json"
+        extra = {"MUXLAYER_NATIVE_TUN_JOURNAL": str(journal)}
+        result = self.run_script([], extra=extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("native TUN journal --\nnone", result.stdout)
+        pre = self.run_script(["--preflight"], extra=extra)
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        self.assertIn("native TUN journal: none", pre.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
