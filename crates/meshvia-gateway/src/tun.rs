@@ -2897,21 +2897,28 @@ impl TunDataPlane {
         let mut writer = writer;
         let mut writer_task = tokio::spawn(async move {
             while let Some(packet) = outbound_rx.recv().await {
-                writer.write_packet(&packet).await?;
+                if let Err(error) = writer.write_packet(&packet).await {
+                    eprintln!("[tun] data plane writer failed: {error:?}");
+                    return Err(error);
+                }
                 writer_stats.bump(|stats| {
                     stats.packets_out = stats.packets_out.saturating_add(1);
                 });
                 writer_wake.notify_one();
             }
+            eprintln!("[tun] data plane writer outbound channel closed");
             Ok::<(), MeshError>(())
         });
 
         let mut reader_error: Option<MeshError> = None;
         let mut writer_error: Option<MeshError> = None;
         let mut writer_finished = false;
+        #[allow(unused_assignments)]
+        let mut break_reason: &str = "unknown";
 
         loop {
             if shutdown.is_cancelled() {
+                break_reason = "shutdown_flag";
                 break;
             }
             let mut worked = false;
@@ -2931,6 +2938,7 @@ impl TunDataPlane {
                 }
             }
             if inbound_closed {
+                break_reason = "inbound_try_recv_disconnected";
                 break;
             }
 
@@ -2949,6 +2957,7 @@ impl TunDataPlane {
             }
             if writer_task.is_finished() {
                 writer_finished = true;
+                break_reason = "writer_finished_before_select";
                 break;
             }
             if core.has_aborting_flows() {
@@ -2977,8 +2986,12 @@ impl TunDataPlane {
             }
             tokio::select! {
                 biased;
-                _ = shutdown.cancelled() => break,
+                _ = shutdown.cancelled() => {
+                    break_reason = "shutdown_select";
+                    break;
+                }
                 result = &mut writer_task, if !writer_finished => {
+                    break_reason = "writer_task_completed";
                     writer_finished = true;
                     match result {
                         Ok(Ok(())) => {}
@@ -2998,6 +3011,7 @@ impl TunDataPlane {
                             continue;
                         }
                         None => {
+                            break_reason = "inbound_recv_closed";
                             break;
                         }
                     }
@@ -3013,9 +3027,15 @@ impl TunDataPlane {
             }
             if writer_task.is_finished() {
                 writer_finished = true;
+                break_reason = "writer_finished_after_select";
                 break;
             }
         }
+        eprintln!(
+            "[tun] data plane loop exited: reason={break_reason} reader_finished={} writer_finished={}",
+            reader_task.is_finished(),
+            writer_task.is_finished()
+        );
 
         core.cleanup_all().await;
         // Flush packets still held inside the smoltcp device/queues on a
