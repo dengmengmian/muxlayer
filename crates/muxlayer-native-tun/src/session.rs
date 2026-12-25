@@ -318,6 +318,27 @@ impl SessionManager {
             ));
         }
         routes.extend(tunnel_routes.iter().cloned());
+        // Physical, interface-scoped mirrors of every capture prefix. The
+        // gateway's outbound sockets are bound to the physical interface via
+        // IP_BOUND_IF; without a same-interface route the kernel selects the
+        // global /1 capture route on utunN and connect() fails with
+        // ENETUNREACH. Scoped mirrors are visible only to those bound sockets,
+        // so unbound system traffic still enters the TUN.
+        for tunnel in &tunnel_routes {
+            let family = Family::of(tunnel.destination);
+            let default = match family {
+                Family::V4 => preflight.default_v4.as_ref(),
+                Family::V6 => preflight.default_v6.as_ref(),
+            };
+            if let Some(gateway) = default.and_then(|item| item.gateway) {
+                routes.push(RouteSpec::mirror_route(
+                    tunnel.destination,
+                    tunnel.prefix_len,
+                    gateway,
+                    &default.expect("checked above").interface,
+                ));
+            }
+        }
 
         let mut journal = TunJournal::new(
             config.txn_id.clone(),
@@ -414,7 +435,7 @@ impl SessionManager {
             tunnel_routes: tunnel_routes.iter().map(RouteSpec::describe).collect(),
             bypass_routes: routes
                 .iter()
-                .filter(|route| route.interface != ifname)
+                .filter(|route| route.interface != ifname && route.ifscope.is_none())
                 .map(RouteSpec::describe)
                 .collect(),
             dns_servers: config.dns_servers(),
@@ -611,7 +632,7 @@ impl SessionManager {
         let lookups: Vec<Option<RouteLookup>> = route
             .probe_addresses()
             .into_iter()
-            .map(|probe| self.system.route_lookup(probe))
+            .map(|probe| self.system.route_lookup_for(route, probe))
             .collect::<Result<Vec<_>, _>>()?;
         if lookups.iter().flatten().any(|lookup| lookup.matches(route)) {
             return match self.system.delete_route_if_owned(route)? {
@@ -803,7 +824,7 @@ fn rollback_routes(system: &dyn NativeSystem, added: &[RouteSpec]) {
     for route in added.iter().rev() {
         let owned = route.probe_addresses().into_iter().any(|probe| {
             matches!(
-                system.route_lookup(probe),
+                system.route_lookup_for(route, probe),
                 Ok(Some(ref lookup)) if lookup.matches(route)
             )
         });
@@ -1020,7 +1041,7 @@ mod tests {
         assert_eq!(journal.stage, JournalStage::Applied);
         assert_eq!(journal.txn_id, config.txn_id);
         assert_eq!(journal.ifname, "utun7");
-        assert_eq!(journal.routes.len(), 6);
+        assert_eq!(journal.routes.len(), 10);
 
         // Bypass host routes stay on the physical path; split-default routes
         // point at the utun. The physical default route was never replaced.
@@ -1031,6 +1052,10 @@ mod tests {
         assert!(routes.contains(&"8000::/1 dev utun7".to_owned()));
         assert!(routes.contains(&"203.0.113.7/32 via 10.9.9.1 dev en1".to_owned()));
         assert!(routes.contains(&"2001:db8:ffff::7/128 via 2001:db8::1 dev en1".to_owned()));
+        assert!(routes.contains(&"0.0.0.0/1 via 10.9.9.1 dev en1 ifscope en1".to_owned()));
+        assert!(routes.contains(&"128.0.0.0/1 via 10.9.9.1 dev en1 ifscope en1".to_owned()));
+        assert!(routes.contains(&"::/1 via 2001:db8::1 dev en1 ifscope en1".to_owned()));
+        assert!(routes.contains(&"8000::/1 via 2001:db8::1 dev en1 ifscope en1".to_owned()));
         assert!(!routes.iter().any(|route| route.contains("0.0.0.0/0")));
 
         // Bypass routes are added before tunnel routes.

@@ -1856,6 +1856,11 @@ fn suffix_matches(host: &str, suffix: &str) -> bool {
 }
 
 /// Parse `scutil --dns` output into default and domain-scoped resolver lists.
+fn is_virtual_tun_dns(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V4(v4) if v4 == muxlayer_native_tun::config::TUN_IPV4_DNS)
+        || matches!(address, IpAddr::V6(v6) if v6 == muxlayer_native_tun::config::TUN_IPV6_DNS)
+}
+
 pub fn parse_scutil_dns(text: &str) -> SystemDnsResolvers {
     let mut result = SystemDnsResolvers::default();
     let mut current_domain: Option<String> = None;
@@ -1901,6 +1906,9 @@ pub fn parse_scutil_dns(text: &str) -> SystemDnsResolvers {
             } else if key.starts_with("nameserver[") {
                 let bare = value.trim().split('%').next().unwrap_or("").trim();
                 if let Ok(ip) = bare.parse::<IpAddr>() {
+                    if is_virtual_tun_dns(ip) {
+                        continue;
+                    }
                     let address = SocketAddr::new(ip, 53);
                     if !current_servers.contains(&address) {
                         current_servers.push(address);
@@ -2778,6 +2786,20 @@ mod tests {
             cancel,
             task,
         }
+    }
+
+    #[test]
+    fn scutil_skips_native_tun_virtual_resolver_in_active_configuration() {
+        let scutil = "DNS configuration\n\nresolver #1\n  search domain[0] : lan\n  nameserver[0] : 172.19.0.2\n  flags    : Supplemental, Request A records\n  order    : 1\n\nresolver #2\n  nameserver[0] : 223.5.5.5\n  nameserver[1] : 119.29.29.29\n  flags    : Request A records\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 172.19.0.2\n  if_index : 29 (utun9)\n  flags    : Scoped\n";
+        let parsed = parse_scutil_dns(scutil);
+        assert_eq!(
+            parsed.default,
+            vec![
+                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
+                "119.29.29.29:53".parse::<SocketAddr>().unwrap()
+            ]
+        );
+        assert!(parsed.scoped.is_empty());
     }
 
     #[test]

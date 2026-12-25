@@ -60,6 +60,11 @@ pub struct RouteSpec {
     pub gateway: Option<IpAddr>,
     /// Interface this route is expected to use.
     pub interface: String,
+    /// Optional interface scope (`route -ifscope`) for a physical bypass
+    /// mirror route. Scoped routes are used only by sockets bound to this
+    /// interface (`IP_BOUND_IF`), so they never take traffic away from the TUN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ifscope: Option<String>,
 }
 
 impl RouteSpec {
@@ -69,6 +74,7 @@ impl RouteSpec {
             prefix_len,
             gateway: None,
             interface: ifname.to_owned(),
+            ifscope: None,
         }
     }
 
@@ -79,6 +85,26 @@ impl RouteSpec {
             prefix_len,
             gateway: Some(gateway),
             interface: physical_interface.to_owned(),
+            ifscope: None,
+        }
+    }
+
+    /// Physical, interface-scoped mirror of a tunnel capture prefix. The
+    /// mirror shares the capture prefix but is only visible to sockets bound
+    /// to the physical interface (for example the gateway's anti-recursion
+    /// `IP_BOUND_IF` sockets), so top-level traffic still follows the TUN.
+    pub fn mirror_route(
+        destination: IpAddr,
+        prefix_len: u8,
+        gateway: IpAddr,
+        physical_interface: &str,
+    ) -> Self {
+        Self {
+            destination,
+            prefix_len,
+            gateway: Some(gateway),
+            interface: physical_interface.to_owned(),
+            ifscope: Some(physical_interface.to_owned()),
         }
     }
 
@@ -102,6 +128,36 @@ impl RouteSpec {
                 format!("route prefix /{} exceeds /{max_prefix}", self.prefix_len),
             ));
         }
+        if let Some(scope) = &self.ifscope {
+            if scope.is_empty()
+                || scope.len() > 64
+                || scope
+                    .chars()
+                    .any(|character| character.is_whitespace() || character.is_control())
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidRoute,
+                    "route ifscope must be a non-empty, whitespace-free interface name",
+                ));
+            }
+            if scope != &self.interface {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidRoute,
+                    "route ifscope must match its physical interface",
+                ));
+            }
+            let lower = scope.to_ascii_lowercase();
+            if scope == "lo0"
+                || ["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf", "wg"]
+                    .iter()
+                    .any(|prefix| lower.starts_with(prefix))
+            {
+                return Err(MeshError::with_context(
+                    ErrorCode::InvalidRoute,
+                    "route ifscope must belong to a physical interface, not a tunnel or loopback",
+                ));
+            }
+        }
         if let Some(gateway) = self.gateway {
             if gateway.is_ipv4() != self.destination.is_ipv4() {
                 return Err(MeshError::with_context(
@@ -110,7 +166,7 @@ impl RouteSpec {
                 ));
             }
             let max = if gateway.is_ipv4() { 32 } else { 128 };
-            if self.prefix_len != max {
+            if self.prefix_len != max && self.ifscope.is_none() {
                 return Err(MeshError::with_context(
                     ErrorCode::InvalidRoute,
                     "a gateway bypass route must be a host route",
@@ -219,6 +275,9 @@ impl RouteSpec {
         } else {
             text.push_str(&format!(" dev {}", self.interface));
         }
+        if let Some(scope) = &self.ifscope {
+            text.push_str(&format!(" ifscope {scope}"));
+        }
         text
     }
 }
@@ -278,6 +337,26 @@ pub trait NativeSystem: Send + Sync {
     /// route spec. A route now pointing elsewhere is a conflict and is kept.
     fn delete_route_if_owned(&self, route: &RouteSpec) -> Result<RouteDeleteOutcome, MeshError>;
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError>;
+    /// Scoped lookup used for interface-scoped physical mirror routes.
+    fn route_lookup_scoped(
+        &self,
+        destination: IpAddr,
+        ifscope: &str,
+    ) -> Result<Option<RouteLookup>, MeshError> {
+        let _ = ifscope;
+        self.route_lookup(destination)
+    }
+    /// Looks up the kernel route corresponding to `route`, honoring ifscope.
+    fn route_lookup_for(
+        &self,
+        route: &RouteSpec,
+        destination: IpAddr,
+    ) -> Result<Option<RouteLookup>, MeshError> {
+        match route.ifscope.as_deref() {
+            Some(scope) => self.route_lookup_scoped(destination, scope),
+            None => self.route_lookup(destination),
+        }
+    }
 }
 
 /// Command-line arguments for `route`. Kept pure so tests can assert the exact
@@ -288,20 +367,26 @@ pub fn route_command_args(verb: &str, route: &RouteSpec) -> Vec<String> {
         args.push("-inet6".to_owned());
     }
     if let Some(gateway) = route.gateway {
-        args.push("-host".to_owned());
-        args.push(route.destination.to_string());
-        if route.destination.is_ipv6() {
+        let max = if route.destination.is_ipv4() { 32 } else { 128 };
+        if route.prefix_len == max {
+            args.push("-host".to_owned());
+            args.push(route.destination.to_string());
+        } else {
+            args.push("-net".to_owned());
+            args.push(format!("{}/{}", route.destination, route.prefix_len));
+        }
+        if let IpAddr::V6(v6) = gateway {
             // Link-local IPv6 gateways require a scope; the physical default
             // gateway is normally global, but carrying the scope keeps the
             // command correct if a router advertises a link-local next hop.
-            if let IpAddr::V6(v6) = gateway {
-                if (v6.segments()[0] & 0xffc0) == 0xfe80 {
-                    args.push(format!("{gateway}%{}", route.interface));
-                    return args;
-                }
+            if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                args.push(format!("{gateway}%{}", route.interface));
+            } else {
+                args.push(gateway.to_string());
             }
+        } else {
+            args.push(gateway.to_string());
         }
-        args.push(gateway.to_string());
     } else {
         if (route.prefix_len == 32 && route.destination.is_ipv4())
             || (route.prefix_len == 128 && route.destination.is_ipv6())
@@ -314,6 +399,10 @@ pub fn route_command_args(verb: &str, route: &RouteSpec) -> Vec<String> {
         }
         args.push("-interface".to_owned());
         args.push(route.interface.clone());
+    }
+    if let Some(scope) = &route.ifscope {
+        args.push("-ifscope".to_owned());
+        args.push(scope.clone());
     }
     args
 }
@@ -541,19 +630,36 @@ pub mod fake {
             if let Some(lookup) = self.lookups.lock().unwrap().get(&destination) {
                 return Ok(Some(lookup.clone()));
             }
-            if let Ok(Some(lookup)) = self.lookup_existing(destination) {
+            if let Ok(Some(lookup)) = self.lookup_existing(destination, None) {
                 return Ok(Some(lookup));
             }
             Ok(None)
         }
+
+        fn route_lookup_scoped(
+            &self,
+            destination: IpAddr,
+            ifscope: &str,
+        ) -> Result<Option<RouteLookup>, MeshError> {
+            self.lookup_existing(destination, Some(ifscope))
+        }
     }
 
     impl FakeSystem {
-        fn lookup_existing(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {
+        fn lookup_existing(
+            &self,
+            destination: IpAddr,
+            ifscope: Option<&str>,
+        ) -> Result<Option<RouteLookup>, MeshError> {
             let routes = self.routes.lock().unwrap();
-            // Most specific route that covers the destination.
+            // Most specific route that covers the destination for this scope.
+            // Interface-scoped routes are invisible to the global lookup and
+            // only match a lookup scoped to the same interface.
             let mut best: Option<&RouteSpec> = None;
             for route in routes.iter() {
+                if route.ifscope.as_deref() != ifscope {
+                    continue;
+                }
                 if covers(route, destination) {
                     let replace = match best {
                         None => true,
@@ -650,12 +756,63 @@ mod tests {
     }
 
     #[test]
+    fn scoped_mirror_route_commands_and_validation() {
+        let mirror = RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        assert_eq!(
+            route_command_args("add", &mirror),
+            vec![
+                "-n",
+                "add",
+                "-net",
+                "0.0.0.0/1",
+                "10.9.9.1",
+                "-ifscope",
+                "en1"
+            ]
+        );
+        assert_eq!(
+            route_command_args("delete", &mirror),
+            vec![
+                "-n",
+                "delete",
+                "-net",
+                "0.0.0.0/1",
+                "10.9.9.1",
+                "-ifscope",
+                "en1"
+            ]
+        );
+        assert!(mirror.validate().is_ok());
+        assert_eq!(
+            mirror.describe(),
+            "0.0.0.0/1 via 10.9.9.1 dev en1 ifscope en1"
+        );
+        let mismatch = RouteSpec {
+            ifscope: Some("en0".to_owned()),
+            ..mirror.clone()
+        };
+        assert!(mismatch.validate().is_err());
+        let tunnel_scope = RouteSpec {
+            interface: "utun7".to_owned(),
+            ifscope: Some("utun7".to_owned()),
+            ..mirror
+        };
+        assert!(tunnel_scope.validate().is_err());
+    }
+
+    #[test]
     fn route_spec_validation_rejects_mixed_family_and_bad_interface() {
         let bad_gateway = RouteSpec {
             destination: "203.0.113.7".parse().unwrap(),
             prefix_len: 32,
             gateway: Some("2001:db8::1".parse().unwrap()),
             interface: "en1".to_owned(),
+            ifscope: None,
         };
         assert!(bad_gateway.validate().is_err());
         let bad_prefix = RouteSpec {
@@ -663,6 +820,7 @@ mod tests {
             prefix_len: 24,
             gateway: Some("10.9.9.1".parse().unwrap()),
             interface: "en1".to_owned(),
+            ifscope: None,
         };
         assert!(bad_prefix.validate().is_err());
         let bad_name = RouteSpec {
@@ -670,6 +828,7 @@ mod tests {
             prefix_len: 1,
             gateway: None,
             interface: "utun 7".to_owned(),
+            ifscope: None,
         };
         assert!(bad_name.validate().is_err());
     }

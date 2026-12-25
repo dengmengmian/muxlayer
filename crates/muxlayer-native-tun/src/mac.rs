@@ -193,7 +193,7 @@ impl NativeSystem for MacNativeSystem {
         let lookups = || -> Result<Vec<RouteLookup>, MeshError> {
             let mut found = Vec::new();
             for probe in route.probe_addresses() {
-                if let Some(lookup) = self.route_lookup(probe)? {
+                if let Some(lookup) = NativeSystem::route_lookup_for(self, route, probe)? {
                     found.push(lookup);
                 }
             }
@@ -249,7 +249,29 @@ impl NativeSystem for MacNativeSystem {
     }
 
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {
+        self.lookup_route(destination, None)
+    }
+
+    fn route_lookup_scoped(
+        &self,
+        destination: IpAddr,
+        ifscope: &str,
+    ) -> Result<Option<RouteLookup>, MeshError> {
+        self.lookup_route(destination, Some(ifscope))
+    }
+}
+
+impl MacNativeSystem {
+    fn lookup_route(
+        &self,
+        destination: IpAddr,
+        ifscope: Option<&str>,
+    ) -> Result<Option<RouteLookup>, MeshError> {
         let mut args = vec!["-n".to_owned(), "get".to_owned()];
+        if let Some(scope) = ifscope {
+            args.push("-ifscope".to_owned());
+            args.push(scope.to_owned());
+        }
         if destination.is_ipv6() {
             args.push("-inet6".to_owned());
         }

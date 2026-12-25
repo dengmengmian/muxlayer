@@ -159,6 +159,32 @@ impl TunJournal {
                         "journal tunnel route is not one of the session's owned capture prefixes",
                     ));
                 }
+            } else if let Some(scope) = route.ifscope.as_deref() {
+                let gateway = route.gateway.ok_or_else(|| {
+                    MeshError::with_context(
+                        ErrorCode::InvalidRoute,
+                        "journal mirror route has no physical gateway",
+                    )
+                })?;
+                let mirrors_owned_capture = self.routes.iter().any(|tunnel| {
+                    tunnel.interface == self.ifname
+                        && tunnel.gateway.is_none()
+                        && tunnel.ifscope.is_none()
+                        && tunnel.destination == route.destination
+                        && tunnel.prefix_len == route.prefix_len
+                });
+                if route.interface.starts_with("utun")
+                    || route.interface == "lo0"
+                    || scope != route.interface
+                    || !mirrors_owned_capture
+                    || gateway.is_ipv4() != route.destination.is_ipv4()
+                    || !crate::config::is_valid_bypass_address(&gateway)
+                {
+                    return Err(MeshError::with_context(
+                        ErrorCode::InvalidRoute,
+                        "journal mirror route must mirror one owned capture prefix through a physical interface",
+                    ));
+                }
             } else {
                 let max = if route.destination.is_ipv4() { 32 } else { 128 };
                 let gateway = route.gateway.ok_or_else(|| {
@@ -378,7 +404,7 @@ pub fn recover_journal(
     let mut report = RecoveryReport::default();
     for route in journal.routes.iter().rev() {
         let probe = route.probe_address();
-        let lookup = system.route_lookup(probe)?;
+        let lookup = system.route_lookup_for(route, probe)?;
         match lookup {
             Some(lookup) if lookup.matches(route) => match system.delete_route_if_owned(route)? {
                 RouteDeleteOutcome::Removed => report.removed.push(route.describe()),
@@ -387,7 +413,15 @@ pub fn recover_journal(
                     .conflicts
                     .push(format!("{}: {reason}", route.describe())),
             },
-            Some(lookup) if lookup.cloned => report.already_absent.push(route.describe()),
+            Some(lookup)
+                if lookup.cloned
+                    || (route.ifscope.is_some() && lookup.prefix_len != Some(route.prefix_len)) =>
+            {
+                // For a scoped mirror, a scoped lookup falling through to the
+                // physical default route (different prefix) means the mirror
+                // is already absent; it is not a foreign takeover.
+                report.already_absent.push(route.describe())
+            }
             Some(lookup) => report.conflicts.push(format!(
                 "{} now belongs to {} (gateway {:?})",
                 route.describe(),
@@ -453,6 +487,27 @@ mod tests {
         let read = read_journal(&path).unwrap().unwrap();
         assert_eq!(read.txn_id, journal.txn_id);
         assert_eq!(read.routes, journal.routes);
+    }
+
+    #[test]
+    fn journal_validates_scoped_mirror_routes_against_owned_capture_prefix() {
+        let mut routes = sample_routes();
+        routes.push(RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        ));
+        let journal = sample_journal(routes);
+        assert!(journal.validate().is_ok());
+        let mut orphan = sample_journal(vec![RouteSpec::mirror_route(
+            "203.0.113.0".parse().unwrap(),
+            24,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        )]);
+        assert!(orphan.validate().is_err());
+        orphan.stage = JournalStage::Applied;
     }
 
     #[test]
