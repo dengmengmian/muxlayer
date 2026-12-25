@@ -397,6 +397,7 @@ pub(crate) struct TransparentSelection {
     pub global_active_counter: Arc<AtomicU64>,
     pub global_max_connections: u32,
     pub dns: Option<DnsIngressContext>,
+    pub ambiguous_default_rules_allowed: bool,
 }
 
 // ── JSON line and datagram framing ──────────────────────────────
@@ -936,7 +937,13 @@ where
     }
 
     let attributed = match selection.dns.as_ref() {
-        Some(context) => attribute_target(context, &target, &identity, ingress),
+        Some(context) => attribute_target(
+            context,
+            &target,
+            &identity,
+            ingress,
+            selection.ambiguous_default_rules_allowed,
+        ),
         None => AttributionOutcome::Target(AttributedTarget {
             target: target.clone(),
             domain: None,
@@ -1732,7 +1739,13 @@ where
     // applications and TCP-only exits are refused without any payload leaving
     // the machine.
     let attributed = match selection.dns.as_ref() {
-        Some(context) => match attribute_target(context, &target, &identity, ingress) {
+        Some(context) => match attribute_target(
+            context,
+            &target,
+            &identity,
+            ingress,
+            selection.ambiguous_default_rules_allowed,
+        ) {
             AttributionOutcome::Target(value) => value,
             AttributionOutcome::FailClosed { detail } => {
                 let handle = tracker.begin_with_ingress(
@@ -1988,7 +2001,13 @@ where
         };
         last_activity = tokio::time::Instant::now();
         let datagram_attributed = match selection.dns.as_ref() {
-            Some(context) => match attribute_target(context, &datagram_raw, &identity, ingress) {
+            Some(context) => match attribute_target(
+                context,
+                &datagram_raw,
+                &identity,
+                ingress,
+                selection.ambiguous_default_rules_allowed,
+            ) {
                 AttributionOutcome::Target(value) => value,
                 AttributionOutcome::FailClosed { detail } => {
                     let handle = tracker.begin_with_ingress(

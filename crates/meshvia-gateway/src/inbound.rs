@@ -165,6 +165,14 @@ pub trait IngressRouter: Send + Sync {
     fn rejects_all(&self) -> bool {
         false
     }
+
+    /// True only when every rule outcome is guaranteed to equal the default
+    /// outcome, so using default routing for an ambiguous shared-IP TUN flow
+    /// cannot bypass a domain-specific PROXY/REJECT rule. Routers with any
+    /// policy difference stay fail-closed.
+    fn ambiguous_default_rules_allowed(&self) -> bool {
+        false
+    }
 }
 
 /// A hot-swappable router. New connections read the current snapshot at

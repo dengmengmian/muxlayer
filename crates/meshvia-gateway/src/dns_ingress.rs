@@ -386,6 +386,7 @@ pub(crate) fn attribute_target(
     target: &ProxyTarget,
     identity: &TransparentIdentity,
     ingress: TransparentIngress,
+    ambiguous_default_rules_allowed: bool,
 ) -> AttributionOutcome {
     if target.host.parse::<IpAddr>().is_err() {
         let domain = normalize_domain(&target.host);
@@ -441,11 +442,12 @@ pub(crate) fn attribute_target(
             // Native/TUN ingress carries no process identity; shared-IP
             // attribution cannot distinguish which domain a flow belongs to.
             // Use the default routing rules instead of failing every CDN flow.
-            let ambiguous_policy = if ingress == TransparentIngress::Tun {
-                AmbiguousDomainPolicy::UseDefaultRules
-            } else {
-                ctx.config().ambiguous_policy
-            };
+            let ambiguous_policy =
+                if ingress == TransparentIngress::Tun && ambiguous_default_rules_allowed {
+                    AmbiguousDomainPolicy::UseDefaultRules
+                } else {
+                    ctx.config().ambiguous_policy
+                };
             if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules {
                 return AttributionOutcome::Target(AttributedTarget {
                     target: target.clone(),
