@@ -299,6 +299,25 @@ fn is_virtual_tun_dns(address: IpAddr) -> bool {
     address == TUN_IPV4_DNS || address == TUN_IPV6_DNS
 }
 
+/// Resolver set that represents the actual system DNS path while the TUN
+/// takeover is active. When the system configuration lists the session's
+/// virtual resolver, macOS pins ordinary lookups to it first; the physical
+/// service resolvers listed below it are fallbacks that do not answer the
+/// system path in practice. Probe only the virtual resolver(s) in that case,
+/// otherwise a healthy physical fallback would mask a broken TUN DNS path.
+fn system_dns_servers(servers: &[IpAddr]) -> Vec<IpAddr> {
+    let virtual_servers: Vec<IpAddr> = servers
+        .iter()
+        .filter(|address| is_virtual_tun_dns(**address))
+        .copied()
+        .collect();
+    if virtual_servers.is_empty() {
+        servers.to_vec()
+    } else {
+        virtual_servers
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScutilDns {
     /// Global resolver list (before the "for scoped queries" section).
@@ -466,8 +485,9 @@ impl HealthProbe for SystemHealthProbe {
         };
         let dns = parse_scutil_dns(&dns_text);
         let domains: Vec<&str> = self.domains.iter().map(String::as_str).collect();
+        let system_servers = system_dns_servers(&dns.global_servers);
         let system_dns_ok = dns_path_healthy(
-            &dns.global_servers,
+            &system_servers,
             &domains,
             self.query_timeout_ms,
             self.budget_ms,
@@ -924,6 +944,24 @@ mod tests {
             1
         ));
         assert!(build_dns_query(7, "www.apple.com").is_some());
+    }
+
+    #[test]
+    fn system_dns_path_selects_virtual_resolver_even_when_fallbacks_are_listed() {
+        let virtual_dns: IpAddr = "172.19.0.2".parse().unwrap();
+        let physical_a: IpAddr = "223.5.5.5".parse().unwrap();
+        let physical_b: IpAddr = "119.29.29.29".parse().unwrap();
+        assert_eq!(
+            system_dns_servers(&[virtual_dns, physical_a, physical_b]),
+            vec![virtual_dns],
+            "the virtual TUN resolver must be probed alone when listed"
+        );
+        assert_eq!(
+            system_dns_servers(&[physical_b, physical_a]),
+            vec![physical_b, physical_a],
+            "without a virtual resolver the global resolvers remain the system path"
+        );
+        assert!(system_dns_servers(&[]).is_empty());
     }
 
     #[test]
