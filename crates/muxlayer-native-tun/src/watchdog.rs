@@ -72,6 +72,25 @@ fn process_matches_started(pid: u32, started: &str) -> bool {
     parts[..parts.len() - 1].join(" ") == started.trim()
 }
 
+/// Signals the exact helper process recorded in a journal after verifying
+/// its kernel pid-start identity. Returns Err without signalling on mismatch.
+pub fn signal_owner(owner_pid: u32, owner_started: &str, signal: i32) -> Result<(), String> {
+    if !process_matches_started(owner_pid, owner_started) {
+        return Err(format!(
+            "owner pid {owner_pid} identity does not match journal; refusing to signal"
+        ));
+    }
+    let result = unsafe { libc::kill(owner_pid as i32, signal) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "signal {signal} to helper pid {owner_pid} failed: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
 /// Enforces an optional deadline. Returns true when it signalled the recorded
 /// owner; the caller then lets normal recovery clean the journal.
 pub fn enforce_deadline(

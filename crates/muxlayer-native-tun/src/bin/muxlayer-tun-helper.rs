@@ -611,16 +611,23 @@ mod imp {
                         .expect("SIGINT handler");
                 let path = args.journal.clone();
                 let deadline_epoch = args.deadline_epoch;
+                use muxlayer_native_tun::health::HealthProbe as _;
+                let mut health_monitor = muxlayer_native_tun::health::HealthMonitor::new(
+                    muxlayer_native_tun::health::DEFAULT_HEALTH_FAILURE_THRESHOLD,
+                    muxlayer_native_tun::health::HEALTH_ROLLBACK_ESCALATION_GRACE_MS,
+                );
+                let health_probe = muxlayer_native_tun::health::SystemHealthProbe::default();
                 loop {
                     if let Err(error) = watchdog::write_watchdog_heartbeat(&path, deadline_epoch)
                     {
                         eprintln!("muxlayer-tun-helper: watchdog heartbeat failed: {error}");
                     }
                     let path_for_deadline = path.clone();
-                    let now_secs = std::time::SystemTime::now()
+                    let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|duration| duration.as_secs())
+                        .map(|duration| duration.as_millis() as u64)
                         .unwrap_or(0);
+                    let now_secs = now_ms / 1000;
                     let deadline_result = tokio::task::spawn_blocking(move || {
                         watchdog::enforce_deadline(
                             &path_for_deadline,
@@ -630,29 +637,181 @@ mod imp {
                         )
                     })
                     .await;
-                    if let Ok(Err(error)) = deadline_result {
-                        eprintln!("muxlayer-tun-helper: watchdog deadline enforcement refused: {error}");
-                    }
-                    let path_for_task = path.clone();
-                    let outcome = tokio::task::spawn_blocking(move || {
-                        watchdog::run_once(&path_for_task, &muxlayer_native_tun::mac::MacNativeSystem)
-                    })
-                    .await;
-                    match outcome {
-                        Ok(Ok(watchdog::WatchdogOutcome::Recovered(report))) => {
+                    let mut deadline_signaled = false;
+                    match deadline_result {
+                        Ok(Ok(true)) => deadline_signaled = true,
+                        Ok(Ok(false)) => {}
+                        Ok(Err(error)) => {
                             eprintln!(
-                                "muxlayer-tun-helper: watchdog recovered removed={} absent={} conflicts={}",
-                                report.removed.len(),
-                                report.already_absent.len(),
-                                report.conflicts.len()
+                                "muxlayer-tun-helper: watchdog deadline enforcement refused: {error}"
                             );
                         }
-                        Ok(Ok(_)) => {}
-                        Ok(Err(error)) => {
-                            eprintln!("muxlayer-tun-helper: watchdog recovery refused: {error}");
-                        }
                         Err(error) => {
-                            eprintln!("muxlayer-tun-helper: watchdog task failed: {error}");
+                            eprintln!("muxlayer-tun-helper: watchdog deadline task failed: {error}");
+                        }
+                    }
+                    let journal = match muxlayer_native_tun::journal::read_journal(&path) {
+                        Ok(journal) => journal,
+                        Err(error) => {
+                            eprintln!(
+                                "muxlayer-tun-watchdog: journal read failed during health check: {error}"
+                            );
+                            None
+                        }
+                    };
+                    if let Some(journal) = journal {
+                        health_monitor.reset_if_new_txn(&journal.txn_id);
+                        match watchdog::try_acquire_journal_lock(&path) {
+                            Ok(Some(lock)) => {
+                                // Helper is not holding its lifetime lock: the
+                                // existing conditional journal recovery owns
+                                // this case. Update health state from its real
+                                // result so recovery is verified, not assumed.
+                                drop(lock);
+                                let path_for_task = path.clone();
+                                let outcome = tokio::task::spawn_blocking(move || {
+                                    watchdog::run_once(
+                                        &path_for_task,
+                                        &muxlayer_native_tun::mac::MacNativeSystem,
+                                    )
+                                })
+                                .await;
+                                match outcome {
+                                    Ok(Ok(watchdog::WatchdogOutcome::Recovered(report))) => {
+                                        eprintln!(
+                                            "muxlayer-tun-helper: watchdog recovered removed={} absent={} conflicts={}",
+                                            report.removed.len(),
+                                            report.already_absent.len(),
+                                            report.conflicts.len()
+                                        );
+                                        health_monitor.on_recovery_result(
+                                            report.clean(),
+                                            report.removed.len(),
+                                            report.already_absent.len(),
+                                            report.conflicts.len(),
+                                        );
+                                    }
+                                    Ok(Ok(watchdog::WatchdogOutcome::NoJournal)) => {
+                                        if health_monitor.on_journal_absent() {
+                                            eprintln!(
+                                                "muxlayer-tun-watchdog: automatic recovery observed journal cleared: {}",
+                                                health_monitor.status(now_ms).detail
+                                            );
+                                        }
+                                    }
+                                    Ok(Ok(watchdog::WatchdogOutcome::HelperActive)) => {}
+                                    Ok(Err(error)) => {
+                                        eprintln!(
+                                            "muxlayer-tun-helper: watchdog recovery refused: {error}"
+                                        );
+                                    }
+                                    Err(error) => {
+                                        eprintln!(
+                                            "muxlayer-tun-helper: watchdog task failed: {error}"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(None) => {
+                                if deadline_signaled {
+                                    health_monitor.note_external_signal(
+                                        journal.owner_pid,
+                                        "authorization deadline reached during active takeover",
+                                        now_ms,
+                                    );
+                                }
+                                let action = if matches!(
+                                    health_monitor.phase(),
+                                    muxlayer_native_tun::health::MonitorPhase::Signaled
+                                        | muxlayer_native_tun::health::MonitorPhase::Escalated
+                                ) {
+                                    health_monitor.poll_active(journal.owner_pid, now_ms)
+                                } else {
+                                    let observation = health_probe.probe(&journal);
+                                    health_monitor.observe(
+                                        &journal.txn_id,
+                                        journal.owner_pid,
+                                        &observation,
+                                        now_ms,
+                                    )
+                                };
+                                match action {
+                                    muxlayer_native_tun::health::HealthMonitorAction::None => {}
+                                    muxlayer_native_tun::health::HealthMonitorAction::SignalGraceful {
+                                        owner_pid,
+                                        reason,
+                                    } => {
+                                        match watchdog::signal_owner(
+                                            owner_pid,
+                                            &journal.owner_started,
+                                            libc::SIGTERM,
+                                        ) {
+                                            Ok(()) => eprintln!(
+                                                "muxlayer-tun-watchdog: automatic rollback signalled helper pid {owner_pid}: {reason}"
+                                            ),
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "muxlayer-tun-watchdog: automatic rollback refused: {error}"
+                                                );
+                                                health_monitor.on_signal_failed(error);
+                                            }
+                                        }
+                                    }
+                                    muxlayer_native_tun::health::HealthMonitorAction::EscalateKill {
+                                        owner_pid,
+                                        reason,
+                                    } => {
+                                        match watchdog::signal_owner(
+                                            owner_pid,
+                                            &journal.owner_started,
+                                            libc::SIGKILL,
+                                        ) {
+                                            Ok(()) => eprintln!(
+                                                "muxlayer-tun-watchdog: hard-kill escalation signalled helper pid {owner_pid}: {reason}"
+                                            ),
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "muxlayer-tun-watchdog: hard-kill escalation refused: {error}"
+                                                );
+                                                health_monitor.on_signal_failed(error);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "muxlayer-tun-watchdog: journal lock probe failed: {error}"
+                                );
+                            }
+                        }
+                        let status = health_monitor.status(now_ms);
+                        if let Err(error) =
+                            muxlayer_native_tun::health::write_health_status(&path, &status)
+                        {
+                            eprintln!("muxlayer-tun-watchdog: health state write failed: {error}");
+                        }
+                    } else {
+                        if health_monitor.on_journal_absent() {
+                            eprintln!(
+                                "muxlayer-tun-watchdog: automatic recovery observed journal cleared: {}",
+                                health_monitor.status(now_ms).detail
+                            );
+                        }
+                        let status = health_monitor.status(now_ms);
+                        match health_monitor.phase() {
+                            muxlayer_native_tun::health::MonitorPhase::Recovered
+                            | muxlayer_native_tun::health::MonitorPhase::Failed
+                            | muxlayer_native_tun::health::MonitorPhase::Conflict => {
+                                if let Err(error) =
+                                    muxlayer_native_tun::health::write_health_status(&path, &status)
+                                {
+                                    eprintln!(
+                                        "muxlayer-tun-watchdog: health state write failed: {error}"
+                                    );
+                                }
+                            }
+                            _ => muxlayer_native_tun::health::clear_health_status(&path),
                         }
                     }
                     tokio::select! {

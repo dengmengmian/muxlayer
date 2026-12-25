@@ -3675,13 +3675,24 @@ mod lifecycle_tests {
     /// the deterministic app ingress can fail with EADDRINUSE.
     #[tokio::test]
     async fn stop_drains_accepted_connections_before_listener_port_is_reusable() {
-        // Choose a port outside the OS ephemeral range: requesting `:0` here
-        // would let the kernel hand the same port to another test running in
-        // parallel between iterations, producing a spurious EADDRINUSE.
+        // Choose a port outside both the OS ephemeral range (so the kernel
+        // cannot hand it to a parallel test between iterations) and the
+        // app-ingress stable-port range 20000..=28999 used by concurrent
+        // workspace/Tauri suites. The per-call counter also prevents two
+        // instances of this test in the same process from probing the same
+        // starting port.
+        static LIFECYCLE_PORT_OFFSET: std::sync::atomic::AtomicU32 =
+            std::sync::atomic::AtomicU32::new(0);
         let mut address = None;
-        let start = 20_000 + (std::process::id() % 5_000) as u16;
+        let slot = LIFECYCLE_PORT_OFFSET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let start = 30_000
+            + ((std::process::id()
+                .wrapping_mul(31)
+                .wrapping_add(slot.wrapping_mul(137))
+                % 2_600) as u16);
         for offset in 0..500u16 {
-            let candidate: SocketAddr = format!("127.0.0.1:{}", start + offset).parse().unwrap();
+            let port = 30_000 + ((start - 30_000 + offset) % 2_700);
+            let candidate: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
             if let Ok(probe) = bind_ingress_listener_once(candidate).await {
                 drop(probe);
                 address = Some(candidate);

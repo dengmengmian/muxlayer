@@ -131,6 +131,12 @@ pub struct HelperStatus {
     pub bytes_out: u64,
     pub journal_pending: bool,
     pub last_recovery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_consecutive_failures: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

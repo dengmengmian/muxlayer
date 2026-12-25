@@ -1312,6 +1312,18 @@ export const network: MessageTable = {
     "网络恢复失败或需要处理：{detail}",
     "Network recovery failed or needs attention: {detail}",
   ],
+  "net.tun.health.anomaly": [
+    "检测到主机 DNS/网络异常，正在连续确认（{failures} 次）；连续失败将自动恢复网络：{detail}",
+    "Host DNS/network anomaly detected; confirming with consecutive probes ({failures}): {detail}",
+  ],
+  "net.tun.health.external_outage": [
+    "检测到外部网络异常（物理接口或物理 DNS 不可用），暂不归因于 MuxLayer，不会自动回滚接管：{detail}",
+    "External network anomaly detected (physical interface or physical DNS unavailable); not attributed to MuxLayer and no automatic rollback: {detail}",
+  ],
+  "net.tun.health.third_party_change": [
+    "检测到默认路由/第三方网络变化，未自动回滚以保留第三方设置：{detail}",
+    "Default-route/third-party network change detected; automatic rollback withheld to preserve third-party settings: {detail}",
+  ],
   "net.tun.recovery.conflict": [
     "网络恢复遇到第三方冲突，第三方设置已保留；请检查后运行恢复脚本：{detail}",
     "Network recovery hit a third-party conflict; third-party settings were preserved. Inspect and run the recovery script: {detail}",

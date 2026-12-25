@@ -21,6 +21,7 @@
 
 pub mod client;
 pub mod config;
+pub mod health;
 pub mod journal;
 pub mod protocol;
 pub mod session;

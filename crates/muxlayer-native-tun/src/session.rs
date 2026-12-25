@@ -232,6 +232,11 @@ impl SessionManager {
             status.bytes_in = active.counters.bytes_in.load(Ordering::Relaxed);
             status.bytes_out = active.counters.bytes_out.load(Ordering::Relaxed);
         }
+        if let Some(health) = crate::health::read_health_status(&self.journal_path) {
+            status.health_state = Some(health.state);
+            status.health_detail = Some(health.detail);
+            status.health_consecutive_failures = Some(health.consecutive_failures);
+        }
         status
     }
 
@@ -378,6 +383,9 @@ impl SessionManager {
             drop(writer);
             return Err(error);
         }
+        // A new takeover starts with a clean health record; the watchdog
+        // publishes fresh observations while this transaction is active.
+        crate::health::clear_health_status(&self.journal_path);
         let fail_open = |error: MeshError,
                          journal: &mut TunJournal,
                          reader: SharedPacketIo,
@@ -1501,5 +1509,35 @@ mod tests {
         assert_eq!(error.code, ErrorCode::NativeHostUnavailable, "{error:?}");
         assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
         assert!(harness.system.route_strings().is_empty());
+    }
+    #[test]
+    fn helper_status_exposes_watchdog_health_and_new_open_clears_stale_health() {
+        let harness = make_harness();
+        crate::health::write_health_status(
+            &harness.journal_path,
+            &crate::health::WatchdogHealthStatus {
+                state: "recovered".to_owned(),
+                detail: "previous automatic recovery".to_owned(),
+                txn_id: Some("txn-previous".to_owned()),
+                consecutive_failures: 3,
+                updated_at_ms: 1,
+            },
+        )
+        .unwrap();
+        let status = harness.manager.status();
+        assert_eq!(status.health_state.as_deref(), Some("recovered"));
+        assert_eq!(
+            status.health_detail.as_deref(),
+            Some("previous automatic recovery")
+        );
+        assert_eq!(status.health_consecutive_failures, Some(3));
+        crate::watchdog::write_watchdog_heartbeat(&harness.journal_path, None).unwrap();
+        let opened = harness
+            .manager
+            .open_with_recovery_guard(&full_config())
+            .unwrap();
+        assert_eq!(harness.manager.status().health_state, None);
+        let report = harness.manager.cleanup(&opened.info.txn_id).unwrap();
+        assert!(report.clean(), "{report:?}");
     }
 }

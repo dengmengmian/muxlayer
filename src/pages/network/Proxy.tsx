@@ -493,25 +493,46 @@ export function Proxy({ section }: { section: string }) {
     tunHost.last_recovery.trim().length > 0
       ? tunHost.last_recovery.trim()
       : null;
+  const tunHealthState =
+    typeof tunHost.health_state === "string" ? tunHost.health_state : "";
+  const tunHealthDetail =
+    typeof tunHost.health_detail === "string"
+      ? tunHost.health_detail.trim()
+      : "";
+  const tunHealthFailures =
+    typeof tunHost.health_consecutive_failures === "number"
+      ? tunHost.health_consecutive_failures
+      : 0;
+  const tunHealthConflict = tunHealthState === "recovery_conflict";
+  const tunHealthRecovering = tunHealthState === "recovering";
+  const tunHealthFailed = tunHealthState === "recovery_failed";
+  const tunHealthRecovered = tunHealthState === "recovered";
+  const tunHealthAnomaly = tunHealthState === "health_anomaly";
+  const tunHealthExternal = tunHealthState === "external_outage";
+  const tunHealthThirdParty = tunHealthState === "third_party_change";
   const tunRecoveryConflict =
-    tunRecoveryDetail !== null &&
-    (tunRecoveryDetail.startsWith("cleanup_conflicts=") ||
-      tunRecoveryDetail.startsWith("recovery_conflicts="));
+    tunHealthConflict ||
+    (tunRecoveryDetail !== null &&
+      (tunRecoveryDetail.startsWith("cleanup_conflicts=") ||
+        tunRecoveryDetail.startsWith("recovery_conflicts=")));
   const tunRecovering =
     !tunSimulated &&
-    (tunService.mode_state === "recovering" ||
+    (tunHealthRecovering ||
+      tunService.mode_state === "recovering" ||
       (tunHost.journal_pending === true &&
         !tunRecoveryConflict &&
         tunService.mode_state !== "error"));
   const tunRecoveryCompleted =
-    tunRecoveryDetail !== null &&
-    (tunRecoveryDetail.startsWith("cleanup: removed=") ||
-      tunRecoveryDetail.startsWith("recovered: removed="));
+    tunHealthRecovered ||
+    (tunRecoveryDetail !== null &&
+      (tunRecoveryDetail.startsWith("cleanup: removed=") ||
+        tunRecoveryDetail.startsWith("recovered: removed=")));
   const tunRecoveryFailed =
     !tunSimulated &&
     !tunRecovering &&
     !tunRecoveryConflict &&
-    (tunService.mode_state === "error" ||
+    (tunHealthFailed ||
+      tunService.mode_state === "error" ||
       (tunHost.journal_pending === true && !tunRecoveryCompleted));
   const tunStatusKey = tunLive
     ? "net.tun.status.active"
@@ -1601,7 +1622,7 @@ export function Proxy({ section }: { section: string }) {
         {!tunSimulated && tunRecoveryConflict ? (
           <Notice tone="bad">
             {t("net.tun.recovery.conflict", {
-              detail: tunRecoveryDetail ?? "",
+              detail: tunHealthDetail || tunRecoveryDetail || "",
             })}
           </Notice>
         ) : !tunSimulated && tunRecovering ? (
@@ -1609,13 +1630,36 @@ export function Proxy({ section }: { section: string }) {
         ) : !tunSimulated && tunRecoveryFailed ? (
           <Notice tone="bad">
             {t("net.tun.recovery.failed", {
-              detail: tunService.mode_detail ?? tunRecoveryDetail ?? "",
+              detail:
+                tunHealthDetail ||
+                tunService.mode_detail ||
+                tunRecoveryDetail ||
+                "",
             })}
           </Notice>
         ) : !tunSimulated && tunRecoveryCompleted ? (
           <Notice tone="neutral">
             {t("net.tun.recovery.completed", {
-              detail: tunRecoveryDetail ?? "",
+              detail: tunHealthDetail || tunRecoveryDetail || "",
+            })}
+          </Notice>
+        ) : !tunSimulated && tunHealthAnomaly ? (
+          <Notice tone="bad">
+            {t("net.tun.health.anomaly", {
+              failures: tunHealthFailures,
+              detail: tunHealthDetail,
+            })}
+          </Notice>
+        ) : !tunSimulated && tunHealthExternal ? (
+          <Notice tone="warn">
+            {t("net.tun.health.external_outage", {
+              detail: tunHealthDetail,
+            })}
+          </Notice>
+        ) : !tunSimulated && tunHealthThirdParty ? (
+          <Notice tone="warn">
+            {t("net.tun.health.third_party_change", {
+              detail: tunHealthDetail,
             })}
           </Notice>
         ) : null}

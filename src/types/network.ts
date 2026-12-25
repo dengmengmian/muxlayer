@@ -972,6 +972,9 @@ export interface TunHostStatus {
   tunnel_routes?: string[];
   bypass_routes?: string[];
   dns_servers?: string[];
+  health_state?: string | null;
+  health_detail?: string | null;
+  health_consecutive_failures?: number | null;
 }
 
 export interface CoexistenceEvidence {

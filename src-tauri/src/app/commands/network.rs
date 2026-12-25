@@ -755,6 +755,9 @@ async fn native_tun_host_status(
             "bytes_out": status.bytes_out,
             "journal_pending": status.journal_pending,
             "last_recovery": status.last_recovery,
+            "health_state": status.health_state,
+            "health_detail": status.health_detail,
+            "health_consecutive_failures": status.health_consecutive_failures,
         }),
         Err(error) => serde_json::json!({
             "ok": false,

@@ -2440,6 +2440,113 @@ describe("M1-R9 native TUN control plane UI", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders watchdog host-health anomaly, external outage, third-party change and verified recovery states", async () => {
+    const hostBase = {
+      ok: true,
+      provider: "native_utun",
+      embedded: true,
+      host_entitlement: true,
+      system_extension_install_entitlement: true,
+      activation_state: "native_utun",
+      configured: true,
+      enabled: true,
+      connection_state: "connected",
+    };
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          health_state: "health_anomaly",
+          health_detail: "system DNS fails while physical DNS succeeds",
+          health_consecutive_failures: 2,
+        },
+      })
+    );
+    const anomaly = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText(/检测到主机 DNS\/网络异常.*2 次/)
+    ).toBeInTheDocument();
+    anomaly.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          health_state: "external_outage",
+          health_detail: "system and physical DNS both fail",
+          health_consecutive_failures: 0,
+        },
+      })
+    );
+    const external = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText(/检测到外部网络异常.*暂不归因于 MuxLayer/)
+    ).toBeInTheDocument();
+    external.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          health_state: "third_party_change",
+          health_detail: "default route changed",
+          health_consecutive_failures: 0,
+        },
+      })
+    );
+    const third = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText(/检测到默认路由\/第三方网络变化/)
+    ).toBeInTheDocument();
+    third.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          health_state: "recovering",
+          health_detail:
+            "network health anomaly confirmed after 3 consecutive probes",
+          health_consecutive_failures: 3,
+        },
+      })
+    );
+    const recovering = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(await screen.findByText(/正在等待独立恢复完成/)).toBeInTheDocument();
+    recovering.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          enabled: false,
+          connection_state: "disconnected",
+          health_state: "recovered",
+          health_detail: "journal recovery completed: removed=6 absent=0",
+          health_consecutive_failures: 3,
+        },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByText(
+        /网络恢复完成：journal recovery completed: removed=6 absent=0/
+      )
+    ).toBeInTheDocument();
+  });
+
   it("shows verified coexistence evidence, preserved networks and DNS", async () => {
     await open("takeover");
     expect(await screen.findByTestId("coexistence-summary")).toHaveTextContent(

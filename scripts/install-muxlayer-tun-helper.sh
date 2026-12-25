@@ -169,7 +169,7 @@ cat > "${WATCHDOG_PLIST}" <<PLIST_EOF
     <string>--journal</string>
     <string>${JOURNAL}</string>
     <string>--interval</string>
-    <string>5</string>
+    <string>2</string>
     ${WATCHDOG_DEADLINE_ARGS}
   </array>
   <key>RunAtLoad</key>
