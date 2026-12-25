@@ -25,6 +25,7 @@ use crate::domain::{
 use crate::inbound::{IngressRouter, RouteFailureKind};
 use crate::proxy::ProxyTarget;
 use crate::transparent::TransparentIdentity;
+use crate::transparent::TransparentIngress;
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -384,6 +385,7 @@ pub(crate) fn attribute_target(
     ctx: &DnsIngressContext,
     target: &ProxyTarget,
     identity: &TransparentIdentity,
+    ingress: TransparentIngress,
 ) -> AttributionOutcome {
     if target.host.parse::<IpAddr>().is_err() {
         let domain = normalize_domain(&target.host);
@@ -436,7 +438,15 @@ pub(crate) fn attribute_target(
             }
         }
         Attribution::Ambiguous { .. } => {
-            if ctx.config().ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules {
+            // Native/TUN ingress carries no process identity; shared-IP
+            // attribution cannot distinguish which domain a flow belongs to.
+            // Use the default routing rules instead of failing every CDN flow.
+            let ambiguous_policy = if ingress == TransparentIngress::Tun {
+                AmbiguousDomainPolicy::UseDefaultRules
+            } else {
+                ctx.config().ambiguous_policy
+            };
+            if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules {
                 return AttributionOutcome::Target(AttributedTarget {
                     target: target.clone(),
                     domain: None,

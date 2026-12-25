@@ -346,8 +346,18 @@ pub fn parse_route_get_output(output: &str) -> Result<Option<RouteLookup>, MeshE
         return Ok(None);
     };
     let destination_text = destination.unwrap_or_default();
+    let mask_prefix = match mask.as_deref() {
+        Some("default") | None => None,
+        Some(text) => prefix_from_mask(text),
+    };
     let (destination_address, prefix_len) = if destination_text == "default" {
-        (None, Some(0))
+        // A scoped /1 route is printed by `route get` as destination
+        // "default" with mask 128.0.0.0 (/1); keep the mask-derived prefix so
+        // interface-scoped mirror routes are still recognized as owned.
+        match mask_prefix {
+            Some(prefix) if prefix > 0 => (None, Some(prefix)),
+            _ => (None, Some(0)),
+        }
     } else if destination_text.is_empty() {
         (None, None)
     } else {
@@ -719,6 +729,26 @@ use std::os::unix::fs::MetadataExt;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn route_get_parses_ifscope_half_prefix_mask_as_owned_mirror() {
+        let output = "   route to: 0.0.0.1\ndestination: default\nmask: 128.0.0.0\ngateway: 10.9.9.1\ninterface: en1\nflags: <UP,GATEWAY,DONE,STATIC,PRCLONING,IFSCOPE,GLOBAL>\n";
+        let lookup = parse_route_get_output(output).unwrap().unwrap();
+        assert_eq!(lookup.prefix_len, Some(1));
+        assert_eq!(lookup.interface, "en1");
+        assert_eq!(lookup.gateway, Some("10.9.9.1".parse().unwrap()));
+        let mirror = crate::system::RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        assert!(lookup.matches(&mirror));
+        let fallback = "   route to: 128.0.0.1\ndestination: default\nmask: default\ngateway: 10.9.9.1\ninterface: en1\nflags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>\n";
+        let lookup = parse_route_get_output(fallback).unwrap().unwrap();
+        assert_eq!(lookup.prefix_len, Some(0));
+        assert!(!lookup.matches(&mirror));
+    }
     use super::*;
 
     #[test]

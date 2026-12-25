@@ -936,7 +936,7 @@ where
     }
 
     let attributed = match selection.dns.as_ref() {
-        Some(context) => attribute_target(context, &target, &identity),
+        Some(context) => attribute_target(context, &target, &identity, ingress),
         None => AttributionOutcome::Target(AttributedTarget {
             target: target.clone(),
             domain: None,
@@ -1732,7 +1732,7 @@ where
     // applications and TCP-only exits are refused without any payload leaving
     // the machine.
     let attributed = match selection.dns.as_ref() {
-        Some(context) => match attribute_target(context, &target, &identity) {
+        Some(context) => match attribute_target(context, &target, &identity, ingress) {
             AttributionOutcome::Target(value) => value,
             AttributionOutcome::FailClosed { detail } => {
                 let handle = tracker.begin_with_ingress(
@@ -1988,7 +1988,7 @@ where
         };
         last_activity = tokio::time::Instant::now();
         let datagram_attributed = match selection.dns.as_ref() {
-            Some(context) => match attribute_target(context, &datagram_raw, &identity) {
+            Some(context) => match attribute_target(context, &datagram_raw, &identity, ingress) {
                 AttributionOutcome::Target(value) => value,
                 AttributionOutcome::FailClosed { detail } => {
                     let handle = tracker.begin_with_ingress(
