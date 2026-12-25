@@ -73,6 +73,8 @@ export const network: MessageTable = {
   "net.active": ["已生效", "Active"],
   "net.blocking_issues": ["阻断问题", "Blocking issues"],
   "net.warnings": ["提示与差异", "Warnings & differences"],
+  "net.issues.show_all": ["展开全部 {n} 条提示", "Show all {n} notes"],
+  "net.issues.hide_all": ["收起提示", "Collapse notes"],
   "net.limitations": ["观测限制", "Limitations"],
   "net.state.disabled": ["已停止", "Stopped"],
   "net.state.starting": ["正在启动", "Starting"],

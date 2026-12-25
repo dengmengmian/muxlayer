@@ -1965,6 +1965,29 @@ describe("Secondary workspaces", () => {
     fireEvent.click(within(createDialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith("Work"));
   });
+
+  it("collapses large importer warning lists so settings stay reachable", async () => {
+    const issues = Array.from({ length: 6 }, (_, index) => ({
+      severity: "warning" as const,
+      code: `warn_${index}`,
+      field: `proxies[${index}]`,
+      message: `节点 node-${index} 警告`,
+      related_id: "sub_1",
+    }));
+    const prof = profile({ import_issues: issues });
+    const cfg = config(prof);
+    api.getActiveProfile.mockResolvedValue(prof);
+    api.getConfig.mockResolvedValue(cfg);
+    api.proxyCenter.mockResolvedValue(proxyCenter(prof));
+    await open("settings");
+
+    expect(await screen.findByText("节点 node-0 警告")).toBeInTheDocument();
+    expect(screen.queryByText("节点 node-5 警告")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开全部 6 条提示" }));
+    expect(await screen.findByText("节点 node-5 警告")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "收起提示" }));
+    expect(screen.queryByText("节点 node-5 警告")).toBeNull();
+  });
 });
 
 describe("M1-R9 transparent app proxy UI", () => {

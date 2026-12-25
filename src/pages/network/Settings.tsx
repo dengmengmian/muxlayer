@@ -76,6 +76,7 @@ export function Settings({
     note: string;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Profile | null>(null);
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [uninstallAck, setUninstallAck] = useState(false);
   useNetworkChanged(() => void res.refreshSilent());
@@ -99,6 +100,9 @@ export function Settings({
   );
   const form = draft ?? toForm(profile);
   const refresh = () => void res.refreshSilent();
+  const visibleWarnings = showAllWarnings
+    ? profile.import_issues
+    : profile.import_issues.slice(0, 4);
 
   const save = async () => {
     setFormError(null);
@@ -233,7 +237,19 @@ export function Settings({
       )}
       {profile.import_issues.length > 0 && (
         <Panel title={t("net.warnings")}>
-          <IssueList issues={profile.import_issues} />
+          <IssueList issues={visibleWarnings} />
+          {profile.import_issues.length > 4 && (
+            <Button
+              kind="ghost"
+              onClick={() => setShowAllWarnings((shown) => !shown)}
+            >
+              {showAllWarnings
+                ? t("net.issues.hide_all")
+                : t("net.issues.show_all", {
+                    n: profile.import_issues.length,
+                  })}
+            </Button>
+          )}
         </Panel>
       )}
       {section === "settings" && (
