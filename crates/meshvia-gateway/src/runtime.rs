@@ -1464,17 +1464,6 @@ impl IngressRouter for GatewayRouting {
             .await
     }
 
-    fn ambiguous_default_rules_allowed(&self) -> bool {
-        match self.policy.mode {
-            GatewayMode::Direct | GatewayMode::Global => true,
-            GatewayMode::Rule => self
-                .policy
-                .rules
-                .iter()
-                .all(|rule| rule.target == self.policy.default.target),
-        }
-    }
-
     fn udp_capable(&self) -> bool {
         match self.policy.mode {
             GatewayMode::Direct => true,
@@ -1769,17 +1758,6 @@ impl IngressRouter for AppGatewayRouting {
 
     fn rejects_all(&self) -> bool {
         matches!(&self.policy, AppRoutingPolicy::Fixed(target) if target.is_reject())
-    }
-
-    fn ambiguous_default_rules_allowed(&self) -> bool {
-        match &self.policy {
-            AppRoutingPolicy::Inherit => self.base.ambiguous_default_rules_allowed(),
-            AppRoutingPolicy::Fixed(_) => true,
-            AppRoutingPolicy::Custom { policy, .. } => policy
-                .rules
-                .iter()
-                .all(|rule| rule.target == policy.default.target),
-        }
     }
 
     fn udp_capable(&self) -> bool {
@@ -3100,11 +3078,8 @@ impl GatewayRuntime {
                 .iter()
                 .find(|extra| extra.request.app_key == *key)
             {
-                let router = extra.router.current();
-                let ambiguous_default_rules_allowed = router.ambiguous_default_rules_allowed();
                 return Some(TransparentSelection {
-                    router,
-                    ambiguous_default_rules_allowed,
+                    router: extra.router.current(),
                     managed: true,
                     app_policy_id: Some(extra.id.clone()),
                     app_key: Some(extra.request.app_key.clone()),
@@ -3119,11 +3094,8 @@ impl GatewayRuntime {
                 });
             }
         }
-        let router = active.router.current();
-        let ambiguous_default_rules_allowed = router.ambiguous_default_rules_allowed();
         Some(TransparentSelection {
-            router,
-            ambiguous_default_rules_allowed,
+            router: active.router.current(),
             managed: false,
             app_policy_id: None,
             app_key: None,
@@ -4537,53 +4509,6 @@ mod tests {
         assert_eq!(
             rejected.rule_label.as_deref(),
             Some("PROCESS-PATH /usr/bin/curl")
-        );
-        runtime.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn ambiguous_default_rules_only_allowed_when_rule_targets_match_default() {
-        let runtime = GatewayRuntime::new(
-            Arc::new(StaticSecrets::default()),
-            GatewayOptions::default(),
-        );
-        let status = runtime
-            .apply(GatewayConfig {
-                enabled: true,
-                listen_port: 0,
-                mode: GatewayMode::Rule,
-                default_target: RuleTarget::Direct,
-                ..GatewayConfig::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(status.state, GatewayState::Running);
-        let identity = crate::transparent::TransparentIdentity::default();
-        let uniform = runtime.transparent_selection(&identity).unwrap();
-        assert!(uniform.ambiguous_default_rules_allowed);
-
-        let status = runtime
-            .apply(GatewayConfig {
-                enabled: true,
-                listen_port: 0,
-                mode: GatewayMode::Rule,
-                default_target: RuleTarget::Direct,
-                rules: vec![GatewayRuleConfig {
-                    id: "b_proxy".to_owned(),
-                    kind: crate::policy::GatewayRuleKind::DomainSuffix,
-                    value: "shared-b.test".to_owned(),
-                    target: RuleTarget::Reject,
-                    no_resolve: false,
-                }],
-                ..GatewayConfig::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(status.state, GatewayState::Running);
-        let mixed = runtime.transparent_selection(&identity).unwrap();
-        assert!(
-            !mixed.ambiguous_default_rules_allowed,
-            "a domain-specific REJECT/PROXY rule must keep shared-IP evidence fail-closed"
         );
         runtime.stop().await.unwrap();
     }

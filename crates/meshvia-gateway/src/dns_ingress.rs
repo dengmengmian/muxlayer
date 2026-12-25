@@ -381,12 +381,12 @@ pub(crate) enum AttributionOutcome {
 /// Attribute one flow target using fake-IP mappings and bounded DNS evidence.
 /// Ambiguous shared-IP evidence fails closed unless the operator explicitly
 /// chose `UseDefaultRules`.
-pub(crate) fn attribute_target(
+pub(crate) async fn attribute_target(
     ctx: &DnsIngressContext,
+    router: &Arc<dyn IngressRouter>,
     target: &ProxyTarget,
     identity: &TransparentIdentity,
     ingress: TransparentIngress,
-    ambiguous_default_rules_allowed: bool,
 ) -> AttributionOutcome {
     if target.host.parse::<IpAddr>().is_err() {
         let domain = normalize_domain(&target.host);
@@ -438,17 +438,17 @@ pub(crate) fn attribute_target(
                 });
             }
         }
-        Attribution::Ambiguous { .. } => {
-            // Native/TUN ingress carries no process identity; shared-IP
-            // attribution cannot distinguish which domain a flow belongs to.
-            // Use the default routing rules instead of failing every CDN flow.
-            let ambiguous_policy =
-                if ingress == TransparentIngress::Tun && ambiguous_default_rules_allowed {
-                    AmbiguousDomainPolicy::UseDefaultRules
-                } else {
-                    ctx.config().ambiguous_policy
-                };
-            if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules {
+        Attribution::Ambiguous { domains } => {
+            // A TUN flow has no process identity, so shared-IP attribution is
+            // ambiguous. It is safe to fall back to IP/default rules only when
+            // every evidenced domain would route to the same outbound as the
+            // raw IP target; if any domain could select a different (for
+            // example PROXY/REJECT) outcome, fail closed instead of guessing.
+            let ambiguous_policy = ctx.config().ambiguous_policy;
+            let tun_uniform = ingress == TransparentIngress::Tun
+                && ambiguous_policy != AmbiguousDomainPolicy::UseDefaultRules
+                && ambiguous_domains_route_uniformly(router, target, identity, &domains).await;
+            if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules || tun_uniform {
                 return AttributionOutcome::Target(AttributedTarget {
                     target: target.clone(),
                     domain: None,
@@ -470,6 +470,53 @@ pub(crate) fn attribute_target(
         resolved_ips: vec![ip],
         dns_path: None,
     })
+}
+
+fn same_outbound_refs(
+    left: &crate::connections::OutboundRef,
+    right: &crate::connections::OutboundRef,
+) -> bool {
+    left.id == right.id && left.kind == right.kind && left.label == right.label
+}
+
+fn same_outbound(
+    raw: &Result<crate::inbound::RouteDecision, crate::inbound::RouteFailure>,
+    candidate: &Result<crate::inbound::RouteDecision, crate::inbound::RouteFailure>,
+) -> bool {
+    match (raw, candidate) {
+        (Ok(left), Ok(right)) => same_outbound_refs(&left.outbound, &right.outbound),
+        _ => false,
+    }
+}
+
+async fn ambiguous_domains_route_uniformly(
+    router: &Arc<dyn IngressRouter>,
+    target: &ProxyTarget,
+    identity: &TransparentIdentity,
+    domains: &[String],
+) -> bool {
+    if domains.is_empty() {
+        return false;
+    }
+    let paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
+    let raw = router
+        .route_with_process(target, &identity.process_names, &paths)
+        .await;
+    if raw.is_err() {
+        return false;
+    }
+    for domain in domains {
+        let Ok(domain_target) = ProxyTarget::new(domain.clone(), target.port) else {
+            return false;
+        };
+        let candidate = router
+            .route_with_process(&domain_target, &identity.process_names, &paths)
+            .await;
+        if !same_outbound(&raw, &candidate) {
+            return false;
+        }
+    }
+    true
 }
 
 fn app_scope(identity: &TransparentIdentity) -> Option<String> {
@@ -1014,5 +1061,28 @@ mod tests {
             "cleared fake address must not be reassigned to another domain"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_ip_uniformity_only_accepts_identical_outbound_outcomes() {
+        let direct = crate::connections::OutboundRef {
+            id: "__direct__".to_owned(),
+            label: "DIRECT".to_owned(),
+            kind: "direct".to_owned(),
+        };
+        let proxy = crate::connections::OutboundRef {
+            id: "outline".to_owned(),
+            label: "Outline".to_owned(),
+            kind: "shadowsocks".to_owned(),
+        };
+        let reject = crate::connections::OutboundRef {
+            id: "__reject__".to_owned(),
+            label: "REJECT".to_owned(),
+            kind: "reject".to_owned(),
+        };
+        assert!(same_outbound_refs(&direct, &direct.clone()));
+        assert!(!same_outbound_refs(&direct, &proxy));
+        assert!(!same_outbound_refs(&direct, &reject));
+        assert!(!same_outbound_refs(&proxy, &reject));
     }
 }

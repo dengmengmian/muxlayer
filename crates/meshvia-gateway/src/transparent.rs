@@ -397,7 +397,6 @@ pub(crate) struct TransparentSelection {
     pub global_active_counter: Arc<AtomicU64>,
     pub global_max_connections: u32,
     pub dns: Option<DnsIngressContext>,
-    pub ambiguous_default_rules_allowed: bool,
 }
 
 // ── JSON line and datagram framing ──────────────────────────────
@@ -937,13 +936,9 @@ where
     }
 
     let attributed = match selection.dns.as_ref() {
-        Some(context) => attribute_target(
-            context,
-            &target,
-            &identity,
-            ingress,
-            selection.ambiguous_default_rules_allowed,
-        ),
+        Some(context) => {
+            attribute_target(context, &selection.router, &target, &identity, ingress).await
+        }
         None => AttributionOutcome::Target(AttributedTarget {
             target: target.clone(),
             domain: None,
@@ -1739,29 +1734,25 @@ where
     // applications and TCP-only exits are refused without any payload leaving
     // the machine.
     let attributed = match selection.dns.as_ref() {
-        Some(context) => match attribute_target(
-            context,
-            &target,
-            &identity,
-            ingress,
-            selection.ambiguous_default_rules_allowed,
-        ) {
-            AttributionOutcome::Target(value) => value,
-            AttributionOutcome::FailClosed { detail } => {
-                let handle = tracker.begin_with_ingress(
-                    ConnectionMeta {
-                        protocol: ingress.protocol_udp(),
-                        target: target.clone(),
-                        source: origin,
-                    },
-                    ingress.tag(&selection),
-                );
-                apply_identity_to_handle(&handle, &identity);
-                let reply = attribution_failure_reply(&selection, &handle, detail);
-                let _ = write_json_line(&mut *writer.lock().await, &reply).await;
-                return Ok(());
+        Some(context) => {
+            match attribute_target(context, &selection.router, &target, &identity, ingress).await {
+                AttributionOutcome::Target(value) => value,
+                AttributionOutcome::FailClosed { detail } => {
+                    let handle = tracker.begin_with_ingress(
+                        ConnectionMeta {
+                            protocol: ingress.protocol_udp(),
+                            target: target.clone(),
+                            source: origin,
+                        },
+                        ingress.tag(&selection),
+                    );
+                    apply_identity_to_handle(&handle, &identity);
+                    let reply = attribution_failure_reply(&selection, &handle, detail);
+                    let _ = write_json_line(&mut *writer.lock().await, &reply).await;
+                    return Ok(());
+                }
             }
-        },
+        }
         None => AttributedTarget {
             target: target.clone(),
             domain: None,
@@ -2003,11 +1994,13 @@ where
         let datagram_attributed = match selection.dns.as_ref() {
             Some(context) => match attribute_target(
                 context,
+                &selection.router,
                 &datagram_raw,
                 &identity,
                 ingress,
-                selection.ambiguous_default_rules_allowed,
-            ) {
+            )
+            .await
+            {
                 AttributionOutcome::Target(value) => value,
                 AttributionOutcome::FailClosed { detail } => {
                     let handle = tracker.begin_with_ingress(
