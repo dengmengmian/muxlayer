@@ -415,7 +415,7 @@ pub fn recover_journal(
             },
             Some(lookup)
                 if lookup.cloned
-                    || (route.ifscope.is_some() && lookup.prefix_len != Some(route.prefix_len))
+                    || lookup.prefix_len != Some(route.prefix_len)
                     || (route.gateway.is_none()
                         && route.interface.starts_with("utun")
                         && lookup.interface != route.interface) =>
