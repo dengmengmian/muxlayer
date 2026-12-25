@@ -1576,8 +1576,8 @@ mod tests {
     use super::*;
     use crate::network_inventory::OwnResources;
     use crate::network_inventory::{
-        build_inventory, InventoryDefaultRoute, InventoryInterface, InventoryRoute,
-        NetworkInventory, OwnInventory,
+        build_inventory, DnsResolverRole, InventoryDefaultRoute, InventoryDnsResolver,
+        InventoryInterface, InventoryRoute, NetworkInventory, OwnInventory,
     };
     use meshvia_gateway::snapshot::SystemProxyConfig;
 
@@ -2293,5 +2293,78 @@ mod tests {
             .bypass
             .iter()
             .any(|item| item.address == "203.0.113.10"));
+    }
+
+    #[test]
+    fn active_own_bypass_routes_do_not_change_reconcile_signature() {
+        let inventory = base_inventory();
+        let request = RoutePlanRequest {
+            excluded_ips: vec![v4("223.5.5.5"), v4("119.29.29.29")],
+            ..auto_request()
+        };
+        let before = RouteCoordinator::plan(&inventory, &request);
+        assert_eq!(before.bypass.len(), 2);
+
+        let mut active = inventory.clone();
+        active.interfaces.push(InventoryInterface {
+            name: "utun9".to_owned(),
+            role: InterfaceRole::TunnelLike,
+            up: true,
+            running: true,
+            mtu: Some(1400),
+            addresses: vec!["172.19.0.1/30".to_owned()],
+            owner: ResourceOwner::MuxLayer,
+            ownership_confidence: OwnershipConfidence::Confirmed,
+            provider_hint: None,
+            has_traffic_address: true,
+        });
+        active.own.active_ifname = Some("utun9".to_owned());
+        active.dns_resolvers.push(InventoryDnsResolver {
+            id: "own-resolver".to_owned(),
+            domains: Vec::new(),
+            nameservers: vec!["172.19.0.2".to_owned()],
+            interface: Some("utun9".to_owned()),
+            reachable: None,
+            role: DnsResolverRole::Own,
+            owner: ResourceOwner::MuxLayer,
+            ownership_confidence: OwnershipConfidence::Confirmed,
+        });
+        for (dest, prefix, gw) in [
+            ("0.0.0.0", 1, None),
+            ("128.0.0.0", 1, None),
+            ("223.5.5.5", 32, Some("10.9.9.1")),
+            ("119.29.29.29", 32, Some("10.9.9.1")),
+        ] {
+            let mut entry = route(
+                if dest.ends_with(".0.0") && prefix == 1 {
+                    "utun9"
+                } else {
+                    "en1"
+                },
+                dest,
+                prefix,
+                gw,
+            );
+            entry.owner = ResourceOwner::MuxLayer;
+            entry.ownership_confidence = OwnershipConfidence::Confirmed;
+            active.routes.push(entry);
+        }
+        active.own.owned_routes = vec![
+            "0.0.0.0/1".to_owned(),
+            "128.0.0.0/1".to_owned(),
+            "223.5.5.5/32".to_owned(),
+            "119.29.29.29/32".to_owned(),
+        ];
+
+        let after = RouteCoordinator::plan(&active, &request);
+        assert!(!after.is_blocked(), "{:?}", after.findings);
+        assert_eq!(after.bypass, before.bypass);
+        assert_eq!(
+            crate::coexistence::reconcile_change(
+                &crate::coexistence::plan_signature(&before),
+                &crate::coexistence::plan_signature(&after),
+            ),
+            None
+        );
     }
 }

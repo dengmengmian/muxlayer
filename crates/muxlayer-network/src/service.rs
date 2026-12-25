@@ -794,6 +794,11 @@ pub struct NetworkService {
     /// Physical underlay interface we pinned gateway outbound sockets to
     /// while our native TUN is active (anti-recursion).
     native_tun_bypass_interface: StdMutex<Option<String>>,
+    /// Own bypass host routes installed for the active native TUN session.
+    /// The journal is root-only, so the host keeps this ownership evidence in
+    /// memory to avoid misclassifying its own bypass routes as third-party
+    /// preserved routes during dynamic reconciliation.
+    active_tun_own_routes: StdMutex<Vec<OwnJournalRoute>>,
 }
 
 struct ReconcileGuard<'a>(&'a std::sync::atomic::AtomicBool);
@@ -1048,6 +1053,7 @@ impl NetworkService {
             pending_tun_plan: StdMutex::new(None),
             reconcile_running: std::sync::atomic::AtomicBool::new(false),
             native_tun_bypass_interface: StdMutex::new(None),
+            active_tun_own_routes: StdMutex::new(Vec::new()),
         });
         {
             let hooks: Arc<dyn AiHooks> = service.clone();
@@ -3609,6 +3615,11 @@ impl NetworkService {
     /// Collects explicit ownership evidence from the live host session, the
     /// helper status (journal pending) and the readable write-ahead journal.
     async fn own_resources(&self) -> OwnResources {
+        let active_own_routes = self
+            .active_tun_own_routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let mut own = OwnResources {
             active_ifname: self
                 .native_tun
@@ -3616,6 +3627,7 @@ impl NetworkService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .as_ref()
                 .map(|session| session.ifname().to_owned()),
+            journal_routes: active_own_routes,
             ..OwnResources::default()
         };
         let client = crate::native_tun::helper_client_from_env();
@@ -3648,7 +3660,7 @@ impl NetworkService {
                     }
                     .to_owned(),
                 );
-                own.journal_routes = journal
+                for route in journal
                     .routes
                     .iter()
                     .filter(|route| route.interface == journal.ifname)
@@ -3664,7 +3676,15 @@ impl NetworkService {
                         prefix_len: route.prefix_len,
                         gateway: route.gateway.map(|gateway| gateway.to_string()),
                     })
-                    .collect();
+                {
+                    if !own.journal_routes.iter().any(|existing| {
+                        existing.interface == route.interface
+                            && existing.network == route.network
+                            && existing.prefix_len == route.prefix_len
+                    }) {
+                        own.journal_routes.push(route);
+                    }
+                }
                 if helper_status.is_none() {
                     let active_matches =
                         own.active_ifname.as_deref() == Some(journal.ifname.as_str());
@@ -3972,6 +3992,30 @@ impl NetworkService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         if let Some((plan, _request)) = pending {
+            let own_routes: Vec<OwnJournalRoute> = plan
+                .bypass
+                .iter()
+                .filter_map(|route| {
+                    let address = route.address.parse::<IpAddr>().ok()?;
+                    let prefix_len = if address.is_ipv4() { 32 } else { 128 };
+                    Some(OwnJournalRoute {
+                        interface: route.interface.clone(),
+                        family: if address.is_ipv4() {
+                            meshvia_types::IpFamily::V4
+                        } else {
+                            meshvia_types::IpFamily::V6
+                        },
+                        destination: format!("{address}/{prefix_len}"),
+                        network: address,
+                        prefix_len,
+                        gateway: Some(route.gateway.clone()),
+                    })
+                })
+                .collect();
+            *self
+                .active_tun_own_routes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = own_routes;
             self.dns
                 .set_coexistence_dns(&plan.preserved_dns, &plan.fallback_system_dns);
             *self
@@ -4042,6 +4086,10 @@ impl NetworkService {
 
     fn clear_tun_coexistence_state(&self) {
         self.release_native_tun_bypass();
+        self.active_tun_own_routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         *self
             .pending_tun_plan
             .lock()
