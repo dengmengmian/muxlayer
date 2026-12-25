@@ -647,13 +647,16 @@ pub fn plan_subscription_update(
         candidate.rule_sets = bundle.profile.rule_sets.clone();
         candidate.dns = bundle.profile.dns.clone();
         if skipped_groups > 0 {
-            candidate.import_issues.push(ConfigIssue::warning(
-                "subscription_rules_group_unmapped",
-                "rules",
-                format!(
-                    "订阅中有 {skipped_groups} 条规则引用了未纳入默认策略组的自定义组，已跳过；其余规则与 DNS 已导入"
-                ),
-            ));
+            candidate.import_issues.push(
+                ConfigIssue::warning(
+                    "subscription_rules_group_unmapped",
+                    "rules",
+                    format!(
+                        "订阅中有 {skipped_groups} 条规则引用了未纳入默认策略组的自定义组，已跳过；其余规则与 DNS 已导入"
+                    ),
+                )
+                .with_id(id.clone()),
+            );
         }
     }
     let removed_secret_refs: Vec<String> = old_by_id
@@ -693,13 +696,23 @@ pub fn plan_subscription_update(
     } else {
         candidate.subscriptions.push(new_subscription);
     }
-    // Clear old subscription importer issues and attach the fresh warnings.
+    // Clear the previous importer issues belonging to this subscription and
+    // attach the fresh warnings, tagged with the subscription id so a later
+    // refresh replaces them instead of accumulating stale node warnings. The
+    // untagged subscription-level branches keep cleaning legacy issues saved by
+    // older builds.
     candidate.import_issues.retain(|issue| {
-        !(issue.field.starts_with("subscriptions") || issue.field.starts_with("uri"))
+        issue.related_id.as_deref() != Some(id.as_str())
+            && !(issue.related_id.is_none()
+                && (issue.field.starts_with("subscriptions") || issue.field.starts_with("uri")))
     });
     for issue in bundle.profile.import_issues.iter() {
-        if issue.severity != IssueSeverity::Blocking && !candidate.import_issues.contains(issue) {
-            candidate.import_issues.push(issue.clone());
+        if issue.severity != IssueSeverity::Blocking {
+            let mut issue = issue.clone();
+            issue.related_id = Some(id.clone());
+            if !candidate.import_issues.contains(&issue) {
+                candidate.import_issues.push(issue);
+            }
         }
     }
     candidate.updated_at_ms = now;
@@ -1281,6 +1294,162 @@ rules:
             .import_issues
             .iter()
             .any(|issue| issue.code == "subscription_extra_sections_ignored"));
+    }
+
+    #[test]
+    fn refresh_replaces_stale_importer_warnings_from_replaced_nodes() {
+        let yaml1 = r#"
+proxies:
+  - name: stale-node
+    type: anytls
+    server: a.example.test
+    port: 443
+    password: secret
+    sni: a.example.test
+    skip-cert-verify: true
+rules:
+  - MATCH,DIRECT
+"#;
+        let first = plan_subscription_update(
+            &Profile::default(),
+            None,
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            yaml1,
+            None,
+        )
+        .unwrap();
+        assert!(!first.summary.blocking, "{:?}", first.blocking_issues);
+        assert!(
+            first
+                .profile
+                .import_issues
+                .iter()
+                .any(|issue| issue.message.contains("stale-node")),
+            "expected node warning for the first payload: {:?}",
+            first.profile.import_issues
+        );
+        let sub_id = first.summary.subscription_id.clone().unwrap();
+
+        let yaml2 = yaml1.replace("stale-node", "fresh-node");
+        let refresh = plan_subscription_update(
+            &first.profile,
+            Some(&sub_id),
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            &yaml2,
+            None,
+        )
+        .unwrap();
+        assert!(!refresh.summary.blocking, "{:?}", refresh.blocking_issues);
+        let messages: Vec<&str> = refresh
+            .profile
+            .import_issues
+            .iter()
+            .map(|issue| issue.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("fresh-node")),
+            "fresh node warning missing: {messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("stale-node")),
+            "stale importer warning for a replaced node was kept: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn refreshing_one_subscription_keeps_another_subscriptions_warnings() {
+        let yaml_a = r#"
+proxies:
+  - name: a-old-node
+    type: anytls
+    server: a.example.test
+    port: 443
+    password: secret
+    sni: a.example.test
+    skip-cert-verify: true
+rules:
+  - MATCH,DIRECT
+"#;
+        let first = plan_subscription_update(
+            &Profile::default(),
+            None,
+            "订阅A",
+            "sub/url-a",
+            "https://example.com/a",
+            yaml_a,
+            None,
+        )
+        .unwrap();
+        assert!(!first.summary.blocking, "{:?}", first.blocking_issues);
+        let yaml_b = r#"
+proxies:
+  - name: b-old-node
+    type: anytls
+    server: b.example.test
+    port: 443
+    password: secret
+    sni: b.example.test
+    skip-cert-verify: true
+rules:
+  - MATCH,DIRECT
+"#;
+        let second = plan_subscription_update(
+            &first.profile,
+            None,
+            "订阅B",
+            "sub/url-b",
+            "https://example.com/b",
+            yaml_b,
+            None,
+        )
+        .unwrap();
+        assert!(!second.summary.blocking, "{:?}", second.blocking_issues);
+        let sub_b = second.summary.subscription_id.clone().unwrap();
+
+        let yaml_b2 = yaml_b.replace("b-old-node", "b-new-node");
+        let refresh = plan_subscription_update(
+            &second.profile,
+            Some(&sub_b),
+            "订阅B",
+            "sub/url-b",
+            "https://example.com/b",
+            &yaml_b2,
+            None,
+        )
+        .unwrap();
+        assert!(!refresh.summary.blocking, "{:?}", refresh.blocking_issues);
+        let messages: Vec<&str> = refresh
+            .profile
+            .import_issues
+            .iter()
+            .map(|issue| issue.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("a-old-node")),
+            "warnings from the untouched subscription disappeared: {messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("b-new-node")),
+            "fresh warning for the refreshed subscription missing: {messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("b-old-node")),
+            "stale warning from the refreshed subscription was kept: {messages:?}"
+        );
     }
 
     #[test]
