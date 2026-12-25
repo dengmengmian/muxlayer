@@ -1656,7 +1656,7 @@ async fn assert_stream_disconnect_logs_499(
     route: &str,
     body: serde_json::Value,
 ) {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut res = client
         .post(harness.url(route))
         .bearer_auth(&harness.token)
