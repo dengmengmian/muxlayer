@@ -375,6 +375,9 @@ impl GatewayHarness {
 
     pub fn client(&self) -> reqwest::Client {
         reqwest::Client::builder()
+            // Loopback test traffic must not be routed through the host's
+            // third-party system proxy (for example a local 127.0.0.1 proxy).
+            .no_proxy()
             .timeout(Duration::from_secs(15))
             .build()
             .expect("build client")
