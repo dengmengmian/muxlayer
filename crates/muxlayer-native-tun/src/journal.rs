@@ -415,11 +415,16 @@ pub fn recover_journal(
             },
             Some(lookup)
                 if lookup.cloned
-                    || (route.ifscope.is_some() && lookup.prefix_len != Some(route.prefix_len)) =>
+                    || (route.ifscope.is_some() && lookup.prefix_len != Some(route.prefix_len))
+                    || (route.gateway.is_none()
+                        && route.interface.starts_with("utun")
+                        && lookup.interface != route.interface) =>
             {
-                // For a scoped mirror, a scoped lookup falling through to the
-                // physical default route (different prefix) means the mirror
-                // is already absent; it is not a foreign takeover.
+                // A dead tunnel's routes vanish with its interface; a lookup
+                // that now falls through to the physical default (or another
+                // interface) means our tunnel route is absent, not a conflict.
+                // Likewise a scoped mirror falling through to the physical
+                // default is already absent.
                 report.already_absent.push(route.describe())
             }
             Some(lookup) => report.conflicts.push(format!(

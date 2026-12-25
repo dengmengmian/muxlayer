@@ -5,7 +5,7 @@
 //! the audited `meshvia-macos-utun` crate (`open_utun`, `UtunDevice`); its
 //! development `UtunHost`/`DevRanges` policy is not used here.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -290,7 +290,38 @@ impl MacNativeSystem {
                 format!("route get {destination} failed: {}", output.stderr.trim()),
             ));
         }
-        parse_route_get_output(&output.stdout)
+        let mut lookup = parse_route_get_output(&output.stdout)?;
+        if let Some(lookup) = lookup.as_mut() {
+            if lookup.destination.is_none() {
+                if let Some(prefix_len) = lookup.prefix_len.filter(|prefix| *prefix > 0) {
+                    lookup.destination = Some(canonical_network(destination, prefix_len));
+                }
+            }
+        }
+        Ok(lookup)
+    }
+}
+
+fn canonical_network(address: IpAddr, prefix_len: u8) -> IpAddr {
+    match address {
+        IpAddr::V4(v4) => {
+            let prefix = prefix_len.min(32);
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
+        }
+        IpAddr::V6(v6) => {
+            let prefix = prefix_len.min(128);
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
+        }
     }
 }
 
@@ -729,6 +760,18 @@ use std::os::unix::fs::MetadataExt;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn canonical_network_derives_prefix_network_for_default_rendered_routes() {
+        assert_eq!(
+            canonical_network("0.0.0.1".parse().unwrap(), 1),
+            "0.0.0.0".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            canonical_network("128.0.0.1".parse().unwrap(), 1),
+            "128.0.0.0".parse::<IpAddr>().unwrap()
+        );
+    }
 
     #[test]
     fn route_get_parses_ifscope_half_prefix_mask_as_owned_mirror() {
