@@ -10,7 +10,7 @@
 //! outbound.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -645,6 +645,20 @@ fn socket_hint(target: &ProxyTarget) -> Option<SocketAddr> {
         .map(|address| SocketAddr::new(address, target.port))
 }
 
+/// Upstream hint for DNS ingress. Native TUN temporarily points system DNS
+/// at MuxLayer's virtual resolver address; using that destination as the
+/// upstream hint would loop DNS back through the TUN/helper path and time out.
+/// Drop the hint for those virtual endpoints so the DNS policy resolves the
+/// real upstream from the system resolver snapshot instead.
+fn dns_ingress_upstream_hint(target: &ProxyTarget) -> Option<SocketAddr> {
+    let hint = socket_hint(target)?;
+    let virtual_tun_dns = match hint.ip() {
+        IpAddr::V4(address) => address == Ipv4Addr::new(172, 19, 0, 2),
+        IpAddr::V6(address) => address == Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2),
+    };
+    (!virtual_tun_dns).then_some(hint)
+}
+
 fn attribution_failure_reply(
     selection: &TransparentSelection,
     handle: &ConnectionHandle,
@@ -827,6 +841,12 @@ async fn send_terminal_reply<S>(
 where
     S: AsyncWrite + Unpin + ?Sized,
 {
+    if !reply.ok {
+        eprintln!(
+            "[transparent] terminal flow failure: decision={:?} detail={:?} error={:?} rule={:?} outbound={:?}",
+            reply.decision, reply.detail, reply.error, reply.rule_id, reply.outbound_label
+        );
+    }
     write_json_line(stream, reply).await?;
     let _ = stream.shutdown().await;
     Ok(())
@@ -1180,7 +1200,7 @@ where
         );
         return Ok(());
     }
-    let hint = socket_hint(&target);
+    let hint = dns_ingress_upstream_hint(&target);
     loop {
         let mut len_buf = [0u8; 2];
         let read = tokio::select! {
@@ -1456,7 +1476,7 @@ where
         let task_writer = writer.clone();
         let task_cancel = session_cancel.clone();
         let task_handle = handle.clone();
-        let hint = socket_hint(&datagram_target);
+        let hint = dns_ingress_upstream_hint(&datagram_target);
         tasks.spawn(async move {
             let _permit = permit;
             task_handle.add_upload(payload.len() as u64);
@@ -2375,6 +2395,19 @@ where
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn dns_ingress_hint_ignores_native_tun_virtual_resolver_but_keeps_real_upstreams() {
+        let virtual_target = ProxyTarget::new("172.19.0.2".to_owned(), 53).unwrap();
+        assert!(dns_ingress_upstream_hint(&virtual_target).is_none());
+        let virtual_v6 = ProxyTarget::new("[fdfe:dcba:9876::2]".to_owned(), 53).unwrap();
+        assert!(dns_ingress_upstream_hint(&virtual_v6).is_none());
+        let real_target = ProxyTarget::new("223.5.5.5".to_owned(), 53).unwrap();
+        assert_eq!(
+            dns_ingress_upstream_hint(&real_target),
+            Some(SocketAddr::from(([223, 5, 5, 5], 53)))
+        );
+    }
     use super::*;
 
     #[test]

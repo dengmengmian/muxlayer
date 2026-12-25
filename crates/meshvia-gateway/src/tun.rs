@@ -1281,6 +1281,7 @@ async fn run_tcp_relay(
     wake: Arc<Notify>,
 ) {
     let (client, server) = tokio::io::duplex(TUN_DEFAULT_DUPLEX_BYTES);
+    let target_label = target.authority();
     let mut guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
         let _ = serve_tcp_with_ingress(
             server,
@@ -1295,6 +1296,9 @@ async fn run_tcp_relay(
     })));
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let ready = read_tunnel_reply(&mut client_read).await;
+    if !ready {
+        eprintln!("[transparent] TUN TCP relay handshake failed: {origin} -> {target_label}");
+    }
     if from_upstream
         .send(TcpRelayEvent::Ready(ready))
         .await
@@ -1389,6 +1393,7 @@ async fn run_udp_relay(
     wake: Arc<Notify>,
 ) {
     let (client, server) = tokio::io::duplex(TUN_DEFAULT_DUPLEX_BYTES);
+    let target_label = target.authority();
     let mut guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
         let _ = serve_udp_with_ingress(
             server,
@@ -1403,6 +1408,9 @@ async fn run_udp_relay(
     })));
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let ready = read_tunnel_reply(&mut client_read).await;
+    if !ready {
+        eprintln!("[transparent] TUN UDP relay handshake failed: {origin} -> {target_label}");
+    }
     if from_relay.send(UdpRelayEvent::Ready(ready)).await.is_err() {
         guard.finish().await;
         return;
