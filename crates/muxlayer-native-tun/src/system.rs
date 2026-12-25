@@ -297,7 +297,9 @@ impl RouteLookup {
     /// True when the kernel route for `route` is exactly owned by the expected
     /// interface (and gateway, when applicable).
     pub fn matches(&self, route: &RouteSpec) -> bool {
-        if self.interface != route.interface {
+        // A kernel-derived WASCLONED route (for example a host route cloned
+        // from the physical default) is never our explicit route.
+        if self.cloned || self.interface != route.interface {
             return false;
         }
         if let Some(gateway) = route.gateway {
@@ -908,6 +910,14 @@ mod tests {
             cloned: false,
         };
         assert!(lookup.matches(&bypass));
+        let cloned_default = RouteLookup {
+            cloned: true,
+            ..lookup.clone()
+        };
+        assert!(
+            !cloned_default.matches(&bypass),
+            "a WASCLONED route derived from the physical default is not our explicit bypass"
+        );
         let wrong_gateway = RouteLookup {
             gateway: Some("10.9.9.2".parse().unwrap()),
             ..lookup.clone()
