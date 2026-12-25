@@ -4228,6 +4228,9 @@ impl NetworkService {
                 status.checks = status.checks.saturating_add(1);
             }
             Some(change) if change.requires_stop() => {
+                eprintln!(
+                    "[network] native TUN reconcile change {change:?}: previous={previous:?} fresh={fresh:?}"
+                );
                 self.stop_tun_for_reconcile_conflict(change.as_str(), plan.detail())
                     .await;
             }
@@ -4236,6 +4239,7 @@ impl NetworkService {
     }
 
     async fn stop_tun_for_reconcile_conflict(&self, reason: &str, detail: Option<String>) {
+        eprintln!("[network] native TUN reconcile stop: reason={reason} detail={detail:?}");
         if !self.native_tun_owned() {
             return;
         }
