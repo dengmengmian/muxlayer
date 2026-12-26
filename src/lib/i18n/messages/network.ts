@@ -1291,8 +1291,8 @@ export const network: MessageTable = {
     "TUN conflicts with another network takeover or third-party VPN; its configuration was not changed",
   ],
   "net.tun.conflict.explicit": [
-    "第三方 VPN/utun 占用了默认路由、分流默认路由或 MuxLayer 隧道地址空间。请先断开其 Exit Node/全局接管后再启动 TUN；MuxLayer 不会自动停止第三方服务。",
-    "A third-party VPN/utun owns the default route, split-default routes or MuxLayer's tunnel address space. Disconnect its Exit Node/full takeover before starting TUN; MuxLayer never stops third-party services automatically.",
+    "第三方 VPN/utun 占用了默认路由、分流默认路由或 MuxLayer 隧道地址。MuxLayer 不会自动停止其他服务。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除冲突。",
+    "A third-party VPN or utun interface uses the default route, a split-default route or a MuxLayer tunnel address. MuxLayer won’t stop other services automatically. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the conflict before enabling global TUN in MuxLayer.",
   ],
   "net.tun.conflict.partial": [
     "检测到第三方 utun 的特定路由，当前无法证明全量 TUN 分流可安全共存。请先检查这些路由或手动释放冲突后再启动。",
@@ -1460,7 +1460,10 @@ export const network: MessageTable = {
     "需要处理冲突",
     "Conflict needs attention",
   ],
-  "net.coexistence.status.explicit": ["网络接管冲突", "Takeover conflict"],
+  "net.coexistence.status.explicit": [
+    "原生 TUN 接管冲突",
+    "Native TUN conflict",
+  ],
   "net.coexistence.status.unconfirmed": [
     "无法确认归属",
     "Ownership unconfirmed",
@@ -1580,16 +1583,16 @@ export const network: MessageTable = {
   "net.coexistence.ev.inferred": ["推断", "inferred"],
   "net.coexistence.ev.unknown": ["未确认", "unconfirmed"],
   "net.coexistence.scenario.third_party_global_tun": [
-    "另一个接口已接管全局默认路由，两个全局 TUN 无法同时独立接管同一份流量。请先断开该工具的全局接管；MuxLayer 不会自动停止它。",
-    "Another interface owns the global default route; two global TUNs cannot independently take over the same traffic. Disconnect that tool's global takeover first; MuxLayer never stops it automatically.",
+    "现有默认路由与 MuxLayer 原生 TUN 冲突。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
+    "The existing default route conflicts with MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
   "net.coexistence.scenario.tailscale_exit_node": [
-    "检测到 Tailscale Exit Node 全局/分流默认路由，与原生 TUN 争用同一份默认流量。请先关闭 Exit Node；普通 Mesh 路由不受影响。",
-    "Tailscale Exit Node global/split-default routes compete for the same default traffic as the native TUN. Turn off the Exit Node first; ordinary Mesh routes are unaffected.",
+    "Tailscale Exit Node 的路由与 MuxLayer 原生 TUN 冲突。可保留 Exit Node，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
+    "The Tailscale Exit Node route conflicts with MuxLayer’s native TUN. You can keep the exit node active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
   "net.coexistence.scenario.split_default_takeover": [
-    "第三方工具已写入 /1 分流默认路由并接管全部互联网流量。请先断开其全局 TUN。",
-    "A third-party tool has installed split-default /1 routes taking over all internet traffic. Disconnect its global TUN first.",
+    "第三方 /1 路由与 MuxLayer 原生 TUN 的接管范围重叠。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
+    "A third-party /1 route overlaps the range used by MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
   "net.coexistence.scenario.capture_range_overlap": [
     "计划接管的范围与现有路由冲突（同前缀或更宽路由覆盖）。请释放同前缀路由或改用不重叠范围。",

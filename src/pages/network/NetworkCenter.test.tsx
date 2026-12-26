@@ -6,7 +6,8 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { renderPage } from "@/components/test-utils";
+import { Route, Routes } from "react-router-dom";
+import { renderPage, renderWithProviders } from "@/components/test-utils";
 import { networkApi } from "@/lib/networkApi";
 import { NetworkCenter } from "./NetworkCenter";
 import {
@@ -2625,6 +2626,71 @@ describe("M1-R9 native TUN control plane UI", () => {
     ).toBeInTheDocument();
   });
 
+  describe.each(["zh", "en"])("TUN conflict guidance (%s)", (locale) => {
+    it.each([
+      ["third_party_global_tun", "0.0.0.0/0"],
+      ["split_default_takeover", "0.0.0.0/1"],
+    ])(
+      "keeps the local proxy option clear for %s",
+      async (scenario, prefix) => {
+        api.tunCoexistence.mockResolvedValue(
+          coexistenceView({
+            classification: "explicit",
+            findings: [
+              {
+                scenario,
+                classification: "explicit",
+                blocking: true,
+                summary: "conflict",
+                evidence: [
+                  {
+                    interface: "utun9",
+                    family: "v4",
+                    destination_prefix: prefix,
+                    scope: "global",
+                    owner: "third_party",
+                    ownership_confidence: "confirmed",
+                    conflict_type: scenario,
+                    user_action: "",
+                  },
+                ],
+              },
+            ],
+          })
+        );
+        localStorage.setItem("agentgate_locale", locale);
+        renderWithProviders(
+          <Routes>
+            <Route path="/network/:section" element={<NetworkCenter />} />
+          </Routes>,
+          { route: "/network/takeover" }
+        );
+
+        const notice = await screen.findByTestId("coexistence-conflicts");
+        expect(notice).toHaveTextContent(prefix);
+        expect(notice).toHaveTextContent(
+          locale === "zh" ? "MuxLayer 原生 TUN" : /MuxLayer.s native TUN/i
+        );
+        expect(notice).toHaveTextContent(
+          locale === "zh"
+            ? /保留第三方 TUN.*手动.*本地代理端口/
+            : /keep the other TUN.*manually.*local proxy port/i
+        );
+        expect(notice).toHaveTextContent(
+          locale === "zh"
+            ? /启用 MuxLayer 全局 TUN 前.*解除.*冲突/
+            : /resolve.*conflict before enabling global TUN in MuxLayer/i
+        );
+        expect(notice).not.toHaveTextContent(
+          /全部互联网流量|all internet traffic/i
+        );
+        expect(api.setTunEnabled).not.toHaveBeenCalled();
+        expect(api.setSystemProxy).not.toHaveBeenCalled();
+        expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   it("renders conflict evidence and saves the coexistence strategy", async () => {
     api.tunCoexistence.mockResolvedValue(
       coexistenceView({
@@ -2663,8 +2729,10 @@ describe("M1-R9 native TUN control plane UI", () => {
     expect(
       await screen.findByTestId("coexistence-conflicts")
     ).toBeInTheDocument();
-    expect(screen.getAllByText("网络接管冲突").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Exit Node/)).toBeInTheDocument();
+    expect(screen.getAllByText("原生 TUN 接管冲突").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Exit Node/)).toHaveTextContent(
+      /保留.*手动.*本地代理端口/
+    );
     expect(
       screen.getByText(
         /utun6 · IPv4 · 0\.0\.0\.0\/0 · 全局 · 现有下一跳: 100\.100\.100\.100/
@@ -2770,9 +2838,10 @@ describe("M1-R9 native TUN control plane UI", () => {
     expect(
       screen.getByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/第三方 VPN\/utun 占用了默认路由/)
-    ).toBeInTheDocument();
+    const guidance = screen.getByText(/第三方 VPN\/utun 占用了默认路由/);
+    expect(guidance).toHaveTextContent(/分流默认路由或 MuxLayer 隧道地址/);
+    expect(guidance).toHaveTextContent("MuxLayer 不会自动停止其他服务");
+    expect(guidance).toHaveTextContent(/保留第三方 TUN.*手动.*本地代理端口/);
   });
 });
 
