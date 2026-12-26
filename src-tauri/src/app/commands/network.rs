@@ -937,29 +937,39 @@ pub(crate) fn uninstall_failure(
 /// Fail closed when the system reports an active transparent extension whose
 /// identity does not match the extension embedded in this app build.
 pub(crate) fn transparent_identity_error(host: &serde_json::Value) -> Option<AppError> {
-    let ok = host.get("ok").and_then(|value| value.as_bool()) == Some(true);
     let identity_match = host.get("identity_match").and_then(|value| value.as_bool());
-    if ok && identity_match == Some(true) {
+    if identity_match == Some(true) {
         return None;
     }
+    let installed_version = host
+        .get("installed_version")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let embedded_version = host
+        .get("embedded_version")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
     let detail = serde_json::json!({
-        "installed_found": host.get("installed_found"),
-        "installed_version": host.get("installed_version"),
-        "installed_cdhash": host.get("installed_cdhash"),
         "installed_state": host.get("installed_state"),
-        "embedded_version": host.get("embedded_version"),
-        "embedded_cdhash": host.get("embedded_cdhash"),
         "identity_state": host.get("identity_state"),
-        "activation_state": host.get("activation_state"),
+        "installed_version": host.get("installed_version"),
+        "embedded_version": host.get("embedded_version"),
     })
     .to_string();
-    if ok && identity_match == Some(false) {
-        return Some(
-            AppError::new(
-                "transparent_extension_outdated",
-                "已安装的系统扩展与当前应用版本不一致，请重新开启透明应用代理并在系统设置中批准更新",
+    if identity_match == Some(false) {
+        let message = if !installed_version.is_empty()
+            && !embedded_version.is_empty()
+            && installed_version != embedded_version
+        {
+            format!(
+                "已安装的系统扩展 {installed_version} 与当前应用 {embedded_version} 不一致，请重新开启透明应用代理并在系统设置中批准更新"
             )
-            .with_detail(detail),
+        } else {
+            "已安装的系统扩展与当前应用不一致，请重新开启透明应用代理并在系统设置中批准更新"
+                .to_owned()
+        };
+        return Some(
+            AppError::new("transparent_extension_outdated", message).with_detail(detail),
         );
     }
     Some(
@@ -1368,8 +1378,9 @@ mod transparent_error_tests {
     #[test]
     fn extension_identity_mismatch_blocks_activation() {
         let matching = serde_json::json!({
-            "ok": true,
+            // The macOS host status payload has no top-level `ok` field.
             "identity_match": true,
+            "identity_state": "match",
             "embedded_version": "2.0.22",
             "installed_version": "2.0.22",
             "installed_found": true,
