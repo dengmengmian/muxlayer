@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "network_transaction.py"
@@ -407,6 +408,159 @@ class TransactionTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertFalse(payload["ok"])
         self.assertEqual(self.read_state(), state_before)
+
+    def test_slow_apply_and_verification_refresh_on_each_progress_step(self):
+        now = 10000
+        gaps = {"apply": [], "verify": []}
+        run = transaction.run_networksetup
+        popen = subprocess.Popen
+
+        def spawn(argv, **kwargs):
+            if "_watchdog" in argv:
+                return mock.Mock(pid=4242)
+            return popen(argv, **kwargs)
+
+        def slow_step(binary, argv, **kwargs):
+            nonlocal now
+            result = run(binary, argv, **kwargs)
+            path = next(self.journal_dir.glob("txn-*.json"), None)
+            if path:
+                now += 400
+                stage = "apply" if argv[0].startswith("-set") else "verify"
+                gaps[stage].append(now - transaction.read_journal(path)["heartbeat_ms"])
+            return result
+
+        with mock.patch.dict(os.environ, {"MOCK_NETWORKSETUP_STATE": str(self.state_path)}), \
+                mock.patch.object(transaction.subprocess, "Popen", side_effect=spawn), \
+                mock.patch.object(transaction, "run_networksetup", side_effect=slow_step), \
+                mock.patch.object(transaction, "now_ms", side_effect=lambda: now):
+            _, path = transaction.apply_transaction(
+                str(MOCK), self.journal_dir, {}, os.getpid(), 1000, 60000,
+            )
+        journal = transaction.read_journal(path)
+        self.assertEqual(journal["created_at_ms"], 10000)
+        for stage, samples in gaps.items():
+            with self.subTest(stage=stage):
+                self.assertGreater(len(samples) * 400, 1000)
+                self.assertLessEqual(max(samples), 1000)
+        self.assertEqual(journal["heartbeat_ms"], now)
+
+    def test_watchdog_rechecks_heartbeat_under_restore_lock_then_honors_deadline(self):
+        path = self.tmp / "txn.json"
+        transaction.write_journal(path, {
+            "ownership": "test-environment", "txn_id": "test-race", "changes": [],
+            "created_at_ms": 1000, "heartbeat_ms": 1000,
+            "heartbeat_timeout_ms": 1000, "max_duration_ms": 5000, "stage": "applied",
+        })
+        read = transaction.read_journal
+        now = 2200
+        snapshots = []
+
+        def race_read(journal_path):
+            nonlocal now
+            journal = read(journal_path)
+            if not path.with_suffix(".lock").exists():
+                if journal["heartbeat_ms"] == 1000:
+                    # Runner writes after the watchdog read but before the lock.
+                    transaction.write_journal(path, dict(journal, heartbeat_ms=now))
+                else:
+                    now = 6100
+                    journal["heartbeat_ms"] = now
+                    transaction.write_journal(path, journal)
+            return journal
+
+        def snapshot(_binary):
+            snapshots.append(now)
+            return {"services": []}
+
+        with mock.patch.object(transaction, "read_journal", side_effect=race_read), \
+                mock.patch.object(transaction, "current_snapshot", side_effect=snapshot), \
+                mock.patch.object(transaction, "process_identity", return_value="alive"), \
+                mock.patch.object(transaction, "now_ms", side_effect=lambda: now):
+            result = transaction.watchdog_main([
+                "--journal", str(path), "--networksetup-bin", str(MOCK),
+                "--txn-id", "test-race", "--owner-pid", str(os.getpid()), "--owner-started", "alive",
+            ])
+        self.assertEqual(result, 0)
+        self.assertEqual(snapshots, [6100, 6100])
+        self.assertFalse(path.exists())
+
+    def test_apply_cannot_republish_a_transaction_after_recovery(self):
+        def snapshot(_binary, *args, **kwargs):
+            path = next(self.journal_dir.glob("txn-*.json"), None)
+            if path:
+                path.unlink()  # Watchdog finished while the final read was in flight.
+            return {"services": []}
+
+        with mock.patch.object(transaction, "current_snapshot", side_effect=snapshot), \
+                mock.patch.object(transaction, "process_identity", return_value="alive"), \
+                mock.patch.object(transaction.subprocess, "Popen", return_value=mock.Mock(pid=4242)):
+            with self.assertRaises(RuntimeError):
+                transaction.apply_transaction(str(MOCK), self.journal_dir, {}, os.getpid())
+        self.assertEqual(list(self.journal_dir.glob("txn-*.json")), [])
+
+    def test_apply_locks_each_write_and_limits_it_to_remaining_deadline(self):
+        now = 10000
+        attempts = []
+        owner = os.getpid()
+        service = dict(self.state["services"]["Wi-Fi"], service="Wi-Fi")
+
+        def spawn(*args, **kwargs):
+            nonlocal now
+            now += 700
+            return mock.Mock(pid=4242)
+
+        def step(_binary, argv, **kwargs):
+            nonlocal now
+            path = next(self.journal_dir.glob("txn-*.json"))
+            attempts.append((path.with_suffix(".lock").exists(), kwargs.get("timeout")))
+            now += 300
+
+        with mock.patch.object(transaction, "current_snapshot", return_value={"services": [service]}), \
+                mock.patch.object(transaction.subprocess, "Popen", side_effect=spawn) as watchdog, \
+                mock.patch.object(transaction, "run_networksetup", side_effect=step), \
+                mock.patch.object(transaction, "process_identity", return_value="alive"), \
+                mock.patch.object(transaction, "now_ms", side_effect=lambda: now):
+            with self.assertRaises(RuntimeError):
+                transaction.apply_transaction(str(MOCK), self.journal_dir, {}, owner, 2000, 1000)
+        self.assertEqual(attempts, [(True, 0.3)])
+        self.assertIn("--txn-id", watchdog.call_args.args[0])
+
+    def test_submillisecond_limits_cannot_disable_the_watchdog(self):
+        for option in ["--heartbeat-timeout", "--max-duration"]:
+            with self.subTest(option=option), \
+                    mock.patch.object(transaction, "process_identity", return_value="alive"), \
+                    mock.patch.object(transaction, "apply_transaction") as apply:
+                with self.assertRaises(SystemExit):
+                    transaction.main(["--networksetup-bin", str(MOCK), "begin", option, "0.0001"])
+                apply.assert_not_called()
+
+    def test_lock_is_never_observable_as_an_empty_file(self):
+        lock = self.tmp / "txn.lock"
+        fdopen = os.fdopen
+        observed = []
+
+        def see_publication(fd, *args, **kwargs):
+            if lock.exists():
+                observed.append(lock.read_bytes())
+            return fdopen(fd, *args, **kwargs)
+
+        with mock.patch.object(transaction.os, "fdopen", side_effect=see_publication):
+            with transaction.Lock(lock):
+                self.assertTrue(transaction.lock_is_active(lock))
+        self.assertNotIn(b"", observed)
+
+    def test_runner_does_not_restore_a_replacement_transaction(self):
+        path = self.tmp / "txn.json"
+        replacement = {"ownership": "test-environment", "txn_id": "test-new", "changes": []}
+        transaction.write_journal(path, replacement)
+        with mock.patch.object(transaction, "apply_transaction", return_value=({"txn_id": "test-old"}, path)), \
+                mock.patch.object(transaction, "process_identity", return_value="alive"), \
+                mock.patch.object(transaction.subprocess, "Popen", return_value=mock.Mock(poll=lambda: 0)), \
+                mock.patch.object(transaction, "current_snapshot", return_value={"services": []}):
+            transaction.main(["--networksetup-bin", str(MOCK), "run", "--", "test-child"])
+        self.assertTrue(path.exists())
+        self.assertEqual(transaction.read_journal(path), replacement)
 
     def test_run_refreshes_heartbeat_while_child_runs(self):
         before = copy.deepcopy(self.read_state())

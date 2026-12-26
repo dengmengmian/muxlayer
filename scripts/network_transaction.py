@@ -52,8 +52,8 @@ def bin_path(args) -> str:
     return args.networksetup_bin or os.environ.get("MUXLAYER_NETWORKSETUP_BIN") or DEFAULT_NETWORKSETUP
 
 
-def run_networksetup(bin, argv, check=True):
-    proc = subprocess.run([bin, *argv], capture_output=True, text=True)
+def run_networksetup(bin, argv, check=True, *, timeout=None):
+    proc = subprocess.run([bin, *argv], capture_output=True, text=True, timeout=timeout)
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"networksetup {' '.join(argv)} failed rc={proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}"
@@ -149,9 +149,12 @@ def parse_dns_output(text: str) -> list:
     return [line.strip() for line in trimmed.splitlines() if line.strip()]
 
 
-def service_snapshot(bin, service: str) -> dict:
+def service_snapshot(bin, service: str, progress=None) -> dict:
     def get(args):
-        return run_networksetup(bin, args).stdout
+        output = run_networksetup(bin, args).stdout
+        if progress:
+            progress()
+        return output
 
     return {
         "service": service,
@@ -165,14 +168,16 @@ def service_snapshot(bin, service: str) -> dict:
     }
 
 
-def current_snapshot(bin) -> dict:
+def current_snapshot(bin, progress=None) -> dict:
     services = run_networksetup(bin, ["-listallnetworkservices"]).stdout.splitlines()
+    if progress:
+        progress()
     result = {"services": []}
     for line in services:
         name = line.strip()
         if not name or name.startswith("An asterisk") or name.startswith("*"):
             continue
-        result["services"].append(service_snapshot(bin, name))
+        result["services"].append(service_snapshot(bin, name, progress))
     return result
 
 
@@ -273,28 +278,41 @@ def lock_is_active(path: pathlib.Path) -> bool:
     return process_identity(int(info["pid"])) == info["started"]
 
 
+class RecoveryBusy(RuntimeError):
+    pass
+
+
 class Lock:
     def __init__(self, path: pathlib.Path):
         self.path = path
 
     def __enter__(self):
         desktop = self.path.name == PRODUCT_LOCK
-        for _ in range(2):
-            try:
-                fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                if lock_is_active(self.path):
-                    raise RuntimeError(f"another recovery is running (lock {self.path})")
-                self.path.unlink(missing_ok=True)
-                continue
+        # Publish the fully written identity exclusively. A peer must never
+        # mistake an empty, newly created lock for a malformed owner.
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
+        try:
             with os.fdopen(fd, "w") as output:
                 if desktop:
                     # Zero asks the desktop to check PID liveness.
                     output.write(f"{os.getpid()}:0")
                 else:
                     json.dump({"pid": os.getpid(), "started": process_identity(os.getpid())}, output)
-            return self
-        raise RuntimeError(f"could not acquire lock {self.path}")
+            for _ in range(2):
+                try:
+                    os.link(tmp, self.path)
+                    return self
+                except FileExistsError:
+                    try:
+                        active = lock_is_active(self.path)
+                    except FileNotFoundError:
+                        continue
+                    if active:
+                        raise RecoveryBusy(f"another recovery is running (lock {self.path})")
+                    self.path.unlink(missing_ok=True)
+            raise RecoveryBusy(f"could not acquire lock {self.path}")
+        finally:
+            pathlib.Path(tmp).unlink(missing_ok=True)
 
     def __exit__(self, *_exc):
         self.path.unlink(missing_ok=True)
@@ -331,9 +349,10 @@ def restore_field(bin, service: str, section: str, original):
 
 
 def restore_transaction(
-    journal_path: pathlib.Path, bin: str, by: str = "caller", txn_id: str | None = None
-) -> int:
-    """Restore a test transaction. Returns 0 restored/no-op, 2 conflict, 3 failure."""
+    journal_path: pathlib.Path, bin: str, by: str = "caller", txn_id: str | None = None,
+    *, watchdog_owner=None, apply_error=None,
+) -> int | None:
+    """Return 0 restored/no-op, 2 conflict, 3 failure, None to resume monitoring."""
     with Lock(journal_path.with_suffix(".lock")):
         if not journal_path.exists() and not journal_path.is_symlink():
             return 0
@@ -350,6 +369,14 @@ def restore_transaction(
         if journal.get("stage") == "restored":
             journal_path.unlink(missing_ok=True)
             return 0
+        if watchdog_owner is not None:
+            # A progress update can win the lock after the watchdog's first read.
+            reason = watchdog_reason(journal, *watchdog_owner)
+            if reason is None:
+                return None
+            by = f"watchdog:{reason}"
+        if apply_error is not None:
+            journal["apply_error"] = apply_error
         current = current_snapshot(bin)
         conflicts = []
         restored = 0
@@ -453,21 +480,30 @@ def apply_transaction(
     # Spawn the detached recovery watchdog before any network setting changes.
     watchdog = subprocess.Popen(
         [sys.executable, str(pathlib.Path(__file__).resolve()), "_watchdog",
-         "--journal", str(path), "--owner-pid", str(owner_pid),
+         "--journal", str(path), "--txn-id", journal["txn_id"], "--owner-pid", str(owner_pid),
          "--owner-started", journal["owner_started"] or "",
          "--networksetup-bin", bin],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, close_fds=True,
     )
     journal["watchdog_pid"] = watchdog.pid
-    write_journal(path, journal)
-    # Apply the planned writes; any failure rolls back immediately.
+
+    def progress(stage="applying", op=None):
+        # Only successful writes and completed verification reads renew the lease.
+        result = heartbeat_journal(
+            path, journal["txn_id"], stage=stage, watchdog_pid=watchdog.pid,
+            setter=(bin, list(op)) if op else None,
+        )
+        if not result["ok"]:
+            raise RuntimeError(f"transaction no longer active: {result['error']}")
+        journal["stage"] = stage
+        journal["heartbeat_ms"] = result["heartbeat_ms"]
+
     try:
-        journal["stage"] = "applying"
-        write_journal(path, journal)
+        progress()
         for op in planned_ops:
-            run_networksetup(bin, list(op))
-        after = current_snapshot(bin)
+            progress(op=op)
+        after = current_snapshot(bin, progress)
         mismatches = []
         for change in changes:
             svc = find_service(after, change["service"])
@@ -475,18 +511,13 @@ def apply_transaction(
                 mismatches.append(change)
         if mismatches:
             raise RuntimeError(f"post-apply verification failed for {len(mismatches)} field(s)")
-        journal["stage"] = "applied"
-        write_journal(path, journal)
+        progress("applied")
     except Exception as error:  # noqa: BLE001 - roll back and record
-        journal["apply_error"] = str(error)
-        journal["stage"] = "rollback_failed"
-        write_journal(path, journal)
-        # Immediate rollback attempt; keep the journal if anything remains.
-        code = restore_transaction(path, bin, by="apply-rollback")
+        # Never republish our local copy after a concurrent recovery.
+        code = restore_transaction(
+            path, bin, by="apply-rollback", txn_id=journal["txn_id"], apply_error=str(error),
+        )
         if code != 0:
-            journal["stage"] = "rollback_failed"
-            journal["recovery_result"] = f"apply failed: {error}"
-            write_journal(path, journal)
             raise
         raise RuntimeError(f"transaction apply failed and was rolled back: {error}") from error
     return journal, path
@@ -606,14 +637,36 @@ def restore_product_journal(
         return 0
 
 
-def heartbeat_journal(journal_path: pathlib.Path, txn_id: str | None = None) -> dict:
+def heartbeat_journal(
+    journal_path: pathlib.Path, txn_id: str | None = None, *, stage=None, watchdog_pid=None, setter=None,
+) -> dict:
     with Lock(journal_path.with_suffix(".lock")):
         if not journal_path.exists():
             return {"ok": False, "error": "journal_missing"}
         journal = read_journal(journal_path)
         if txn_id and journal.get("txn_id") != txn_id:
             return {"ok": False, "error": "txn_id_mismatch"}
-        journal["heartbeat_ms"] = now_ms()
+        if journal.get("stage") not in ("prepared", "applying", "applied"):
+            return {"ok": False, "error": "transaction_not_active"}
+        now = now_ms()
+        deadline = journal["created_at_ms"] + journal["max_duration_ms"]
+        if now >= deadline:
+            return {"ok": False, "error": "max_duration_exceeded"}
+        if stage is not None:
+            if setter is not None:
+                # Serialize a single bounded mutation with recovery. On timeout
+                # subprocess.run kills and reaps the command before unlocking.
+                expires = journal["heartbeat_ms"] + journal["heartbeat_timeout_ms"]
+                remaining = min(deadline, expires) - now
+                if remaining <= 0:
+                    return {"ok": False, "error": "heartbeat_timeout"}
+                run_networksetup(*setter, timeout=remaining / 1000)
+                now = now_ms()
+                if now >= deadline:
+                    return {"ok": False, "error": "max_duration_exceeded"}
+            journal["stage"] = stage
+            journal["watchdog_pid"] = watchdog_pid
+        journal["heartbeat_ms"] = now
         write_journal(journal_path, journal)
         return {"ok": True, "txn_id": journal.get("txn_id"), "heartbeat_ms": journal["heartbeat_ms"]}
 
@@ -624,54 +677,59 @@ def default_journal_dir() -> pathlib.Path:
     return pathlib.Path.home() / "Library/Application Support/com.mengmian.agentgate/network" / PRODUCT_DIR_NAME
 
 
+def watchdog_reason(journal, owner_pid, expected):
+    identity = process_identity(owner_pid)
+    if identity is None or (expected is not None and identity != expected):
+        return "owner_exit"
+    now = now_ms()
+    created = int(journal.get("created_at_ms") or now)
+    heartbeat = int(journal.get("heartbeat_ms") or created)
+    heartbeat_timeout = int(journal.get("heartbeat_timeout_ms") or 0)
+    max_duration = int(journal.get("max_duration_ms") or 0)
+    if max_duration > 0 and now - created >= max_duration:
+        return "max_duration_exceeded"
+    if heartbeat_timeout > 0 and now - heartbeat >= heartbeat_timeout:
+        return "heartbeat_timeout"
+    return None
+
+
 def watchdog_main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--journal", required=True)
+    parser.add_argument("--txn-id", required=True)
     parser.add_argument("--owner-pid", type=int, required=True)
     parser.add_argument("--owner-started", default="")
     parser.add_argument("--networksetup-bin", default=DEFAULT_NETWORKSETUP)
     args = parser.parse_args(argv)
     journal_path = pathlib.Path(args.journal)
-    expected = args.owner_started or None
-    reason = "owner_exit"
+    owner = (args.owner_pid, args.owner_started or None)
     while journal_path.exists():
         try:
             journal = read_journal(journal_path)
         except Exception:  # noqa: BLE001 - journal being replaced; re-check next tick
             time.sleep(0.1)
             continue
-        if expected is None:
-            alive = process_identity(args.owner_pid) is not None
-        else:
-            alive = process_identity(args.owner_pid) == expected
-        if not alive:
-            reason = "owner_exit"
-            break
-        now = now_ms()
-        created = int(journal.get("created_at_ms") or now)
-        heartbeat = int(journal.get("heartbeat_ms") or created)
-        heartbeat_timeout = int(journal.get("heartbeat_timeout_ms") or 0)
-        max_duration = int(journal.get("max_duration_ms") or 0)
-        if max_duration > 0 and now - created > max_duration:
-            reason = "max_duration_exceeded"
-            break
-        if heartbeat_timeout > 0 and now - heartbeat > heartbeat_timeout:
-            reason = "heartbeat_timeout"
-            break
+        if journal.get("txn_id") != args.txn_id:
+            return 0
+        if watchdog_reason(journal, *owner) is not None:
+            try:
+                result = restore_transaction(
+                    journal_path, args.networksetup_bin, txn_id=args.txn_id, watchdog_owner=owner,
+                )
+                if result is not None:
+                    return result
+            except RecoveryBusy:
+                # Another writer may be publishing progress or restoring.
+                time.sleep(0.1)
+                continue
+            except Exception as error:  # noqa: BLE001
+                print(
+                    json.dumps({"ok": False, "stage": "watchdog_error", "error": str(error)}),
+                    file=sys.stderr,
+                )
+                return 3
         time.sleep(0.1)
-    if not journal_path.exists():
-        return 0
-    time.sleep(0.2)
-    try:
-        return restore_transaction(
-            journal_path, args.networksetup_bin, by=f"watchdog:{reason}"
-        )
-    except Exception as error:  # noqa: BLE001
-        print(
-            json.dumps({"ok": False, "stage": "watchdog_error", "error": str(error)}),
-            file=sys.stderr,
-        )
-        return 3
+    return 0
 
 
 def main(argv=None):
@@ -774,8 +832,8 @@ def main(argv=None):
         if process_identity(owner) is None:
             print(json.dumps({"ok": False, "error": f"owner process {owner} is not alive"}))
             return 2
-        if args.heartbeat_timeout <= 0 or args.max_duration <= 0:
-            parser.error("--heartbeat-timeout and --max-duration must be positive")
+        if args.heartbeat_timeout < 0.001 or args.max_duration < 0.001:
+            parser.error("--heartbeat-timeout and --max-duration must be at least 1 ms")
         operations = {"dns": {}}
         for item in args.dns:
             if "=" not in item:
@@ -834,7 +892,7 @@ def main(argv=None):
                 child.kill()
             code = 130
         finally:
-            restore_code = restore_transaction(journal_path, bin, by="runner")
+            restore_code = restore_transaction(journal_path, bin, by="runner", txn_id=journal["txn_id"])
             if restore_code != 0 and code == 0:
                 code = restore_code
         return code
