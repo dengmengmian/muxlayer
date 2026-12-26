@@ -166,6 +166,13 @@ pub trait IngressRouter: Send + Sync {
     fn rejects_all(&self) -> bool {
         false
     }
+
+    /// A direct route for unmanaged LAN/local/tailnet destinations that must
+    /// bypass proxy-capable global rules, matching TUN coexistence bypass
+    /// semantics. Routers without a stable direct connector return None.
+    fn private_direct_route(&self) -> Option<RouteDecision> {
+        None
+    }
 }
 
 /// A hot-swappable router. New connections read the current snapshot at

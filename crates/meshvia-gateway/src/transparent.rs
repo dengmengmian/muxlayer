@@ -560,6 +560,45 @@ fn invalid(message: impl AsRef<str>) -> MeshError {
 
 // ── policy evaluation ───────────────────────────────────────────
 
+fn is_private_destination(target: &ProxyTarget) -> bool {
+    let host = target
+        .host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(&target.host);
+    let Ok(address) = host.parse::<IpAddr>() else {
+        return false;
+    };
+    match address {
+        IpAddr::V4(v4) => private_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4() {
+                if v6.to_ipv4_mapped().is_some() {
+                    return private_v4(v4);
+                }
+            }
+            let segments = v6.segments();
+            v6.is_multicast()
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xffc0) == 0xfec0
+                || (segments[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn private_v4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    // Loopback stays policy-evaluated: local proxy clients may explicitly
+    // route to a loopback service, and the transparent extension never sees
+    // loopback traffic anyway. LAN / link-local / tailnet ranges bypass
+    // proxy-capable defaults just like TUN's OS-level bypass routes.
+    v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
 pub(crate) async fn evaluate(
     selection: Option<TransparentSelection>,
     target: &ProxyTarget,
@@ -571,6 +610,14 @@ pub(crate) async fn evaluate(
             "gateway_unavailable",
         );
     };
+    if !selection.managed && is_private_destination(target) && target.port != 53 {
+        if let Some(direct) = selection.router.private_direct_route() {
+            let mut result =
+                decision_from_route(&selection, TransparentDecisionKind::PassThrough, direct);
+            result.detail = Some("private_direct".to_owned());
+            return result;
+        }
+    }
     match selection
         .router
         .route_with_process(
@@ -983,11 +1030,17 @@ where
     let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
     let routed = tokio::select! {
         _ = cancel.cancelled() => None,
-        routed = selection.router.route_with_process(
-            &target,
-            &identity.process_names,
-            &process_paths,
-        ) => Some(routed),
+        routed = async {
+            if !selection.managed && is_private_destination(&target) {
+                if let Some(direct) = selection.router.private_direct_route() {
+                    return Ok(direct);
+                }
+            }
+            selection
+                .router
+                .route_with_process(&target, &identity.process_names, &process_paths)
+                .await
+        } => Some(routed),
     };
     let decision = match routed {
         None => {
@@ -1779,11 +1832,17 @@ where
     let process_paths: Vec<String> = identity.executable_path.clone().into_iter().collect();
     let routed = tokio::select! {
         _ = routed_cancel.cancelled() => None,
-        routed = selection.router.route_with_process(
-            &target,
-            &identity.process_names,
-            &process_paths,
-        ) => Some(routed),
+        routed = async {
+            if !selection.managed && is_private_destination(&target) {
+                if let Some(direct) = selection.router.private_direct_route() {
+                    return Ok(direct);
+                }
+            }
+            selection
+                .router
+                .route_with_process(&target, &identity.process_names, &process_paths)
+                .await
+        } => Some(routed),
     };
     let decision = match routed {
         None => {

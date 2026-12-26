@@ -1477,6 +1477,22 @@ impl IngressRouter for GatewayRouting {
             }
         }
     }
+
+    fn private_direct_route(&self) -> Option<RouteDecision> {
+        Some(RouteDecision {
+            rule: RuleRef {
+                id: "private_direct".to_owned(),
+                label: "局域网/本机直连".to_owned(),
+            },
+            outbound: OutboundRef {
+                id: "direct".to_owned(),
+                label: "DIRECT".to_owned(),
+                kind: "direct".to_owned(),
+            },
+            connector: self.direct.clone(),
+            resolved_ips: Vec::new(),
+        })
+    }
 }
 
 #[allow(clippy::large_enum_variant)]

@@ -1302,3 +1302,136 @@ fn flow_reply_round_trips_through_json_line_and_rejects_oversized_lines() {
         let _ = writer_task.await;
     });
 }
+
+#[tokio::test]
+async fn transparent_unmanaged_lan_destinations_bypass_tcp_only_default_proxy() {
+    // Discover the machine's non-loopback IPv4 so the real echo servers are
+    // reached on a LAN-style private address, exactly like LAN/Tailscale peers.
+    let probe = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    probe.connect("192.0.2.1:9").await.unwrap();
+    let local_ip = match probe.local_addr().unwrap().ip() {
+        std::net::IpAddr::V4(v4) if v4.is_private() => std::net::IpAddr::V4(v4),
+        _ => return,
+    };
+    let tcp_listener = TcpListener::bind(SocketAddr::new(local_ip, 0))
+        .await
+        .unwrap();
+    let tcp_addr = tcp_listener.local_addr().unwrap();
+    let tcp_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = tcp_listener.accept().await {
+            let mut buf = [0u8; 16];
+            if let Ok(read) = stream.read(&mut buf).await {
+                let _ = stream.write_all(&buf[..read]).await;
+            }
+        }
+    });
+    let udp_socket = UdpSocket::bind(SocketAddr::new(local_ip, 0)).await.unwrap();
+    let udp_addr = udp_socket.local_addr().unwrap();
+    let udp_hits = Arc::new(AtomicUsize::new(0));
+    let udp_hits_task = udp_hits.clone();
+    let udp_task = tokio::spawn(async move {
+        let mut buffer = [0u8; 1024];
+        if let Ok((read, source)) = udp_socket.recv_from(&mut buffer).await {
+            udp_hits_task.fetch_add(1, Ordering::SeqCst);
+            let _ = udp_socket.send_to(&buffer[..read], source).await;
+        }
+    });
+
+    let proxy = spawn_http_proxy().await;
+    let outbound = http_outbound("默认代理", proxy.addr, true);
+    let default_id = outbound.id.clone();
+    let app_outbound_id = default_id.clone();
+    let config = GatewayConfig {
+        enabled: true,
+        mode: GatewayMode::Rule,
+        outbounds: vec![outbound],
+        rules: vec![],
+        default_target: RuleTarget::Outbound { id: default_id },
+        app_ingresses: vec![app_ingress(
+            "app_lan_proxy",
+            "局域网代理应用",
+            AppIngressPolicy::Target {
+                target: RuleTarget::Outbound {
+                    id: app_outbound_id,
+                },
+            },
+        )],
+        ..GatewayConfig::default()
+    };
+    let rt = runtime();
+    rt.apply(config).await.unwrap();
+
+    // Unmanaged LAN/local traffic must stay direct even when the default
+    // outbound is a TCP-only proxy. TUN mode bypasses these destinations at
+    // the route layer; transparent mode needs the same safety for local UDP
+    // services instead of failing closed and breaking LAN/Tailscale traffic.
+    let tcp_target = target(tcp_addr);
+    let evaluation = rt
+        .evaluate_transparent_flow(&tcp_target, &identity(&[]))
+        .await;
+    assert_eq!(evaluation.kind, TransparentDecisionKind::PassThrough);
+    // Managed apps with an explicit proxy policy still follow that policy;
+    // the LAN bypass only protects unmanaged traffic from a proxy default.
+    let managed_evaluation = rt
+        .evaluate_transparent_flow(
+            &tcp_target,
+            &identity(&["bundle:com.example.app_lan_proxy"]),
+        )
+        .await;
+    assert_eq!(managed_evaluation.kind, TransparentDecisionKind::Tunnel);
+    assert_eq!(
+        managed_evaluation.outbound_label.as_deref(),
+        Some("默认代理")
+    );
+
+    let (mut tcp_client, tcp_flow) = {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let runtime = rt.clone();
+        let target = tcp_target.clone();
+        let task = tokio::spawn(async move {
+            runtime
+                .serve_transparent_tcp(server, target, identity(&[]))
+                .await
+        });
+        (client, task)
+    };
+    let reply = read_reply(&mut tcp_client).await;
+    assert!(reply.ok, "private TCP must be relayed: {reply:?}");
+    assert_eq!(reply.decision, TransparentDecisionKind::Tunnel);
+    assert_eq!(reply.outbound_label.as_deref(), Some("DIRECT"));
+    assert_eq!(reply.rule_id.as_deref(), Some("private_direct"));
+    tcp_client.write_all(b"lan-tcp").await.unwrap();
+    let mut tcp_buf = [0u8; 7];
+    tcp_client.read_exact(&mut tcp_buf).await.unwrap();
+    assert_eq!(&tcp_buf, b"lan-tcp");
+    assert_eq!(proxy.accepted.load(Ordering::SeqCst), 0);
+    drop(tcp_client);
+    let _ = tcp_flow.await;
+    let _ = tcp_task.await;
+
+    let udp_target = target(udp_addr);
+    let (mut udp_client, server) = tokio::io::duplex(64 * 1024);
+    let runtime = rt.clone();
+    let initial_target = udp_target.clone();
+    let udp_flow = tokio::spawn(async move {
+        runtime
+            .serve_transparent_udp(server, initial_target, identity(&[]))
+            .await
+    });
+    let reply = read_reply(&mut udp_client).await;
+    assert!(reply.ok, "private UDP must be relayed: {reply:?}");
+    assert_eq!(reply.decision, TransparentDecisionKind::Tunnel);
+    assert_eq!(reply.outbound_label.as_deref(), Some("DIRECT"));
+    assert_eq!(reply.rule_id.as_deref(), Some("private_direct"));
+    let frame = encode_datagram_frame(&udp_target, b"lan-udp").unwrap();
+    udp_client.write_all(&frame).await.unwrap();
+    let (source, payload) = read_datagram(&mut udp_client).await;
+    assert_eq!(source, udp_target);
+    assert_eq!(payload, b"lan-udp");
+    assert_eq!(udp_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy.accepted.load(Ordering::SeqCst), 0);
+    drop(udp_client);
+    let _ = udp_flow.await;
+    let _ = udp_task.await;
+    rt.stop().await.unwrap();
+}
