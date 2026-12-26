@@ -1000,6 +1000,70 @@ async fn real_ip_shared_evidence_fails_closed_and_unknown_fake_ip_is_rejected() 
 }
 
 #[tokio::test]
+async fn transparent_real_ip_shared_evidence_with_uniform_routes_uses_ip_rules() {
+    let echo = spawn_echo().await;
+    let resolver = Arc::new(TestResolver::default());
+    resolver.record("shared-a.test", 0, &["127.0.0.1"], &[], 60);
+    resolver.record("shared-b.test", 0, &["127.0.0.1"], &[], 60);
+    let config = GatewayConfig {
+        enabled: true,
+        mode: GatewayMode::Rule,
+        rules: vec![
+            rule(
+                "a_direct",
+                GatewayRuleKind::DomainSuffix,
+                "shared-a.test",
+                RuleTarget::Direct,
+                false,
+            ),
+            rule(
+                "b_direct",
+                GatewayRuleKind::DomainSuffix,
+                "shared-b.test",
+                RuleTarget::Direct,
+                false,
+            ),
+        ],
+        default_target: RuleTarget::Direct,
+        ..GatewayConfig::default()
+    };
+    let rt = runtime();
+    rt.set_host_resolver(resolver);
+    rt.set_dns_config(dns_config(false, AmbiguousDomainPolicy::FailClosed));
+    rt.apply(config).await.unwrap();
+    let app = identity(&["bundle:com.example.browser"]);
+    let (_, a_payload) = dns_udp_exchange(&rt, &app, "shared-a.test", 1, "8.8.8.8").await;
+    assert_eq!(
+        parse_response(&a_payload.unwrap()).unwrap().answers[0].address,
+        Some("127.0.0.1".parse().unwrap())
+    );
+    let (_, b_payload) = dns_udp_exchange(&rt, &app, "shared-b.test", 1, "8.8.8.8").await;
+    assert!(parse_response(&b_payload.unwrap()).unwrap().answers[0]
+        .address
+        .is_some());
+
+    let accepted_before = echo.accepted.load(Ordering::SeqCst);
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let rt_task = rt.clone();
+    let ident = app.clone();
+    let port = echo.addr.port();
+    let task = tokio::spawn(async move {
+        rt_task
+            .serve_transparent_tcp(server, ProxyTarget::new("127.0.0.1", port).unwrap(), ident)
+            .await
+    });
+    let reply = read_reply(&mut client).await;
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.decision, TransparentDecisionKind::Tunnel);
+    drop(client);
+    let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+    assert!(
+        echo.accepted.load(Ordering::SeqCst) > accepted_before,
+        "a transparent flow with uniform shared-IP routes must still reach the direct target"
+    );
+}
+
+#[tokio::test]
 async fn dns_ingress_rejects_blocked_domain_and_skips_cidr_dns_resolution() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let closed_addr = closed.local_addr().unwrap();

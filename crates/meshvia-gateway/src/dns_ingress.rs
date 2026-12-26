@@ -408,7 +408,7 @@ pub(crate) async fn attribute_target(
     router: &Arc<dyn IngressRouter>,
     target: &ProxyTarget,
     identity: &TransparentIdentity,
-    ingress: TransparentIngress,
+    _ingress: TransparentIngress,
 ) -> AttributionOutcome {
     if target.host.parse::<IpAddr>().is_err() {
         let domain = normalize_domain(&target.host);
@@ -461,16 +461,16 @@ pub(crate) async fn attribute_target(
             }
         }
         Attribution::Ambiguous { domains } => {
-            // A TUN flow has no process identity, so shared-IP attribution is
-            // ambiguous. It is safe to fall back to IP/default rules only when
-            // every evidenced domain would route to the same outbound as the
-            // raw IP target; if any domain could select a different (for
-            // example PROXY/REJECT) outcome, fail closed instead of guessing.
+            // Shared-IP attribution is ambiguous for both transparent-proxy
+            // and TUN flows. It is safe to fall back to IP/default rules only
+            // when every evidenced domain would route to the same outbound as
+            // the raw IP target (with the same ingress identity); if any
+            // domain could select a different (for example PROXY/REJECT)
+            // outcome, fail closed instead of guessing.
             let ambiguous_policy = ctx.config().ambiguous_policy;
-            let tun_uniform = ingress == TransparentIngress::Tun
-                && ambiguous_policy != AmbiguousDomainPolicy::UseDefaultRules
+            let uniform = ambiguous_policy != AmbiguousDomainPolicy::UseDefaultRules
                 && ambiguous_domains_route_uniformly(router, target, identity, &domains).await;
-            if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules || tun_uniform {
+            if ambiguous_policy == AmbiguousDomainPolicy::UseDefaultRules || uniform {
                 return AttributionOutcome::Target(AttributedTarget {
                     target: target.clone(),
                     domain: None,
