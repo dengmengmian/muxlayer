@@ -221,6 +221,9 @@ ditto "$SOURCE_APP" "$STAGING"
 rm -rf "$STAGING/Contents/Library/SystemExtensions"
 rm -f "$STAGING/Contents/embedded.provisionprofile"
 mkdir -p "$STAGING/Contents/Library/SystemExtensions"
+# ditto preserves the source modes even after umask is reset. Only the
+# staged distributable needs to be traversable by system services.
+chmod -R a+rX "$STAGING"
 
 # Apple's timestamp service is occasionally unreachable; retry only that
 # known transient failure a few times instead of abandoning the candidate.

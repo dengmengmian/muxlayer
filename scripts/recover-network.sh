@@ -97,6 +97,14 @@ PRODUCT_JOURNAL="$STATE_DIR/system-proxy-journal.json"
 NATIVE_TUN_JOURNAL="${MUXLAYER_NATIVE_TUN_JOURNAL:-/Library/Application Support/MuxLayer/native-tun-journal.json}"
 NATIVE_TUN_HELPER="${MUXLAYER_TUN_HELPER_BIN:-/usr/local/libexec/muxlayer/muxlayer-tun-helper}"
 
+test_transactions_inspectable() {
+  [[ "$(journal_state "$TEST_TXN_DIR")" == missing ]] && return 0
+  if [[ -L "$TEST_TXN_DIR" || ! -d "$TEST_TXN_DIR" || ! -r "$TEST_TXN_DIR" || ! -x "$TEST_TXN_DIR" ]]; then
+    echo "unsafe or unreadable test transaction directory: $TEST_TXN_DIR" >&2
+    return 1
+  fi
+}
+
 diagnose() {
   echo "== MuxLayer network diagnostics (read-only) =="
   echo "state dir: $STATE_DIR"
@@ -105,23 +113,29 @@ diagnose() {
   tool snapshot
   echo
   echo "-- product system-proxy journal --"
-  if [[ -f "$PRODUCT_JOURNAL" ]]; then
-    tool product-journal --journal "$PRODUCT_JOURNAL"
-  else
-    echo "none ($PRODUCT_JOURNAL not found)"
-  fi
+  case "$(journal_state "$PRODUCT_JOURNAL")" in
+    present) tool product-journal --journal "$PRODUCT_JOURNAL" ;;
+    missing) echo "none ($PRODUCT_JOURNAL not found)" ;;
+    unreadable) echo "unreadable ($PRODUCT_JOURNAL); do not assume none" ;;
+  esac
   echo
   echo "-- native TUN journal --"
   native_tun_summary "$NATIVE_TUN_JOURNAL"
   echo
   echo "-- test transaction journals --"
   local found=0
-  if [[ -d "$TEST_TXN_DIR" ]]; then
+  if ! test_transactions_inspectable; then
+    found=1
+  elif [[ -d "$TEST_TXN_DIR" ]]; then
     for journal in "$TEST_TXN_DIR"/txn-*.json; do
-      [[ -e "$journal" ]] || continue
+      [[ -e "$journal" || -L "$journal" ]] || continue
       found=1
       echo "journal: $journal"
-      tool status --journal "$journal"
+      if [[ -L "$journal" || ! -f "$journal" || ! -r "$journal" ]]; then
+        echo "unsafe or unreadable journal"
+      else
+        tool status --journal "$journal"
+      fi
     done
   fi
   [[ "$found" -eq 0 ]] && echo "none"
@@ -155,7 +169,7 @@ diagnose() {
 # cannot be inspected (for example the root-only helper state dir when this
 # script runs as a regular user). Reporting "none" on EACCES would hide a
 # pending takeover transaction.
-native_tun_journal_state() {
+journal_state() {
   local journal="$1" state
   state="$(python3 - "$journal" <<'PYSTATE' 2>/dev/null
 import os, sys
@@ -202,7 +216,7 @@ PYNATIVE
 
 native_tun_summary() {
   local journal="$1" state
-  state="$(native_tun_journal_state "$journal")"
+  state="$(journal_state "$journal")"
   if [[ "$state" == "missing" ]]; then
     echo "none ($journal not found)"
     return 0
@@ -245,7 +259,7 @@ PYNATIVE
 restore_native_tun_journal() {
   local journal="$NATIVE_TUN_JOURNAL"
   local state
-  state="$(native_tun_journal_state "$journal")"
+  state="$(journal_state "$journal")"
   if [[ "$state" == "missing" ]]; then
     return 0
   fi
@@ -287,21 +301,21 @@ write_baseline() {
   {
     echo "# MuxLayer host network baseline (read-only capture)"
     echo "## proxy-pac-snapshot"
-    tool snapshot || true
+    tool snapshot || return 1
     echo "## scutil-proxy"
-    scutil --proxy 2>/dev/null | grep -E 'HTTPEnable|HTTPProxy|HTTPPort|HTTPSEnable|HTTPSProxy|HTTPSPort|SOCKSEnable|SOCKSProxy|SOCKSPort|ProxyAutoConfigEnable|ProxyAutoConfigURLString|ProxyAutoDiscoveryEnable' | sort || true
+    scutil --proxy | awk '/HTTPEnable|HTTPProxy|HTTPPort|HTTPSEnable|HTTPSProxy|HTTPSPort|SOCKSEnable|SOCKSProxy|SOCKSPort|ProxyAutoConfigEnable|ProxyAutoConfigURLString|ProxyAutoDiscoveryEnable/' | sort || return 1
     echo "## dns"
-    scutil --dns 2>/dev/null | grep -E 'resolver #|nameserver|search domain|if_index' || true
+    scutil --dns | awk '/resolver #|nameserver|search domain|if_index/' || return 1
     echo "## routes-v4"
-    netstat -rn -f inet 2>/dev/null | awk '$1=="Destination" || $1=="default" || $1 ~ /\// || /^Routing tables/ || /^Internet/ {print}' | sed -E 's/[[:space:]]+[0-9]+$//' || true
+    netstat -rn -f inet | awk '$1=="Destination" || $1=="default" || $1 ~ /\// || /^Routing tables/ || /^Internet/ {print}' | sed -E 's/[[:space:]]+[0-9]+$//' || return 1
     echo "## routes-v6"
-    netstat -rn -f inet6 2>/dev/null | awk '$1=="Destination" || $1=="default" || $1 ~ /\// || /^Routing tables/ || /^Internet/ {print}' | sed -E 's/[[:space:]]+[0-9]+$//' || true
+    netstat -rn -f inet6 | awk '$1=="Destination" || $1=="default" || $1 ~ /\// || /^Routing tables/ || /^Internet/ {print}' | sed -E 's/[[:space:]]+[0-9]+$//' || return 1
     echo "## interfaces"
-    ifconfig -a 2>/dev/null | grep -E '^[a-z0-9]+:|inet |inet6 |status:|media:' || true
+    ifconfig -a | grep -E '^[a-z0-9]+:|inet |inet6 |status:|media:' || return 1
     echo "## system-extensions"
-    systemextensionsctl list 2>/dev/null || true
+    systemextensionsctl list || return 1
     echo "## muxlayer-processes"
-    pgrep -lf 'MuxLayer|agentgate-serve|TransparentProxy' 2>/dev/null | sort || true
+    /bin/ps -axo pid=,comm= | awk '/MuxLayer|muxlayer-tun-|agentgate-serve|TransparentProxy/' | sort || return 1
   } > "$target"
 }
 
@@ -341,8 +355,35 @@ preflight() {
     echo "  journal state dir writable: NO ($STATE_DIR)"
     rc=1
   fi
+  case "$(journal_state "$PRODUCT_JOURNAL")" in
+    present)
+      if tool product-journal --journal "$PRODUCT_JOURNAL" >/dev/null; then
+        echo "  product journal: present ($PRODUCT_JOURNAL)"
+      else
+        echo "  product journal: INVALID ($PRODUCT_JOURNAL)"
+        rc=1
+      fi ;;
+    unreadable)
+      echo "  product journal: UNKNOWN (cannot inspect $PRODUCT_JOURNAL)"
+      rc=1 ;;
+    missing) echo "  product journal: none" ;;
+  esac
+  local journal
+  if ! test_transactions_inspectable; then
+    rc=1
+  else
+    for journal in "$TEST_TXN_DIR"/txn-*.json; do
+      [[ -e "$journal" || -L "$journal" ]] || continue
+      if [[ -L "$journal" || ! -f "$journal" || ! -r "$journal" ]] || ! tool status --journal "$journal" >/dev/null; then
+        echo "  test transaction: unsafe or unreadable ($journal)"
+        rc=1
+      else
+        echo "  test transaction: present ($journal)"
+      fi
+    done
+  fi
   local native_state
-  native_state="$(native_tun_journal_state "$NATIVE_TUN_JOURNAL")"
+  native_state="$(journal_state "$NATIVE_TUN_JOURNAL")"
   if [[ "$native_state" == "unreadable" ]]; then
     echo "  native TUN journal: UNKNOWN (cannot inspect $NATIVE_TUN_JOURNAL: permission denied; run with sudo)"
     rc=1
@@ -370,27 +411,20 @@ preflight() {
   local active_locks=0
   local lock_file
   for lock_file in "$STATE_DIR"/test-transactions/*.lock "$STATE_DIR"/*.lock; do
-    [[ -e "$lock_file" ]] || continue
-    if python3 - "$lock_file" <<'PYLOCK'
-import json, os, subprocess, sys
-path = sys.argv[1]
+    [[ -e "$lock_file" || -L "$lock_file" ]] || continue
+    if ! python3 -B - "$lock_file" "$ROOT/scripts" <<'PYLOCK'
+import pathlib, sys
+sys.path.insert(0, sys.argv[2])
+from network_transaction import lock_is_active
 try:
-    info = json.loads(open(path).read())
-except Exception:
-    sys.exit(1)
-pid = int(info.get("pid", 0))
-started = info.get("started", "")
-if pid <= 0 or not started:
-    sys.exit(1)
-proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart=,stat="], capture_output=True, text=True)
-parts = proc.stdout.strip().split()
-if proc.returncode != 0 or len(parts) < 2 or parts[-1].startswith("Z"):
-    sys.exit(1)
-sys.exit(0 if " ".join(parts[:-1]) == started else 1)
+    sys.exit(int(lock_is_active(pathlib.Path(sys.argv[1]))))
+except (OSError, ValueError, KeyError, TypeError) as error:
+    sys.exit(f"unsafe or unreadable recovery lock: {error}")
 PYLOCK
     then
       echo "  active recovery lock: $lock_file"
       active_locks=$((active_locks + 1))
+      rc=1
     fi
   done
   if [[ "$active_locks" -eq 0 ]]; then
@@ -440,12 +474,15 @@ connectivity_check() {
 
 capture_baseline() {
   local target="$1"
-  mkdir -p "$(dirname "$target")"
+  mkdir -p "$(dirname "$target")" || return 1
+  [[ ! -d "$target" ]] || return 1
   local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/muxlayer-baseline.XXXXXX")" || return 1
-  write_baseline "$tmp"
-  chmod 600 "$tmp" 2>/dev/null || true
-  mv "$tmp" "$target"
+  tmp="$(mktemp "$target.XXXXXX")" || return 1
+  if ! write_baseline "$tmp" || ! chmod 600 "$tmp" || ! mv "$tmp" "$target"; then
+    rm -f "$tmp"
+    echo "Baseline capture failed; previous baseline preserved." >&2
+    return 1
+  fi
   echo "Baseline captured (read-only, 0600): $target"
 }
 
@@ -457,7 +494,11 @@ verify_baseline() {
   }
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/muxlayer-baseline-check.XXXXXX")" || return 1
-  write_baseline "$tmp"
+  if ! write_baseline "$tmp"; then
+    rm -f "$tmp"
+    echo "Cannot verify baseline: network snapshot failed." >&2
+    return 1
+  fi
   local rc=0
   if ! diff -u "$baseline" "$tmp"; then
     echo "Baseline differences detected above. This check is read-only; nothing was changed." >&2
@@ -473,7 +514,7 @@ apply_journals() {
   local rc=0
   local found=0
   local native_state
-  native_state="$(native_tun_journal_state "$NATIVE_TUN_JOURNAL")"
+  native_state="$(journal_state "$NATIVE_TUN_JOURNAL")"
   if [[ "$native_state" == "present" ]]; then
     found=1
     local native_rc=0
@@ -494,7 +535,13 @@ apply_journals() {
     [[ -n "$TXN_ID" ]] && extra_args+=(--txn-id "$TXN_ID")
     tool "${extra_args[@]}" || rc=$?
   fi
-  if [[ -f "$PRODUCT_JOURNAL" ]]; then
+  local product_state
+  product_state="$(journal_state "$PRODUCT_JOURNAL")"
+  if [[ "$product_state" == "unreadable" ]]; then
+    found=1
+    echo "product journal cannot be inspected ($PRODUCT_JOURNAL); not assuming absence" >&2
+    [[ "$rc" -eq 0 ]] && rc=3
+  elif [[ "$product_state" == "present" ]]; then
     found=1
     echo "== restore product system-proxy journal =="
     local product_rc=0
@@ -506,9 +553,12 @@ apply_journals() {
       [[ "$rc" -eq 0 ]] && rc="$product_rc"
     fi
   fi
-  if [[ -d "$TEST_TXN_DIR" ]]; then
+  if ! test_transactions_inspectable; then
+    found=1
+    [[ "$rc" -eq 0 ]] && rc=3
+  elif [[ -d "$TEST_TXN_DIR" ]]; then
     for journal in "$TEST_TXN_DIR"/txn-*.json; do
-      [[ -e "$journal" ]] || continue
+      [[ -e "$journal" || -L "$journal" ]] || continue
       found=1
       echo "== restore test transaction: $journal =="
       local txn_rc=0

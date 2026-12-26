@@ -846,12 +846,26 @@ describe("ServicePage", () => {
     renderService();
     const stop = await screen.findByRole("button", { name: "Stop" });
     await waitFor(() => expect(stop).toBeEnabled());
+    // 服务状态刷新完成前，确认框已经出现，但仍然禁止强制停止。
+    let finishRefresh!: (status: api.GatewayManagerStatus) => void;
+    vi.mocked(api.getGatewayManagerStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
     fireEvent.click(stop);
     const warning = await dialog();
     expect(api.stopAgentGatewayService).toHaveBeenLastCalledWith(false);
     expect(warning).toHaveTextContent("1 tasks are still running");
     expect(warning).toHaveTextContent("task-9");
-    await click(warning, "Interrupt and stop");
+    const forceStop = within(warning).getByRole("button", {
+      name: "Interrupt and stop",
+    });
+    expect(forceStop).toBeDisabled();
+    finishRefresh(manager({ agent: runningService }));
+    await waitFor(() => expect(forceStop).toBeEnabled());
+    expect(api.stopAgentGatewayService).toHaveBeenCalledTimes(1);
+    fireEvent.click(forceStop);
     await waitFor(() =>
       expect(api.stopAgentGatewayService).toHaveBeenLastCalledWith(true)
     );

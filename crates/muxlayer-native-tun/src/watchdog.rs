@@ -61,15 +61,19 @@ fn process_matches_started(pid: u32, started: &str) -> bool {
     else {
         return false;
     };
-    let text = String::from_utf8_lossy(&output.stdout);
+    output.status.success()
+        && owner_start_matches(&String::from_utf8_lossy(&output.stdout), started)
+}
+
+fn owner_start_matches(text: &str, started: &str) -> bool {
     let parts: Vec<&str> = text.split_whitespace().collect();
-    if !output.status.success()
-        || parts.len() < 2
-        || parts.last().is_some_and(|s| s.starts_with('Z'))
-    {
+    if parts.len() < 2 || parts.last().is_some_and(|s| s.starts_with('Z')) {
         return false;
     }
-    parts[..parts.len() - 1].join(" ") == started.trim()
+    parts[..parts.len() - 1]
+        .iter()
+        .copied()
+        .eq(started.split_whitespace())
 }
 
 /// Signals the exact helper process recorded in a journal after verifying
@@ -105,8 +109,15 @@ pub fn enforce_deadline(
     let Some(journal) = crate::journal::read_journal(journal_path)? else {
         return Ok(false);
     };
-    let lock_held = try_acquire_journal_lock(journal_path)?.is_none();
-    match deadline_action(now_secs, deadline_epoch, Some(journal.owner_pid), lock_held) {
+    // Keep the guard until recovery completes. A momentary lock check would
+    // let a newly launched helper replace the journal during route cleanup.
+    let guard = try_acquire_journal_lock(journal_path)?;
+    match deadline_action(
+        now_secs,
+        deadline_epoch,
+        Some(journal.owner_pid),
+        guard.is_none(),
+    ) {
         DeadlineAction::ForceStopOwner { owner_pid } => {
             if process_matches_started(owner_pid, &journal.owner_started) {
                 let result = unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) };
@@ -193,27 +204,14 @@ pub fn run_once(
     journal_path: &Path,
     system: &dyn NativeSystem,
 ) -> Result<WatchdogOutcome, MeshError> {
-    if std::fs::symlink_metadata(journal_path)
-        .map(|meta| meta.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err(MeshError::with_context(
-            ErrorCode::ControlUnauthorized,
-            format!(
-                "journal {} is a symlink; watchdog refuses to follow it",
-                journal_path.display()
-            ),
-        ));
-    }
-    if !journal_path.exists() {
+    if crate::journal::read_journal(journal_path)?.is_none() {
         return Ok(WatchdogOutcome::NoJournal);
     }
     let Some(_lock) = try_acquire_journal_lock(journal_path)? else {
         return Ok(WatchdogOutcome::HelperActive);
     };
-    // Re-check under the lock: the helper may have cleaned up just before we
-    // acquired it.
-    if !journal_path.exists() {
+    // Re-check under the lock without treating access errors as absence.
+    if crate::journal::read_journal(journal_path)?.is_none() {
         return Ok(WatchdogOutcome::NoJournal);
     }
     let report = recover_journal(journal_path, system)?;
@@ -487,6 +485,16 @@ mod tests {
     }
 
     #[test]
+    fn journal_stat_failure_is_not_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, b"").unwrap();
+        let path = file.join("journal.json");
+        let system = FakeSystem::default();
+        assert!(run_once(&path, &system).is_err());
+    }
+
+    #[test]
     fn watchdog_never_overwrites_conflict_and_refuses_journal_symlink() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.json");
@@ -537,6 +545,14 @@ mod deadline_tests {
     use crate::system::RouteSpec;
 
     #[test]
+    fn owner_start_preserves_identity_with_padded_single_digit_dates() {
+        let started = "Fri Jan  1 00:00:00 2027";
+        assert!(owner_start_matches("Fri Jan  1 00:00:00 2027 Ss", started));
+        assert!(!owner_start_matches("Fri Jan  1 00:00:01 2027 Ss", started));
+        assert!(!owner_start_matches("Fri Jan  1 00:00:00 2027 Z", started));
+    }
+
+    #[test]
     fn deadline_decision_is_fail_closed_and_only_targets_recorded_owner() {
         assert_eq!(
             deadline_action(100, None, Some(42), true),
@@ -558,6 +574,52 @@ mod deadline_tests {
             deadline_action(100, Some(100), Some(42), false),
             DeadlineAction::RecoverStale
         );
+    }
+
+    #[test]
+    fn deadline_keeps_exclusive_lock_through_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let route = RouteSpec::bypass_route(
+            "203.0.113.7".parse().unwrap(),
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let system = FakeSystem::default();
+        system.add_existing_route(route.clone());
+        let probe = route.probe_address();
+        let lookup = system.route_lookup(probe).unwrap().unwrap();
+        system.lookups.lock().unwrap().insert(probe, lookup);
+        let journal = TunJournal::new(
+            "txn-0123456789abcdef",
+            4242,
+            "owner",
+            "utun7",
+            vec![NativeTunAddress::v4()],
+            vec![route],
+        );
+        write_journal(&path, &journal).unwrap();
+        std::thread::scope(|scope| {
+            // Block FakeSystem's deletion after it logs the call.
+            let routes = system.routes.lock().unwrap();
+            let task = scope.spawn(|| enforce_deadline(&path, Some(200), &system, 200));
+            let start = std::time::Instant::now();
+            while !system
+                .call_log()
+                .iter()
+                .any(|call| call.starts_with("delete "))
+            {
+                assert!(start.elapsed().as_secs() < 5, "recovery did not start");
+                std::thread::yield_now();
+            }
+            let other_lock = try_acquire_journal_lock(&path).unwrap();
+            drop(routes);
+            task.join().unwrap().unwrap();
+            assert!(
+                other_lock.is_none(),
+                "a new helper could start during recovery"
+            );
+        });
     }
 
     #[test]

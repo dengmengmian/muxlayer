@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use meshvia_types::{ErrorCode, MeshError};
@@ -322,41 +323,61 @@ fn system_dns_servers(servers: &[IpAddr]) -> Vec<IpAddr> {
 pub struct ScutilDns {
     /// Global resolver list (before the "for scoped queries" section).
     pub global_servers: Vec<IpAddr>,
-    /// Every non-MuxLayer resolver visible in scutil output (physical upstreams).
+    /// Resolvers scoped to the physical interface, excluding private domains.
     pub physical_servers: Vec<IpAddr>,
 }
 
 pub fn parse_scutil_dns(text: &str) -> ScutilDns {
-    let mut in_scoped = false;
+    parse_scutil_dns_for_interface(text, None)
+}
+
+fn parse_scutil_dns_for_interface(text: &str, physical_interface: Option<&str>) -> ScutilDns {
     let mut global = BTreeSet::new();
-    let mut all = BTreeSet::new();
-    for line in text.lines() {
-        if line.contains("for scoped queries") {
-            in_scoped = true;
-            continue;
-        }
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("nameserver[") else {
-            continue;
-        };
-        let Some((_, value)) = rest.split_once(':') else {
-            continue;
-        };
-        let Ok(address) = value.trim().parse::<IpAddr>() else {
-            continue;
-        };
-        all.insert(address);
-        if !in_scoped {
-            global.insert(address);
+    let mut physical = BTreeSet::new();
+    for section in text.split("DNS configuration") {
+        let scoped = section.trim_start().starts_with("(for scoped queries)");
+        for resolver in section.split("resolver #").skip(1) {
+            // Domain and interface metadata may come *after* nameserver lines.
+            let fields = || {
+                resolver
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(key, value)| (key.trim(), value.trim()))
+            };
+            if fields().any(|(key, value)| key == "domain" && !value.trim_matches('.').is_empty()) {
+                continue;
+            }
+            let interface = fields().find_map(|(key, value)| {
+                (key == "if_index")
+                    .then(|| value.split_once('(')?.1.strip_suffix(')'))
+                    .flatten()
+            });
+            let physical_scope = interface.is_some_and(|name| {
+                physical_interface.map_or_else(
+                    || !name.starts_with("utun") && !name.starts_with("lo"),
+                    |expected| name == expected,
+                )
+            });
+            for (_, value) in fields().filter(|(key, _)| key.starts_with("nameserver[")) {
+                let Ok(address) = value.parse::<IpAddr>() else {
+                    continue;
+                };
+                if address.is_loopback() || address.is_multicast() || address.is_unspecified() {
+                    continue;
+                }
+                if !scoped {
+                    global.insert(address);
+                }
+                if physical_scope && !is_virtual_tun_dns(address) && address.is_ipv4() {
+                    physical.insert(address);
+                }
+            }
         }
     }
     let mut global_servers: Vec<IpAddr> = global.into_iter().collect();
     // Prefer virtual TUN DNS first for the system DNS path when present.
     global_servers.sort_by_key(|address| !is_virtual_tun_dns(*address));
-    let physical_servers: Vec<IpAddr> = all
-        .into_iter()
-        .filter(|address| !is_virtual_tun_dns(*address))
-        .collect();
+    let physical_servers = physical.into_iter().collect();
     ScutilDns {
         global_servers,
         physical_servers,
@@ -483,7 +504,16 @@ impl HealthProbe for SystemHealthProbe {
                 detail: format!("{baseline_detail}; scutil --dns probe failed"),
             };
         };
-        let dns = parse_scutil_dns(&dns_text);
+        let dns = parse_scutil_dns_for_interface(&dns_text, expected_interface.as_deref());
+        if !dns.global_servers.iter().copied().any(is_virtual_tun_dns) {
+            return HealthObservation {
+                physical_interface_ok,
+                default_route_matches,
+                physical_dns_ok: None,
+                system_dns_ok: None,
+                detail: format!("{baseline_detail}; no global TUN resolver"),
+            };
+        }
         let domains: Vec<&str> = self.domains.iter().map(String::as_str).collect();
         let system_servers = system_dns_servers(&dns.global_servers);
         let system_dns_ok = dns_path_healthy(
@@ -494,7 +524,7 @@ impl HealthProbe for SystemHealthProbe {
             None,
         );
         let mut physical_dns_ok = None;
-        if system_dns_ok == Some(false) {
+        if system_dns_ok == Some(false) && expected_interface.is_some() {
             physical_dns_ok = dns_path_healthy(
                 &dns.physical_servers,
                 &domains,
@@ -635,7 +665,15 @@ pub enum HealthMonitorAction {
     EscalateKill { owner_pid: u32, reason: String },
 }
 
+// One in-flight probe at most, even across transaction changes. A stuck
+// system command must never block heartbeat, deadline or signal escalation.
+struct PendingProbe {
+    started: Instant,
+    result: mpsc::Receiver<(TunJournal, HealthObservation, Duration)>,
+}
+
 pub struct HealthMonitor {
+    pending: Option<PendingProbe>,
     threshold: u32,
     grace_ms: u64,
     txn_id: Option<String>,
@@ -650,11 +688,12 @@ pub struct HealthMonitor {
 impl HealthMonitor {
     pub fn new(threshold: u32, grace_ms: u64) -> Self {
         Self {
+            pending: None,
             threshold: threshold.max(1),
             grace_ms,
             txn_id: None,
             consecutive_failures: 0,
-            outcome: HealthOutcome::Healthy,
+            outcome: HealthOutcome::Inconclusive("waiting for first health probe".to_owned()),
             phase: MonitorPhase::Observing,
             signaled_pid: None,
             signaled_at_ms: None,
@@ -672,7 +711,9 @@ impl HealthMonitor {
 
     pub fn reset_if_new_txn(&mut self, txn_id: &str) {
         if self.txn_id.as_deref() != Some(txn_id) {
+            let pending = self.pending.take();
             *self = Self::new(self.threshold, self.grace_ms);
+            self.pending = pending;
             self.txn_id = Some(txn_id.to_owned());
         }
     }
@@ -685,6 +726,70 @@ impl HealthMonitor {
         self.signaled_pid = Some(owner_pid);
         self.signaled_at_ms = Some(now_ms);
         self.detail = reason.into();
+    }
+
+    pub fn poll_probe(
+        &mut self,
+        probe: Arc<dyn HealthProbe>,
+        journal: &TunJournal,
+        now_ms: u64,
+    ) -> HealthMonitorAction {
+        self.reset_if_new_txn(&journal.txn_id);
+        if self.phase != MonitorPhase::Observing {
+            return self.poll_active(journal.owner_pid, now_ms);
+        }
+        if let Some(pending) = self.pending.take() {
+            // Budget the worker, not the delay until the watchdog polls again.
+            let result = pending.result.try_recv();
+            let elapsed = result
+                .as_ref()
+                .map_or_else(|_| pending.started.elapsed(), |(_, _, duration)| *duration);
+            let expired = elapsed > Duration::from_secs(8);
+            if expired {
+                self.inconclusive("health probe timed out");
+            }
+            match result {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending = Some(pending);
+                    return HealthMonitorAction::None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.inconclusive("health probe worker exited without a result");
+                }
+                Ok((source, observation, _))
+                    if !expired
+                        && source.txn_id == journal.txn_id
+                        && source.owner_pid == journal.owner_pid
+                        && source.owner_started == journal.owner_started
+                        && source.created_at_ms == journal.created_at_ms =>
+                {
+                    let action =
+                        self.observe(&journal.txn_id, journal.owner_pid, &observation, now_ms);
+                    if action != HealthMonitorAction::None {
+                        return action;
+                    }
+                }
+                Ok(_) => {} // Expired or for a different transaction.
+            }
+        }
+        let (send, result) = mpsc::channel();
+        let source = journal.clone();
+        let started = Instant::now();
+        match std::thread::Builder::new().spawn(move || {
+            let observation = probe.probe(&source);
+            // The watchdog may have already exited or cancelled this probe.
+            let _ = send.send((source, observation, started.elapsed()));
+        }) {
+            Ok(_) => self.pending = Some(PendingProbe { started, result }),
+            Err(error) => self.inconclusive(&format!("starting health probe failed: {error}")),
+        }
+        HealthMonitorAction::None
+    }
+
+    fn inconclusive(&mut self, detail: &str) {
+        self.consecutive_failures = 0;
+        self.detail = detail.to_owned();
+        self.outcome = HealthOutcome::Inconclusive(self.detail.clone());
     }
 
     pub fn observe(
@@ -771,13 +876,7 @@ impl HealthMonitor {
     }
 
     pub fn on_journal_absent(&mut self) -> bool {
-        if matches!(
-            self.phase,
-            MonitorPhase::Signaled
-                | MonitorPhase::Escalated
-                | MonitorPhase::Failed
-                | MonitorPhase::Conflict
-        ) {
+        if matches!(self.phase, MonitorPhase::Signaled | MonitorPhase::Escalated) {
             let escalated = self.phase == MonitorPhase::Escalated;
             self.phase = MonitorPhase::Recovered;
             self.detail = if escalated {
@@ -798,16 +897,7 @@ impl HealthMonitor {
         absent: usize,
         conflicts: usize,
     ) {
-        if !matches!(
-            self.phase,
-            MonitorPhase::Signaled
-                | MonitorPhase::Escalated
-                | MonitorPhase::Recovered
-                | MonitorPhase::Conflict
-                | MonitorPhase::Failed
-        ) {
-            return;
-        }
+        // A crashed owner can leave a journal before any signal was sent.
         if clean {
             self.phase = MonitorPhase::Recovered;
             self.detail = format!("journal recovery completed: removed={removed} absent={absent}");
@@ -1088,6 +1178,31 @@ mod tests {
     }
 
     #[test]
+    fn helper_crash_recovery_is_reported_even_without_a_prior_watchdog_signal() {
+        let mut monitor = HealthMonitor::new(3, 6_000);
+        monitor.reset_if_new_txn("txn-crash");
+        monitor.on_recovery_result(false, 1, 0, 2);
+        assert_eq!(monitor.status(100).state, "recovery_conflict");
+        monitor.on_recovery_result(true, 0, 3, 0);
+        assert_eq!(monitor.status(200).state, "recovered");
+        monitor.reset_if_new_txn("txn-next-crash");
+        monitor.on_recovery_result(true, 1, 0, 0);
+        assert_eq!(monitor.status(300).state, "recovered");
+    }
+
+    #[test]
+    fn failed_recovery_is_not_cleared_by_missing_journal_evidence() {
+        let mut monitor = HealthMonitor::new(3, 6_000);
+        monitor.reset_if_new_txn("txn-error");
+        monitor.on_signal_failed("journal access failed");
+        assert!(!monitor.on_journal_absent());
+        assert_eq!(monitor.status(100).state, "recovery_failed");
+        monitor.on_recovery_result(false, 0, 0, 1);
+        assert!(!monitor.on_journal_absent());
+        assert_eq!(monitor.status(200).state, "recovery_conflict");
+    }
+
+    #[test]
     fn bound_rollback_is_verified_by_helper_journal_recovery_result() {
         let mut monitor = HealthMonitor::new(1, 6_000);
         let bad = observation(true, true, Some(true), Some(false));
@@ -1180,6 +1295,106 @@ mod tests {
         assert_eq!(all_dropped, Some(false));
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    fn test_journal() -> TunJournal {
+        TunJournal::new(
+            "txn-0123456789abcdef",
+            42,
+            "owner",
+            "utun7",
+            vec![crate::config::NativeTunAddress::v4()],
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn completed_probe_is_not_timed_out_by_long_watchdog_poll_interval() {
+        struct NextProbe;
+        impl HealthProbe for NextProbe {
+            fn probe(&self, _: &TunJournal) -> HealthObservation {
+                HealthObservation::healthy("next")
+            }
+        }
+        let mut monitor = HealthMonitor::new(1, 6_000);
+        let journal = test_journal();
+        let (send, result) = mpsc::channel();
+        let observation = observation(true, true, Some(true), Some(false));
+        send.send((journal.clone(), observation, Duration::from_secs(1)))
+            .unwrap();
+        monitor.pending = Some(PendingProbe {
+            started: Instant::now() - Duration::from_secs(10),
+            result,
+        });
+        assert!(matches!(
+            monitor.poll_probe(Arc::new(NextProbe), &journal, 10_000),
+            HealthMonitorAction::SignalGraceful { owner_pid: 42, .. }
+        ));
+    }
+
+    #[test]
+    fn stalled_probe_cannot_block_deadline_or_spawn_extra_workers() {
+        use std::sync::{mpsc, Arc, Mutex};
+        struct BlockedProbe {
+            started: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl HealthProbe for BlockedProbe {
+            fn probe(&self, _: &TunJournal) -> HealthObservation {
+                self.started.send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+                HealthObservation::healthy("late result")
+            }
+        }
+        let (start, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (send, recv) = mpsc::channel();
+        let probe = Arc::new(BlockedProbe {
+            started: start,
+            release: Mutex::new(wait),
+        });
+        let watchdog = std::thread::spawn(move || {
+            let journal = test_journal();
+            let mut monitor = HealthMonitor::new(3, 6_000);
+            monitor.reset_if_new_txn(&journal.txn_id);
+            for now in [0, 2_000, 4_000] {
+                assert_eq!(
+                    monitor.poll_probe(probe.clone(), &journal, now),
+                    HealthMonitorAction::None
+                );
+            }
+            monitor.note_external_signal(42, "deadline", 5_000);
+            send.send(monitor.poll_probe(probe, &journal, 11_000))
+                .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let action = recv.recv_timeout(Duration::from_secs(1));
+        drop(release);
+        watchdog.join().unwrap();
+        assert!(matches!(
+            action,
+            Ok(HealthMonitorAction::EscalateKill { owner_pid: 42, .. })
+        ));
+        assert!(
+            started.recv_timeout(Duration::from_secs(2)).is_err(),
+            "overlapping probes"
+        );
+    }
+
+    #[test]
+    fn split_and_vpn_resolvers_are_not_physical_controls_or_takeover_targets() {
+        let dns = parse_scutil_dns(
+            "DNS configuration\nresolver #1\n  nameserver[0] : 172.19.0.2\n\
+             resolver #2\n  domain : private.example\n  nameserver[0] : 192.0.2.9\n\
+             resolver #3\n  nameserver[0] : 127.0.0.1\n  if_index : 1 (lo0)\n\
+             DNS configuration (for scoped queries)\nresolver #1\n  nameserver[0] : 192.0.2.1\n  if_index : 12 (en0)\n\
+             resolver #2\n  nameserver[0] : 192.0.2.8\n  if_index : 17 (utun4)\n",
+        );
+        assert_eq!(dns.global_servers, vec![IpAddr::V4(TUN_IPV4_DNS)]);
+        assert_eq!(
+            dns.physical_servers,
+            vec!["192.0.2.1".parse::<IpAddr>().unwrap()]
+        );
     }
 
     #[test]

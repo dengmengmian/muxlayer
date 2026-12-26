@@ -312,10 +312,13 @@ pub fn read_journal(path: &Path) -> Result<Option<TunJournal>, MeshError> {
             ))
         }
     };
-    if meta.file_type().is_symlink() {
+    if !meta.is_file() {
         return Err(MeshError::with_context(
             ErrorCode::ControlUnauthorized,
-            format!("journal {} is a symlink; refusing to read", path.display()),
+            format!(
+                "journal {} is not a regular file; refusing to read",
+                path.display()
+            ),
         ));
     }
     #[cfg(unix)]
@@ -437,7 +440,7 @@ pub fn recover_journal(
         }
     }
     if report.clean() {
-        let _ = std::fs::remove_file(path);
+        remove_recovered_journal(path)?;
     } else {
         let mut updated = journal.clone();
         updated.stage = JournalStage::Conflict;
@@ -445,6 +448,18 @@ pub fn recover_journal(
         write_journal(path, &updated)?;
     }
     Ok(report)
+}
+
+pub(crate) fn remove_recovered_journal(path: &Path) -> Result<(), MeshError> {
+    std::fs::remove_file(path).map_err(|error| {
+        MeshError::with_context(
+            ErrorCode::PlatformIo,
+            format!(
+                "removing recovered journal {} failed: {error}",
+                path.display()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -473,6 +488,18 @@ mod tests {
                 "en1",
             ),
         ]
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn nonregular_journal_is_rejected_before_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            read_journal(dir.path()).unwrap_err().code,
+            ErrorCode::ControlUnauthorized
+        );
     }
 
     #[test]
@@ -513,6 +540,26 @@ mod tests {
         )]);
         assert!(orphan.validate().is_err());
         orphan.stage = JournalStage::Applied;
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn journal_removal_failure_is_retryable_and_never_reports_clean() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root bypasses directory write restrictions
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::default();
+        write_journal(&path, &sample_journal(vec![])).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = recover_journal(&path, &system);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err(), "a pending journal was reported as cleared");
+        assert!(path.exists());
+        assert!(recover_journal(&path, &system).unwrap().clean());
+        assert!(!path.exists());
     }
 
     #[test]

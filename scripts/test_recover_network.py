@@ -58,6 +58,183 @@ class RecoverNetworkTests(unittest.TestCase):
             env=self.env, capture_output=True, text=True, timeout=20,
         )
 
+    def product_journal(self, stage="applied", ownership="muxlayer.product.system-proxy"):
+        self.state_dir.mkdir(exist_ok=True)
+        path = self.state_dir / "system-proxy-journal.json"
+        snapshot = copy.deepcopy(self.state["services"]["Wi-Fi"])
+        snapshot["service"] = "Wi-Fi"
+        for field in ("web", "secure_web", "socks"):
+            snapshot[field] = {"enabled": False, "host": "", "port": 0, "authenticated": False}
+        path.write_text(json.dumps({
+            "txn_id": "sp-retry", "stage": stage, "ownership": ownership,
+            "target": {"host": "127.0.0.1", "port": 7898}, "snapshot": snapshot,
+        }))
+        return path
+
+    def apply_offline(self):
+        return self.run_script("--apply", "--state-dir", str(self.state_dir),
+                               "--txn-id", "sp-retry", "--skip-connectivity-check")
+
+    def test_failed_rollback_restores_only_owned_fields(self):
+        path = self.product_journal(stage="rollback_failed")
+        svc = self.state["services"]["Wi-Fi"]
+        svc["web"]["port"] = 9999
+        svc["socks"]["authenticated"] = True
+        svc["auto_proxy"] = {"enabled": True, "url": "https://third-party.test/proxy.pac"}
+        svc["auto_discovery"] = True
+        self.write_state(self.state)
+        result = self.apply_offline()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        svc["secure_web"]["enabled"] = False
+        self.assertEqual(self.read_state(), self.state)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.apply_offline().returncode, 2)
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_failed_product_restore_retries_after_partial_write(self):
+        path = self.product_journal()
+        self.state["fail"] = ["-setsecurewebproxystate"]
+        self.write_state(self.state)
+        self.assertEqual(self.apply_offline().returncode, 3)
+        self.assertTrue(path.exists())
+        mid = self.read_state()
+        self.assertFalse(mid["services"]["Wi-Fi"]["web"]["enabled"])
+        self.assertTrue(mid["services"]["Wi-Fi"]["secure_web"]["enabled"])
+        mid["fail"] = []
+        self.write_state(mid)
+        retry = self.apply_offline()
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        after = self.read_state()
+        for name in ("web", "secure_web", "socks"):
+            self.assertFalse(after["services"]["Wi-Fi"][name]["enabled"])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.apply_offline().returncode, 0)
+        self.assertEqual(self.read_state(), after)
+
+    def test_product_restore_rejects_unowned_journal(self):
+        path = self.product_journal(ownership="foreign")
+        self.assertNotEqual(self.run_script("--preflight", "--state-dir", str(self.state_dir)).returncode, 0)
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_incomplete_product_journal_never_starts_recovery(self):
+        path = self.product_journal()
+        data = json.loads(path.read_text())
+        del data["snapshot"]["socks"]
+        path.write_text(json.dumps(data))
+        self.assertNotEqual(self.run_script("--preflight", "--state-dir", str(self.state_dir)).returncode, 0)
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertEqual(self.read_state(), self.state)
+        self.assertTrue(path.exists())
+
+    def test_test_transaction_preserves_disabled_proxy_and_pac_edits(self):
+        started = self.run_tool("begin", "--journal-dir", str(self.txn_dir))
+        self.assertEqual(started.returncode, 0, started.stderr)
+        path = pathlib.Path(json.loads(started.stdout)["journal"])
+        state = self.read_state()
+        svc = state["services"]["USB LAN"]
+        svc["web"]["host"] = "elsewhere.test"
+        svc["auto_proxy"]["url"] = "https://other.test/next.pac"
+        self.write_state(state)
+        restored = self.run_script("--apply", "--state-dir", str(self.state_dir), "--skip-connectivity-check")
+        self.assertEqual(restored.returncode, 2)
+        after = self.read_state()
+        for field in ("web", "auto_proxy"):
+            self.assertEqual(after["services"]["USB LAN"][field], svc[field])
+        self.assertEqual(after["services"]["Wi-Fi"], self.state["services"]["Wi-Fi"])
+        self.assertTrue(path.exists())
+
+    def test_uninspectable_test_transactions_block_recovery_checks(self):
+        if os.geteuid() == 0:
+            self.skipTest("permission checks do not apply as root")
+        self.txn_dir.mkdir(parents=True)
+        link = self.txn_dir / "txn-unsafe.json"
+        link.symlink_to(self.tmp / "missing")
+        try:
+            for mode in (0o700, 0):
+                with self.subTest(mode=mode):
+                    self.txn_dir.chmod(mode)
+                    check = self.run_script("--preflight", "--state-dir", str(self.state_dir))
+                    self.assertNotEqual(check.returncode, 0)
+                    applied = self.apply_offline()
+                    self.assertNotEqual(applied.returncode, 0)
+                    self.assertNotIn("No journals found", applied.stdout)
+        finally:
+            self.txn_dir.chmod(0o700)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_product_restore_respects_desktop_recovery_lock(self):
+        path = self.product_journal()
+        lock = self.state_dir / "system-proxy-recovery.lock"
+        lock.write_text(f"{os.getpid()}:0")
+        check = self.run_script("--preflight", "--state-dir", str(self.state_dir))
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("active recovery lock:", check.stdout)
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(path.exists())
+        self.assertTrue(lock.exists())
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_recovery_lock_link_is_not_a_stale_lock(self):
+        path = self.product_journal()
+        lock = self.state_dir / "system-proxy-recovery.lock"
+        target = self.tmp / "other.lock"
+        lock.symlink_to(target)
+        check = self.run_script("--preflight", "--state-dir", str(self.state_dir))
+        self.assertNotEqual(check.returncode, 0)
+        target.write_text("99999999:0")
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(lock.is_symlink())
+        self.assertTrue(path.exists())
+        self.assertEqual(self.read_state(), self.state)
+        lock.unlink()
+        os.mkfifo(lock)
+        check = self.run_script("--preflight", "--state-dir", str(self.state_dir), timeout=5)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(lock.is_fifo())
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_product_journal_under_unreadable_directory_is_not_absent(self):
+        if os.geteuid() == 0:
+            self.skipTest("permission checks do not apply as root")
+        path = self.product_journal()
+        before = path.read_bytes()
+        self.state_dir.chmod(0)
+        try:
+            diag = self.run_script("--state-dir", str(self.state_dir))
+            self.assertIn("unreadable", diag.stdout)
+            check = self.run_script("--preflight", "--state-dir", str(self.state_dir))
+            self.assertNotEqual(check.returncode, 0)
+            applied = self.apply_offline()
+            self.assertNotEqual(applied.returncode, 0)
+            self.assertNotIn("No journals found", applied.stdout)
+        finally:
+            self.state_dir.chmod(0o700)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_state(), self.state)
+
+    def test_product_restore_rejects_symlink_and_wrong_journal_type(self):
+        path = self.product_journal()
+        target = path.rename(self.tmp / "untouched.json")
+        contents = target.read_bytes()
+        path.symlink_to(target)
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.read_bytes(), contents)
+        self.assertEqual(self.read_state(), self.state)
+        target.unlink()
+        self.assertNotEqual(self.apply_offline().returncode, 0)
+        self.assertTrue(path.is_symlink())
+        target.write_bytes(contents)
+        wrong = self.run_script("--state-dir", str(self.tmp / "other"), "--apply",
+                                "--journal", str(target), "--skip-connectivity-check")
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertEqual(target.read_bytes(), contents)
+        self.assertEqual(self.read_state(), self.state)
+
     def test_default_mode_is_read_only_diagnostics_for_all_services(self):
         before = copy.deepcopy(self.read_state())
         proc = self.run_script("--state-dir", str(self.state_dir))
@@ -185,6 +362,19 @@ class RecoverNetworkTests(unittest.TestCase):
         self.assertEqual(guarded.returncode, 2)
         self.assertEqual(self.read_state(), changed)
 
+    def test_failed_snapshot_does_not_replace_or_validate_baseline(self):
+        self.state["fail"] = ["-listallnetworkservices"]
+        self.write_state(self.state)
+        baseline = self.tmp / "baseline.txt"
+        baseline.write_text("prior evidence")
+        capture = self.run_script("--capture-baseline", str(baseline))
+        self.assertNotEqual(capture.returncode, 0)
+        self.assertNotIn("Baseline captured", capture.stdout)
+        self.assertEqual(baseline.read_text(), "prior evidence")
+        verify = self.run_script("--verify-baseline", str(baseline))
+        self.assertNotEqual(verify.returncode, 0)
+        self.assertNotIn("matches", verify.stdout)
+        self.assertEqual(self.read_state(), self.state)
 
     def test_apply_prints_connectivity_check_after_successful_restore(self):
         bin_dir = self.tmp / "bin"
@@ -219,6 +409,7 @@ class RecoverNetworkTests(unittest.TestCase):
         txn_id = json.loads(journal_path.read_text())["txn_id"]
         mismatched = self.run_script(
             "--apply", "--state-dir", str(self.state_dir), "--txn-id", "other-round",
+            "--skip-connectivity-check",
         )
         self.assertEqual(mismatched.returncode, 0, mismatched.stdout + mismatched.stderr)
         self.assertTrue(journal_path.exists(), "non-matching journal must be kept")

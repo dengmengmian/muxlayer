@@ -1967,7 +1967,7 @@ describe("Secondary workspaces", () => {
   });
 
   it("collapses large importer warning lists so settings stay reachable", async () => {
-    const issues = Array.from({ length: 6 }, (_, index) => ({
+    const issues = Array.from({ length: 360 }, (_, index) => ({
       severity: "warning" as const,
       code: `warn_${index}`,
       field: `proxies[${index}]`,
@@ -1982,11 +1982,23 @@ describe("Secondary workspaces", () => {
     await open("settings");
 
     expect(await screen.findByText("节点 node-0 警告")).toBeInTheDocument();
-    expect(screen.queryByText("节点 node-5 警告")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "展开全部 6 条提示" }));
-    expect(await screen.findByText("节点 node-5 警告")).toBeInTheDocument();
+    expect(screen.getAllByText(/^节点 node-\d+ 警告$/)).toHaveLength(4);
+    expect(screen.queryByText("节点 node-359 警告")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "展开全部 360 条提示" });
+    fireEvent.click(toggle);
+    const lastWarning = await screen.findByText("节点 node-359 警告");
+    expect(screen.getAllByText(/^节点 node-\d+ 警告$/)).toHaveLength(360);
+    expect(lastWarning).toBeInTheDocument();
+    const list = screen.getByRole("group", { name: "提示与差异" });
+    expect(list).toContainElement(lastWarning);
+    expect(list).toHaveClass("max-h-60", "overflow-y-auto");
+    expect(list).toHaveAttribute("tabindex", "0");
+    expect(list).not.toContainElement(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByRole("button", { name: "收起提示" }));
-    expect(screen.queryByText("节点 node-5 警告")).toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText(/^节点 node-\d+ 警告$/)).toHaveLength(4);
+    expect(screen.queryByText("节点 node-359 警告")).toBeNull();
   });
 });
 
@@ -2549,6 +2561,30 @@ describe("M1-R9 native TUN control plane UI", () => {
     });
     expect(await screen.findByText(/正在等待独立恢复完成/)).toBeInTheDocument();
     recovering.unmount();
+
+    api.tunStatus.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...hostBase,
+          enabled: false,
+          connection_state: "disconnected",
+          journal_pending: true,
+          health_state: "recovery_failed",
+          health_detail: "watchdog cleanup failed",
+          last_recovery: "recovered: removed=0 absent=0",
+        },
+      })
+    );
+    const failed = renderPage(<NetworkCenter />, {
+      path: "/network/:section",
+      route: "/network/takeover",
+    });
+    expect(
+      await screen.findByText(/网络恢复失败或需要处理：watchdog cleanup failed/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/正在等待独立恢复完成/)).toBeNull();
+    expect(screen.queryByText(/网络恢复完成：/)).toBeNull();
+    failed.unmount();
 
     api.tunStatus.mockResolvedValue(
       tunCenter({

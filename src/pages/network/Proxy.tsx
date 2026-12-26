@@ -517,11 +517,11 @@ export function Proxy({ section }: { section: string }) {
         tunRecoveryDetail.startsWith("recovery_conflicts=")));
   const tunRecovering =
     !tunSimulated &&
+    !tunHealthFailed &&
+    !tunRecoveryConflict &&
     (tunHealthRecovering ||
       tunService.mode_state === "recovering" ||
-      (tunHost.journal_pending === true &&
-        !tunRecoveryConflict &&
-        tunService.mode_state !== "error"));
+      (tunHost.journal_pending === true && tunService.mode_state !== "error"));
   const tunRecoveryCompleted =
     tunHealthRecovered ||
     (tunRecoveryDetail !== null &&

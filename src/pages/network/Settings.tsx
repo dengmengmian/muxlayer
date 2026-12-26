@@ -237,10 +237,18 @@ export function Settings({
       )}
       {profile.import_issues.length > 0 && (
         <Panel title={t("net.warnings")}>
-          <IssueList issues={visibleWarnings} />
+          <div
+            role="group"
+            aria-label={t("net.warnings")}
+            tabIndex={showAllWarnings ? 0 : undefined}
+            className="max-h-60 overflow-y-auto"
+          >
+            <IssueList issues={visibleWarnings} />
+          </div>
           {profile.import_issues.length > 4 && (
             <Button
               kind="ghost"
+              aria-expanded={showAllWarnings}
               onClick={() => setShowAllWarnings((shown) => !shown)}
             >
               {showAllWarnings

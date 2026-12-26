@@ -157,7 +157,9 @@ unset APPLE_API_KEY APPLE_API_KEY_CONTENT APPLE_API_ISSUER || true
 
 # 1. Valid local candidate pipeline: signs extension before app, notarizes
 #    with the keychain profile, staples, verifies and writes a manifest.
-make_app "$tmp/source/MuxLayer.app"
+# A local release build can inherit a restrictive umask. The candidate
+# must be traversable by system services without changing its source.
+(umask 077; make_app "$tmp/source/MuxLayer.app")
 bash scripts/build-macos-candidate.sh "$tmp/source/MuxLayer.app" "$tmp/out/MuxLayer-M1-R9-Final.app" \
   --manifest "$tmp/out/manifest.json" --allow-dirty > "$tmp/run.log" 2>&1 || { cat "$tmp/run.log"; exit 1; }
 final="$tmp/out/MuxLayer-M1-R9-Final.app"
@@ -181,11 +183,14 @@ test -n "$first_helper" && test -n "$first_ext" && test -n "$last_app" && test "
 python3 - "$final" "$ext" <<'PY'
 import os, stat, sys
 app, ext = sys.argv[1], sys.argv[2]
-for path in [app, app + "/Contents", app + "/Contents/Library",
+source = os.path.join(os.path.dirname(os.path.dirname(app)), "source", "MuxLayer.app")
+assert stat.S_IMODE(os.stat(source).st_mode) == 0o700
+for path in [app, app + "/Contents", app + "/Contents/MacOS/MuxLayer",
+             app + "/Contents/MacOS/agentgate-serve", app + "/Contents/Library",
              app + "/Contents/Library/SystemExtensions", ext,
              ext + "/Contents/MacOS", ext + "/Contents/MacOS/TransparentProxy"]:
     mode = os.stat(path).st_mode
-    assert mode & stat.S_IROTH and (os.path.isdir(path) or mode & stat.S_IXOTH), (
+    assert mode & stat.S_IROTH and mode & stat.S_IXOTH, (
         "candidate artifact must stay readable by system services: "
         + oct(mode) + " " + path)
 PY

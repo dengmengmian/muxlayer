@@ -25,12 +25,19 @@ import json
 import os
 import pathlib
 import signal
+import stat
 import subprocess
 import sys
 import time
 import uuid
 
 PRODUCT_DIR_NAME = "test-transactions"
+PRODUCT_LOCK = "system-proxy-recovery.lock"
+PROXY_STATE_COMMAND = {
+    "web": "-setwebproxystate",
+    "secure_web": "-setsecurewebproxystate",
+    "socks": "-setsocksfirewallproxystate",
+}
 DEFAULT_NETWORKSETUP = "/usr/sbin/networksetup"
 DEFAULT_HEARTBEAT_TIMEOUT_S = float(os.environ.get("MUXLAYER_TXN_HEARTBEAT_TIMEOUT_SECONDS", "120"))
 DEFAULT_MAX_DURATION_S = float(os.environ.get("MUXLAYER_TXN_MAX_DURATION_SECONDS", "1800"))
@@ -201,14 +208,14 @@ def owned_fields_for_proxy_off(svc: dict, disable_dns=None):
     """Return (owned dict, planned write operations) for a proxy-off transaction."""
     owned = {}
     ops = []
-    for name, getter in (("web", "-setwebproxy"), ("secure_web", "-setsecurewebproxy"), ("socks", "-setsocksfirewallproxy")):
+    for name, state_command in PROXY_STATE_COMMAND.items():
         current = svc[name]
         if current.get("authenticated") and current.get("enabled"):
             # Credentials cannot be read back; never rewrite an authenticated proxy.
             continue
         if current.get("enabled"):
             owned[name] = {"enabled": False, "host": current.get("host", ""), "port": int(current.get("port") or 0), "authenticated": False}
-            ops.append(("-set" + ("webproxystate" if name == "web" else "securewebproxystate" if name == "secure_web" else "socksfirewallproxystate"), svc["service"], "off"))
+            ops.append((state_command, svc["service"], "off"))
     if svc["auto_proxy"].get("enabled"):
         owned["auto_proxy"] = {"enabled": False, "url": svc["auto_proxy"].get("url", "")}
         ops.append(("-setautoproxystate", svc["service"], "off"))
@@ -238,8 +245,31 @@ def write_journal(path: pathlib.Path, journal: dict):
     os.replace(tmp, path)
 
 
+def read_regular_file(path: pathlib.Path) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        return source.read()
+
+
 def read_journal(path: pathlib.Path) -> dict:
-    return json.loads(path.read_text())
+    return json.loads(read_regular_file(path))
+
+
+def lock_is_active(path: pathlib.Path) -> bool:
+    raw = read_regular_file(path)
+    if path.name == PRODUCT_LOCK:
+        # The desktop uses pid:start_us. Conservatively block recovery for a
+        # live PID even if its exact start time cannot be confirmed.
+        pid, started = raw.strip().split(":")
+        if int(pid) <= 0 or int(started) < 0:
+            raise ValueError("invalid desktop recovery lock")
+        return process_identity(int(pid)) is not None
+    info = json.loads(raw)
+    if int(info["pid"]) <= 0 or not info["started"]:
+        raise ValueError("invalid test transaction lock")
+    return process_identity(int(info["pid"])) == info["started"]
 
 
 class Lock:
@@ -247,22 +277,21 @@ class Lock:
         self.path = path
 
     def __enter__(self):
+        desktop = self.path.name == PRODUCT_LOCK
         for _ in range(2):
             try:
                 fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError:
-                try:
-                    info = json.loads(self.path.read_text())
-                    alive = process_identity(int(info.get("pid", 0))) == info.get("started")
-                except Exception:
-                    alive = False
-                if alive:
+                if lock_is_active(self.path):
                     raise RuntimeError(f"another recovery is running (lock {self.path})")
                 self.path.unlink(missing_ok=True)
                 continue
-            data = json.dumps({"pid": os.getpid(), "started": process_identity(os.getpid())}).encode()
-            os.write(fd, data)
-            os.close(fd)
+            with os.fdopen(fd, "w") as output:
+                if desktop:
+                    # Zero asks the desktop to check PID liveness.
+                    output.write(f"{os.getpid()}:0")
+                else:
+                    json.dump({"pid": os.getpid(), "started": process_identity(os.getpid())}, output)
             return self
         raise RuntimeError(f"could not acquire lock {self.path}")
 
@@ -289,9 +318,7 @@ def restore_field(bin, service: str, section: str, original):
     if section in ("web", "secure_web", "socks"):
         restore_proxy_field(bin, service, section, original)
     elif section == "auto_proxy":
-        url = original.get("url", "")
-        if url:
-            run_networksetup(bin, ["-setautoproxyurl", service, url])
+        # Both transaction types only toggle PAC and never own its URL.
         run_networksetup(bin, ["-setautoproxystate", service, "on" if original.get("enabled") else "off"])
     elif section == "auto_discovery":
         run_networksetup(bin, ["-setproxyautodiscovery", service, "on" if original else "off"])
@@ -307,9 +334,12 @@ def restore_transaction(
 ) -> int:
     """Restore a test transaction. Returns 0 restored/no-op, 2 conflict, 3 failure."""
     with Lock(journal_path.with_suffix(".lock")):
-        if not journal_path.exists():
+        if not journal_path.exists() and not journal_path.is_symlink():
             return 0
         journal = read_journal(journal_path)
+        if (journal.get("ownership") != "test-environment" or not journal.get("txn_id")
+                or not isinstance(journal.get("changes"), list)):
+            raise ValueError("expected a test transaction journal")
         if txn_id and journal.get("txn_id") != txn_id:
             print(json.dumps({
                 "ok": True, "stage": "skipped", "reason": "txn_id_mismatch",
@@ -334,11 +364,16 @@ def restore_transaction(
             now_value = svc[section]
             if field_equal(section, now_value, original):
                 continue
-            if not field_equal(section, now_value, owned):
+            if now_value != owned:
                 conflicts.append({"service": service, "field": section, "reason": "changed by another application", "current": now_value})
                 continue
             try:
-                restore_field(bin, service, section, original)
+                if section in PROXY_STATE_COMMAND:
+                    # Test transactions only flipped the switch. Restoring the
+                    # full endpoint would also overwrite dormant proxy edits.
+                    run_networksetup(bin, [PROXY_STATE_COMMAND[section], service, "on" if original["enabled"] else "off"])
+                else:
+                    restore_field(bin, service, section, original)
                 restored += 1
             except Exception as error:  # noqa: BLE001 - recorded in journal for the user
                 conflicts.append({"service": service, "field": section, "reason": str(error)})
@@ -458,23 +493,13 @@ def apply_transaction(
 
 # ── product journal restore (read-only diagnostics / apply) ─────────
 
-def product_current_matches_target(svc: dict, target: dict) -> bool:
-    host = target.get("host", "")
-    port = int(target.get("port") or 0)
-    for name in ("web", "secure_web", "socks"):
-        setting = svc[name]
-        if not (setting.get("enabled") and setting.get("host") == host and int(setting.get("port") or 0) == port):
-            return False
-    return not svc["auto_proxy"].get("enabled") and not svc["auto_discovery"]
-
-
 def product_matches_snapshot(svc: dict, snap: dict) -> bool:
     if snap.get("service") != svc["service"]:
         return False
     for name in ("web", "secure_web", "socks"):
         if not proxy_equal(svc[name], snap.get(name, {})):
             return False
-    if not field_equal("auto_proxy", svc["auto_proxy"], snap.get("auto_proxy", {})):
+    if svc["auto_proxy"] != snap["auto_proxy"]:
         return False
     return svc["auto_discovery"] == bool(snap.get("auto_discovery"))
 
@@ -482,7 +507,7 @@ def product_matches_snapshot(svc: dict, snap: dict) -> bool:
 def restore_product_journal(
     journal_path: pathlib.Path, bin: str, apply: bool, txn_id: str | None = None
 ) -> int:
-    if not journal_path.exists():
+    if not journal_path.exists() and not journal_path.is_symlink():
         print(json.dumps({"ok": True, "journal": False, "detail": "no product journal"}))
         return 0
     try:
@@ -496,6 +521,22 @@ def restore_product_journal(
                 "txn_id": journal.get("txn_id"),
             }, ensure_ascii=False))
             return 0
+        if (journal.get("ownership") != "muxlayer.product.system-proxy" or not journal.get("txn_id")
+                or target.get("host") != "127.0.0.1" or type(target.get("port")) is not int
+                or not 0 < target["port"] <= 65535):
+            raise ValueError("invalid product journal ownership or target")
+        for name in PROXY_STATE_COMMAND:
+            setting = snapshot[name]
+            if (not isinstance(setting["enabled"], bool) or not isinstance(setting["authenticated"], bool)
+                    or not isinstance(setting["host"], str) or type(setting["port"]) is not int
+                    or not 0 <= setting["port"] <= 65535
+                    or (setting["enabled"] and not (setting["host"] and setting["port"]))):
+                raise ValueError(f"invalid {name} proxy snapshot")
+        if (not isinstance(service, str) or not service.strip()
+                or not isinstance(snapshot["auto_proxy"]["enabled"], bool)
+                or not isinstance(snapshot["auto_proxy"]["url"], str)
+                or not isinstance(snapshot["auto_discovery"], bool)):
+            raise ValueError("invalid service or automatic proxy snapshot")
     except Exception as error:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"invalid journal: {error}"}))
         return 2
@@ -511,7 +552,9 @@ def restore_product_journal(
     if not apply:
         print(json.dumps({"ok": True, "journal": True, "identity": identity}, ensure_ascii=False))
         return 0
-    with Lock(journal_path.with_suffix(".lock")):
+    with Lock(journal_path.with_name(PRODUCT_LOCK)):
+        if read_journal(journal_path) != journal:
+            raise RuntimeError("product journal changed before recovery")
         current = current_snapshot(bin)
         svc = find_service(current, service)
         if svc is None:
@@ -521,25 +564,42 @@ def restore_product_journal(
             journal_path.unlink(missing_ok=True)
             print(json.dumps({"ok": True, "restored": True, "detail": "already equal to snapshot"}))
             return 0
-        if not (product_current_matches_target(svc, target) or journal.get("stage") == "rollback_failed"):
-            print(json.dumps({"ok": False, "conflict": True, "detail": "current proxy no longer matches this transaction; left untouched"}, ensure_ascii=False))
-            return 2
         if any(snapshot.get(name, {}).get("authenticated") and snapshot.get(name, {}).get("enabled") for name in ("web", "secure_web", "socks")):
             print(json.dumps({"ok": False, "error": "authenticated proxy snapshot cannot be restored safely"}))
             return 3
+        # A failed write can leave a mix of target, original and foreign
+        # settings. A journal stage never proves ownership of a field.
+        endpoint = {"enabled": True, "host": target["host"], "port": target["port"], "authenticated": False}
+        owned = {
+            "web": endpoint, "secure_web": endpoint, "socks": endpoint,
+            "auto_proxy": {"enabled": False, "url": snapshot["auto_proxy"]["url"]},
+            "auto_discovery": False,
+        }
+        conflicts = []
         try:
-            for name in ("web", "secure_web", "socks"):
-                restore_proxy_field(bin, service, name, snapshot[name])
-            restore_field(bin, service, "auto_proxy", snapshot.get("auto_proxy", {"enabled": False, "url": ""}))
-            restore_field(bin, service, "auto_discovery", snapshot.get("auto_discovery", False))
+            for field, expected in owned.items():
+                original = snapshot[field]
+                current_value = svc[field]
+                if current_value == original or (field in ("web", "secure_web", "socks")
+                                                 and proxy_equal(current_value, original)):
+                    continue
+                if current_value != expected:
+                    conflicts.append(field)
+                    continue
+                restore_field(bin, service, field, original)
         except Exception as error:  # noqa: BLE001
             print(json.dumps({"ok": False, "error": f"restore failed: {error}"}))
             return 3
+        if conflicts:
+            print(json.dumps({"ok": False, "conflict": True, "fields_left_untouched": conflicts}))
+            return 2
         after = current_snapshot(bin)
         svc_after = find_service(after, service)
         if svc_after is None or not product_matches_snapshot(svc_after, snapshot):
             print(json.dumps({"ok": False, "error": "restore verification failed"}))
             return 3
+        if read_journal(journal_path) != journal:
+            raise RuntimeError("product journal changed during recovery")
         journal_path.unlink(missing_ok=True)
         print(json.dumps({"ok": True, "restored": True, "service": service}))
         return 0

@@ -864,16 +864,11 @@ pub fn run_proxy_watchdog_if_requested() -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     let manager = SystemProxyManager::new(&state_dir);
-    manager.recover();
+    let recovered = manager.recover();
     let note = manager
         .recovery_note()
         .unwrap_or_else(|| "no journal".to_owned());
-    let line = format!(
-        "{} watchdog_recovered={} {}\n",
-        now_ms(),
-        manager.recovery_note().is_some(),
-        note
-    );
+    let line = format!("{} watchdog_recovered={} {}\n", now_ms(), recovered, note);
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)

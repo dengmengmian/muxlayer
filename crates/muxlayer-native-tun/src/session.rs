@@ -179,6 +179,10 @@ impl SessionManager {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if crate::journal::read_journal(&self.journal_path)?.is_none() {
+            state.journal_pending = false;
+            return Ok(RecoveryReport::default());
+        }
         let report = recover_journal(&self.journal_path, &*self.system)?;
         state.journal_pending = self.journal_path.exists();
         state.last_recovery = Some(if report.clean() {
@@ -232,7 +236,9 @@ impl SessionManager {
             status.bytes_in = active.counters.bytes_in.load(Ordering::Relaxed);
             status.bytes_out = active.counters.bytes_out.load(Ordering::Relaxed);
         }
-        if let Some(health) = crate::health::read_health_status(&self.journal_path) {
+        if let Some(health) = crate::health::read_health_status(&self.journal_path)
+            .filter(|health| status.txn_id.is_none() || health.txn_id == status.txn_id)
+        {
             status.health_state = Some(health.state);
             status.health_detail = Some(health.detail);
             status.health_consecutive_failures = Some(health.consecutive_failures);
@@ -718,7 +724,9 @@ impl SessionManager {
             }
         }
         if report.clean() {
-            let _ = std::fs::remove_file(&self.journal_path);
+            if let Err(error) = crate::journal::remove_recovered_journal(&self.journal_path) {
+                report.conflicts.push(error.to_string());
+            }
             journal.stage = JournalStage::Restoring;
         } else {
             journal.stage = JournalStage::Conflict;
@@ -852,7 +860,8 @@ impl SessionManager {
         drop(reader);
         drop(writer);
         if report.clean() && dns_ok {
-            let _ = std::fs::remove_file(&self.journal_path);
+            state.journal_pending = true;
+            crate::journal::remove_recovered_journal(&self.journal_path)?;
             state.journal_pending = false;
             state.last_recovery = Some(format!(
                 "cleanup: removed={} absent={}",
@@ -1410,6 +1419,60 @@ mod tests {
         // A new session cannot start over the unresolved journal.
         let error = harness.manager.open(&full_config()).unwrap_err();
         assert_eq!(error.code, ErrorCode::TunOpenFailed);
+    }
+
+    #[test]
+    fn startup_without_pending_journal_does_not_claim_a_recovery() {
+        let harness = make_harness();
+        assert!(harness.manager.recover_pending().unwrap().clean());
+        let status = harness.manager.status();
+        assert!(!status.journal_pending);
+        assert!(status.last_recovery.is_none());
+    }
+
+    #[test]
+    fn late_health_report_for_previous_transaction_is_hidden_during_active_session() {
+        let harness = make_harness();
+        let opened = harness.manager.open(&full_config()).unwrap();
+        crate::health::write_health_status(
+            &harness.journal_path,
+            &crate::health::WatchdogHealthStatus {
+                state: "recovered".to_owned(),
+                detail: "previous session".to_owned(),
+                txn_id: Some("txn-previous".to_owned()),
+                consecutive_failures: 3,
+                updated_at_ms: 1,
+            },
+        )
+        .unwrap();
+        let status = harness.manager.status();
+        assert_eq!(status.health_state, None);
+        assert!(harness
+            .manager
+            .cleanup(&opened.info.txn_id)
+            .unwrap()
+            .clean());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn failed_cleanup_journal_removal_never_reports_success() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let harness = make_harness();
+        let opened = harness.manager.open(&full_config()).unwrap();
+        let dir = harness._dir.path();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = harness.manager.cleanup(&opened.info.txn_id);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(harness.manager.status().journal_pending);
+        assert!(harness.manager.status().last_recovery.is_none());
+        drop(opened);
+        assert!(harness.manager.recover_pending().unwrap().clean());
+        assert!(!harness.manager.status().journal_pending);
     }
 
     #[test]

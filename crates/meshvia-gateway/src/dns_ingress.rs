@@ -152,12 +152,13 @@ impl DnsIngressState {
     }
 
     pub fn set_persist_path(&self, path: Option<PathBuf>) {
-        *self
+        let mut destination = self
             .persist_path
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = path.clone();
-        if let Some(path) = path {
-            match std::fs::read_to_string(&path) {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *destination = path;
+        if let Some(path) = destination.as_ref() {
+            match std::fs::read_to_string(path) {
                 Ok(json) => {
                     let mut fake = self
                         .fake
@@ -174,12 +175,18 @@ impl DnsIngressState {
     }
 
     pub fn save_state(&self) {
-        let path = self
+        use std::io::Write;
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+        // Capture and publish in the same order. An older writer must never
+        // resurrect mappings after a stop has persisted their quarantine.
+        let destination = self
             .persist_path
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let Some(path) = path else { return };
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(path) = destination.as_ref() else {
+            return;
+        };
         let json = {
             let mut fake = self
                 .fake
@@ -187,18 +194,33 @@ impl DnsIngressState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             fake.save_json(now_ms())
         };
-        let temp = path.with_extension("json.tmp");
+        let temp = path.with_extension(format!(
+            "json.tmp-{}-{}-{}",
+            std::process::id(),
+            now_ms(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
         let write = || -> std::io::Result<()> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&temp, json.as_bytes())?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
             }
-            std::fs::rename(&temp, &path)
+            let mut file = options.open(&temp)?;
+            let result = file.write_all(json.as_bytes());
+            drop(file);
+            let result = result.and_then(|()| std::fs::rename(&temp, path));
+            if result.is_err() {
+                if let Err(error) = std::fs::remove_file(&temp) {
+                    eprintln!("[dns-ingress] failed to clean {}: {error}", temp.display());
+                }
+            }
+            result
         };
         if let Err(error) = write() {
             eprintln!(
@@ -973,6 +995,54 @@ mod tests {
         assert_eq!(recent.len(), RECENT_LIMIT);
         assert_eq!(recent[0].domain, format!("d{}.test", RECENT_LIMIT + 9));
         assert_eq!(recent[RECENT_LIMIT - 1].domain, "d10.test");
+    }
+
+    #[test]
+    fn concurrent_fake_ip_saves_publish_complete_mappings_without_stealing_temporary_files() {
+        let dir = std::env::temp_dir().join(format!("muxlayer-dns-burst-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("dns-fake-ip-state.json");
+        let other = path.with_extension("json.tmp");
+        std::fs::write(&other, "unrelated pending write").unwrap();
+        let state = DnsIngressState::new();
+        state.set_persist_path(Some(path.clone()));
+        let start = std::sync::Barrier::new(32);
+        let allocations = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..32)
+                .map(|index| {
+                    let domain = format!("concurrent-{index}.test");
+                    let (state, start, path) = (&state, &start, &path);
+                    scope.spawn(move || {
+                        start.wait();
+                        let ip = state.allocate_fake(&domain, false, 120).unwrap();
+                        let visible = std::fs::read(path)
+                            .ok()
+                            .and_then(|bytes| {
+                                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                            })
+                            .is_some_and(|snapshot| {
+                                snapshot["entries"].as_array().is_some_and(|entries| {
+                                    entries.iter().any(|item| item["domain"] == domain)
+                                })
+                            });
+                        (ip, domain, visible)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let reloaded = DnsIngressState::new();
+        reloaded.set_persist_path(Some(path));
+        let other_contents = std::fs::read_to_string(other).ok();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(other_contents.as_deref(), Some("unrelated pending write"));
+        for (ip, domain, visible) in allocations {
+            assert!(visible, "published state missing {domain} after allocation");
+            assert_eq!(reloaded.lookup_fake(ip).as_deref(), Some(domain.as_str()));
+        }
     }
 
     #[test]
