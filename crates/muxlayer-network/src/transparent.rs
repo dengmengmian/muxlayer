@@ -14,8 +14,10 @@
 //! The bridge only carries flow metadata; policy evaluation and payload relay
 //! stay inside `meshvia-gateway`'s single router/outbound/connection tracker.
 
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -882,6 +884,69 @@ fn generate_token() -> NetworkResult<String> {
     Ok(hex::encode(bytes))
 }
 
+/// macOS `sockaddr_un` paths are limited to 104 bytes including the NUL
+/// terminator. Long state directories fall back to a short per-user
+/// directory under `/tmp` (created/verified 0700 by the caller).
+fn bridge_ipc_dir(state_dir: &Path, uid: u32) -> (PathBuf, Option<PathBuf>) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let candidate = state_dir.join("bridge.sock");
+    if candidate.as_os_str().as_bytes().len() < 104 {
+        return (state_dir.to_path_buf(), None);
+    }
+    let digest = Sha256::digest(state_dir.as_os_str().as_bytes());
+    let dir = PathBuf::from("/tmp").join(format!(
+        "muxlayer-t-{uid}-{}",
+        hex::encode(&digest[..8])
+    ));
+    (dir.clone(), Some(dir))
+}
+
+/// Create or validate a private fallback IPC directory. Never follows a
+/// symlink and never accepts a directory owned by another user or writable by
+/// anyone else.
+fn ensure_private_bridge_dir(dir: &Path, own_uid: u32) -> NetworkResult<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.is_dir() || meta.uid() != own_uid || meta.mode() & 0o077 != 0 {
+                return Err(NetworkError::with_detail(
+                    "bridge_io",
+                    "透明代理 IPC 兜底目录不安全",
+                    format!("unexpected owner or mode at {}", dir.display()),
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "bridge_io",
+                        "无法创建透明代理 IPC 兜底目录",
+                        error.to_string(),
+                    )
+                })?;
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).map_err(
+                |error| {
+                    NetworkError::with_detail(
+                        "bridge_io",
+                        "无法设置透明代理 IPC 兜底目录权限",
+                        error.to_string(),
+                    )
+                },
+            )?;
+        }
+        Err(error) => {
+            return Err(NetworkError::with_detail(
+                "bridge_io",
+                "无法读取透明代理 IPC 兜底目录",
+                error.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Start the bridge server on `state_dir/transparent/bridge.sock`.
 pub(crate) fn spawn_bridge(
     runtime: Arc<GatewayRuntime>,
@@ -910,8 +975,17 @@ pub(crate) fn spawn_bridge(
             error.to_string(),
         )
     })?;
-    let socket_path = dir.join("bridge.sock");
-    let token_path = dir.join("bridge.token");
+    let own_uid = std::fs::metadata(&dir)
+        .map_err(|error| {
+            NetworkError::with_detail("bridge_io", "无法读取透明代理 IPC 目录", error.to_string())
+        })?
+        .uid();
+    let (ipc_dir, cleanup_dir) = bridge_ipc_dir(&dir, own_uid);
+    if let Some(fallback) = cleanup_dir.as_deref() {
+        ensure_private_bridge_dir(fallback, own_uid)?;
+    }
+    let socket_path = ipc_dir.join("bridge.sock");
+    let token_path = ipc_dir.join("bridge.token");
     if socket_path.exists() {
         match std::os::unix::net::UnixStream::connect(&socket_path) {
             Ok(_) => {
@@ -926,11 +1000,6 @@ pub(crate) fn spawn_bridge(
         }
     }
     let token = generate_token()?;
-    let own_uid = std::fs::metadata(&dir)
-        .map_err(|error| {
-            NetworkError::with_detail("bridge_io", "无法读取透明代理 IPC 目录", error.to_string())
-        })?
-        .uid();
     let std_listener = std::os::unix::net::UnixListener::bind(&socket_path).map_err(|error| {
         NetworkError::with_detail(
             "bridge_io",
@@ -1023,6 +1092,7 @@ pub(crate) fn spawn_bridge(
         task,
         socket_path,
         token_path,
+        cleanup_dir,
         tun_plane,
     })
 }
@@ -1038,6 +1108,9 @@ pub(crate) async fn stop_bridge(handle: TransparentBridgeHandle) {
     }
     let _ = std::fs::remove_file(&handle.socket_path);
     let _ = std::fs::remove_file(&handle.token_path);
+    if let Some(dir) = handle.cleanup_dir.as_deref() {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 pub(crate) fn bridge_snapshot(handle: &TransparentBridgeHandle) -> TransparentBridgeSnapshot {
@@ -1098,6 +1171,29 @@ mod tests {
         assert!(!peer_uid_authorized(0, 501, false));
         assert!(!peer_uid_authorized(502, 501, true));
         assert!(!peer_uid_authorized(501, 0, false));
+    }
+
+    #[test]
+    fn long_state_dirs_use_a_short_socket_directory() {
+        let short = Path::new("/tmp/mlr9-short");
+        assert_eq!(bridge_ipc_dir(short, 501), (short.to_path_buf(), None));
+        let long = Path::new("/tmp/mux-final-w1/home/Library/Application Support/com.mengmian.agentgate/network/transparent");
+        let socket = long.join("bridge.sock");
+        assert!(socket.as_os_str().len() >= 104);
+        let (dir, cleanup) = bridge_ipc_dir(long, 501);
+        assert_ne!(dir, long);
+        assert_eq!(cleanup.as_deref(), Some(dir.as_path()));
+        let socket = dir.join("bridge.sock");
+        assert!(socket.as_os_str().len() < 104, "short socket path: {}", socket.display());
+        assert_eq!(dir.parent(), Some(Path::new("/tmp")));
+        assert!(
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("muxlayer-t-501-")),
+            "fallback dir: {}",
+            dir.display()
+        );
+        assert_ne!(bridge_ipc_dir(long, 502).0, dir);
     }
 
     #[test]

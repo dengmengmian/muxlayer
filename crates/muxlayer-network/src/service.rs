@@ -401,6 +401,7 @@ pub(crate) struct TransparentBridgeHandle {
     pub(crate) task: tokio::task::JoinHandle<()>,
     pub(crate) socket_path: PathBuf,
     pub(crate) token_path: PathBuf,
+    pub(crate) cleanup_dir: Option<PathBuf>,
     pub(crate) tun_plane: Arc<std::sync::Mutex<Option<Arc<meshvia_gateway::tun::TunDataPlane>>>>,
 }
 
