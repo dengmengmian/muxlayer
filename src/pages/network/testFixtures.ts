@@ -14,6 +14,7 @@ import type {
   Profile,
   ProxyCenterView,
   SystemProxyStatus,
+  TakeoverView,
   TransparentCenterView,
   TunCenterView,
   UnifiedConnectionsView,
@@ -902,5 +903,93 @@ export function coexistenceView(
       checks: 0,
     },
     ...over,
+  };
+}
+
+type TakeoverFixtureOverrides = {
+  proxy_service?: Partial<TakeoverView["proxy_service"]>;
+  active_mode?: TakeoverView["active_mode"];
+  configured_mode?: TakeoverView["configured_mode"];
+  transitional?: boolean;
+  starting_mode?: TakeoverView["starting_mode"];
+  modes?: {
+    [K in keyof TakeoverView["modes"]]?: Partial<TakeoverView["modes"][K]>;
+  };
+  recovery?: Partial<TakeoverView["recovery"]>;
+};
+
+export function takeoverView(
+  over: TakeoverFixtureOverrides = {}
+): TakeoverView {
+  const base: TakeoverView = {
+    proxy_service: {
+      running: true,
+      state: "running",
+      listen: "127.0.0.1:5353",
+      auto_connect: false,
+    },
+    active_mode: "local_proxy",
+    configured_mode: "local_proxy",
+    transitional: false,
+    starting_mode: null,
+    modes: {
+      local_proxy: { available: true, state: "ready", detail: null },
+      system_proxy: {
+        available: true,
+        state: "ready",
+        detail: null,
+        raw_state: "disabled",
+        supported: true,
+      },
+      transparent: {
+        available: true,
+        state: "ready",
+        detail: null,
+        requires_approval: false,
+        identity_state: "match",
+        installed_version: "2.0.22",
+        embedded_version: "2.0.22",
+      },
+      tun: {
+        available: true,
+        state: "ready",
+        detail: null,
+        installable: false,
+        helper_state: "ready",
+        bundled_present: true,
+        installed_present: true,
+        simulated: false,
+      },
+    },
+    recovery: { state: "idle", can_retry: false, detail: null },
+  };
+  return {
+    proxy_service: {
+      ...base.proxy_service,
+      ...(over.proxy_service ?? {}),
+    },
+    active_mode: over.active_mode ?? base.active_mode,
+    configured_mode: over.configured_mode ?? base.configured_mode,
+    transitional: over.transitional ?? base.transitional,
+    starting_mode:
+      over.starting_mode !== undefined
+        ? over.starting_mode
+        : base.starting_mode,
+    modes: {
+      local_proxy: {
+        ...base.modes.local_proxy,
+        ...(over.modes?.local_proxy ?? {}),
+      },
+      system_proxy: {
+        ...base.modes.system_proxy,
+        ...(over.modes?.system_proxy ?? {}),
+      },
+      transparent: {
+        ...base.modes.transparent,
+        ...(over.modes?.transparent ?? {}),
+      },
+      tun: { ...base.modes.tun, ...(over.modes?.tun ?? {}) },
+    },
+    recovery: { ...base.recovery, ...(over.recovery ?? {}) },
   };
 }

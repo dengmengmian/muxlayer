@@ -133,6 +133,86 @@ impl NativeTunSession {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NativeTunHelperAvailability {
+    pub state: String,
+    pub bundled_present: bool,
+    pub installed_present: bool,
+    pub installable: bool,
+    pub detail: Option<String>,
+}
+
+/// Classify the native TUN helper from real host evidence. Installed files,
+/// helper responses and on-disk equality are independent facts; a running
+/// process alone never proves that the installed helper matches this build.
+pub fn classify_helper_availability(
+    status_ok: bool,
+    status_version: Option<u16>,
+    bundled_present: bool,
+    installed_present: bool,
+    installed_matches_bundled: Option<bool>,
+) -> NativeTunHelperAvailability {
+    let protocol_version = muxlayer_native_tun::NATIVE_TUN_VERSION;
+    let (state, installable, detail) = if !bundled_present {
+        (
+            "unavailable",
+            false,
+            Some("当前应用未内置原生 TUN 网络服务，请使用完整签名的安装包".to_owned()),
+        )
+    } else if !installed_present {
+        ("not_installed", true, None)
+    } else if status_ok && status_version != Some(protocol_version) {
+        (
+            "version_mismatch",
+            true,
+            Some("已安装的网络服务协议版本与当前应用不一致，请重新安装".to_owned()),
+        )
+    } else if installed_matches_bundled == Some(false) {
+        (
+            "version_mismatch",
+            true,
+            Some("已安装的网络服务与当前应用版本不一致，请重新安装".to_owned()),
+        )
+    } else if status_ok {
+        ("ready", false, None)
+    } else {
+        (
+            "unavailable",
+            true,
+            Some("已安装的网络服务当前未响应，请重新安装或检查系统服务".to_owned()),
+        )
+    };
+    NativeTunHelperAvailability {
+        state: state.to_owned(),
+        bundled_present,
+        installed_present,
+        installable,
+        detail,
+    }
+}
+
+pub const INSTALLED_HELPER_PATH: &str = "/usr/local/libexec/muxlayer/muxlayer-tun-helper";
+
+/// Compare the bundled and installed helper bytes without following symlinks.
+/// `None` means the comparison could not be completed safely.
+pub fn helper_files_match(bundled: &std::path::Path, installed: &std::path::Path) -> Option<bool> {
+    use sha2::{Digest, Sha256};
+    fn digest(path: &std::path::Path) -> Option<[u8; 32]> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > 64 * 1024 * 1024 {
+            return None;
+        }
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher).ok()?;
+        let bytes = hasher.finalize();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        Some(out)
+    }
+    Some(digest(bundled)? == digest(installed)?)
+}
+
 pub fn helper_client_from_env() -> HelperClient {
     HelperClient::from_env()
 }
@@ -297,5 +377,68 @@ mod stopping_tests {
         assert_eq!(error.code, "native_tun_helper_unavailable");
         server.abort();
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod helper_availability_tests {
+    use super::*;
+
+    #[test]
+    fn missing_installed_helper_with_bundled_binary_is_installable() {
+        let state = classify_helper_availability(false, None, true, false, None);
+        assert_eq!(state.state, "not_installed");
+        assert!(state.installable);
+        assert!(state.bundled_present);
+        assert!(!state.installed_present);
+    }
+
+    #[test]
+    fn running_helper_with_matching_identity_is_ready() {
+        let state = classify_helper_availability(
+            true,
+            Some(muxlayer_native_tun::NATIVE_TUN_VERSION),
+            true,
+            true,
+            Some(true),
+        );
+        assert_eq!(state.state, "ready");
+        assert!(!state.installable);
+    }
+
+    #[test]
+    fn installed_helper_hash_or_protocol_mismatch_is_reported_truthfully() {
+        let by_hash = classify_helper_availability(true, Some(2), true, true, Some(false));
+        assert_eq!(by_hash.state, "version_mismatch");
+        assert!(by_hash.installable);
+
+        let by_version = classify_helper_availability(
+            true,
+            Some(muxlayer_native_tun::NATIVE_TUN_VERSION.wrapping_sub(1)),
+            true,
+            true,
+            Some(true),
+        );
+        assert_eq!(by_version.state, "version_mismatch");
+        assert!(by_version.installable);
+
+        let missing_registration =
+            classify_helper_availability(false, None, true, true, Some(false));
+        assert_eq!(missing_registration.state, "version_mismatch");
+    }
+
+    #[test]
+    fn missing_bundled_helper_is_never_installable_from_this_build() {
+        let state = classify_helper_availability(false, None, false, false, None);
+        assert_eq!(state.state, "unavailable");
+        assert!(!state.installable);
+        assert!(state.detail.is_some());
+    }
+
+    #[test]
+    fn installed_matching_helper_that_is_not_responding_is_unavailable_and_repairable() {
+        let state = classify_helper_availability(false, None, true, true, Some(true));
+        assert_eq!(state.state, "unavailable");
+        assert!(state.installable);
     }
 }

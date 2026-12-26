@@ -20,7 +20,7 @@
 use crate::app::network::NetworkManager;
 use crate::app::state::AppState;
 use crate::storage;
-use muxlayer_network::config::{InboundConfig, Target};
+use muxlayer_network::config::Target;
 use muxlayer_network::GatewayState;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::TrayIconId;
@@ -197,38 +197,135 @@ pub fn start_periodic_refresh(app: AppHandle) {
 struct NetworkTrayState {
     available: bool,
     connected: bool,
-    inbound: InboundConfig,
+    active_mode: String,
+    configured_mode: String,
+    transitional: bool,
+    recovery_state: String,
     target_label: String,
     target: Target,
-    system_proxy_supported: bool,
-    system_proxy_owned: bool,
-    system_proxy_conflict: bool,
     nodes: Vec<(String, String)>,
     groups: Vec<(String, String)>,
 }
 
-// Encode the displayed scope in the action, so an old menu cannot authorize
-// newly enabled takeover modes after a profile change.
-fn connect_action(inbound: &InboundConfig, zh: bool) -> (String, String) {
-    let mut id = String::from("network_connect:");
-    let mut modes = Vec::new();
-    if inbound.system_proxy {
-        id.push('s');
-        modes.push(if zh { "系统代理" } else { "System proxy" });
+fn tray_mode_label(mode: &str, zh: bool) -> &'static str {
+    match mode {
+        "transparent" => {
+            if zh {
+                "智能应用代理"
+            } else {
+                "Smart App Proxy"
+            }
+        }
+        "system_proxy" => {
+            if zh {
+                "系统代理"
+            } else {
+                "System Proxy"
+            }
+        }
+        "tun" => {
+            if zh {
+                "全设备接管（TUN）"
+            } else {
+                "Device Tunnel (TUN)"
+            }
+        }
+        "local_proxy" => {
+            if zh {
+                "仅本地代理"
+            } else {
+                "Local Proxy Only"
+            }
+        }
+        _ => {
+            if zh {
+                "未接管"
+            } else {
+                "Not active"
+            }
+        }
     }
-    if inbound.transparent_enabled {
-        id.push('a');
-        modes.push(if zh {
-            "透明应用代理"
+}
+
+fn tray_network_summary(net: &NetworkTrayState, zh: bool) -> String {
+    let base = if !net.available {
+        if zh {
+            "网络服务：不可用".to_owned()
         } else {
-            "Transparent proxy"
-        });
+            "Network: unavailable".to_owned()
+        }
+    } else if net.connected {
+        let active = if matches!(
+            net.active_mode.as_str(),
+            "system_proxy" | "transparent" | "tun"
+        ) {
+            tray_mode_label(&net.active_mode, zh)
+        } else if net.configured_mode != "local_proxy" {
+            if zh {
+                return append_tray_recovery(
+                    format!(
+                        "代理服务运行中 · 仅本地（已选 {}）",
+                        tray_mode_label(&net.configured_mode, zh)
+                    ),
+                    &net.recovery_state,
+                    zh,
+                );
+            }
+            return append_tray_recovery(
+                format!(
+                    "Proxy Service Running · Local only ({} selected)",
+                    tray_mode_label(&net.configured_mode, zh)
+                ),
+                &net.recovery_state,
+                zh,
+            );
+        } else {
+            tray_mode_label("local_proxy", zh)
+        };
+        if zh {
+            format!("代理服务运行中 · {active}")
+        } else {
+            format!("Proxy Service Running · {active}")
+        }
+    } else if net.active_mode != "none" {
+        if zh {
+            format!("代理服务异常中断 · {}", net.active_mode)
+        } else {
+            format!("Proxy Service interrupted · {}", net.active_mode)
+        }
+    } else if net.configured_mode != "local_proxy" {
+        if zh {
+            format!(
+                "代理服务已停止 · 已选 {}",
+                tray_mode_label(&net.configured_mode, zh)
+            )
+        } else {
+            format!(
+                "Proxy Service Stopped · {} selected",
+                tray_mode_label(&net.configured_mode, zh)
+            )
+        }
+    } else if zh {
+        "代理服务已停止".to_owned()
+    } else {
+        "Proxy Service Stopped".to_owned()
+    };
+    append_tray_recovery(base, &net.recovery_state, zh)
+}
+
+fn append_tray_recovery(base: String, state: &str, zh: bool) -> String {
+    let suffix = match state {
+        "recovering" => Some(if zh { "恢复中" } else { "Recovering" }),
+        "failed" => Some(if zh { "恢复失败" } else { "Recovery failed" }),
+        "conflict" => Some(if zh { "恢复冲突" } else { "Recovery conflict" }),
+        "needs_action" => Some(if zh { "需要处理" } else { "Needs action" }),
+        "done" => Some(if zh { "恢复完成" } else { "Recovered" }),
+        _ => None,
+    };
+    match suffix {
+        Some(suffix) => format!("{base} · {suffix}"),
+        None => base,
     }
-    if inbound.tun_enabled {
-        id.push('t');
-        modes.push("TUN");
-    }
-    (id, modes.join(" / "))
 }
 
 fn network_state_slot() -> &'static std::sync::Mutex<Option<NetworkTrayState>> {
@@ -255,21 +352,39 @@ async fn collect_network_state(app: &AppHandle) -> NetworkTrayState {
     let Ok(view) = service.proxy_center().await else {
         return NetworkTrayState::default();
     };
-    let Ok(profile) = service.get_active_profile() else {
+    let Ok(takeover) =
+        crate::app::commands::network::takeover_view_for_service(&service).await
+    else {
         return NetworkTrayState::default();
     };
+    let active_mode = takeover
+        .get("active_mode")
+        .and_then(|value| value.as_str())
+        .unwrap_or("none")
+        .to_owned();
+    let configured_mode = takeover
+        .get("configured_mode")
+        .and_then(|value| value.as_str())
+        .unwrap_or("local_proxy")
+        .to_owned();
+    let recovery_state = takeover
+        .get("recovery")
+        .and_then(|recovery| recovery.get("state"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("idle")
+        .to_owned();
     NetworkTrayState {
-        inbound: profile.inbound,
         available: true,
         connected: view.gateway.state == GatewayState::Running,
+        active_mode,
+        configured_mode,
+        transitional: takeover
+            .get("transitional")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        recovery_state,
         target_label: view.default_target_label.clone(),
         target: view.default_target.clone(),
-        system_proxy_supported: view.system_proxy.supported,
-        system_proxy_owned: view.system_proxy.owned,
-        system_proxy_conflict: serde_json::to_value(view.system_proxy.state)
-            .ok()
-            .and_then(|value| value.as_str().map(|state| state == "occupied"))
-            .unwrap_or(false),
         nodes: view
             .nodes
             .iter()
@@ -404,85 +519,64 @@ fn build_menu(
 
     // ── Network proxy status & quick controls ──
     let net = &snap.network;
-    let network_label = if !net.available {
-        if zh {
-            "网络中心：未就绪".to_owned()
-        } else {
-            "Network: unavailable".to_owned()
-        }
-    } else if net.connected {
-        if zh {
-            format!("网络代理：已连接 · {}", net.target_label)
-        } else {
-            format!("Network proxy: connected · {}", net.target_label)
-        }
-    } else if zh {
-        "网络代理：未连接".to_owned()
-    } else {
-        "Network proxy: disconnected".to_owned()
-    };
+    let network_label = tray_network_summary(net, zh);
     let network_info = MenuItemBuilder::with_id("info_network", network_label)
         .enabled(false)
         .build(app)?;
-    let (connect_id, scope) = connect_action(&net.inbound, zh);
-    let connect_label = if zh {
-        "连接网络代理"
-    } else {
-        "Connect network proxy"
-    };
     let network_toggle = MenuItemBuilder::with_id(
         if net.connected {
             "network_disconnect"
         } else {
-            &connect_id
+            "network_start_service"
         },
         if !net.available {
             if zh {
-                "网络服务不可用"
+                "代理服务不可用"
             } else {
-                "Network service unavailable"
+                "Proxy Service unavailable"
             }
-            .to_owned()
         } else if net.connected {
             if zh {
-                "断开网络代理"
+                "停止代理服务"
             } else {
-                "Disconnect network proxy"
+                "Stop Proxy Service"
             }
-            .to_owned()
-        } else if scope.is_empty() {
-            connect_label.to_owned()
         } else if zh {
-            format!("确认接管 {scope}")
+            "启动代理服务"
         } else {
-            format!("Confirm takeover: {scope}")
+            "Start Proxy Service"
         },
     )
-    .enabled(net.available)
+    .enabled(net.available && !net.transitional)
     .build(app)?;
-    let proxy_owned = net.system_proxy_owned;
-    let system_proxy_item = CheckMenuItemBuilder::with_id(
-        "network_toggle_system_proxy",
-        if !net.system_proxy_supported {
-            if zh {
-                "系统代理（当前平台不支持）"
-            } else {
-                "System proxy (unsupported)"
-            }
-        } else if net.system_proxy_conflict && !proxy_owned {
-            if zh {
-                "系统代理（被其他应用占用）"
-            } else {
-                "System proxy (occupied by another app)"
-            }
-        } else if zh {
-            "接管系统代理"
+    let mut mode_builder = SubmenuBuilder::new(
+        app,
+        if zh {
+            "接管方式"
         } else {
-            "Take over system proxy"
+            "Takeover mode"
+        },
+    );
+    for mode in ["transparent", "system_proxy", "tun", "local_proxy"] {
+        let item = CheckMenuItemBuilder::with_id(
+            format!("network_mode:{mode}"),
+            tray_mode_label(mode, zh),
+        )
+        .checked(net.active_mode == mode)
+        .enabled(net.available && !net.transitional)
+        .build(app)?;
+        mode_builder = mode_builder.item(&item);
+    }
+    let mode_submenu = mode_builder.build()?;
+    let stop_takeover_item = MenuItemBuilder::with_id(
+        "network_stop_takeover",
+        if zh {
+            "停止接管（保留代理服务）"
+        } else {
+            "Stop takeover (keep Proxy Service)"
         },
     )
-    .checked(proxy_owned)
-    .enabled(net.available && net.connected && net.system_proxy_supported)
+    .enabled(net.available && !net.transitional)
     .build(app)?;
     let mut target_builder = SubmenuBuilder::new(
         app,
@@ -661,16 +755,16 @@ fn build_menu(
         .item(&switch_submenu)
         .separator()
         .item(&network_info);
-    let menu = if !net.connected && !scope.is_empty() {
-        let confirm = SubmenuBuilder::new(app, connect_label)
-            .item(&network_toggle)
-            .build()?;
-        menu.item(&confirm)
+    let menu = menu.item(&network_toggle).item(&mode_submenu);
+    let menu = if matches!(
+        net.active_mode.as_str(),
+        "system_proxy" | "transparent" | "tun"
+    ) {
+        menu.item(&stop_takeover_item)
     } else {
-        menu.item(&network_toggle)
+        menu
     };
     let menu = menu
-        .item(&system_proxy_item)
         .item(&target_submenu)
         .separator()
         .item(&show)
@@ -865,28 +959,32 @@ pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
                 .await
                 .map_err(|error| error.message)?;
             let connected = view.gateway.state == GatewayState::Running;
-            if menu_id.starts_with("network_connect:") || menu_id == "network_disconnect" {
-                let enabled = menu_id.starts_with("network_connect:");
+            if menu_id == "network_start_service" || menu_id == "network_disconnect" {
+                let enabled = menu_id == "network_start_service";
                 if enabled == connected {
                     return Ok(None);
-                }
-                if enabled {
-                    let profile = service
-                        .get_active_profile()
-                        .map_err(|error| error.message)?;
-                    if menu_id != connect_action(&profile.inbound, true).0 {
-                        return Err("接管范围已变化，请重新确认".to_owned());
-                    }
                 }
                 let outcome =
                     crate::app::commands::network::set_gateway_connected(&service, enabled, false)
                         .await
                         .map_err(|error| error.message)?;
                 Ok((!outcome.warnings.is_empty()).then(|| outcome.warnings.join("；")))
-            } else if menu_id == "network_toggle_system_proxy" {
-                let enabled = !view.system_proxy.owned;
-                service
-                    .set_system_proxy(enabled, false)
+            } else if menu_id == "network_stop_takeover" {
+                crate::app::commands::network::apply_takeover_mode_for_service(
+                    &service,
+                    "local_proxy",
+                )
+                .await
+                .map_err(|error| error.message)?;
+                Ok(None)
+            } else if let Some(mode) = menu_id.strip_prefix("network_mode:") {
+                if !matches!(
+                    mode,
+                    "local_proxy" | "system_proxy" | "transparent" | "tun"
+                ) {
+                    return Err("未知的网络接管方式".to_owned());
+                }
+                crate::app::commands::network::apply_takeover_mode_for_service(&service, mode)
                     .await
                     .map_err(|error| error.message)?;
                 Ok(None)
@@ -946,20 +1044,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_confirmation_tracks_the_displayed_takeover_scope() {
-        let mut inbound = InboundConfig::default();
-        let local = connect_action(&inbound, true);
-        assert!(local.1.is_empty());
-        inbound.tun_enabled = true;
-        let tun = connect_action(&inbound, true);
-        assert_ne!(local.0, tun.0);
-        assert_eq!(tun.1, "TUN");
-        inbound.transparent_enabled = true;
-        inbound.system_proxy = true;
-        let all = connect_action(&inbound, true);
-        assert_ne!(all.0, tun.0);
-        assert_eq!(all.0, connect_action(&inbound, false).0);
-        assert_eq!(all.1, "系统代理 / 透明应用代理 / TUN");
+    fn tray_summary_reflects_proxy_service_and_active_mode_truthfully() {
+        let mut net = NetworkTrayState {
+            available: true,
+            connected: true,
+            active_mode: "transparent".to_owned(),
+            configured_mode: "transparent".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            tray_network_summary(&net, true),
+            "代理服务运行中 · 智能应用代理"
+        );
+        assert_eq!(
+            tray_network_summary(&net, false),
+            "Proxy Service Running · Smart App Proxy"
+        );
+        net.connected = false;
+        net.active_mode = "none".to_owned();
+        assert_eq!(
+            tray_network_summary(&net, true),
+            "代理服务已停止 · 已选 智能应用代理"
+        );
+        net.configured_mode = "local_proxy".to_owned();
+        assert_eq!(tray_network_summary(&net, true), "代理服务已停止");
+        assert_eq!(
+            tray_network_summary(&net, false),
+            "Proxy Service Stopped"
+        );
+        net.recovery_state = "failed".to_owned();
+        assert_eq!(
+            tray_network_summary(&net, true),
+            "代理服务已停止 · 恢复失败"
+        );
+        assert_eq!(
+            tray_network_summary(&net, false),
+            "Proxy Service Stopped · Recovery failed"
+        );
+    }
+
+    #[test]
+    fn tray_mode_labels_match_the_unified_mode_names() {
+        assert_eq!(tray_mode_label("transparent", true), "智能应用代理");
+        assert_eq!(tray_mode_label("system_proxy", true), "系统代理");
+        assert_eq!(tray_mode_label("tun", true), "全设备接管（TUN）");
+        assert_eq!(tray_mode_label("local_proxy", true), "仅本地代理");
+        assert_eq!(tray_mode_label("transparent", false), "Smart App Proxy");
+        assert_eq!(tray_mode_label("system_proxy", false), "System Proxy");
+        assert_eq!(tray_mode_label("tun", false), "Device Tunnel (TUN)");
+        assert_eq!(tray_mode_label("local_proxy", false), "Local Proxy Only");
     }
 
     #[test]

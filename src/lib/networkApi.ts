@@ -26,10 +26,13 @@ import type {
   ProxyNode,
   SubscriptionPlanView,
   SystemProxyStatus,
+  TakeoverModeValue,
+  TakeoverView,
   TerminateResult,
   TransparentCenterView,
   TransparentUninstallResult,
   TunCenterView,
+  TunHostStatus,
   UnifiedConnectionsView,
 } from "@/types/network";
 
@@ -169,6 +172,15 @@ export const networkApi = {
     unwrapJson<CoexistenceView>(commands.networkTunCoexistence()),
   setTunEnabled: (enabled: boolean) =>
     unwrapJson<TunCenterView>(commands.networkSetTunEnabled(enabled)),
+  takeoverView: () => unwrapJson<TakeoverView>(commands.networkTakeoverView()),
+  applyTakeoverMode: (mode: TakeoverModeValue, force = false) =>
+    unwrapJson<TakeoverView>(commands.networkApplyTakeoverMode(mode, force)),
+  retryRecovery: () =>
+    unwrapJson<TakeoverView>(commands.networkRetryRecovery()),
+  installTunHelper: () =>
+    unwrapJson<TunHostStatus>(commands.networkInstallTunHelper()),
+  openExtensionSettings: () =>
+    unwrapValue<null>(commands.networkOpenExtensionSettings()),
   probeNode: (nodeId: string) =>
     unwrapJson<unknown>(commands.networkProbeNode(nodeId)),
   probeAll: () => unwrapJson<unknown>(commands.networkProbeAll()),

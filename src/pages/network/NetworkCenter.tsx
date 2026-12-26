@@ -9,7 +9,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { Activity, Bug, Compass, Layers, Settings2, Split } from "lucide-react";
-import { Button, Dialog, Dot, Notice } from "@/components/ui";
+import { Button, Dot, Notice } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -26,7 +26,6 @@ import { Rules } from "./Rules";
 import { Settings } from "./Settings";
 import {
   notifyNetworkChanged,
-  takeoverModes,
   useLocalize,
   useResource,
   useSubmit,
@@ -52,19 +51,21 @@ const groups = [
   },
 ];
 
-const loadOverview = () => networkApi.overview();
+const loadShell = () =>
+  Promise.all([networkApi.overview(), networkApi.takeoverView()]).then(
+    ([overview, takeover]) => ({ overview, takeover })
+  );
 
 export function NetworkCenter() {
   const { t } = useI18n();
   const { section = "" } = useParams();
   const localize = useLocalize();
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [startScope, setStartScope] = useState<string[]>([]);
   const [connectionHistory] = useState(
     () => new Map<string, ConnectionViewState>()
   );
   const submit = useSubmit();
-  const overview = useResource(loadOverview, 2000);
+  const shell = useResource(loadShell, 2000);
   const navigate = useNavigate();
   const location = useLocation();
   // `muxlayer://install-config` deep links: forward to the Proxy page, which
@@ -105,7 +106,8 @@ export function NetworkCenter() {
   const group = groups.find((item) => item.pages.includes(section));
   if (!group)
     return <Navigate replace to={"/network/proxy" + location.search} />;
-  const data = overview.data;
+  const data = shell.data?.overview;
+  const takeover = shell.data?.takeover;
   const state = data?.gateway.state;
   const running = state === "running";
   const transitioning =
@@ -113,24 +115,21 @@ export function NetworkCenter() {
   const fullHeight = ["apps", "connections", "processes", "http"].includes(
     section
   );
-  const toggle = async (confirmed = false) => {
+  const activeModeLabel = takeover
+    ? t(
+        `net.takeover.mode.${
+          takeover.active_mode === "none"
+            ? takeover.configured_mode
+            : takeover.active_mode
+        }`
+      )
+    : null;
+  const toggle = async () => {
     await submit.run(async () => {
-      if (!running) {
-        const { inbound } = await networkApi.getActiveProfile();
-        const modes = takeoverModes(inbound, t);
-        if (
-          modes.length &&
-          (!confirmed || modes.some((mode) => !startScope.includes(mode)))
-        ) {
-          setStartScope(modes);
-          return;
-        }
-      }
-      setStartScope([]);
       const outcome = await networkApi.setConnected(!running, false);
       setWarnings(outcome.warnings);
       notifyNetworkChanged();
-      await overview.refreshSilent();
+      await shell.refreshSilent();
     });
   };
   return (
@@ -207,12 +206,21 @@ export function NetworkCenter() {
                   tone={running ? "live" : transitioning ? "wait" : "neutral"}
                 />
                 {t("net.proxy.local_state", { state: t(`net.state.${state}`) })}
+                {takeover && activeModeLabel && (
+                  <span className="text-text-muted">
+                    {running
+                      ? `· ${activeModeLabel}`
+                      : takeover.configured_mode !== "local_proxy"
+                        ? `· ${t("net.takeover.selected")} ${activeModeLabel}`
+                        : ""}
+                  </span>
+                )}
               </Link>
               {group.key === "proxy" && (
                 <Button
                   kind={running ? "default" : "primary"}
                   busy={submit.busy || transitioning}
-                  disabled={overview.loading}
+                  disabled={shell.loading}
                   onClick={() => void toggle()}
                 >
                   {running ? t("net.disconnect") : t("net.connect")}
@@ -222,31 +230,7 @@ export function NetworkCenter() {
           )}
         </div>
       </div>
-      <Dialog
-        open={
-          startScope.length > 0 && (state === "disabled" || state === "failed")
-        }
-        title={t("net.connect")}
-        onClose={() => setStartScope([])}
-        locked={submit.busy}
-        footer={
-          <>
-            <Button onClick={() => setStartScope([])} disabled={submit.busy}>
-              {t("net.cancel")}
-            </Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              onClick={() => void toggle(true)}
-            >
-              {t("net.confirm")}
-            </Button>
-          </>
-        }
-      >
-        {t("net.proxy.start_scope", { modes: startScope.join(" / ") })}
-      </Dialog>
-      {overview.error && <Notice tone="bad">{overview.error}</Notice>}
+      {shell.error && <Notice tone="bad">{shell.error}</Notice>}
       {warnings.length > 0 && (
         <Notice
           tone="warn"
@@ -259,13 +243,18 @@ export function NetworkCenter() {
           {warnings.map(localize).join(" · ")}
         </Notice>
       )}
-      {data?.system_proxy.recovery_pending && section !== "takeover" && (
-        <Notice tone="warn">
-          <Link to="/network/takeover" className="link">
-            {t("net.proxy.recovery_pending")}
-          </Link>
-        </Notice>
-      )}
+      {(data?.system_proxy.recovery_pending ||
+        (takeover &&
+          ["failed", "conflict", "needs_action"].includes(
+            takeover.recovery.state
+          ))) &&
+        section !== "takeover" && (
+          <Notice tone="warn">
+            <Link to="/network/takeover" className="link">
+              {t("net.takeover.recovery_title")}
+            </Link>
+          </Notice>
+        )}
       <div
         key={section}
         className={cn(
@@ -299,7 +288,7 @@ export function NetworkCenter() {
             section === "diagnostics") && (
             <Settings
               section={section}
-              overview={overview.error ? null : data}
+              overview={shell.error ? null : (data ?? null)}
             />
           )}
         </div>

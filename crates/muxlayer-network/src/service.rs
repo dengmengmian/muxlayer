@@ -4673,6 +4673,70 @@ impl NetworkService {
         self.system_proxy_status_async(&status).await
     }
 
+    /// Persist the active profile's takeover intents without re-applying the
+    /// runtime. Used by the unified takeover coordinator so only one intent is
+    /// stored after a successful switch, while stop-service can keep a paused
+    /// selection. Revision bumps only on a real change.
+    pub fn set_inbound_takeover_intents(
+        &self,
+        system_proxy: bool,
+        transparent: bool,
+        tun: bool,
+    ) -> NetworkResult<()> {
+        let mut config = self.store.load()?;
+        let Some(active_id) = config.active_profile.clone() else {
+            return Ok(());
+        };
+        let Some(profile) = config.profile_mut(&active_id) else {
+            return Ok(());
+        };
+        if profile.inbound.system_proxy == system_proxy
+            && profile.inbound.transparent_enabled == transparent
+            && profile.inbound.tun_enabled == tun
+        {
+            return Ok(());
+        }
+        profile.inbound.system_proxy = system_proxy;
+        profile.inbound.transparent_enabled = transparent;
+        profile.inbound.tun_enabled = tun;
+        profile.revision = profile.revision.saturating_add(1);
+        profile.updated_at_ms = now_ms();
+        self.store.save(&config).map(|_| ())
+    }
+
+    /// Start the shared gateway into local-listener only mode. Persisted
+    /// takeover intents are ignored; takeover mode application is a separate
+    /// explicit step coordinated by the host.
+    pub async fn connect_local_only(&self) -> NetworkResult<ConnectOutcome> {
+        let _op = self.lock_control_state().await?;
+        for mode in [
+            NetworkMode::SystemProxy,
+            NetworkMode::TransparentProxy,
+            NetworkMode::Tun,
+        ] {
+            if self.mode_owns(mode) {
+                return Err(NetworkError::new(
+                    "network_mode_conflict",
+                    "已有接管模式持有系统网络资源，请先停止该接管",
+                ));
+            }
+        }
+        let mut config = self.store.load()?;
+        let mut profile = config
+            .active()
+            .cloned()
+            .ok_or_else(|| NetworkError::new("no_active_profile", "当前没有激活的网络配置"))?;
+        self.refresh_dynamic_outline_on_connect(&mut config, &mut profile)
+            .await?;
+        let status = self.apply_profile_to_runtime(&profile, true).await?;
+        let system_proxy = self.system_proxy_status_async(&status).await?;
+        Ok(ConnectOutcome {
+            status,
+            system_proxy,
+            warnings: Vec::new(),
+        })
+    }
+
     pub async fn set_system_proxy(
         &self,
         enabled: bool,
@@ -6877,5 +6941,78 @@ mod loopback_evidence_tests {
             assert_eq!(s.connections, rows);
             assert!(g.connections.iter().all(|c| c.app_key.is_none()));
         }
+    }
+}
+
+#[cfg(test)]
+mod takeover_intent_tests {
+    use super::*;
+    use crate::secret::MemorySecretStore;
+
+    fn temp_service(tag: &str) -> (PathBuf, Arc<NetworkService>) {
+        let dir = std::env::temp_dir().join(format!(
+            "muxlayer-takeover-intent-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        let service =
+            NetworkService::open_with(&dir, secrets, SystemProxyManager::new(&dir)).unwrap();
+        (dir, service)
+    }
+
+    #[tokio::test]
+    async fn takeover_intents_are_exclusive_and_idempotent_in_persisted_profile() {
+        let (dir, service) = temp_service("persist");
+        let before = service.get_active_profile().unwrap();
+        service
+            .set_inbound_takeover_intents(false, true, false)
+            .unwrap();
+        let selected = service.get_active_profile().unwrap();
+        assert!(!selected.inbound.system_proxy);
+        assert!(selected.inbound.transparent_enabled);
+        assert!(!selected.inbound.tun_enabled);
+        assert_eq!(selected.revision, before.revision + 1);
+        service
+            .set_inbound_takeover_intents(false, true, false)
+            .unwrap();
+        let repeated = service.get_active_profile().unwrap();
+        assert_eq!(repeated.revision, selected.revision);
+        service
+            .set_inbound_takeover_intents(false, false, false)
+            .unwrap();
+        let cleared = service.get_active_profile().unwrap();
+        assert!(!cleared.inbound.system_proxy);
+        assert!(!cleared.inbound.transparent_enabled);
+        assert!(!cleared.inbound.tun_enabled);
+        assert_eq!(cleared.revision, selected.revision + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn local_only_start_ignores_persisted_takeover_intents() {
+        let (dir, service) = temp_service("local-only");
+        service
+            .set_inbound_takeover_intents(true, true, true)
+            .unwrap();
+        let outcome = service.connect_local_only().await.unwrap();
+        assert_eq!(outcome.status.state, GatewayState::Running);
+        assert!(!outcome.system_proxy.owned);
+        assert!(!service.mode_owns(NetworkMode::SystemProxy));
+        assert!(!service.mode_owns(NetworkMode::TransparentProxy));
+        assert!(!service.mode_owns(NetworkMode::Tun));
+        let transparent = service.transparent_status().await.unwrap();
+        assert!(!transparent.bridge_running);
+        let tun = service.tun_status().await.unwrap();
+        assert!(!tun.bridge_running);
+        // Starting the shared gateway must not mutate the paused selection.
+        let profile = service.get_active_profile().unwrap();
+        assert!(profile.inbound.system_proxy);
+        assert!(profile.inbound.transparent_enabled);
+        assert!(profile.inbound.tun_enabled);
+        service.set_connected(false, false).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

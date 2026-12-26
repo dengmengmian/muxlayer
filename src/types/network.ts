@@ -984,6 +984,11 @@ export interface TunHostStatus {
   health_state?: string | null;
   health_detail?: string | null;
   health_consecutive_failures?: number | null;
+  helper_state?: string | null;
+  helper_bundled_present?: boolean | null;
+  helper_installed_present?: boolean | null;
+  helper_installable?: boolean | null;
+  helper_detail?: string | null;
 }
 
 export interface CoexistenceEvidence {
@@ -1118,4 +1123,63 @@ export interface TransparentUninstallResult {
   removed: unknown;
   deactivated: unknown;
   host: TransparentHostStatus;
+}
+
+export type TakeoverModeValue =
+  | "local_proxy"
+  | "system_proxy"
+  | "transparent"
+  | "tun";
+
+export type TakeoverActiveMode = TakeoverModeValue | "none";
+
+export interface TakeoverModeCardView {
+  available: boolean;
+  state: string;
+  detail?: string | null;
+}
+
+export interface TakeoverView {
+  proxy_service: {
+    running: boolean;
+    state: string;
+    listen?: string | null;
+    auto_connect: boolean;
+  };
+  active_mode: TakeoverActiveMode;
+  configured_mode: TakeoverModeValue;
+  transitional: boolean;
+  starting_mode?: TakeoverModeValue | null;
+  modes: {
+    local_proxy: TakeoverModeCardView;
+    system_proxy: TakeoverModeCardView & {
+      raw_state: string;
+      supported: boolean;
+    };
+    transparent: TakeoverModeCardView & {
+      requires_approval: boolean;
+      identity_state?: string | null;
+      installed_version?: string | null;
+      embedded_version?: string | null;
+    };
+    tun: TakeoverModeCardView & {
+      installable: boolean;
+      helper_state: string;
+      bundled_present: boolean;
+      installed_present: boolean;
+      simulated: boolean;
+    };
+  };
+  recovery: {
+    state:
+      | "ready"
+      | "recovering"
+      | "done"
+      | "failed"
+      | "conflict"
+      | "needs_action"
+      | "idle";
+    can_retry: boolean;
+    detail?: string | null;
+  };
 }

@@ -8,7 +8,6 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
 import { renderPage, renderWithProviders } from "@/components/test-utils";
-import { ToastContainer } from "@/components/common/Toast";
 import { networkApi } from "@/lib/networkApi";
 import { NetworkCenter } from "./NetworkCenter";
 import {
@@ -28,6 +27,7 @@ import {
   profile,
   proxyCenter,
   systemProxy,
+  takeoverView,
   transparentCenter,
   tunCenter,
 } from "./testFixtures";
@@ -69,6 +69,11 @@ vi.mock("@/lib/networkApi", () => ({
     tunStatus: vi.fn(),
     tunCoexistence: vi.fn(),
     setTunEnabled: vi.fn(),
+    takeoverView: vi.fn(),
+    applyTakeoverMode: vi.fn(),
+    retryRecovery: vi.fn(),
+    installTunHelper: vi.fn(),
+    openExtensionSettings: vi.fn(),
     probeNode: vi.fn(),
     probeAll: vi.fn(),
     terminateProcess: vi.fn(),
@@ -131,6 +136,13 @@ beforeEach(() => {
   api.tunStatus.mockResolvedValue(tunCenter());
   api.tunCoexistence.mockResolvedValue(coexistenceView());
   api.setTunEnabled.mockResolvedValue(tunCenter());
+  api.takeoverView.mockResolvedValue(takeoverView());
+  api.applyTakeoverMode.mockImplementation(async (mode) =>
+    takeoverView({ active_mode: mode, configured_mode: mode })
+  );
+  api.retryRecovery.mockResolvedValue(takeoverView());
+  api.installTunHelper.mockResolvedValue(tunCenter().host);
+  api.openExtensionSettings.mockResolvedValue(null);
   api.transparentUninstall.mockResolvedValue({
     removed: { ok: true },
     deactivated: { ok: true },
@@ -337,11 +349,11 @@ describe("Network shell", () => {
         .getAllByRole("link")
         .map((link) => link.textContent)
     ).toEqual(["代理", "活动", "分流", "调试", "设置"]);
-    expect(await screen.findByText("本地代理已停止")).toBeInTheDocument();
+    expect(await screen.findByText("代理服务已停止")).toBeInTheDocument();
     expect(screen.queryByText("当前出口")).toBeNull();
     expect(await screen.findByText("接管范围")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "原生 TUN 模式" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "启动本地代理" }));
+    fireEvent.click(screen.getByRole("button", { name: "启动代理服务" }));
     await waitFor(() =>
       expect(api.setConnected).toHaveBeenCalledWith(true, false)
     );
@@ -365,30 +377,31 @@ describe("Network shell", () => {
     }
   });
 
-  it("confirms TUN without claiming a stopped gateway is starting", async () => {
+  it("starts only the local proxy service from the shell without silently applying a saved takeover mode", async () => {
     const prof = profile();
-    prof.inbound.tun_enabled = true;
+    prof.inbound.transparent_enabled = true;
     const stopped = gateway({ state: "disabled", listen: null });
     api.getActiveProfile.mockResolvedValue(prof);
     api.overview.mockResolvedValue(overview({ gateway: stopped }));
     api.proxyCenter.mockResolvedValue(proxyCenter(prof, { gateway: stopped }));
-    const tun = tunCenter();
-    tun.service.enabled = true;
-    tun.service.gateway_ready = false;
-    api.tunStatus.mockResolvedValue(tun);
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "none",
+        configured_mode: "transparent",
+        proxy_service: { running: false, state: "disabled", listen: null },
+      })
+    );
     await open("proxy");
-    await screen.findByText("接管范围");
-    expect(screen.queryByText("启动后仅监听本地端口")).toBeNull();
-    expect(screen.queryByText("启动中")).toBeNull();
-    expect(screen.getByText("启动时同时尝试开启 TUN")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "启动本地代理" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("TUN");
-    expect(api.setConnected).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    expect(await screen.findByText("代理服务已停止")).toBeInTheDocument();
+    expect(screen.getByText(/已选择 智能应用代理/)).toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "启动代理服务" })
+    );
     await waitFor(() =>
       expect(api.setConnected).toHaveBeenCalledWith(true, false)
     );
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("explains the local HTTPS authorization requirement on import", async () => {
@@ -401,48 +414,43 @@ describe("Network shell", () => {
     );
   });
 
-  it("shows the configured takeover scope before starting from any proxy page", async () => {
+  it("switches takeover only through the unified main action after an explicit selection", async () => {
     const prof = profile();
     prof.inbound.system_proxy = true;
-    prof.inbound.transparent_enabled = true;
     api.getActiveProfile.mockResolvedValue(prof);
-    api.overview.mockResolvedValue(
-      overview({ gateway: gateway({ state: "disabled" }) })
+    api.proxyCenter.mockResolvedValue(
+      proxyCenter(prof, {
+        system_proxy: systemProxy({ owned: true, state: "active" }),
+      })
     );
-    await open("groups");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "启动本地代理" })
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "system_proxy",
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "active",
+            available: true,
+            raw_state: "active",
+          },
+        },
+      })
     );
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("系统代理");
-    expect(dialog).toHaveTextContent("透明应用代理");
-    expect(api.setConnected).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(api.setConnected).not.toHaveBeenCalled();
-  });
-
-  it("requires confirmation again if the takeover scope expands", async () => {
-    const prof = profile();
-    prof.inbound.system_proxy = true;
-    prof.inbound.transparent_enabled = false;
-    api.getActiveProfile.mockResolvedValue(prof);
-    api.overview.mockResolvedValue(
-      overview({ gateway: gateway({ state: "disabled" }) })
-    );
-    await open("groups");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "启动本地代理" })
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).not.toHaveTextContent("透明应用代理");
-    prof.inbound.transparent_enabled = true;
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
-    await waitFor(() => expect(dialog).toHaveTextContent("透明应用代理"));
-    expect(api.setConnected).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    await open("takeover");
+    expect(
+      await screen.findByRole("radio", { name: "系统代理" })
+    ).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "智能应用代理" }));
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/将先安全停止当前 系统代理 接管/)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "切换接管方式" }));
     await waitFor(() =>
-      expect(api.setConnected).toHaveBeenCalledWith(true, false)
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("transparent", false)
     );
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+    expect(api.setSystemProxy).not.toHaveBeenCalled();
   });
 
   it("shows partial outcomes when stopping the local proxy", async () => {
@@ -453,7 +461,7 @@ describe("Network shell", () => {
     });
     await open("proxy");
     fireEvent.click(
-      await screen.findByRole("button", { name: "停止本地代理" })
+      await screen.findByRole("button", { name: "停止代理服务" })
     );
     expect(await screen.findByText("系统代理未能正常恢复")).toBeInTheDocument();
     expect(api.setConnected).toHaveBeenCalledWith(false, false);
@@ -473,6 +481,276 @@ describe("Network shell", () => {
   });
 });
 
+describe("Unified network takeover UX", () => {
+  it("keeps proxy service control separate and stops takeover while keeping the service running", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "transparent",
+        configured_mode: "transparent",
+        modes: { transparent: { state: "active", available: true } },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    api.applyTakeoverMode.mockResolvedValue(
+      takeoverView({
+        active_mode: "local_proxy",
+        configured_mode: "local_proxy",
+      })
+    );
+    await open("takeover");
+    fireEvent.click(await screen.findByRole("radio", { name: "仅本地代理" }));
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/将停止当前 智能应用代理 接管/)
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "停止接管并保留代理服务" })
+    );
+    await waitFor(() =>
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("local_proxy", false)
+    );
+    expect(
+      await screen.findByText(/已停止自动接管，代理服务保持运行/)
+    ).toBeVisible();
+    expect(screen.getByTestId("proxy-service-toggle")).toHaveTextContent(
+      "停止代理服务"
+    );
+    expect(api.setConnected).not.toHaveBeenCalled();
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+  });
+
+  it("starts and stops the proxy service independently and surfaces backend warnings", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "system_proxy",
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "active",
+            available: true,
+            raw_state: "active",
+          },
+        },
+      })
+    );
+    api.setConnected.mockResolvedValue({
+      status: gateway({ state: "disabled", listen: null }),
+      system_proxy: systemProxy(),
+      warnings: ["系统代理恢复存在提示"],
+    });
+    await open("takeover");
+    const serviceToggle = await screen.findByTestId("proxy-service-toggle");
+    expect(serviceToggle).toHaveTextContent("停止代理服务");
+    fireEvent.click(serviceToggle);
+    await waitFor(() =>
+      expect(api.setConnected).toHaveBeenCalledWith(false, false)
+    );
+    expect(await screen.findByText(/系统代理恢复存在提示/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/代理服务已停止，相关接管已安全释放/)
+    ).toBeVisible();
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    expect(api.setSystemProxy).not.toHaveBeenCalled();
+  });
+
+  it("enables local proxy only from a stopped service without applying another takeover", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "none",
+        configured_mode: "local_proxy",
+        proxy_service: { running: false, state: "disabled", listen: null },
+      })
+    );
+    api.setConnected.mockResolvedValue({
+      status: gateway({ state: "running", listen: "127.0.0.1:5353" }),
+      system_proxy: systemProxy(),
+      warnings: [],
+    });
+    await open("takeover");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "启用仅本地代理" })
+    );
+    await waitFor(() =>
+      expect(api.setConnected).toHaveBeenCalledWith(true, false)
+    );
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    expect(await screen.findByText(/已启用仅本地代理/)).toBeVisible();
+  });
+
+  it("starts the shared service as part of enabling a selected takeover from stopped state", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "transparent",
+        active_mode: "none",
+        proxy_service: { running: false, state: "disabled", listen: null },
+        modes: {
+          transparent: { state: "not_installed", available: true },
+        },
+      })
+    );
+    api.applyTakeoverMode.mockResolvedValue(
+      takeoverView({
+        active_mode: "transparent",
+        configured_mode: "transparent",
+        modes: { transparent: { state: "active", available: true } },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    await open("takeover");
+    const install = await screen.findByTestId("takeover-main-action");
+    expect(install).toHaveTextContent("安装系统扩展");
+    fireEvent.click(install);
+    await waitFor(() =>
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("transparent", false)
+    );
+    expect(api.setConnected).not.toHaveBeenCalled();
+  });
+
+  it("offers reinstall onboarding for a mismatched TUN network service", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: {
+            state: "version_mismatch",
+            available: false,
+            installable: true,
+            helper_state: "version_mismatch",
+            installed_present: true,
+          },
+        },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByText(/网络服务与当前应用版本不一致/)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新安装网络服务" }));
+    await waitFor(() => expect(api.installTunHelper).toHaveBeenCalled());
+    expect(api.setTunEnabled).not.toHaveBeenCalled();
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+  });
+
+  it("disables repeated apply actions while the unified operation is pending", async () => {
+    let resolvePending!: (value: ReturnType<typeof takeoverView>) => void;
+    const pending = new Promise<ReturnType<typeof takeoverView>>((resolve) => {
+      resolvePending = resolve;
+    });
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "none",
+        configured_mode: "local_proxy",
+        proxy_service: { running: false, state: "disabled", listen: null },
+      })
+    );
+    api.applyTakeoverMode.mockReturnValue(pending);
+    await open("takeover");
+    fireEvent.click(await screen.findByRole("radio", { name: "智能应用代理" }));
+    const action = screen.getByTestId("takeover-main-action");
+    fireEvent.click(action);
+    await waitFor(() => expect(action).toBeDisabled());
+    fireEvent.click(action);
+    expect(api.applyTakeoverMode).toHaveBeenCalledTimes(1);
+    resolvePending(
+      takeoverView({
+        active_mode: "transparent",
+        configured_mode: "transparent",
+        modes: { transparent: { state: "active", available: true } },
+      })
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/已启用智能应用代理接管/)).toBeVisible()
+    );
+  });
+
+  it("keeps the previous active mode truthful when a switch fails", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "system_proxy",
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "active",
+            available: true,
+            raw_state: "active",
+          },
+        },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    api.applyTakeoverMode.mockRejectedValue(new Error("切换失败，已回滚"));
+    await open("takeover");
+    fireEvent.click(await screen.findByRole("radio", { name: "智能应用代理" }));
+    fireEvent.click(screen.getByTestId("takeover-main-action"));
+    expect(await screen.findByText("切换失败，已回滚")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(api.takeoverView.mock.calls.length).toBeGreaterThan(1)
+    );
+    expect(screen.getAllByText("已接管").length).toBeGreaterThan(0);
+    expect(screen.getByRole("radio", { name: "智能应用代理" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "切换接管方式" })).toBeVisible();
+  });
+
+  it("shows backend recovery conflict without offering an unsafe overwrite retry", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        recovery: {
+          state: "conflict",
+          can_retry: false,
+          detail: "第三方设置已保留",
+        },
+      })
+    );
+    await open("takeover");
+    expect(await screen.findByText("第三方设置已保留")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试恢复" })).toBeNull();
+    expect(screen.getByRole("button", { name: "检查恢复状态" })).toBeVisible();
+  });
+
+  it("synchronizes the active unified mode to app policy and connection pages", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "transparent",
+        configured_mode: "transparent",
+        modes: { transparent: { state: "active", available: true } },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    const first = open("apps");
+    const header = await screen.findByRole("link", {
+      name: /代理服务运行中/,
+    });
+    expect(header).toHaveTextContent(/智能应用代理/);
+    first.unmount();
+    open("connections");
+    const link = await screen.findByRole("link", {
+      name: /代理服务运行中/,
+    });
+    expect(link).toHaveTextContent(/智能应用代理/);
+  });
+
+  it("pauses a saved takeover selection when the proxy service stops", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "none",
+        configured_mode: "transparent",
+        proxy_service: { running: false, state: "disabled", listen: null },
+        modes: { transparent: { state: "service_stopped", available: true } },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByRole("radio", { name: "智能应用代理" })
+    ).toBeChecked();
+    expect(await screen.findByText("已保存选择，尚未启用")).toBeInTheDocument();
+    expect(screen.getAllByText("代理服务已停止").length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("button", { name: "启用接管" })
+    ).toBeInTheDocument();
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+  });
+});
+
 describe("Proxy workspace", () => {
   it("probes nodes, persists favorites, adds nodes and forces system proxy takeover", async () => {
     const prof = profile();
@@ -482,6 +760,19 @@ describe("Proxy workspace", () => {
           state: "occupied",
           detail: "被 127.0.0.1:7898 占用",
         }),
+      })
+    );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "conflict",
+            available: false,
+            raw_state: "occupied",
+            detail: "被 127.0.0.1:7898 占用",
+          },
+        },
       })
     );
     await open("proxy");
@@ -514,8 +805,9 @@ describe("Proxy workspace", () => {
       })
     );
     await waitFor(() =>
-      expect(api.setSystemProxy).toHaveBeenCalledWith(true, true)
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("system_proxy", true)
     );
+    expect(api.setSystemProxy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("link", { name: "默认出口" }));
     fireEvent.click(await screen.findByRole("button", { name: "添加节点" }));
@@ -581,7 +873,7 @@ describe("Proxy workspace", () => {
     );
     await open("proxy");
     expect(
-      await screen.findByText("启动后默认直连。导入配置无需启动本地代理。")
+      await screen.findByText("启动后默认直连。导入配置无需启动代理服务。")
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "导入配置" }));
     expect(screen.getByRole("dialog")).toBeVisible();
@@ -986,7 +1278,7 @@ describe("Proxy workspace", () => {
     expect(within(dialog).getByText("仅保留元数据（1）")).toBeInTheDocument();
   });
 
-  it("shows one blocker per unavailable mode and omits idle recovery and empty entry points", async () => {
+  it("shows truthful unavailable states and keeps idle recovery and empty entry points quiet", async () => {
     api.proxyCenter.mockResolvedValue(
       proxyCenter(profile(), {
         app_ingresses: [],
@@ -996,55 +1288,85 @@ describe("Proxy workspace", () => {
         }),
       })
     );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "conflict",
+            available: false,
+            raw_state: "occupied",
+            detail: "其他应用已占用，接管会覆盖原设置",
+          },
+          transparent: {
+            state: "unsupported_build",
+            available: false,
+          },
+          tun: {
+            state: "not_installed",
+            available: false,
+            installable: false,
+            helper_state: "not_installed",
+            bundled_present: false,
+            installed_present: false,
+          },
+        },
+      })
+    );
     await open("takeover");
     expect(await screen.findByText(/接管会覆盖原设置/)).toBeVisible();
     expect(screen.getByRole("button", { name: "强制接管" })).toBeVisible();
     expect(screen.queryByText("网络恢复保护")).toBeNull();
     expect(screen.queryByText(/应用代理入口 0/)).toBeNull();
-    expect(screen.getAllByText("系统代理")).toHaveLength(1);
-    expect(screen.getByText("当前构建未内置系统扩展")).toBeVisible();
     expect(
-      screen.getByText("当前构建缺少可用的原生 TUN 特权服务")
-    ).toBeVisible();
+      screen.getAllByText("当前构建未内置系统扩展").length
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("未安装").length).toBeGreaterThan(0);
     expect(screen.queryByText(/请先.*本地代理/)).toBeNull();
-    const requirements = screen.getByText(/已签名的透明代理系统扩展/);
-    expect(requirements).not.toBeVisible();
-    fireEvent.click(screen.getByText("启用条件"));
-    expect(requirements).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "智能应用代理" }));
+    expect(
+      screen.getByText(
+        "当前构建没有内置透明代理系统扩展，无法启用智能应用代理。"
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "启用接管" })).toBeNull();
   });
 
-  it("shows network recovery protection state and retries a pending restore", async () => {
-    const prof = profile();
-    api.proxyCenter.mockResolvedValue(
-      proxyCenter(prof, {
-        system_proxy: systemProxy({
-          state: "active",
-          owned: true,
-          pending_restore: true,
-          recovery_pending: true,
-          detail: "恢复失败",
-        }),
+  it("shows network recovery state from the backend and retries a pending restore", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        recovery: {
+          state: "failed",
+          can_retry: true,
+          detail: "上次退出未恢复系统代理",
+        },
       })
     );
-    api.setSystemProxy.mockResolvedValue(systemProxy({}));
+    api.retryRecovery.mockResolvedValue(
+      takeoverView({ recovery: { state: "done", can_retry: false } })
+    );
     await open("proxy");
     expect(await screen.findByText("网络恢复保护")).toBeInTheDocument();
-    expect(screen.getAllByText("需要处理").length).toBeGreaterThan(0);
+    expect(screen.getByText("恢复失败")).toBeInTheDocument();
+    expect(screen.getByText("上次退出未恢复系统代理")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试恢复" }));
-    await waitFor(() =>
-      expect(api.setSystemProxy).toHaveBeenCalledWith(false, false)
-    );
+    await waitFor(() => expect(api.retryRecovery).toHaveBeenCalled());
+    expect(api.setSystemProxy).not.toHaveBeenCalled();
   });
 
   it("reports recovery protection as ready while the system proxy is owned", async () => {
-    const prof = profile();
-    api.proxyCenter.mockResolvedValue(
-      proxyCenter(prof, {
-        system_proxy: systemProxy({
-          state: "active",
-          owned: true,
-          pending_restore: true,
-        }),
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "system_proxy",
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            state: "active",
+            available: true,
+            raw_state: "active",
+          },
+        },
+        recovery: { state: "ready", can_retry: false },
       })
     );
     await open("proxy");
@@ -2079,21 +2401,28 @@ describe("Secondary workspaces", () => {
     expect((await screen.findAllByText("Default")).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("link", { name: "终端代理" }));
     expect(
-      await screen.findByText("启动本地代理后即可复制终端命令。")
+      await screen.findByText("启动代理服务后即可复制终端命令。")
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("link", { name: "启动与端口" }));
     fireEvent.click(
-      await screen.findByRole("switch", { name: "连接时接管系统代理" })
+      await screen.findByRole("switch", { name: "启动网络中心时自动连接" })
     );
     expect(screen.queryByLabelText("默认出口")).toBeNull();
     expect(screen.queryByLabelText("分流模式")).toBeNull();
+    expect(
+      screen
+        .getAllByRole("link", { name: /接管方式/ })
+        .some((link) => link.getAttribute("href") === "/network/takeover")
+    ).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "保存基本设置" }));
     await waitFor(() => expect(api.saveProfile).toHaveBeenCalled());
     const saved = last(api.saveProfile.mock.calls)[0] as ReturnType<
       typeof profile
     >;
-    expect(saved.inbound.system_proxy).toBe(true);
+    expect(saved.inbound.auto_connect).toBe(true);
+    // Saving basic settings preserves the unified takeover selection.
+    expect(saved.inbound.system_proxy).toBe(false);
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "保存基本设置" })
@@ -2191,36 +2520,34 @@ describe("M1-R9 transparent app proxy UI", () => {
       ...over,
     });
 
-  it("keeps uninstall out of the proxy page and never calls it when toggling transparent proxy off", async () => {
+  it("keeps uninstall out of the takeover page and stops transparent takeover through the unified action", async () => {
     const live = liveTransparent();
     api.transparentStatus.mockResolvedValue(live);
-    api.setTransparentEnabled.mockResolvedValue(
-      liveTransparent({
-        service: {
-          platform_supported: true,
-          enabled: false,
-          bridge_running: false,
-          gateway_ready: true,
-          socket_path: null,
-          protocol_version: 1,
-          peer_requirement_configured: true,
-          connected_clients: 0,
-          detail: null,
-          bridge: null,
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "transparent",
+        configured_mode: "transparent",
+        modes: {
+          transparent: {
+            state: "active",
+            available: true,
+            identity_state: "match",
+          },
         },
-        host: {
-          ok: true,
-          embedded: true,
-          host_entitlement: true,
-          activation_state: "activated",
-          configured: true,
-          enabled: true,
-          connection_state: "disconnected",
-        },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    api.applyTakeoverMode.mockResolvedValue(
+      takeoverView({
+        active_mode: "local_proxy",
+        configured_mode: "local_proxy",
+        modes: { transparent: { state: "ready", available: true } },
       })
     );
     await open("takeover");
-    await screen.findAllByText("透明应用代理");
+    await screen.findByRole("radio", { name: "智能应用代理" });
+    expect(screen.getByRole("radio", { name: "智能应用代理" })).toBeChecked();
+    expect(screen.getAllByText("已接管").length).toBeGreaterThan(0);
 
     const statusRow = await screen.findByTestId("transparent-extension-status");
     expect(statusRow).toHaveTextContent("已安装 · 已获得系统批准");
@@ -2233,12 +2560,15 @@ describe("M1-R9 transparent app proxy UI", () => {
       "/network/extensions"
     );
 
-    fireEvent.click(screen.getByRole("switch", { name: "透明应用代理开关" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止接管" }));
     await waitFor(() =>
-      expect(api.setTransparentEnabled).toHaveBeenCalledWith(false)
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("local_proxy", false)
     );
-    expect(await screen.findByText("透明应用代理已关闭")).toBeVisible();
+    expect(
+      await screen.findByText(/已停止自动接管，代理服务保持运行/)
+    ).toBeVisible();
     expect(api.transparentUninstall).not.toHaveBeenCalled();
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
   });
 
   it("moves uninstall to advanced settings behind an explicit confirmation dialog", async () => {
@@ -2281,7 +2611,7 @@ describe("M1-R9 transparent app proxy UI", () => {
     );
   });
 
-  it("enables transparent routing with a supported build and ready gateway", async () => {
+  it("enables smart app proxy through the unified takeover action", async () => {
     api.transparentStatus.mockResolvedValue(
       transparentCenter({
         host: {
@@ -2304,133 +2634,119 @@ describe("M1-R9 transparent app proxy UI", () => {
         },
       })
     );
-    api.setTransparentEnabled.mockResolvedValue(
-      transparentCenter({
-        service: {
-          platform_supported: true,
-          enabled: true,
-          bridge_running: true,
-          gateway_ready: true,
-          socket_path: "/tmp/bridge.sock",
-          protocol_version: 1,
-          peer_requirement_configured: true,
-          connected_clients: 1,
-          detail: "active",
-          bridge: null,
-        },
-        host: {
-          ok: true,
-          embedded: true,
-          host_entitlement: true,
-          activation_state: "activated",
-          configured: true,
-          enabled: true,
-          connection_state: "connected",
+    const active = takeoverView({
+      active_mode: "transparent",
+      configured_mode: "transparent",
+      modes: { transparent: { state: "active", available: true } },
+      recovery: { state: "ready", can_retry: false },
+    });
+    api.takeoverView.mockResolvedValue(takeoverView());
+    api.applyTakeoverMode.mockResolvedValue(active);
+    await open("takeover");
+    expect(
+      await screen.findByRole("radio", { name: "智能应用代理" })
+    ).not.toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "智能应用代理" }));
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "启用接管" }));
+    await waitFor(() =>
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("transparent", false)
+    );
+    expect(await screen.findByText(/已启用智能应用代理接管/)).toBeVisible();
+    expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each(["zh", "en"])(
+    "guides extension approval with real actions instead of pretending it is controlled (%s)",
+    async (locale) => {
+      api.takeoverView.mockResolvedValue(
+        takeoverView({
+          configured_mode: "transparent",
+          modes: {
+            transparent: {
+              state: "needs_approval",
+              available: false,
+              requires_approval: true,
+            },
+          },
+        })
+      );
+      localStorage.setItem("agentgate_locale", locale);
+      renderWithProviders(
+        <Routes>
+          <Route path="/network/:section" element={<NetworkCenter />} />
+        </Routes>,
+        { route: "/network/takeover" }
+      );
+      const zh = locale === "zh";
+      expect(
+        await screen.findByText(
+          zh
+            ? /请在“系统设置 → 登录项与扩展 → 网络扩展”中批准 MuxLayer/
+            : /Approve MuxLayer in System Settings/
+        )
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: zh ? "启用接管" : "Enable takeover",
+        })
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: zh ? "打开系统设置" : "Open System Settings",
+        })
+      );
+      await waitFor(() => expect(api.openExtensionSettings).toHaveBeenCalled());
+    }
+  );
+
+  it("reports a starting transparent takeover honestly without claiming it is active", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "local_proxy",
+        configured_mode: "transparent",
+        transitional: true,
+        starting_mode: "transparent",
+        modes: {
+          transparent: {
+            state: "starting",
+            available: false,
+          },
         },
       })
     );
     await open("takeover");
-    expect((await screen.findAllByText("透明应用代理")).length).toBeGreaterThan(
-      0
-    );
-    expect(screen.getByText("启用条件")).toBeVisible();
-    const toggle = screen.getByRole("switch", { name: "透明应用代理开关" });
-    expect(toggle).not.toBeDisabled();
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(api.setTransparentEnabled).toHaveBeenCalledWith(true)
-    );
-    expect(await screen.findByText("透明应用代理已开启")).toBeVisible();
+    expect(
+      await screen.findByRole("radio", { name: "智能应用代理" })
+    ).toBeChecked();
+    expect(screen.getAllByText("正在启动").length).toBeGreaterThan(0);
+    expect(screen.queryByText("已接管")).toBeNull();
+    expect(screen.queryByRole("button", { name: "启用接管" })).toBeNull();
   });
 
-  it.each(["zh", "en"])(
-    "reports a pending transparent start until macOS confirms the connection (%s)",
-    async (locale) => {
-      const off = transparentCenter();
-      off.service.gateway_ready = true;
-      off.host = {
-        ...liveTransparent().host,
-        enabled: false,
-        connection_state: "disconnected",
-      };
-      const pending = liveTransparent();
-      pending.service.connected_clients = 0;
-      pending.host.connection_state = "connecting";
-      api.transparentStatus.mockResolvedValue(off);
-      api.setTransparentEnabled.mockImplementation(async () => {
-        api.transparentStatus.mockResolvedValue(pending);
-        return pending;
-      });
-      localStorage.setItem("agentgate_locale", locale);
-      renderWithProviders(
-        <>
-          <div data-testid="toasts">
-            <ToastContainer />
-          </div>
-          <Routes>
-            <Route path="/network/:section" element={<NetworkCenter />} />
-          </Routes>
-        </>,
-        { route: "/network/takeover" }
-      );
-
-      const zh = locale === "zh";
-      fireEvent.click(
-        await screen.findByRole("switch", {
-          name: zh ? "透明应用代理开关" : "Transparent app proxy switch",
-        })
-      );
-      const toasts = within(screen.getByTestId("toasts"));
-      expect(await toasts.findByRole("status")).toHaveTextContent(
-        zh
-          ? /已请求启动透明应用代理.*等待 macOS 确认连接/
-          : /requested.*waiting for macOS to confirm/i
-      );
-      expect(
-        screen.queryByText(
-          zh ? "透明应用代理已开启" : "Transparent app proxy enabled"
-        )
-      ).toBeNull();
-      expect(
-        await screen.findByText(zh ? "等待系统扩展" : "Waiting for extension")
-      ).toBeVisible();
-    }
-  );
-
-  it.each([
-    { gateway_ready: false, connected_clients: 1 },
-    { gateway_ready: true, connected_clients: 0 },
-  ])(
-    "keeps a connected extension pending without a ready gateway and current client %j",
-    async (service) => {
-      const off = transparentCenter();
-      off.service.gateway_ready = true;
-      off.host = {
-        ...liveTransparent().host,
-        enabled: false,
-        connection_state: "disconnected",
-      };
-      const stale = liveTransparent();
-      Object.assign(stale.service, service);
-      api.transparentStatus.mockResolvedValue(off);
-      api.setTransparentEnabled.mockImplementation(async () => {
-        api.transparentStatus.mockResolvedValue(stale);
-        return stale;
-      });
-      await open("takeover");
-      fireEvent.click(
-        await screen.findByRole("switch", { name: "透明应用代理开关" })
-      );
-      const notice = await screen.findByText(
-        /透明应用代理已开启|已请求启动透明应用代理/
-      );
-      expect(notice).toHaveTextContent(
-        /已请求启动透明应用代理.*等待本地代理就绪/
-      );
-      expect(await screen.findByText("等待本地代理就绪")).toBeVisible();
-      expect(screen.queryByText(/系统扩展尚未连接|透明接管已生效/)).toBeNull();
-    }
-  );
+  it("shows update guidance for an outdated embedded extension", async () => {
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "transparent",
+        modes: {
+          transparent: {
+            state: "outdated",
+            available: true,
+            installed_version: "2.0.21",
+            embedded_version: "2.0.22",
+            identity_state: "version_mismatch",
+          },
+        },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByText(/已安装 2\.0\.21，当前应用 2\.0\.22/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "更新系统扩展" })
+    ).toBeInTheDocument();
+  });
 
   it.each([
     { gateway_ready: false, connected_clients: 1 },
@@ -2554,7 +2870,7 @@ describe("M1-R9 transparent app proxy UI", () => {
 });
 
 describe("M1-R9 native TUN control plane UI", () => {
-  it("does not pretend TUN is available when the native TUN helper is unsigned or missing", async () => {
+  it("shows helper onboarding truthfully and installs the network service through the unified action", async () => {
     api.tunStatus.mockResolvedValue(
       tunCenter({
         service: {
@@ -2573,15 +2889,47 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: {
+            state: "not_installed",
+            available: false,
+            installable: true,
+            helper_state: "not_installed",
+            bundled_present: true,
+            installed_present: false,
+          },
+        },
+      })
+    );
+    api.installTunHelper.mockResolvedValue(
+      tunCenter({
+        host: {
+          ...tunCenter().host,
+          embedded: true,
+          host_entitlement: true,
+          helper_state: "ready",
+          helper_installed_present: true,
+          helper_bundled_present: true,
+        },
+      }).host
+    );
     await open("takeover");
-    const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
-    expect(toggle).toBeDisabled();
     expect(
-      screen.getByText("当前构建缺少可用的原生 TUN 特权服务")
-    ).toBeInTheDocument();
+      await screen.findByRole("radio", { name: "全设备接管（TUN）" })
+    ).toBeChecked();
+    expect(screen.getAllByText("未安装").length).toBeGreaterThan(0);
+    expect(screen.queryByText("已接管")).toBeNull();
+    const install = screen.getByRole("button", { name: "安装网络服务" });
+    fireEvent.click(install);
+    await waitFor(() => expect(api.installTunHelper).toHaveBeenCalled());
+    expect(await screen.findByText("网络服务已安装并确认就绪")).toBeVisible();
+    expect(api.setTunEnabled).not.toHaveBeenCalled();
   });
 
-  it("shows a live TUN session and calls the backend to stop it", async () => {
+  it("shows a live TUN session and stops it through the unified takeover action", async () => {
     const live = tunCenter({
       service: {
         platform_supported: true,
@@ -2607,26 +2955,36 @@ describe("M1-R9 native TUN control plane UI", () => {
         configured: true,
         enabled: true,
         connection_state: "connected",
+        helper_state: "ready",
       },
     });
     api.tunStatus.mockResolvedValue(live);
-    api.setTunEnabled.mockResolvedValue(
-      tunCenter({
-        ...live,
-        service: {
-          ...live.service,
-          enabled: false,
-          mode_state: "disconnected",
-        },
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        active_mode: "tun",
+        configured_mode: "tun",
+        modes: { tun: { state: "active", available: true } },
+        recovery: { state: "ready", can_retry: false },
+      })
+    );
+    api.applyTakeoverMode.mockResolvedValue(
+      takeoverView({
+        active_mode: "local_proxy",
+        configured_mode: "local_proxy",
+        modes: { tun: { state: "ready", available: true } },
       })
     );
     await open("takeover");
-    const toggle = await screen.findByRole("switch", { name: "原生 TUN 模式" });
-    expect(toggle).not.toBeDisabled();
-    expect(await screen.findByText("已接管")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("radio", { name: "全设备接管（TUN）" })
+    ).toBeChecked();
+    expect(screen.getAllByText("已接管").length).toBeGreaterThan(0);
     expect(screen.getByText(/无法提供可靠的软件身份/)).toBeInTheDocument();
-    fireEvent.click(toggle);
-    await waitFor(() => expect(api.setTunEnabled).toHaveBeenCalledWith(false));
+    fireEvent.click(screen.getByRole("button", { name: "停止接管" }));
+    await waitFor(() =>
+      expect(api.applyTakeoverMode).toHaveBeenCalledWith("local_proxy", false)
+    );
+    expect(api.setTunEnabled).not.toHaveBeenCalled();
     expect(api.setTransparentEnabled).not.toHaveBeenCalled();
   });
 
@@ -2660,6 +3018,15 @@ describe("M1-R9 native TUN control plane UI", () => {
           journal_pending: true,
           last_recovery: null,
         },
+      })
+    );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: { state: "recovering", available: false, helper_state: "ready" },
+        },
+        recovery: { state: "recovering", can_retry: false },
       })
     );
     await open("takeover");
@@ -3173,6 +3540,19 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: {
+            state: "simulated",
+            available: true,
+            helper_state: "ready",
+            simulated: true,
+          },
+        },
+      })
+    );
     await open("takeover");
     expect(await screen.findByText("模拟运行")).toBeVisible();
     expect(screen.queryByText("已接管")).toBeNull();
@@ -3189,6 +3569,19 @@ describe("M1-R9 native TUN control plane UI", () => {
     tun.host.simulated = true;
     tun.service.mode_state = "conflict";
     api.tunStatus.mockResolvedValue(tun);
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: {
+            state: "simulated",
+            available: true,
+            helper_state: "ready",
+            simulated: true,
+          },
+        },
+      })
+    );
     await open("takeover");
     expect(await screen.findByText("模拟运行")).toBeVisible();
     expect(screen.getByText(/检测到 TUN 与其他网络接管/)).toBeVisible();
@@ -3225,10 +3618,24 @@ describe("M1-R9 native TUN control plane UI", () => {
         },
       })
     );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "tun",
+        modes: {
+          tun: {
+            state: "conflict",
+            available: false,
+            detail: "third_party_vpn",
+            helper_state: "ready",
+          },
+        },
+        recovery: { state: "conflict", can_retry: false },
+      })
+    );
     await open("takeover");
-    expect(await screen.findByText("网络冲突")).toBeInTheDocument();
+    expect((await screen.findAllByText("存在冲突")).length).toBeGreaterThan(0);
     expect(
-      screen.getByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
+      await screen.findByText(/检测到 TUN 与其他网络接管\/第三方 VPN 冲突/)
     ).toBeInTheDocument();
     const guidance = screen.getByText(/第三方 VPN\/utun 占用了默认路由/);
     expect(guidance).toHaveTextContent(/分流默认路由或 MuxLayer 隧道地址/);
@@ -3250,7 +3657,7 @@ describe("Network interaction safeguards", () => {
         overview({ gateway: gateway({ state: "disabled", listen: null }) })
       );
       await act(async () => vi.advanceTimersByTimeAsync(2100));
-      expect(screen.getByText("本地代理已停止")).toBeVisible();
+      expect(screen.getByText("代理服务已停止")).toBeVisible();
       expect(screen.queryByRole("button", { name: "复制环境变量" })).toBeNull();
       unmount();
     } finally {
@@ -3304,31 +3711,70 @@ describe("Network interaction safeguards", () => {
         system_proxy: systemProxy({ supported: false }),
       })
     );
-    open("takeover");
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "system_proxy",
+        modes: {
+          system_proxy: {
+            supported: false,
+            state: "unsupported",
+            available: false,
+            raw_state: "unsupported",
+          },
+        },
+      })
+    );
+    await open("takeover");
     expect(
-      await screen.findByRole("switch", { name: "系统代理" })
-    ).toBeDisabled();
+      await screen.findByRole("radio", { name: "系统代理" })
+    ).toBeChecked();
+    expect(screen.getAllByText("当前平台不支持").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "启用接管" })).toBeNull();
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
   });
 
-  it("blocks system takeover without a running local listener, but keeps recovery accessible", async () => {
+  it("offers unified enable from a stopped service and keeps conflict recovery accessible", async () => {
     const stopped = gateway({ state: "disabled", listen: null });
     api.overview.mockResolvedValue(overview({ gateway: stopped }));
     api.proxyCenter.mockResolvedValue(
       proxyCenter(profile(), {
         gateway: stopped,
-        system_proxy: systemProxy({ state: "occupied" }),
+        system_proxy: systemProxy({
+          state: "occupied",
+          detail: "被其他应用占用",
+        }),
+      })
+    );
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "system_proxy",
+        active_mode: "none",
+        proxy_service: { running: false, state: "disabled", listen: null },
+        modes: {
+          system_proxy: {
+            state: "conflict",
+            available: false,
+            raw_state: "occupied",
+            detail: "被其他应用占用",
+          },
+        },
+        recovery: {
+          state: "conflict",
+          can_retry: false,
+          detail: "第三方应用占用了系统代理",
+        },
       })
     );
     await open("takeover");
+    expect(await screen.findByText("被其他应用占用")).toBeInTheDocument();
     expect(
-      await screen.findByRole("switch", { name: "系统代理" })
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "强制接管" })).toBeDisabled();
-    expect(screen.getByText("请先启动本地代理")).toBeVisible();
-    expect(
-      screen.getByText(/系统代理只对遵循 macOS 代理设置的应用生效/)
+      screen.getByRole("button", { name: "强制接管" })
     ).toBeInTheDocument();
-    expect(screen.getByText(/透明应用代理或原生 TUN/)).toBeInTheDocument();
+    expect(screen.getByText("第三方应用占用了系统代理")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "检查恢复状态" })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/启动代理服务仅开启本地监听/)).toBeInTheDocument();
   });
 
   it.each([
@@ -3336,7 +3782,7 @@ describe("Network interaction safeguards", () => {
     "host_entitlement",
     "system_extension_install_entitlement",
     "platform_supported",
-  ] as const)("blocks transparent start when %s is missing", async (flag) => {
+  ] as const)("blocks transparent enable when %s is missing", async (flag) => {
     const state = transparentCenter();
     state.service.gateway_ready = true;
     Object.assign(state.host, {
@@ -3348,11 +3794,30 @@ describe("Network interaction safeguards", () => {
       [flag]: false,
     });
     api.transparentStatus.mockResolvedValue(state);
+    const modeState =
+      flag === "platform_supported"
+        ? "unsupported"
+        : flag === "embedded"
+          ? "unsupported_build"
+          : "permission_missing";
+    api.takeoverView.mockResolvedValue(
+      takeoverView({
+        configured_mode: "transparent",
+        modes: {
+          transparent: {
+            state: modeState,
+            available: false,
+          },
+        },
+      })
+    );
     await open("takeover");
     expect(
-      await screen.findByRole("switch", { name: "透明应用代理开关" })
-    ).toBeDisabled();
+      await screen.findByRole("radio", { name: "智能应用代理" })
+    ).toBeChecked();
+    expect(screen.queryByRole("button", { name: "启用接管" })).toBeNull();
     expect(api.setTransparentEnabled).not.toHaveBeenCalled();
+    expect(api.applyTakeoverMode).not.toHaveBeenCalled();
   });
 
   it("only offers terminal commands for a real listener", async () => {

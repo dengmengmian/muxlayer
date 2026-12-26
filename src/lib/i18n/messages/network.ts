@@ -4,7 +4,7 @@ export const network: MessageTable = {
   "shell.network": ["网络", "Network"],
 
   "net.title": ["网络中心", "Network Center"],
-  "net.connect": ["启动本地代理", "Start local proxy"],
+  "net.connect": ["启动代理服务", "Start Proxy Service"],
   "net.group.proxy": ["代理", "Proxy"],
   "net.group.activity": ["活动", "Activity"],
   "net.group.routing": ["分流", "Routing"],
@@ -44,7 +44,7 @@ export const network: MessageTable = {
     "启动后仅监听本地端口",
     "Starts a local listener only",
   ],
-  "net.proxy.local_state": ["本地代理{state}", "Local proxy · {state}"],
+  "net.proxy.local_state": ["代理服务{state}", "Proxy Service · {state}"],
   "net.proxy.direct_mode": [
     "直连模式下，默认出口选择暂不生效。",
     "The default exit is inactive in direct mode.",
@@ -59,7 +59,7 @@ export const network: MessageTable = {
   ],
   "net.apps.actual": ["已有连接出口", "Existing connection exit"],
   "net.apps.no_evidence": ["暂无可验证的连接", "No verified connection yet"],
-  "net.disconnect": ["停止本地代理", "Stop local proxy"],
+  "net.disconnect": ["停止代理服务", "Stop Proxy Service"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
   "net.empty": ["暂无数据", "No data yet"],
   "net.copy": ["复制", "Copy"],
@@ -132,8 +132,8 @@ export const network: MessageTable = {
     "No nodes yet. Import a configuration or add a node manually.",
   ],
   "net.proxy.no_nodes_direct": [
-    "启动后默认直连。导入配置无需启动本地代理。",
-    "The local proxy uses a direct connection by default. You can import without starting it.",
+    "启动后默认直连。导入配置无需启动代理服务。",
+    "The proxy service uses a direct connection by default. You can import without starting it.",
   ],
   "net.proxy.protocol": ["协议", "Protocol"],
   "net.proxy.endpoint": ["端点", "Endpoint"],
@@ -902,8 +902,8 @@ export const network: MessageTable = {
   ],
 
   "net.settings.terminal_hint": [
-    "启动本地代理后即可复制终端命令。",
-    "Start the local proxy to copy terminal commands.",
+    "启动代理服务后即可复制终端命令。",
+    "Start the proxy service to copy terminal commands.",
   ],
   "net.modules.status_effective": ["生效中", "Effective"],
   "net.modules.status_enabled_pending": [
@@ -1730,5 +1730,318 @@ export const network: MessageTable = {
   "net.coexistence.scenario.other": [
     "其他网络状态，详见高级详情。",
     "Other network state; see advanced details.",
+  ],
+
+  // ── Unified network takeover UX ───────────────────────────────
+  "net.takeover.service_title": ["代理服务", "Proxy Service"],
+  "net.takeover.service_running": ["代理服务运行中", "Proxy Service Running"],
+  "net.takeover.service_stopped": ["代理服务已停止", "Proxy Service Stopped"],
+  "net.takeover.service_start": ["启动代理服务", "Start Proxy Service"],
+  "net.takeover.service_stop": ["停止代理服务", "Stop Proxy Service"],
+  "net.takeover.service_started": [
+    "代理服务已启动（仅本地监听）",
+    "Proxy service started (local listener only)",
+  ],
+  "net.takeover.service_stopped_toast": [
+    "代理服务已停止，相关接管已安全释放",
+    "Proxy service stopped and dependent takeovers were released safely",
+  ],
+  "net.takeover.service_listen": ["本地监听地址", "Local listen address"],
+  "net.takeover.service_scope_local": [
+    "代理服务只提供统一网关与本地监听；是否接管系统流量由下方接管方式决定。",
+    "The proxy service only runs the shared gateway and local listener; the takeover mode below decides system traffic capture.",
+  ],
+  "net.takeover.auto_connect_on": [
+    "已开启自动连接：启动网络中心时按已保存的接管方式恢复。",
+    "Auto-connect is on: the saved takeover mode resumes when Network Center starts.",
+  ],
+  "net.takeover.auto_connect_off": [
+    "自动连接未开启：启动网络中心时不会自动启动代理服务或接管。",
+    "Auto-connect is off: starting Network Center will not automatically start the proxy service or takeover.",
+  ],
+  "net.takeover.auto_connect_manage": ["管理自动连接", "Manage auto-connect"],
+  "net.takeover.selection_title": ["接管方式", "Takeover mode"],
+  "net.takeover.selection_hint": [
+    "选择只是确定目标；点击主操作后才会生效，切换时会先安全停止当前接管。",
+    "Selecting only chooses a target; it takes effect through the main action, and switching safely stops the current takeover first.",
+  ],
+  "net.takeover.recommended": ["推荐", "Recommended"],
+  "net.takeover.selected": ["已选择", "Selected"],
+  "net.takeover.active": ["已接管", "Active"],
+  "net.takeover.starting": ["正在启动", "Starting"],
+  "net.takeover.configured_only": [
+    "已保存选择，尚未启用",
+    "Saved selection, not active",
+  ],
+  "net.takeover.mode.transparent": ["智能应用代理", "Smart App Proxy"],
+  "net.takeover.mode.transparent_desc": [
+    "按应用接管系统流量，可识别应用并执行应用策略，适合日常使用。",
+    "Captures system traffic and identifies apps for per-app policies; recommended for daily use.",
+  ],
+  "net.takeover.mode.system_proxy": ["系统代理", "System Proxy"],
+  "net.takeover.mode.system_proxy_desc": [
+    "写入 macOS 系统代理设置；不遵循系统代理的应用不会被接管。",
+    "Sets the macOS system proxy; apps that ignore it are not captured.",
+  ],
+  "net.takeover.mode.tun": ["全设备接管（TUN）", "Device Tunnel (TUN)"],
+  "net.takeover.mode.tun_desc": [
+    "通过原生虚拟网卡接管全部设备流量；无法可靠识别应用。",
+    "Captures all device traffic through a native tunnel interface; app identity is not reliable.",
+  ],
+  "net.takeover.mode.local_proxy": ["仅本地代理", "Local Proxy Only"],
+  "net.takeover.mode.local_proxy_desc": [
+    "只开启统一代理服务的本地监听，不修改系统网络。",
+    "Only opens the shared gateway local listener; no system network changes.",
+  ],
+  "net.takeover.action.enable": ["启用接管", "Enable takeover"],
+  "net.takeover.action.switch": ["切换接管方式", "Switch takeover mode"],
+  "net.takeover.action.stop_takeover": ["停止接管", "Stop takeover"],
+  "net.takeover.action.start_local": [
+    "启用仅本地代理",
+    "Enable Local Proxy Only",
+  ],
+  "net.takeover.action.stop_takeover_local": [
+    "停止接管并保留代理服务",
+    "Stop takeover, keep proxy service",
+  ],
+  "net.takeover.action.install_extension": [
+    "安装系统扩展",
+    "Install system extension",
+  ],
+  "net.takeover.action.update_extension": [
+    "更新系统扩展",
+    "Update system extension",
+  ],
+  "net.takeover.action.retry": ["重试", "Retry"],
+  "net.takeover.action.retry_detection": ["重试检测", "Check again"],
+  "net.takeover.action.open_settings": ["打开系统设置", "Open System Settings"],
+  "net.takeover.action.install_helper": [
+    "安装网络服务",
+    "Install Network Service",
+  ],
+  "net.takeover.action.reinstall_helper": [
+    "重新安装网络服务",
+    "Reinstall Network Service",
+  ],
+  "net.takeover.action.repair_helper": [
+    "修复网络服务",
+    "Repair Network Service",
+  ],
+  "net.takeover.action.waiting_approval": [
+    "等待系统批准",
+    "Waiting for approval",
+  ],
+  "net.takeover.action.force_system": ["强制接管", "Force takeover"],
+  "net.takeover.switch_hint": [
+    "将先安全停止当前 {from} 接管，再启用 {to} 接管。",
+    "This safely stops {from} and then enables {to}.",
+  ],
+  "net.takeover.stop_switch_hint": [
+    "将停止当前 {from} 接管，代理服务保持运行。",
+    "{from} will stop; the proxy service stays running.",
+  ],
+  "net.takeover.applied_toast": ["已启用{mod}接管", "{mod} takeover enabled"],
+  "net.takeover.starting_toast": [
+    "已请求启用{mod}，正在确认实际接管状态",
+    "{mod} requested; verifying the actual takeover state",
+  ],
+  "net.takeover.takeover_stopped_toast": [
+    "已停止自动接管，代理服务保持运行",
+    "Takeover stopped; the proxy service keeps running",
+  ],
+  "net.takeover.local_started_toast": [
+    "已启用仅本地代理",
+    "Local proxy only enabled",
+  ],
+  "net.takeover.state.service_stopped": [
+    "代理服务已停止",
+    "Proxy service stopped",
+  ],
+  "net.takeover.state.ready": ["可启用", "Ready"],
+  "net.takeover.state.active": ["已接管", "Active"],
+  "net.takeover.state.starting": ["正在启动", "Starting"],
+  "net.takeover.state.error": ["启动失败", "Failed"],
+  "net.takeover.state.conflict": ["存在冲突", "Conflict"],
+  "net.takeover.state.unsupported": ["当前平台不支持", "Unsupported"],
+  "net.takeover.state.unsupported_build": [
+    "当前构建未内置系统扩展",
+    "Extension not included in this build",
+  ],
+  "net.takeover.state.permission_missing": [
+    "缺少系统权限",
+    "Required permission missing",
+  ],
+  "net.takeover.state.not_installed": ["未安装", "Not installed"],
+  "net.takeover.state.needs_approval": [
+    "等待系统批准",
+    "Waiting for system approval",
+  ],
+  "net.takeover.state.outdated": ["需要更新", "Update required"],
+  "net.takeover.state.version_mismatch": ["版本不匹配", "Version mismatch"],
+  "net.takeover.state.unavailable": ["不可用", "Unavailable"],
+  "net.takeover.state.recovering": ["正在恢复", "Recovering"],
+  "net.takeover.state.stopping": ["正在停止", "Stopping"],
+  "net.takeover.transparent.needs_approval_hint": [
+    "请在“系统设置 → 登录项与扩展 → 网络扩展”中批准 MuxLayer，然后点击“重试检测”。",
+    "Approve MuxLayer in System Settings → Login Items & Extensions → Network Extensions, then choose Check again.",
+  ],
+  "net.takeover.transparent.not_installed_hint": [
+    "启用时会请求 macOS 安装并批准 MuxLayer 网络扩展；安装不等于已接管。",
+    "Enabling asks macOS to install and approve the MuxLayer network extension; installed never means controlled.",
+  ],
+  "net.takeover.transparent.permission_hint": [
+    "当前应用签名缺少网络扩展权限，请使用完整签名的构建安装包。",
+    "This app signature lacks the Network Extension entitlement; use a fully signed build.",
+  ],
+  "net.takeover.transparent.unsupported_build_hint": [
+    "当前构建没有内置透明代理系统扩展，无法启用智能应用代理。",
+    "This build does not embed the transparent proxy system extension, so Smart App Proxy cannot be enabled.",
+  ],
+  "net.takeover.transparent.error_hint": [
+    "系统扩展未能完成接管，请查看详情并重试；必要时打开高级管理检查。",
+    "The system extension did not complete takeover; inspect details and retry, or open advanced management.",
+  ],
+  "net.takeover.transparent.outdated_action_hint": [
+    "已安装 {installed}，当前应用 {embedded}。点击下方操作更新系统扩展并按 macOS 提示批准。",
+    "Installed {installed}, current app {embedded}. Use the action below to update the extension and approve the macOS prompt.",
+  ],
+  "net.takeover.transparent.ready_hint": [
+    "需要 macOS 批准网络扩展；选择本模式不会立即生效，需确认主操作。",
+    "Requires macOS network extension approval; selecting this mode changes nothing until you confirm the main action.",
+  ],
+  "net.takeover.tun.not_installed_hint": [
+    "尚未安装原生 TUN 网络服务。安装需要管理员授权，并由 macOS 系统对话框确认；没有任意 root 命令。",
+    "The native TUN network service is not installed. Installation requires macOS administrator authorization and is confirmed in the system dialog; no arbitrary root command is used.",
+  ],
+  "net.takeover.tun.version_mismatch_hint": [
+    "已安装的网络服务与当前应用版本不一致，请重新安装后再启用。",
+    "The installed network service does not match this app version; reinstall before enabling.",
+  ],
+  "net.takeover.tun.unavailable_hint": [
+    "已安装的网络服务当前未响应，可重新安装修复或查看高级信息。",
+    "The installed network service is not responding; reinstall to repair or inspect advanced details.",
+  ],
+  "net.takeover.tun.install_success": [
+    "网络服务已安装并确认就绪",
+    "Network service installed and confirmed ready",
+  ],
+  "net.takeover.tun.install_busy_hint": [
+    "TUN 正在使用中，请先停止接管再更新网络服务。",
+    "TUN is in use; stop takeover before updating the network service.",
+  ],
+  "net.takeover.disabled_reason": ["当前不可选择", "Currently unavailable"],
+  "net.takeover.selected_unavailable": [
+    "当前选择的模式尚不可用，请先处理上方提示。",
+    "The selected mode is not available yet; resolve the guidance above first.",
+  ],
+  "net.takeover.local_ready_hint": [
+    "仅监听本地端口，不接管系统流量；应用可手动配置该本地代理端口。",
+    "Only listens on a local port without capturing system traffic; apps can use this local proxy manually.",
+  ],
+  "net.takeover.service_note_local": [
+    "启动代理服务仅开启本地监听，不会静默改成全局、透明或 TUN 接管。",
+    "Starting the proxy service only opens the local listener and never silently switches to global, transparent or TUN takeover.",
+  ],
+  "net.takeover.service_note_stop": [
+    "停止代理服务会先安全停止 TUN、透明代理或系统代理，再关闭统一网关。",
+    "Stopping the proxy service safely stops TUN, transparent or system proxy takeover before closing the shared gateway.",
+  ],
+  "net.takeover.transitional": [
+    "正在切换或确认接管状态…",
+    "Applying or verifying takeover state…",
+  ],
+  "net.takeover.advanced_title": [
+    "高级信息与技术详情",
+    "Advanced information & technical details",
+  ],
+  "net.takeover.advanced_summary": [
+    "查看系统扩展、网络服务、IPC、DNS、Fake-IP、utun、路由、Journal 与 Watchdog 详情",
+    "Inspect system extension, network service, IPC, DNS, Fake-IP, utun, routes, Journal and Watchdog details",
+  ],
+  "net.takeover.advanced_extension": [
+    "系统扩展详情",
+    "System extension details",
+  ],
+  "net.takeover.advanced_host_bundle": ["宿主 Bundle ID", "Host Bundle ID"],
+  "net.takeover.advanced_ext_bundle": ["扩展 Bundle ID", "Extension Bundle ID"],
+  "net.takeover.advanced_versions": [
+    "已安装 / 内置版本",
+    "Installed / embedded versions",
+  ],
+  "net.takeover.advanced_identity": [
+    "扩展身份校验",
+    "Extension identity check",
+  ],
+  "net.takeover.advanced_clients": ["IPC 客户端", "IPC clients"],
+  "net.takeover.advanced_socket": ["IPC 套接字", "IPC socket"],
+  "net.takeover.advanced_dns_fakeip": [
+    "Fake-IP / DNS 解析",
+    "Fake-IP / DNS resolution",
+  ],
+  "net.takeover.advanced_dns_summary": [
+    "Fake-IP {mode} · DNS 查询 {queries}",
+    "Fake-IP {mode} · DNS queries {queries}",
+  ],
+  "net.takeover.advanced_dns_mode_on": ["开启", "on"],
+  "net.takeover.advanced_dns_mode_off": ["关闭", "off"],
+  "net.takeover.advanced_ifname": ["TUN 接口 / MTU", "TUN interface / MTU"],
+  "net.takeover.advanced_routes": ["TUN 路由", "TUN routes"],
+  "net.takeover.advanced_dns_servers": ["TUN DNS", "TUN DNS"],
+  "net.takeover.advanced_journal": ["Journal 状态", "Journal status"],
+  "net.takeover.advanced_watchdog": ["Watchdog 状态", "Watchdog status"],
+  "net.takeover.advanced_helper": ["网络服务状态", "Network service state"],
+  "net.takeover.advanced_helper_detail": [
+    "状态 {state} · 内置 {bundled} · 已安装 {installed} · 可安装 {installable}",
+    "State {state} · bundled {bundled} · installed {installed} · installable {installable}",
+  ],
+  "net.takeover.advanced_yes": ["是", "yes"],
+  "net.takeover.advanced_no": ["否", "no"],
+  "net.takeover.advanced_none": ["无", "none"],
+  "net.takeover.advanced_extensions_link": [
+    "系统扩展高级管理",
+    "System extension advanced management",
+  ],
+  "net.takeover.advanced_diagnostics_link": ["网络诊断", "Network diagnostics"],
+  "net.takeover.advanced_refresh": ["刷新", "Refresh"],
+  "net.takeover.recovery_title": ["网络恢复", "Network recovery"],
+  "net.takeover.recovery_state.ready": ["就绪", "Ready"],
+  "net.takeover.recovery_state.recovering": ["恢复中", "Recovering"],
+  "net.takeover.recovery_state.done": ["恢复完成", "Recovery completed"],
+  "net.takeover.recovery_state.failed": ["恢复失败", "Recovery failed"],
+  "net.takeover.recovery_state.conflict": ["存在冲突", "Conflict"],
+  "net.takeover.recovery_state.needs_action": ["需要处理", "Needs action"],
+  "net.takeover.recovery_state.idle": ["未接管", "Not active"],
+  "net.takeover.recovery_detail.ready": [
+    "当前接管受网络事务日志保护；异常退出时只恢复仍由 MuxLayer 拥有的设置。",
+    "The current takeover is journal-protected; abnormal exits restore only settings still owned by MuxLayer.",
+  ],
+  "net.takeover.recovery_detail.recovering": [
+    "未完成的网络事务正在由独立恢复流程处理，完成前不会启动新的接管。",
+    "An unfinished network transaction is being handled by the independent recovery flow; no new takeover starts until it completes.",
+  ],
+  "net.takeover.recovery_detail.done": [
+    "已清理先前未完成的网络事务；如网络仍异常，请运行网络诊断。",
+    "The unfinished network transaction was cleared; run network diagnostics if connectivity is still abnormal.",
+  ],
+  "net.takeover.recovery_detail.failed": [
+    "网络恢复未完成，当前状态可能不可用；请查看详情并重试或运行恢复脚本。",
+    "Network recovery did not complete; the current state may be unusable. Inspect details and retry or run the recovery script.",
+  ],
+  "net.takeover.recovery_detail.conflict": [
+    "第三方应用修改了系统网络设置；MuxLayer 保留第三方设置且不会覆盖。",
+    "Another app changed the system network settings; MuxLayer preserved the third-party settings and will not overwrite them.",
+  ],
+  "net.takeover.recovery_detail.needs_action": [
+    "网络健康检查或第三方网络变化需要关注，自动回滚不会覆盖第三方设置。",
+    "Health checks or third-party network changes need attention; automatic rollback never overwrites third-party settings.",
+  ],
+  "net.takeover.recovery_detail.idle": [
+    "当前没有需要恢复的系统网络事务。",
+    "There is no system network transaction to restore.",
+  ],
+  "net.takeover.recovery_check": ["检查恢复状态", "Check recovery"],
+  "net.takeover.recovery_retrying": [
+    "正在执行生产恢复流程…",
+    "Running the production recovery flow…",
   ],
 };

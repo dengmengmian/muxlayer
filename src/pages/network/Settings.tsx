@@ -31,11 +31,13 @@ const loadSettings = () =>
     networkApi.getActiveProfile(),
     networkApi.startupWarnings(),
     networkApi.transparentStatus(),
-  ]).then(([config, profile, startupWarnings, transparent]) => ({
+    networkApi.takeoverView(),
+  ]).then(([config, profile, startupWarnings, transparent, takeover]) => ({
     config,
     profile,
     startupWarnings,
     transparent,
+    takeover,
   }));
 
 interface SettingsForm {
@@ -382,17 +384,7 @@ export function Settings({
               />
             )}
           </Field>
-          <div className="flex flex-wrap gap-x-5 gap-y-2">
-            <label className="flex items-center gap-2">
-              <Switch
-                label={t("net.settings.system_proxy")}
-                checked={form.system_proxy}
-                onChange={(checked) =>
-                  setDraft({ ...form, system_proxy: checked })
-                }
-              />
-              {t("net.settings.system_proxy")}
-            </label>
+          <div className="flex flex-col gap-2">
             <label className="flex items-center gap-2">
               <Switch
                 label={t("net.settings.auto_connect")}
@@ -403,6 +395,29 @@ export function Settings({
               />
               {t("net.settings.auto_connect")}
             </label>
+            {res.data?.takeover && (
+              <div className="flex flex-col gap-1 rounded-lg bg-card-secondary p-3 text-xs leading-5 text-text-secondary">
+                <span>
+                  {t(`net.takeover.mode.${res.data.takeover.configured_mode}`)}
+                  {" · "}
+                  {t(
+                    res.data.takeover.active_mode === "none"
+                      ? "net.proxy.recovery_protection_state.idle"
+                      : `net.takeover.mode.${res.data.takeover.active_mode}`
+                  )}
+                </span>
+                <span>
+                  {t(
+                    form.auto_connect
+                      ? "net.takeover.auto_connect_on"
+                      : "net.takeover.auto_connect_off"
+                  )}
+                </span>
+                <Link to="/network/takeover" className="link">
+                  {t("net.tab.takeover")} →
+                </Link>
+              </div>
+            )}
           </div>
           <div className="flex flex-col gap-1.5 rounded-lg bg-card-secondary p-3 text-xs">
             <div>

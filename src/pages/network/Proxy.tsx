@@ -26,7 +26,7 @@ import type {
   ProxyNode,
   Subscription,
   SubscriptionPlanView,
-  SystemProxyStatus,
+  TakeoverModeValue,
   Target,
 } from "@/types/network";
 import {
@@ -38,6 +38,7 @@ import {
   isTransparentLive,
   IssueList,
   newId,
+  notifyNetworkChanged,
   Panel,
   ruleKindLabel,
   TargetSelect,
@@ -87,15 +88,26 @@ const loadProxy = () =>
     networkApi.transparentStatus(),
     networkApi.tunStatus(),
     networkApi.tunCoexistence(),
+    networkApi.takeoverView(),
     networkApi.dnsState(),
   ]).then(
-    ([center, profile, overview, transparent, tun, coexistence, dns]) => ({
+    ([
       center,
       profile,
       overview,
       transparent,
       tun,
       coexistence,
+      takeover,
+      dns,
+    ]) => ({
+      center,
+      profile,
+      overview,
+      transparent,
+      tun,
+      coexistence,
+      takeover,
       dns,
     })
   );
@@ -304,29 +316,17 @@ export function preservedRouteGroups(
   return { lan, tunnels };
 }
 
-export function proxyRecoveryProtection(
-  systemProxy: SystemProxyStatus,
-  transparentLive: boolean
-): {
-  state: "ready" | "attention" | "conflict" | "idle";
-  tone: "live" | "bad" | "warn" | "neutral";
-} {
-  if (systemProxy.recovery_pending) return { state: "attention", tone: "bad" };
-  if (systemProxy.state === "overridden")
-    return { state: "conflict", tone: "warn" };
-  if (systemProxy.state === "failed")
-    return { state: "attention", tone: "bad" };
-  if (systemProxy.owned || transparentLive)
-    return { state: "ready", tone: "live" };
-  return { state: "idle", tone: "neutral" };
-}
-
 export function Proxy({ section }: { section: string }) {
   const { t } = useI18n();
   const localize = useLocalize();
   const res = useResource(loadProxy, 3500);
   const submit = useSubmit();
   const [confirmTakeover, setConfirmTakeover] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<TakeoverModeValue | null>(
+    null
+  );
+  const [serviceWarnings, setServiceWarnings] = useState<string[]>([]);
+  const lastConfigured = useRef<TakeoverModeValue | null>(null);
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
@@ -465,6 +465,14 @@ export function Proxy({ section }: { section: string }) {
 
   const refresh = () => void res.refreshSilent();
   useNetworkChanged(() => void res.refreshSilent());
+  const backendConfigured = res.data?.takeover?.configured_mode;
+  useEffect(() => {
+    if (!backendConfigured) return;
+    if (lastConfigured.current !== backendConfigured) {
+      lastConfigured.current = backendConfigured;
+      setSelectedMode(backendConfigured);
+    }
+  }, [backendConfigured]);
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
     return (
@@ -475,8 +483,16 @@ export function Proxy({ section }: { section: string }) {
         onRetry={() => void res.refresh()}
       />
     );
-  const { center, profile, overview, transparent, tun, coexistence, dns } =
-    res.data;
+  const {
+    center,
+    profile,
+    overview,
+    transparent,
+    tun,
+    coexistence,
+    takeover,
+    dns,
+  } = res.data;
   const transparentService = transparent.service;
   const transparentHost = transparent.host;
   const tunService = tun.service;
@@ -537,31 +553,6 @@ export function Proxy({ section }: { section: string }) {
     (tunHealthFailed ||
       tunService.mode_state === "error" ||
       (tunHost.journal_pending === true && !tunRecoveryCompleted));
-  const tunStatusKey = tunLive
-    ? "net.tun.status.active"
-    : tunService.mode_state === "conflict"
-      ? "net.tun.status.conflict"
-      : tunService.mode_state === "error"
-        ? "net.tun.status.error"
-        : tunService.mode_state === "recovering"
-          ? "net.tun.status.recovering"
-          : tunService.mode_state === "stopping"
-            ? "net.tun.status.stopping"
-            : tunService.mode_state === "starting"
-              ? "net.tun.status.starting"
-              : tunService.enabled
-                ? "net.tun.status.pending"
-                : "net.tun.status.off";
-  const tunStatusTone = tunLive
-    ? "live"
-    : tunService.mode_state === "conflict" || tunService.mode_state === "error"
-      ? "bad"
-      : tunService.enabled ||
-          tunService.mode_state === "starting" ||
-          tunService.mode_state === "stopping" ||
-          tunService.mode_state === "recovering"
-        ? "warn"
-        : "neutral";
   const coexStatus = coexistenceStatus(coexistence);
   const coexBlocking =
     coexistence?.findings.filter((finding) => finding.blocking) ?? [];
@@ -591,19 +582,249 @@ export function Proxy({ section }: { section: string }) {
     );
   };
   const transparentLive = isTransparentLive(transparent);
-  const transparentPending =
-    transparentHost.connection_state === "connected"
-      ? t("net.transparent.status.waiting_gateway")
-      : t("net.transparent.status.pending");
   const transparentPermissionMissing =
     !transparentHost.embedded ||
     !transparentHost.host_entitlement ||
     !transparentHost.system_extension_install_entitlement;
   const extension = extensionStatus(transparentHost);
-  const recovery = proxyRecoveryProtection(
-    center.system_proxy,
-    transparentLive
-  );
+  const modeLabel = (mode: TakeoverModeValue) => t(`net.takeover.mode.${mode}`);
+  const selected = selectedMode ?? takeover.configured_mode;
+  const activeMode = takeover.active_mode;
+  const activeAutoMode: TakeoverModeValue | null =
+    activeMode === "system_proxy" ||
+    activeMode === "transparent" ||
+    activeMode === "tun"
+      ? activeMode
+      : null;
+  const serviceRunning = takeover.proxy_service.running;
+  const modeOrder: TakeoverModeValue[] = [
+    "transparent",
+    "system_proxy",
+    "tun",
+    "local_proxy",
+  ];
+  const modeCardTag = (
+    mode: TakeoverModeValue
+  ): {
+    tone: "live" | "warn" | "bad" | "neutral" | "wait";
+    label: string;
+  } => {
+    const state = takeover.modes[mode].state;
+    if (takeover.starting_mode === mode || state === "starting") {
+      return { tone: "wait", label: t("net.takeover.starting") };
+    }
+    if (activeMode === mode) {
+      return {
+        tone: "live",
+        label:
+          mode === "local_proxy" ? t("net.enabled") : t("net.takeover.active"),
+      };
+    }
+    if (state === "recovering" || state === "stopping") {
+      return { tone: "wait", label: t(`net.takeover.state.${state}`) };
+    }
+    if (state === "conflict" || state === "error") {
+      return {
+        tone: "bad",
+        label: t(`net.takeover.state.${state}`),
+      };
+    }
+    if (
+      state === "needs_approval" ||
+      state === "outdated" ||
+      state === "version_mismatch" ||
+      state === "permission_missing"
+    ) {
+      return {
+        tone: "warn",
+        label: t(`net.takeover.state.${state}`),
+      };
+    }
+    if (state === "simulated") {
+      return { tone: "warn", label: t("net.proxy.simulation") };
+    }
+    if (state === "service_stopped") {
+      return {
+        tone: "neutral",
+        label: t("net.takeover.state.ready"),
+      };
+    }
+    return {
+      tone: "neutral",
+      label: t(`net.takeover.state.${state}`),
+    };
+  };
+  const recovery = takeover.recovery;
+  const recoveryStateLabel = t(`net.takeover.recovery_state.${recovery.state}`);
+  const recoveryTone: "live" | "warn" | "bad" | "neutral" | "wait" =
+    recovery.state === "ready"
+      ? "live"
+      : recovery.state === "recovering"
+        ? "wait"
+        : recovery.state === "failed" || recovery.state === "needs_action"
+          ? "bad"
+          : recovery.state === "conflict"
+            ? "warn"
+            : "neutral";
+  const recoveryDetail = recovery.detail?.trim()
+    ? localize(recovery.detail.trim())
+    : t(`net.takeover.recovery_detail.${recovery.state}`);
+  const performApply = async (
+    mode: TakeoverModeValue,
+    force = false
+  ): Promise<boolean> => {
+    const ok = await submit.run(async () => {
+      const next = await networkApi.applyTakeoverMode(mode, force);
+      setServiceWarnings([]);
+      setSelectedMode(next.configured_mode);
+      lastConfigured.current = next.configured_mode;
+      notifyNetworkChanged();
+      if (mode === "local_proxy") {
+        toast("success", t("net.takeover.takeover_stopped_toast"));
+      } else if (next.active_mode === mode) {
+        toast(
+          "success",
+          t("net.takeover.applied_toast", { mod: modeLabel(mode) })
+        );
+      } else {
+        toast(
+          "warning",
+          t("net.takeover.starting_toast", { mod: modeLabel(mode) })
+        );
+      }
+    });
+    refresh();
+    return ok;
+  };
+  const toggleProxyService = () => {
+    const nextEnabled = !serviceRunning;
+    void submit
+      .run(async () => {
+        const outcome = await networkApi.setConnected(nextEnabled, false);
+        setServiceWarnings(outcome.warnings ?? []);
+        notifyNetworkChanged();
+        toast(
+          "success",
+          nextEnabled
+            ? t("net.takeover.service_started")
+            : t("net.takeover.service_stopped_toast")
+        );
+      })
+      .then(() => refresh());
+  };
+  const installTunNetworkService = () => {
+    void submit
+      .run(async () => {
+        await networkApi.installTunHelper();
+        notifyNetworkChanged();
+        toast("success", t("net.takeover.tun.install_success"));
+      })
+      .then(() => refresh());
+  };
+  const openExtensionSystemSettings = () => {
+    void submit.run(() => networkApi.openExtensionSettings());
+  };
+  const retryNetworkRecovery = () => {
+    void submit
+      .run(async () => {
+        const next = await networkApi.retryRecovery();
+        lastConfigured.current = next.configured_mode;
+        setSelectedMode(next.configured_mode);
+        notifyNetworkChanged();
+        toast("success", t("net.proxy.recovery_retry_done"));
+      })
+      .then(() => refresh());
+  };
+  let mainAction:
+    | {
+        kind: "apply";
+        mode: TakeoverModeValue;
+        labelKey: string;
+      }
+    | { kind: "service-start"; labelKey: string }
+    | null = null;
+  let mainHint: string | null = null;
+  if (selected === "local_proxy") {
+    if (activeAutoMode) {
+      mainAction = {
+        kind: "apply",
+        mode: "local_proxy",
+        labelKey: "net.takeover.action.stop_takeover_local",
+      };
+      mainHint = t("net.takeover.stop_switch_hint", {
+        from: modeLabel(activeAutoMode),
+      });
+    } else if (!serviceRunning) {
+      mainAction = {
+        kind: "service-start",
+        labelKey: "net.takeover.action.start_local",
+      };
+      mainHint = t("net.takeover.local_ready_hint");
+    } else {
+      mainHint = t("net.takeover.local_ready_hint");
+    }
+  } else {
+    const card = takeover.modes[selected];
+    if (activeMode === selected) {
+      mainAction = {
+        kind: "apply",
+        mode: "local_proxy",
+        labelKey: "net.takeover.action.stop_takeover",
+      };
+      mainHint = t("net.takeover.stop_switch_hint", {
+        from: modeLabel(selected),
+      });
+    } else if (!card.available) {
+      mainAction = null;
+      mainHint =
+        selected === "transparent" && card.state === "needs_approval"
+          ? null
+          : selected === "tun" &&
+              ["not_installed", "version_mismatch", "unavailable"].includes(
+                card.state
+              )
+            ? null
+            : selected === "system_proxy" && card.state === "conflict"
+              ? null
+              : t("net.takeover.selected_unavailable");
+    } else {
+      let labelKey = activeAutoMode
+        ? "net.takeover.action.switch"
+        : "net.takeover.action.enable";
+      if (selected === "transparent" && card.state === "not_installed") {
+        labelKey = "net.takeover.action.install_extension";
+      } else if (selected === "transparent" && card.state === "outdated") {
+        labelKey = "net.takeover.action.update_extension";
+      } else if (
+        (selected === "system_proxy" || selected === "tun") &&
+        card.state === "error"
+      ) {
+        labelKey = "net.takeover.action.retry";
+      }
+      mainAction = { kind: "apply", mode: selected, labelKey };
+      if (activeAutoMode) {
+        mainHint = t("net.takeover.switch_hint", {
+          from: modeLabel(activeAutoMode),
+          to: modeLabel(selected),
+        });
+      }
+    }
+  }
+  const performMainAction = () => {
+    if (!mainAction) return;
+    if (mainAction.kind === "service-start") {
+      void submit
+        .run(async () => {
+          const outcome = await networkApi.setConnected(true, false);
+          setServiceWarnings(outcome.warnings ?? []);
+          notifyNetworkChanged();
+          toast("success", t("net.takeover.local_started_toast"));
+        })
+        .then(() => refresh());
+      return;
+    }
+    void performApply(mainAction.mode, false);
+  };
   const nodes = profile.nodes
     .filter((node) => node.enabled)
     .map((node) => ({ id: node.id, label: node.label }));
@@ -611,11 +832,6 @@ export function Proxy({ section }: { section: string }) {
     .filter((group) => group.enabled)
     .map((group) => ({ id: group.id, name: group.name }));
   const running = center.gateway.state === "running";
-  const canStartSystemProxy =
-    running &&
-    Boolean(center.gateway.listen) &&
-    center.system_proxy.supported &&
-    center.system_proxy.state !== "unsupported";
   const mutateProfile = async (next: Profile, success?: string) => {
     const ok = await submit.run(() => networkApi.saveProfile(next), success);
     if (ok) refresh();
@@ -863,31 +1079,13 @@ export function Proxy({ section }: { section: string }) {
       <span className="text-text-secondary">
         {t("net.proxy.recovery_protection")}
       </span>
-      <Tag tone={recovery.tone}>
-        {t(`net.proxy.recovery_protection_state.${recovery.state}`)}
-      </Tag>
-      <span className="min-w-0 flex-1 text-text-muted">
-        {t(`net.proxy.recovery_protection_detail.${recovery.state}`)}
-      </span>
-      {center.system_proxy.recovery_pending &&
-        center.system_proxy.state !== "overridden" && (
-          <Button
-            kind="ghost"
-            busy={submit.busy}
-            onClick={() =>
-              void submit
-                .run(
-                  () => networkApi.setSystemProxy(false, false),
-                  t("net.proxy.recovery_retry_done")
-                )
-                .then((ok) => {
-                  if (ok) refresh();
-                })
-            }
-          >
-            {t("net.proxy.recovery_retry")}
-          </Button>
-        )}
+      <Tag tone={recoveryTone}>{recoveryStateLabel}</Tag>
+      <span className="min-w-0 flex-1 text-text-muted">{recoveryDetail}</span>
+      {recovery.can_retry && (
+        <Button kind="ghost" busy={submit.busy} onClick={retryNetworkRecovery}>
+          {t("net.proxy.recovery_retry")}
+        </Button>
+      )}
     </div>
   );
   const nodeList =
@@ -1362,372 +1560,650 @@ export function Proxy({ section }: { section: string }) {
       )}
     </Panel>
   );
-  const takeover = section === "takeover" && (
+  const takeoverSection = section === "takeover" && (
     <>
       <Panel
-        title={t("net.proxy.system_proxy_col")}
+        title={t("net.takeover.service_title")}
         actions={
           <>
-            {center.system_proxy.target && (
-              <span className="font-mono text-xs text-text-secondary">
-                {center.system_proxy.target.host}:
-                {center.system_proxy.target.port}
-              </span>
-            )}
-            <Tag tone={center.system_proxy.owned ? "live" : "neutral"}>
-              {t(`net.sysproxy.state.${center.system_proxy.state}`)}
+            <Tag tone={serviceRunning ? "live" : "neutral"}>
+              {serviceRunning
+                ? t("net.takeover.service_running")
+                : t("net.takeover.service_stopped")}
             </Tag>
-            <Switch
-              label={t("net.proxy.system_proxy_switch")}
-              checked={center.system_proxy.owned}
-              disabled={
-                submit.busy ||
-                (!center.system_proxy.owned &&
-                  (!canStartSystemProxy ||
-                    center.system_proxy.state === "occupied"))
-              }
-              onChange={(checked) =>
-                void submit
-                  .run(
-                    () => networkApi.setSystemProxy(checked, false),
-                    checked
-                      ? t("net.proxy.system_proxy_owned")
-                      : t("net.proxy.system_proxy_off")
-                  )
-                  .then(() => refresh())
-              }
-            />
+            <Button
+              data-testid="proxy-service-toggle"
+              kind={serviceRunning ? "default" : "primary"}
+              busy={submit.busy}
+              disabled={takeover.transitional || res.busy}
+              onClick={toggleProxyService}
+            >
+              {serviceRunning
+                ? t("net.takeover.service_stop")
+                : t("net.takeover.service_start")}
+            </Button>
           </>
         }
       >
-        <p className="text-xs text-text-secondary">
-          {t("net.sysproxy.scope_hint")}
-        </p>
-        {!center.system_proxy.owned &&
-          center.system_proxy.supported &&
-          center.system_proxy.state !== "unsupported" &&
-          !canStartSystemProxy && (
-            <p className="text-xs text-text-secondary">
-              {t("net.proxy.need_gateway")}
-            </p>
-          )}
-        {center.system_proxy.state !== "active" &&
-          center.system_proxy.state !== "disabled" && (
-            <Notice
-              tone={center.system_proxy.state === "failed" ? "bad" : "warn"}
-              action={
-                center.system_proxy.state === "occupied" ? (
-                  <Button
-                    busy={submit.busy}
-                    disabled={!canStartSystemProxy}
-                    onClick={() => setConfirmTakeover(true)}
-                  >
-                    {t("net.proxy.system_proxy_force")}
-                  </Button>
-                ) : undefined
-              }
-            >
-              {localize(center.system_proxy.detail)}
-            </Notice>
-          )}
-
-        {recovery.state !== "idle" && recoveryStatus}
-        {center.import_issues.length > 0 && (
-          <Link to="/network/settings" className="link text-xs">
-            {t("net.proxy.import_issues_link", {
-              n: center.import_issues.length,
-            })}{" "}
-            →
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
+          <span className="font-mono">
+            {takeover.proxy_service.listen
+              ? `${t("net.takeover.service_listen")} ${takeover.proxy_service.listen}`
+              : t("net.proxy.local_only")}
+          </span>
+          <span className="min-w-0">
+            {takeover.proxy_service.auto_connect
+              ? t("net.takeover.auto_connect_on")
+              : t("net.takeover.auto_connect_off")}
+          </span>
+          <Link to="/network/settings" className="link">
+            {t("net.takeover.auto_connect_manage")} →
           </Link>
+        </div>
+        <p className="text-xs leading-5 text-text-secondary">
+          {t("net.takeover.service_scope_local")}
+        </p>
+        <p className="text-xs leading-5 text-text-secondary">
+          {serviceRunning
+            ? t("net.takeover.service_note_stop")
+            : t("net.takeover.service_note_local")}
+        </p>
+        {takeover.transitional && (
+          <Notice tone="warn">{t("net.takeover.transitional")}</Notice>
+        )}
+        {serviceWarnings.length > 0 && (
+          <Notice tone="warn">
+            {serviceWarnings.map(localize).join(" · ")}
+          </Notice>
+        )}
+        {!serviceRunning && takeover.configured_mode !== "local_proxy" && (
+          <Notice tone="neutral">{t("net.takeover.configured_only")}</Notice>
         )}
       </Panel>
+
+      <Panel title={t("net.takeover.selection_title")}>
+        <p className="text-xs leading-5 text-text-secondary">
+          {t("net.takeover.selection_hint")}
+        </p>
+        <div
+          className="grid gap-2"
+          role="radiogroup"
+          aria-label={t("net.takeover.selection_title")}
+        >
+          {modeOrder.map((mode) => {
+            const card = takeover.modes[mode];
+            const tagInfo = modeCardTag(mode);
+            const isSelected = selected === mode;
+            const isActive = activeMode === mode;
+            const isStarting =
+              takeover.starting_mode === mode || card.state === "starting";
+            return (
+              <div
+                key={mode}
+                onClick={(event) => {
+                  if (submit.busy) return;
+                  const target = event.target as HTMLElement;
+                  if (target.closest("button,a,select,summary")) return;
+                  setSelectedMode(mode);
+                }}
+                className={
+                  "cursor-pointer rounded-lg border px-3 py-2.5 transition-colors " +
+                  (isSelected
+                    ? "border-accent bg-selected/40 ring-1 ring-accent/30"
+                    : "border-border hover:border-border-strong")
+                }
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id={`takeover-mode-${mode}`}
+                    type="radio"
+                    name="takeover-mode"
+                    className="size-4 accent-accent"
+                    aria-label={modeLabel(mode)}
+                    checked={isSelected}
+                    disabled={submit.busy}
+                    onChange={() => setSelectedMode(mode)}
+                  />
+                  <label
+                    htmlFor={`takeover-mode-${mode}`}
+                    className="cursor-pointer text-sm font-medium"
+                  >
+                    {modeLabel(mode)}
+                  </label>
+                  {mode === "transparent" && (
+                    <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+                      {t("net.takeover.recommended")}
+                    </span>
+                  )}
+                  {isSelected && !isActive && !isStarting && (
+                    <Tag>{t("net.takeover.selected")}</Tag>
+                  )}
+                  <span className="ml-auto">
+                    <Tag tone={tagInfo.tone}>{tagInfo.label}</Tag>
+                  </span>
+                </div>
+                <p className="mt-1 pl-6 text-xs leading-5 text-text-secondary">
+                  {t(`net.takeover.mode.${mode}_desc`)}
+                </p>
+                {isSelected && mode === "transparent" && (
+                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                    {card.state === "needs_approval" && (
+                      <Notice
+                        tone="warn"
+                        action={
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              kind="ghost"
+                              disabled={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openExtensionSystemSettings();
+                              }}
+                            >
+                              {t("net.takeover.action.open_settings")}
+                            </Button>
+                            <Button
+                              kind="ghost"
+                              disabled={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                refresh();
+                              }}
+                            >
+                              {t("net.takeover.action.retry_detection")}
+                            </Button>
+                          </div>
+                        }
+                      >
+                        {t("net.takeover.transparent.needs_approval_hint")}
+                      </Notice>
+                    )}
+                    {card.state === "outdated" && (
+                      <Notice tone="warn">
+                        {t("net.takeover.transparent.outdated_action_hint", {
+                          installed:
+                            takeover.modes.transparent.installed_version ?? "?",
+                          embedded:
+                            takeover.modes.transparent.embedded_version ?? "?",
+                        })}
+                      </Notice>
+                    )}
+                    {card.state === "not_installed" && (
+                      <p className="text-xs leading-5 text-text-secondary">
+                        {t("net.takeover.transparent.not_installed_hint")}
+                      </p>
+                    )}
+                    {card.state === "permission_missing" && (
+                      <p className="text-xs leading-5 text-text-secondary">
+                        {t("net.takeover.transparent.permission_hint")}
+                      </p>
+                    )}
+                    {card.state === "unsupported_build" && (
+                      <p className="text-xs leading-5 text-text-secondary">
+                        {t("net.takeover.transparent.unsupported_build_hint")}
+                      </p>
+                    )}
+                    {card.state === "error" && (
+                      <Notice tone="bad">
+                        {card.detail
+                          ? localize(card.detail)
+                          : t("net.takeover.transparent.error_hint")}
+                      </Notice>
+                    )}
+                  </div>
+                )}
+                {isSelected && mode === "system_proxy" && (
+                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                    {card.state === "conflict" && (
+                      <Notice
+                        tone="warn"
+                        action={
+                          takeover.modes.system_proxy.raw_state ===
+                          "occupied" ? (
+                            <Button
+                              kind="default"
+                              disabled={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setConfirmTakeover(true);
+                              }}
+                            >
+                              {t("net.takeover.action.force_system")}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {card.detail
+                          ? localize(card.detail)
+                          : t("net.takeover.state.conflict")}
+                      </Notice>
+                    )}
+                    {card.state === "error" && (
+                      <Notice tone="bad">
+                        {card.detail
+                          ? localize(card.detail)
+                          : t("net.takeover.state.error")}
+                      </Notice>
+                    )}
+                  </div>
+                )}
+                {isSelected && mode === "tun" && (
+                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                    {card.state === "not_installed" && (
+                      <Notice
+                        tone="warn"
+                        action={
+                          takeover.modes.tun.installable ? (
+                            <Button
+                              kind="primary"
+                              busy={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                installTunNetworkService();
+                              }}
+                            >
+                              {t("net.takeover.action.install_helper")}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {t("net.takeover.tun.not_installed_hint")}
+                      </Notice>
+                    )}
+                    {card.state === "version_mismatch" && (
+                      <Notice
+                        tone="warn"
+                        action={
+                          takeover.modes.tun.installable ? (
+                            <Button
+                              kind="primary"
+                              busy={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                installTunNetworkService();
+                              }}
+                            >
+                              {t("net.takeover.action.reinstall_helper")}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {t("net.takeover.tun.version_mismatch_hint")}
+                      </Notice>
+                    )}
+                    {card.state === "unavailable" && (
+                      <Notice
+                        tone="warn"
+                        action={
+                          takeover.modes.tun.installable ? (
+                            <Button
+                              kind="primary"
+                              busy={submit.busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                installTunNetworkService();
+                              }}
+                            >
+                              {t(
+                                takeover.modes.tun.installed_present
+                                  ? "net.takeover.action.repair_helper"
+                                  : "net.takeover.action.install_helper"
+                              )}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {t("net.takeover.tun.unavailable_hint")}
+                      </Notice>
+                    )}
+                    {(card.state === "conflict" ||
+                      (takeover.modes.tun.simulated &&
+                        tunService.mode_state === "conflict")) && (
+                      <>
+                        <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+                        {tunConflictGuidanceKey(tunService.mode_detail) && (
+                          <p className="text-xs leading-5 text-text-secondary">
+                            {t(tunConflictGuidanceKey(tunService.mode_detail))}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {card.state === "error" && (
+                      <Notice tone="bad">
+                        {card.detail
+                          ? localize(card.detail)
+                          : t("net.takeover.state.error")}
+                      </Notice>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
+          <span className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
+            {mainHint ?? ""}
+          </span>
+          <div className="flex items-center gap-2">
+            {activeAutoMode &&
+              !(
+                mainAction?.kind === "apply" &&
+                mainAction.mode === "local_proxy"
+              ) && (
+                <Button
+                  kind="ghost"
+                  busy={submit.busy}
+                  onClick={() => void performApply("local_proxy")}
+                >
+                  {t("net.takeover.action.stop_takeover")}
+                </Button>
+              )}
+            {mainAction && (
+              <Button
+                data-testid="takeover-main-action"
+                kind="primary"
+                busy={submit.busy}
+                onClick={performMainAction}
+              >
+                {t(mainAction.labelKey)}
+              </Button>
+            )}
+          </div>
+        </div>
+      </Panel>
+
       <Panel
-        title={t("net.transparent.title")}
+        title={t("net.takeover.recovery_title")}
         actions={
           <>
-            <Tag
-              tone={
-                transparentLive
-                  ? "live"
-                  : transparentService.enabled
-                    ? "warn"
-                    : "neutral"
-              }
+            <Tag tone={recoveryTone}>{recoveryStateLabel}</Tag>
+            <Button
+              kind="ghost"
+              disabled={submit.busy}
+              onClick={() => refresh()}
             >
-              {transparentLive
-                ? t("net.transparent.status.active")
-                : transparentService.enabled
-                  ? transparentPending
-                  : t("net.transparent.status.off")}
-            </Tag>
-            <Switch
-              label={t("net.transparent.switch")}
-              checked={transparentService.enabled}
-              disabled={
-                (!transparentService.enabled &&
-                  (!transparentService.gateway_ready ||
-                    transparentPermissionMissing ||
-                    !transparentService.platform_supported)) ||
-                submit.busy
-              }
-              onChange={(checked) =>
-                void submit
-                  .run(async () => {
-                    const result =
-                      await networkApi.setTransparentEnabled(checked);
-                    if (!checked) {
-                      toast("success", t("net.transparent.disabled_toast"));
-                    } else if (isTransparentLive(result)) {
-                      toast("success", t("net.transparent.enabled_toast"));
-                    } else {
-                      toast(
-                        "warning",
-                        result.host.connection_state === "connected"
-                          ? t("net.transparent.start_waiting_gateway_toast")
-                          : t("net.transparent.start_requested_toast")
-                      );
-                    }
-                  })
-                  .then(() => {
-                    refresh();
-                  })
-              }
-            />
+              {t("net.takeover.recovery_check")}
+            </Button>
+            {recovery.can_retry && (
+              <Button busy={submit.busy} onClick={retryNetworkRecovery}>
+                {t("net.proxy.recovery_retry")}
+              </Button>
+            )}
           </>
         }
       >
+        <p className="text-xs leading-5 text-text-secondary">
+          {recoveryDetail}
+        </p>
+      </Panel>
+
+      <details
+        className="rounded-xl border border-border bg-card px-4 py-3 text-xs leading-5 text-text-secondary"
+        data-testid="takeover-advanced-details"
+      >
+        <summary className="cursor-pointer font-medium text-text-primary">
+          {t("net.takeover.advanced_title")}
+        </summary>
+        <p className="mt-1">{t("net.takeover.advanced_summary")}</p>
         <div
-          className="flex flex-wrap items-center gap-2 text-xs"
+          className="mt-2 flex flex-wrap items-center gap-2"
           data-testid="transparent-extension-status"
         >
-          <span className="text-text-secondary">
-            {t("net.transparent.extension_title")}
-          </span>
+          <span>{t("net.transparent.extension_title")}</span>
           <Tag tone={extension.tone}>
             {transparentService.platform_supported
               ? t(extension.labelKey)
               : t("net.sysproxy.state.unsupported")}
           </Tag>
           {transparentService.platform_supported && extension.ready && (
-            <span className="text-text-secondary">
-              {t("net.transparent.extension_status_normal")}
-            </span>
+            <span>{t("net.transparent.extension_status_normal")}</span>
           )}
           <Link to="/network/extensions" className="link ml-auto">
             {t("net.transparent.advanced_management")}
           </Link>
         </div>
-        {transparentService.platform_supported &&
-          transparentHost.identity_match === false &&
-          transparentHost.installed_found && (
-            <Notice tone="warn">
-              {t("net.transparent.extension_outdated_hint", {
-                installed: transparentHost.installed_version ?? "?",
-                embedded: transparentHost.embedded_version ?? "?",
+        <dl className="mt-2 grid gap-1">
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_host_bundle")}</dt>
+            <dd className="break-all font-mono">
+              {transparentHost.host_bundle_id ||
+                t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_ext_bundle")}</dt>
+            <dd className="break-all font-mono">
+              {transparentHost.extension_bundle_id ||
+                t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_versions")}</dt>
+            <dd className="font-mono">
+              {transparentHost.installed_version || "-"} /{" "}
+              {transparentHost.embedded_version || "-"}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_identity")}</dt>
+            <dd className="font-mono">
+              {transparentHost.identity_state || "-"}
+              {transparentHost.installed_found === false
+                ? " · not_installed"
+                : ""}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_clients")}</dt>
+            <dd className="font-mono">
+              {transparentService.connected_clients}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_socket")}</dt>
+            <dd className="break-all font-mono">
+              {transparentService.bridge?.socket_path ||
+                transparentService.socket_path ||
+                t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_helper")}</dt>
+            <dd className="break-all font-mono">
+              {t("net.takeover.advanced_helper_detail", {
+                state: takeover.modes.tun.helper_state,
+                bundled: takeover.modes.tun.bundled_present
+                  ? t("net.takeover.advanced_yes")
+                  : t("net.takeover.advanced_no"),
+                installed: takeover.modes.tun.installed_present
+                  ? t("net.takeover.advanced_yes")
+                  : t("net.takeover.advanced_no"),
+                installable: takeover.modes.tun.installable
+                  ? t("net.takeover.advanced_yes")
+                  : t("net.takeover.advanced_no"),
               })}
-            </Notice>
-          )}
-        {transparentService.platform_supported &&
-          !transparentPermissionMissing &&
-          !transparentService.gateway_ready &&
-          !transparentService.enabled && (
-            <p className="text-xs text-text-secondary">
-              {t("net.proxy.need_gateway")}
+              {tunHost.helper_detail ? ` · ${tunHost.helper_detail}` : ""}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_dns_fakeip")}</dt>
+            <dd className="font-mono">
+              {t("net.takeover.advanced_dns_summary", {
+                mode: profile.dns.fake_ip
+                  ? t("net.takeover.advanced_dns_mode_on")
+                  : t("net.takeover.advanced_dns_mode_off"),
+                queries: dns.ingress.queries,
+              })}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_ifname")}</dt>
+            <dd className="font-mono">
+              {tunHost.ifname
+                ? `${tunHost.ifname} / ${tunHost.mtu ?? "-"}`
+                : t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_routes")}</dt>
+            <dd className="break-all font-mono">
+              {tunHost.tunnel_routes && tunHost.tunnel_routes.length > 0
+                ? tunHost.tunnel_routes.join(", ")
+                : t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_dns_servers")}</dt>
+            <dd className="break-all font-mono">
+              {tunHost.dns_servers && tunHost.dns_servers.length > 0
+                ? tunHost.dns_servers.join(", ")
+                : t("net.takeover.advanced_none")}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_journal")}</dt>
+            <dd className="break-all font-mono">
+              {tunHost.journal_pending ? "pending" : "clear"}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-2">
+            <dt>{t("net.takeover.advanced_watchdog")}</dt>
+            <dd className="break-all font-mono">{tunHealthState || "idle"}</dd>
+          </div>
+        </dl>
+        <div className="mt-2 flex flex-wrap gap-3">
+          <Link to="/network/extensions" className="link">
+            {t("net.takeover.advanced_extensions_link")} →
+          </Link>
+          <Link to="/network/diagnostics" className="link">
+            {t("net.takeover.advanced_diagnostics_link")} →
+          </Link>
+        </div>
+        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-2">
+          {transparentService.platform_supported &&
+            transparentHost.identity_match === false &&
+            transparentHost.installed_found && (
+              <Notice tone="warn">
+                {t("net.transparent.extension_outdated_hint", {
+                  installed: transparentHost.installed_version ?? "?",
+                  embedded: transparentHost.embedded_version ?? "?",
+                })}
+              </Notice>
+            )}
+          {transparentService.enabled &&
+            !transparentLive &&
+            !transparentPermissionMissing && (
+              <Notice tone="warn">
+                {t("net.transparent.waiting_host", {
+                  activation: transparentHost.activation_state,
+                  connection: transparentHost.connection_state,
+                })}
+              </Notice>
+            )}
+          {transparentLive && (
+            <p>
+              {t("net.transparent.dns_summary", {
+                mode: profile.dns.fake_ip
+                  ? t("net.transparent.dns_mode_fake")
+                  : t("net.transparent.dns_mode_direct"),
+                queries: dns.ingress.queries,
+              })}
             </p>
           )}
-        {transparentService.enabled &&
-          !transparentLive &&
-          !transparentPermissionMissing && (
-            <Notice tone="warn">
-              {t("net.transparent.waiting_host", {
-                activation: transparentHost.activation_state,
-                connection: transparentHost.connection_state,
-              })}
-            </Notice>
+          {transparentService.platform_supported &&
+          !transparentPermissionMissing &&
+          !transparentService.gateway_ready &&
+          !transparentService.enabled ? (
+            <p>{t("net.proxy.need_gateway")}</p>
+          ) : null}
+          {tunSimulated && (
+            <Notice tone="warn">{t("net.tun.simulated")}</Notice>
           )}
-        {transparentLive && (
-          <p className="text-xs text-text-secondary">
-            {t("net.transparent.dns_summary", {
-              mode: profile.dns.fake_ip
-                ? t("net.transparent.dns_mode_fake")
-                : t("net.transparent.dns_mode_direct"),
-              queries: dns.ingress.queries,
-            })}
-          </p>
-        )}
-        <details className="text-xs leading-5 text-text-secondary">
-          <summary className="cursor-pointer">
-            {transparentLive
-              ? t("net.transparent.summary_active", {
-                  clients: transparentService.connected_clients,
-                })
-              : t("net.transparent.requirements")}
-          </summary>
-          {transparentLive ? (
+          {!tunSimulated && tunService.enabled && !tunLive && (
             <>
-              <p>{t("net.transparent.active_hint")}</p>
-              <p>{t("net.dns.doh_boundary")}</p>
-            </>
-          ) : (
-            <>
-              <p>{t("net.transparent.summary")}</p>
-              <p>
-                {transparentPermissionMissing
-                  ? t("net.transparent.permission")
-                  : t("net.transparent.hint")}
-              </p>
-              {transparentService.enabled && (
-                <p>DNS · {t("net.transparent.dns_off")}</p>
+              {tunService.mode_state ===
+              "conflict" ? null : tunPermissionMissing ? null : (
+                <Notice tone="warn">
+                  {t("net.tun.waiting_host", {
+                    activation: tunHost.activation_state,
+                    connection: tunHost.connection_state,
+                  })}
+                </Notice>
               )}
             </>
           )}
-        </details>
-      </Panel>
-      <Panel
-        title={t("net.transparent.tun_switch")}
-        actions={
-          <>
-            <Tag tone={tunSimulated ? "warn" : tunStatusTone}>
-              {tunSimulated ? t("net.proxy.simulation") : t(tunStatusKey)}
-            </Tag>
-            <Switch
-              label={t("net.transparent.tun_switch")}
-              checked={tunService.enabled}
-              disabled={
-                submit.busy ||
-                (!tunService.gateway_ready && !tunService.enabled) ||
-                (tunPermissionMissing && !tunService.enabled)
-              }
-              onChange={(checked) =>
-                void submit
-                  .run(
-                    () => networkApi.setTunEnabled(checked),
-                    checked
-                      ? t("net.tun.enabled_toast")
-                      : t("net.tun.disabled_toast")
-                  )
-                  .then(() => {
-                    refresh();
-                  })
-              }
-            />
-          </>
-        }
-      >
-        {tunSimulated && <Notice tone="warn">{t("net.tun.simulated")}</Notice>}
-        {tunService.mode_state === "conflict" ? (
-          <>
-            <Notice tone="bad">{t("net.tun.conflict")}</Notice>
-            {tunConflictGuidanceKey(tunService.mode_detail) && (
-              <p className="text-xs text-text-secondary">
-                {t(tunConflictGuidanceKey(tunService.mode_detail))}
-              </p>
-            )}
-          </>
-        ) : tunSimulated ? null : tunLive ? (
-          <p className="text-xs text-text-secondary">
-            {t("net.tun.active_hint")}
-          </p>
-        ) : tunPermissionMissing ? (
-          <div>
-            <Tag tone="warn">{t("net.tun.permission")}</Tag>
-          </div>
-        ) : tunService.enabled ? (
-          <Notice tone="warn">
-            {t("net.tun.waiting_host", {
-              activation: tunHost.activation_state,
-              connection: tunHost.connection_state,
-            })}
-          </Notice>
-        ) : (
-          !tunService.gateway_ready && (
-            <p className="text-xs text-text-secondary">
-              {t("net.proxy.need_gateway")}
-            </p>
-          )
-        )}
-        {!tunSimulated && tunRecoveryConflict ? (
-          <Notice tone="bad">
-            {t("net.tun.recovery.conflict", {
-              detail: tunHealthDetail || tunRecoveryDetail || "",
-            })}
-          </Notice>
-        ) : !tunSimulated && tunRecovering ? (
-          <Notice tone="warn">{t("net.tun.recovery.recovering")}</Notice>
-        ) : !tunSimulated && tunRecoveryFailed ? (
-          <Notice tone="bad">
-            {t("net.tun.recovery.failed", {
-              detail:
-                tunHealthDetail ||
-                tunService.mode_detail ||
-                tunRecoveryDetail ||
-                "",
-            })}
-          </Notice>
-        ) : !tunSimulated && tunRecoveryCompleted ? (
-          <Notice tone="neutral">
-            {t("net.tun.recovery.completed", {
-              detail: tunHealthDetail || tunRecoveryDetail || "",
-            })}
-          </Notice>
-        ) : !tunSimulated && tunHealthAnomaly ? (
-          <Notice tone="bad">
-            {t("net.tun.health.anomaly", {
-              failures: tunHealthFailures,
-              detail: tunHealthDetail,
-            })}
-          </Notice>
-        ) : !tunSimulated && tunHealthExternal ? (
-          <Notice tone="warn">
-            {t("net.tun.health.external_outage", {
-              detail: tunHealthDetail,
-            })}
-          </Notice>
-        ) : !tunSimulated && tunHealthThirdParty ? (
-          <Notice tone="warn">
-            {t("net.tun.health.third_party_change", {
-              detail: tunHealthDetail,
-            })}
-          </Notice>
-        ) : null}
-        {!tunSimulated && (
-          <details className="text-xs leading-5 text-text-secondary">
-            <summary className="cursor-pointer">
-              {tunLive
-                ? t("net.tun.summary_active", {
-                    clients: tunService.connected_clients,
-                  })
-                : t("net.tun.summary")}
-            </summary>
-            <p>{t("net.transparent.tun_hint")}</p>
-            {tunLive && tunService.stats && (
-              <dl className="mt-1 grid gap-0.5">
-                <div>
-                  {t("net.tun.stats_traffic", {
-                    rx_packets: tunService.stats.packets_in,
-                    rx_bytes: formatBytes(
-                      tunService.stats.tcp_bytes_downloaded
-                    ),
-                    tx_packets: tunService.stats.packets_out,
-                    tx_bytes: formatBytes(tunService.stats.tcp_bytes_uploaded),
-                  })}
-                </div>
-                <div>
-                  {t("net.tun.stats_flows", {
-                    tcp_active: tunService.stats.tcp_connections_active,
-                    tcp_opened: tunService.stats.tcp_connections_opened,
-                    udp_active: tunService.stats.udp_associations_active,
-                    udp_opened: tunService.stats.udp_associations_opened,
-                    dropped:
-                      tunService.stats.packets_invalid +
-                      tunService.stats.packets_dropped,
-                  })}
-                </div>
-              </dl>
-            )}
-          </details>
-        )}
-      </Panel>
+          <p>{t("net.transparent.tun_hint")}</p>
+          {tunLive && <p>{t("net.tun.active_hint")}</p>}
+          {!tunSimulated && tunRecoveryConflict ? (
+            <Notice tone="bad">
+              {t("net.tun.recovery.conflict", {
+                detail: tunHealthDetail || tunRecoveryDetail || "",
+              })}
+            </Notice>
+          ) : !tunSimulated && tunRecovering ? (
+            <Notice tone="warn">{t("net.tun.recovery.recovering")}</Notice>
+          ) : !tunSimulated && tunRecoveryFailed ? (
+            <Notice tone="bad">
+              {t("net.tun.recovery.failed", {
+                detail:
+                  tunHealthDetail ||
+                  tunService.mode_detail ||
+                  tunRecoveryDetail ||
+                  "",
+              })}
+            </Notice>
+          ) : !tunSimulated && tunRecoveryCompleted ? (
+            <Notice tone="neutral">
+              {t("net.tun.recovery.completed", {
+                detail: tunHealthDetail || tunRecoveryDetail || "",
+              })}
+            </Notice>
+          ) : !tunSimulated && tunHealthAnomaly ? (
+            <Notice tone="bad">
+              {t("net.tun.health.anomaly", {
+                failures: tunHealthFailures,
+                detail: tunHealthDetail,
+              })}
+            </Notice>
+          ) : !tunSimulated && tunHealthExternal ? (
+            <Notice tone="warn">
+              {t("net.tun.health.external_outage", {
+                detail: tunHealthDetail,
+              })}
+            </Notice>
+          ) : !tunSimulated && tunHealthThirdParty ? (
+            <Notice tone="warn">
+              {t("net.tun.health.third_party_change", {
+                detail: tunHealthDetail,
+              })}
+            </Notice>
+          ) : null}
+          {!tunSimulated && tunLive && tunService.stats && (
+            <dl className="mt-1 grid gap-0.5">
+              <div>
+                {t("net.tun.stats_traffic", {
+                  rx_packets: tunService.stats.packets_in,
+                  rx_bytes: formatBytes(tunService.stats.tcp_bytes_downloaded),
+                  tx_packets: tunService.stats.packets_out,
+                  tx_bytes: formatBytes(tunService.stats.tcp_bytes_uploaded),
+                })}
+              </div>
+              <div>
+                {t("net.tun.stats_flows", {
+                  tcp_active: tunService.stats.tcp_connections_active,
+                  tcp_opened: tunService.stats.tcp_connections_opened,
+                  udp_active: tunService.stats.udp_associations_active,
+                  udp_opened: tunService.stats.udp_associations_opened,
+                  dropped:
+                    tunService.stats.packets_invalid +
+                    tunService.stats.packets_dropped,
+                })}
+              </div>
+            </dl>
+          )}
+        </div>
+      </details>
       <Panel
         title={t("net.coexistence.title")}
         actions={
@@ -2197,40 +2673,18 @@ export function Proxy({ section }: { section: string }) {
             >
               <dl className="divide-y divide-border text-[13px]">
                 <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>{t("net.proxy.system_proxy_col")}</dt>
+                  <dt>{t("net.takeover.selection_title")}</dt>
                   <dd>
-                    <Tag
-                      tone={
-                        center.system_proxy.owned
-                          ? "live"
-                          : center.system_proxy.state === "occupied"
-                            ? "warn"
-                            : "neutral"
-                      }
-                    >
-                      {t(`net.sysproxy.state.${center.system_proxy.state}`)}
+                    <Tag tone={activeAutoMode ? "live" : "neutral"}>
+                      {activeMode === "none"
+                        ? t("net.proxy.recovery_protection_state.idle")
+                        : modeLabel(activeMode)}
                     </Tag>
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>{t("net.transparent.title")}</dt>
-                  <dd>
-                    {transparentLive
-                      ? t("net.transparent.status.active")
-                      : transparentService.enabled
-                        ? transparentPending
-                        : transparentPermissionMissing
-                          ? t("net.proxy.unavailable_build")
-                          : t("net.transparent.status.off")}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>TUN</dt>
-                  <dd>
-                    {tunSimulated && tunService.enabled
-                      ? t("net.proxy.simulation")
-                      : t(tunStatusKey)}
-                  </dd>
+                  <dt>{t("net.takeover.selected")}</dt>
+                  <dd>{modeLabel(takeover.configured_mode)}</dd>
                 </div>
                 <div className="flex items-center justify-between gap-2 py-2.5">
                   <dt>{t("net.coexistence.title")}</dt>
@@ -2243,17 +2697,10 @@ export function Proxy({ section }: { section: string }) {
               </dl>
               <p className="rounded-lg bg-card-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
                 {running
-                  ? center.gateway.listen
-                  : startModes.length
-                    ? t("net.proxy.start_scope", {
-                        modes: startModes.join(" / "),
-                      })
-                    : t("net.proxy.local_only")}
+                  ? takeover.proxy_service.listen
+                  : t("net.proxy.local_only")}
               </p>
-              {(center.system_proxy.owned ||
-                center.system_proxy.recovery_pending ||
-                recovery.state === "conflict") &&
-                recoveryStatus}
+              {recovery.state !== "idle" && recoveryStatus}
             </Panel>
             <Panel
               title={t("net.proxy.system_traffic")}
@@ -2289,7 +2736,7 @@ export function Proxy({ section }: { section: string }) {
       )}
       {groupList}
       {subscriptionList}
-      {takeover}
+      {takeoverSection}
       <Dialog
         open={confirmTakeover}
         title={t("net.proxy.system_proxy_force")}
@@ -2306,15 +2753,10 @@ export function Proxy({ section }: { section: string }) {
             <Button
               kind="primary"
               busy={submit.busy}
-              disabled={
-                !canStartSystemProxy || center.system_proxy.state !== "occupied"
-              }
+              disabled={submit.busy}
               onClick={async () => {
-                const ok = await submit.run(() =>
-                  networkApi.setSystemProxy(true, true)
-                );
+                const ok = await performApply("system_proxy", true);
                 if (ok) setConfirmTakeover(false);
-                refresh();
               }}
             >
               {t("net.proxy.force_confirm")}
