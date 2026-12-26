@@ -21,10 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use md5::{Digest as Md5Digest, Md5};
 use meshvia_types::{ErrorCode, MeshError};
 use sha2::{Digest as Sha2Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
-use tokio_rustls::client::TlsStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::proxy::{self, NativeProxyConfig, ProxyHandshake, ProxyProbe, ProxyTarget};
@@ -39,6 +37,7 @@ const CMD_UPDATE_PADDING_SCHEME: u8 = 6;
 const CMD_SYNACK: u8 = 7;
 const CMD_HEART_REQUEST: u8 = 8;
 const CMD_HEART_RESPONSE: u8 = 9;
+const CMD_SERVER_SETTINGS: u8 = 10;
 
 const FRAME_HEADER_LEN: usize = 7;
 const MAX_FRAME_PAYLOAD: usize = u16::MAX as usize;
@@ -46,6 +45,7 @@ const AUTH_PADDING_LEN: usize = 30;
 const FRAME_CHANNEL_CAPACITY: usize = 256;
 const STREAM_CHANNEL_CAPACITY: usize = 64;
 const IDLE_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_IDLE_SESSIONS: usize = 8;
 const MAX_PASSWORD_LEN: usize = 1024;
 
@@ -124,8 +124,11 @@ enum StreamEvent {
     Close(String),
 }
 
+#[derive(Default)]
 struct StreamTable {
     closed: bool,
+    peer_v2: bool,
+    heartbeat: Option<(u32, oneshot::Sender<()>)>,
     streams: HashMap<u32, mpsc::Sender<StreamEvent>>,
 }
 
@@ -256,7 +259,7 @@ impl AnyTlsClient {
         state.idle.retain(|entry| entry.seq != seq);
     }
 
-    async fn acquire_session(self: &Arc<Self>) -> Result<Arc<AnyTlsSession>, MeshError> {
+    async fn acquire_session(self: &Arc<Self>) -> Result<PendingSession, MeshError> {
         let idle_candidate = {
             let mut state = self.lock_state();
             let now = Instant::now();
@@ -302,8 +305,12 @@ impl AnyTlsClient {
             found
         };
         if let Some(session) = idle_candidate {
-            session.active.fetch_add(1, Ordering::SeqCst);
-            return Ok(session);
+            let pending = PendingSession::new(session);
+            if pending.session.confirm_idle(self.timeout).await {
+                return Ok(pending);
+            }
+            // No SYN or target has been sent. Dial a fresh TLS connection
+            // instead of probing more stale sessions for this request.
         }
         let seq = {
             let mut state = self.lock_state();
@@ -315,7 +322,6 @@ impl AnyTlsClient {
             let mut state = self.lock_state();
             state.sessions.insert(seq, session.clone());
         }
-        session.active.fetch_add(1, Ordering::SeqCst);
         if session.is_closed() {
             self.remove_session(seq);
             return Err(MeshError::with_context(
@@ -323,7 +329,7 @@ impl AnyTlsClient {
                 "AnyTLS session closed right after creation",
             ));
         }
-        Ok(session)
+        Ok(PendingSession::new(session))
     }
 
     async fn create_session(self: &Arc<Self>, seq: u64) -> Result<Arc<AnyTlsSession>, MeshError> {
@@ -360,10 +366,7 @@ impl AnyTlsClient {
             seq,
             frames_tx,
             close_tx,
-            streams: StdMutex::new(StreamTable {
-                closed: false,
-                streams: HashMap::new(),
-            }),
+            streams: StdMutex::new(StreamTable::default()),
             next_sid: AtomicU32::new(0),
             active: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
@@ -400,12 +403,14 @@ impl AnyTlsClient {
         let address = encode_socks_addr(target)?;
         let mut last_error = None;
         for attempt in 0..2 {
-            let session = self.acquire_session().await?;
+            let mut pending = self.acquire_session().await?;
+            let session = &pending.session;
             let reused = attempt > 0 || !session.settings_pending.load(Ordering::SeqCst);
             match session.open_stream(&address).await {
                 Ok((sid, receiver)) => {
+                    pending.opened = true;
                     return Ok(AnyTlsStream {
-                        session,
+                        session: session.clone(),
                         sid,
                         receiver,
                         pending: Vec::new(),
@@ -418,7 +423,6 @@ impl AnyTlsClient {
                     });
                 }
                 Err(error) => {
-                    session.active.fetch_sub(1, Ordering::SeqCst);
                     session.fail(
                         error
                             .context
@@ -472,7 +476,59 @@ struct AnyTlsSession {
     reader_abort: StdMutex<Option<tokio::task::AbortHandle>>,
 }
 
+// Own the active slot until the stream can take over. Cancellation can
+// happen while waiting for a heartbeat or for space in the writer queue.
+struct PendingSession {
+    session: Arc<AnyTlsSession>,
+    opened: bool,
+}
+
+impl PendingSession {
+    fn new(session: Arc<AnyTlsSession>) -> Self {
+        session.active.fetch_add(1, Ordering::SeqCst);
+        Self {
+            session,
+            opened: false,
+        }
+    }
+}
+
+impl Drop for PendingSession {
+    fn drop(&mut self) {
+        if !self.opened {
+            self.session.active.fetch_sub(1, Ordering::SeqCst);
+            self.session
+                .fail("AnyTLS session acquisition interrupted".to_owned());
+        }
+    }
+}
+
 impl AnyTlsSession {
+    async fn confirm_idle(&self, timeout: Duration) -> bool {
+        // Only one caller can claim this idle session. The previous stream
+        // ID changes on each reuse, so late replies cannot satisfy a new ping.
+        let sid = self.next_sid.load(Ordering::SeqCst);
+        let reply = {
+            let mut table = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+            if table.closed {
+                return false;
+            }
+            if !table.peer_v2 {
+                return true;
+            }
+            let (tx, rx) = oneshot::channel();
+            table.heartbeat = Some((sid, tx));
+            rx
+        };
+        let mut ping = Vec::with_capacity(FRAME_HEADER_LEN);
+        push_frame(&mut ping, CMD_HEART_REQUEST, sid, &[]);
+        tokio::time::timeout(timeout.min(IDLE_PROBE_TIMEOUT), async {
+            self.frames_tx.send(ping).await.is_ok() && reply.await.is_ok() && !self.is_closed()
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
@@ -568,6 +624,7 @@ impl AnyTlsSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             table.closed = true;
+            table.heartbeat = None;
             table.streams.drain().map(|(_, sender)| sender).collect()
         };
         for sender in drained {
@@ -590,37 +647,29 @@ impl AnyTlsSession {
 async fn writer_loop(
     session: Arc<AnyTlsSession>,
     mut frames: mpsc::Receiver<Vec<u8>>,
-    mut writer: WriteHalf<TlsStream<TcpStream>>,
+    mut writer: impl AsyncWrite + Unpin,
     mut close_rx: watch::Receiver<bool>,
 ) {
-    loop {
-        tokio::select! {
-            biased;
-            changed = close_rx.changed() => {
-                if changed.is_err() || *close_rx.borrow() {
-                    break;
-                }
-            }
-            chunk = frames.recv() => {
-                match chunk {
-                    Some(chunk) => {
-                        if let Err(error) = writer.write_all(&chunk).await {
-                            session.fail(format!("writing to AnyTLS server failed: {error}"));
-                            break;
-                        }
-                        if let Err(error) = writer.flush().await {
-                            session.fail(format!("flushing AnyTLS stream failed: {error}"));
-                            break;
-                        }
-                    }
-                    None => break,
-                }
+    // Closing a failed session must interrupt a blocked write or flush too.
+    let write_frames = async {
+        while let Some(chunk) = frames.recv().await {
+            writer.write_all(&chunk).await?;
+            writer.flush().await?;
+        }
+        io::Result::Ok(())
+    };
+    tokio::select! {
+        biased;
+        _ = close_rx.changed() => {}
+        result = write_frames => {
+            if let Err(error) = result {
+                session.fail(format!("writing to AnyTLS server failed: {error}"));
             }
         }
     }
 }
 
-async fn reader_loop(session: Arc<AnyTlsSession>, mut reader: ReadHalf<TlsStream<TcpStream>>) {
+async fn reader_loop(session: Arc<AnyTlsSession>, mut reader: impl AsyncRead + Unpin) {
     let mut header = [0u8; FRAME_HEADER_LEN];
     loop {
         if let Err(error) = reader.read_exact(&mut header).await {
@@ -689,6 +738,32 @@ async fn reader_loop(session: Arc<AnyTlsSession>, mut reader: ReadHalf<TlsStream
                         if let Some(client) = session.client.upgrade() {
                             client.set_padding_md5(md5);
                         }
+                    }
+                }
+            }
+            CMD_SERVER_SETTINGS => {
+                // A peer that never advertises v2 is a v1 peer.
+                if payload
+                    .as_deref()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .is_some_and(|settings| settings.lines().any(|line| line == "v=2"))
+                {
+                    session
+                        .streams
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .peer_v2 = true;
+                }
+            }
+            CMD_HEART_RESPONSE if len == 0 => {
+                let mut table = session.streams.lock().unwrap_or_else(|p| p.into_inner());
+                if table
+                    .heartbeat
+                    .as_ref()
+                    .is_some_and(|(expected, _)| *expected == sid)
+                {
+                    if let Some((_, reply)) = table.heartbeat.take() {
+                        let _ = reply.send(());
                     }
                 }
             }
@@ -1020,31 +1095,34 @@ mod tests {
         assert_eq!(payload.len(), 34 + AUTH_PADDING_LEN);
         assert!(payload[34..].iter().all(|byte| *byte == 0));
     }
-    #[test]
-    fn dropping_client_marks_tracked_sessions_closed() {
+
+    fn idle_session(
+        port: u16,
+    ) -> (
+        Arc<AnyTlsClient>,
+        Arc<AnyTlsSession>,
+        mpsc::Receiver<Vec<u8>>,
+    ) {
         let config = NativeProxyConfig {
             protocol: proxy::ProxyProtocol::AnyTls,
             endpoint: ProxyEndpoint {
                 host: "127.0.0.1".to_owned(),
-                port: 9,
+                port,
             },
             secret_reference: None,
             server_name: None,
             tls_insecure: false,
         };
-        let client = AnyTlsClient::new(&config, "password", Duration::from_secs(1)).unwrap();
-        let (frames_tx, _frames_rx) = mpsc::channel::<Vec<u8>>(1);
+        let client = AnyTlsClient::new(&config, "password", Duration::from_millis(250)).unwrap();
+        let (frames_tx, frames_rx) = mpsc::channel::<Vec<u8>>(8);
         let (close_tx, _close_rx) = watch::channel(false);
         let session = Arc::new(AnyTlsSession {
             seq: 1,
             frames_tx,
             close_tx,
-            streams: StdMutex::new(StreamTable {
-                closed: false,
-                streams: HashMap::new(),
-            }),
-            next_sid: AtomicU32::new(0),
-            active: AtomicUsize::new(1),
+            streams: StdMutex::new(StreamTable::default()),
+            next_sid: AtomicU32::new(1),
+            active: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             settings_pending: AtomicBool::new(false),
             padding_md5: default_padding_md5(),
@@ -1052,8 +1130,156 @@ mod tests {
             reader_abort: StdMutex::new(None),
         });
         client.lock_state().sessions.insert(1, session.clone());
+        client.release_idle(1);
+        (client, session, frames_rx)
+    }
+
+    #[test]
+    fn dropping_client_marks_tracked_sessions_closed() {
+        let (client, session, _) = idle_session(9);
         assert!(!session.is_closed());
         drop(client);
         assert!(session.is_closed(), "client drop must close its sessions");
+    }
+
+    async fn negotiate_v2(
+        session: &Arc<AnyTlsSession>,
+        frames: &mut mpsc::Receiver<Vec<u8>>,
+    ) -> tokio::io::DuplexStream {
+        let (mut peer, reader) = tokio::io::duplex(128);
+        let task = tokio::spawn(reader_loop(session.clone(), reader));
+        *session.reader_abort.lock().unwrap() = Some(task.abort_handle());
+        let mut settings = Vec::new();
+        push_frame(&mut settings, CMD_SERVER_SETTINGS, 0, b"v=2\n");
+        // A reply to the peer's ping proves the settings were consumed.
+        push_frame(&mut settings, CMD_HEART_REQUEST, 42, &[]);
+        peer.write_all(&settings).await.unwrap();
+        assert_eq!(frames.recv().await.unwrap()[0], CMD_HEART_RESPONSE);
+        peer
+    }
+
+    #[tokio::test]
+    async fn v1_idle_session_reuses_without_sending_v2_frames() {
+        let (client, _, mut frames) = idle_session(9);
+        let target = ProxyTarget::new("example.test", 443).unwrap();
+        let _stream = client.connect(&target).await.unwrap();
+        assert_eq!(frames.recv().await.unwrap()[0], CMD_SYN);
+    }
+
+    #[tokio::test]
+    async fn v2_idle_reuse_requires_a_matching_heartbeat_and_cancellation_evicts() {
+        let (client, session, mut frames) = idle_session(9);
+        let mut peer = negotiate_v2(&session, &mut frames).await;
+        let target = ProxyTarget::new("example.test", 443).unwrap();
+        let mut previous = None;
+        for _ in 0..2 {
+            let mut open = Box::pin(client.connect(&target));
+            let ping = tokio::select! {
+                biased;
+                _ = &mut open => panic!("reused a session before a heartbeat reply"),
+                frame = frames.recv() => frame.unwrap(),
+            };
+            assert_eq!(ping[0], CMD_HEART_REQUEST);
+            assert_eq!(ping.len(), FRAME_HEADER_LEN);
+            let sid = u32::from_be_bytes(ping[1..5].try_into().unwrap());
+            let mut reply = Vec::new();
+            if let Some(old) = previous {
+                assert_ne!(sid, old);
+                push_frame(&mut reply, CMD_HEART_RESPONSE, old, &[]);
+                push_frame(&mut reply, CMD_HEART_REQUEST, 99, &[]);
+                peer.write_all(&reply).await.unwrap();
+                tokio::select! {
+                    biased;
+                    _ = &mut open => panic!("accepted stale heartbeat"),
+                    frame = frames.recv() => assert_eq!(frame.unwrap()[0], CMD_HEART_RESPONSE),
+                }
+                drop(open);
+                assert!(session.is_closed());
+                assert!(client.lock_state().sessions.is_empty());
+                return;
+            }
+            previous = Some(sid);
+            push_frame(&mut reply, CMD_HEART_RESPONSE, sid, &[]);
+            peer.write_all(&reply).await.unwrap();
+            let stream = open.await.unwrap();
+            assert!(Arc::ptr_eq(&session, &stream.session));
+            assert_eq!(frames.recv().await.unwrap()[0], CMD_SYN);
+            drop(stream);
+            assert_eq!(frames.recv().await.unwrap()[0], CMD_FIN);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_blocked_stream_open_after_a_probe_retires_the_session() {
+        let (client, session, mut frames) = idle_session(9);
+        let mut peer = negotiate_v2(&session, &mut frames).await;
+        let target = ProxyTarget::new("example.test", 443).unwrap();
+        let mut open = Box::pin(client.connect(&target));
+        let mut ping = tokio::select! {
+            _ = &mut open => panic!("reused before heartbeat"),
+            frame = frames.recv() => frame.unwrap(),
+        };
+        assert_eq!(ping[0], CMD_HEART_REQUEST);
+        while session.frames_tx.try_send(vec![]).is_ok() {}
+        ping[0] = CMD_HEART_RESPONSE;
+        peer.write_all(&ping).await.unwrap();
+        tokio::select! {
+            _ = &mut open => panic!("opened despite a full queue"),
+            result = tokio::time::timeout(Duration::from_secs(1), async {
+                while session.streams.lock().unwrap().streams.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            }) => result.expect("waiting for stream registration"),
+        }
+        assert_eq!(session.active.load(Ordering::SeqCst), 1);
+        drop(open);
+        assert!(session.is_closed());
+        assert_eq!(session.active.load(Ordering::SeqCst), 0);
+        assert!(session.streams.lock().unwrap().streams.is_empty());
+        assert!(client.lock_state().sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn silent_v2_idle_session_is_evicted_before_a_new_dial() {
+        // Reserve an unlistened loopback port so the fresh dial is observable
+        // without invoking TLS or touching a real upstream.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (client, session, mut frames) = idle_session(socket.local_addr().unwrap().port());
+        let _silent_peer = negotiate_v2(&session, &mut frames).await;
+        let target = ProxyTarget::new("example.test", 443).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), client.connect(&target))
+            .await
+            .expect("no fresh dial");
+        let Err(error) = result else {
+            panic!("accepted a silent session")
+        };
+        assert!(matches!(
+            error.code,
+            ErrorCode::PlatformIo | ErrorCode::PlatformTimeout
+        ));
+        assert!(error.context.unwrap().contains(&client.endpoint.label()));
+        assert!(session.is_closed());
+        assert_eq!(frames.try_recv().unwrap()[0], CMD_HEART_REQUEST);
+        assert!(frames.try_recv().is_err(), "sent a stream to a silent peer");
+    }
+
+    #[tokio::test]
+    async fn failure_stops_a_blocked_session_writer() {
+        let (_client, session, frames) = idle_session(9);
+        let (mut peer, writer) = tokio::io::duplex(1);
+        let task = tokio::spawn(writer_loop(
+            session.clone(),
+            frames,
+            writer,
+            session.close_tx.subscribe(),
+        ));
+        session.send_control_frame(CMD_HEART_REQUEST, 1);
+        assert_eq!(peer.read_u8().await.unwrap(), CMD_HEART_REQUEST);
+        session.fail("probe cancelled".to_owned());
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("writer still blocked")
+            .unwrap();
     }
 }
