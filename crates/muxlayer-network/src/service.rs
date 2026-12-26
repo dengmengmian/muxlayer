@@ -1896,7 +1896,6 @@ impl NetworkService {
         if let Some(sni) = &node.tls_sni {
             node.tls_sni = Some(sni.trim().to_owned()).filter(|value| !value.is_empty());
         }
-        node.validate_basics().map_err(NetworkError::invalid)?;
         // Duplicate endpoint check against other nodes.
         for existing in active
             .nodes
@@ -1952,6 +1951,7 @@ impl NetworkService {
                 ));
             }
         }
+        node.validate_basics().map_err(NetworkError::invalid)?;
         let mut profile = active;
         if let Some(existing) = profile.node_mut(&node.id) {
             *existing = node;
@@ -1961,6 +1961,7 @@ impl NetworkService {
             }
             profile.nodes.push(node);
         }
+        let (candidate, old_profile, removed) = self.build_candidate_with_profile(profile)?;
         if let Some((reference, value)) = &pending_secret {
             let store = self.secrets.clone();
             let reference = reference.clone();
@@ -1975,7 +1976,6 @@ impl NetworkService {
                     )
                 })??;
         }
-        let (candidate, old_profile, removed) = self.build_candidate_with_profile(profile)?;
         self.commit_candidate(candidate, old_profile.as_ref(), &removed)
             .await
     }

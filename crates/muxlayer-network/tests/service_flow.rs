@@ -2031,6 +2031,51 @@ async fn app_launch_env_keeps_the_same_port_across_reconnects() {
 }
 
 #[tokio::test]
+async fn manual_shadowsocks_upsert_validates_generated_secret_reference() {
+    let dir = temp_dir("manual-ss");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let service = open_service(&dir, secrets.clone(), FakeSetup::new(clean_snapshot()));
+    let node = ProxyNode {
+        protocol: ProxyProtocol::Shadowsocks,
+        method: Some("chacha20-ietf-poly1305".to_owned()),
+        ..http_node("", "Manual SS", "127.0.0.1:8388".parse().unwrap())
+    };
+    let secret = "synthetic-manual-node-secret";
+    let saved = service
+        .upsert_node(node.clone(), Some(secret.to_owned()))
+        .await
+        .unwrap();
+    let mut stored = saved.active().unwrap().nodes[0].clone();
+    let reference = stored.secret_ref.clone().unwrap();
+    assert_eq!(reference, format!("node/{}", stored.id));
+    assert!(secrets.get(&reference).unwrap() == secret);
+    assert!(!serde_json::to_string(&saved).unwrap().contains(secret));
+
+    let duplicate = service
+        .upsert_node(node, Some("other".to_owned()))
+        .await
+        .unwrap_err();
+    assert_eq!(duplicate.code, "node_duplicate");
+    let empty = service
+        .upsert_node(stored.clone(), Some(String::new()))
+        .await
+        .unwrap_err();
+    assert_eq!(empty.code, "secret_empty");
+    stored.label = "Renamed SS".to_owned();
+    service.upsert_node(stored.clone(), None).await.unwrap();
+    for method in [None, Some("x".repeat(65))] {
+        stored.method = method;
+        assert!(service
+            .upsert_node(stored.clone(), Some("invalid".to_owned()))
+            .await
+            .is_err());
+        assert!(secrets.get(&reference).unwrap() == secret);
+    }
+    drop(service);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn credentialed_node_probe_survives_restart() {
     let dir = temp_dir("authrestart");
     let secrets = Arc::new(MemorySecretStore::default());
