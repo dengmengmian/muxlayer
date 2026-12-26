@@ -633,8 +633,18 @@ mod imp {
                         .await;
                         return;
                     }
+                    let status = match manager.status() {
+                        Ok(status) => status,
+                        Err(error) => {
+                            let _ = write_control_line(
+                                &mut stream,
+                                &HelperReply::from_mesh_error(&error),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
                     status_issued = true;
-                    let status = manager.status();
                     if write_control_line(
                         &mut stream,
                         &HelperReply::ok_status(status, token.clone()),

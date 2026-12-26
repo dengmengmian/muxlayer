@@ -882,10 +882,12 @@ final class IdentityResolver {
             evidence.auditToken = auditToken.map { String(format: "%02x", $0) }.joined()
             path = executablePathFromAuditToken(auditToken)
         }
-        evidence.executablePath = path
         let resolved = resolvePath(path: path, signingIdentifier: evidence.signingIdentifier)
+        // Rust also needs the original SecCodeCopyPath location to preserve
+        // existing policies when it cannot re-resolve the audit token.
+        evidence.executablePath = path
         evidence.processName = resolved.label
-        return Resolved(keys: resolved.keys, label: resolved.label, path: path, evidence: evidence)
+        return Resolved(keys: resolved.keys, label: resolved.label, path: resolved.path, evidence: evidence)
     }
 
     private func executablePathFromAuditToken(_ auditToken: Data) -> String? {
@@ -908,8 +910,20 @@ final class IdentityResolver {
         return (url as URL).path
     }
 
-    func resolvePath(path: String?, signingIdentifier: String?) -> (keys: [String], label: String?) {
-        if let path, path.hasPrefix("/"), !path.contains("..") {
+    // SecCodeCopyPath can return a nested .app directory. Match Rust's
+    // process path while preserving the outermost bundle policy.
+    private func executablePath(for location: String) -> String {
+        guard location.hasSuffix(".app"),
+              let path = Bundle(path: location)?.executableURL?.path,
+              path.hasPrefix(location + "/"), !path.contains(".."),
+              path.utf8.count <= 512, path.rangeOfCharacter(from: .controlCharacters) == nil
+        else { return location }
+        return path
+    }
+
+    func resolvePath(path: String?, signingIdentifier: String?) -> (keys: [String], label: String?, path: String?) {
+        if let location = path, location.hasPrefix("/"), !location.contains("..") {
+            let path = executablePath(for: location)
             let bundlePath = outermostBundle(in: path)
             let bundleId = bundlePath.flatMap { bundleIdentifier(forBundlePath: $0) }
             var keys: [String] = []
@@ -921,17 +935,18 @@ final class IdentityResolver {
             if let bundleId, !bundleId.isEmpty {
                 keys.append("bundle:\(bundleId)")
             }
-            keys.append("path:\(path)")
+            keys.append("path:\(location)")
+            if path != location { keys.append("path:\(path)") }
             if label == nil {
                 let name = URL(fileURLWithPath: path).lastPathComponent
                 if !name.isEmpty { label = name }
             }
-            return (keys, label)
+            return (keys, label, path)
         }
         if let signingIdentifier, !signingIdentifier.isEmpty {
-            return (["bundle:\(signingIdentifier)"], nil)
+            return (["bundle:\(signingIdentifier)"], nil, nil)
         }
-        return ([], nil)
+        return ([], nil, nil)
     }
 
     private func outermostBundle(in path: String) -> String? {

@@ -23,7 +23,9 @@ use async_trait::async_trait;
 use meshvia_types::{ErrorCode, MeshError};
 
 use crate::config::{NativeTunAddress, NativeTunConfig};
-use crate::journal::{recover_journal, write_journal, JournalStage, RecoveryReport, TunJournal};
+use crate::journal::{
+    read_journal, recover_journal, write_journal, JournalStage, RecoveryReport, TunJournal,
+};
 use crate::protocol::{HelperStatus, OpenInfo};
 use crate::system::{
     route_ownership, DefaultRoute, Family, NativeSystem, RouteLookup, RouteOwnership, RouteSpec,
@@ -138,7 +140,6 @@ struct ActiveSession {
 struct State {
     active: Option<ActiveSession>,
     last_recovery: Option<String>,
-    journal_pending: bool,
 }
 
 pub struct SessionManager {
@@ -170,9 +171,20 @@ impl SessionManager {
             state: Mutex::new(State {
                 active: None,
                 last_recovery: None,
-                journal_pending: false,
             }),
         }
+    }
+
+    // A clean recovery must leave a verifiably empty journal slot. Never
+    // overwrite a replacement transaction or treat an inspection error as absence.
+    fn require_no_journal(&self) -> Result<(), MeshError> {
+        if read_journal(&self.journal_path)?.is_some() {
+            return Err(MeshError::with_context(
+                ErrorCode::TunOpenFailed,
+                "native TUN journal still present after recovery",
+            ));
+        }
+        Ok(())
     }
 
     /// Startup recovery for a journal left by a previous helper instance.
@@ -181,12 +193,13 @@ impl SessionManager {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if crate::journal::read_journal(&self.journal_path)?.is_none() {
-            state.journal_pending = false;
+        if read_journal(&self.journal_path)?.is_none() {
             return Ok(RecoveryReport::default());
         }
         let report = recover_journal(&self.journal_path, &*self.system)?;
-        state.journal_pending = self.journal_path.exists();
+        if report.clean() {
+            self.require_no_journal()?;
+        }
         state.last_recovery = Some(if report.clean() {
             format!(
                 "recovered: removed={} absent={}",
@@ -199,7 +212,7 @@ impl SessionManager {
         Ok(report)
     }
 
-    pub fn status(&self) -> HelperStatus {
+    pub fn status(&self) -> Result<HelperStatus, MeshError> {
         let state = self
             .state
             .lock()
@@ -209,8 +222,7 @@ impl SessionManager {
             active: state.active.is_some(),
             // An active session owns its journal; "pending" means an
             // unresolved journal was left without a live owner.
-            journal_pending: state.active.is_none()
-                && (state.journal_pending || self.journal_path.exists()),
+            journal_pending: state.active.is_none() && read_journal(&self.journal_path)?.is_some(),
             last_recovery: state.last_recovery.clone(),
             ..HelperStatus::default()
         };
@@ -245,7 +257,7 @@ impl SessionManager {
             status.health_detail = Some(health.detail);
             status.health_consecutive_failures = Some(health.consecutive_failures);
         }
-        status
+        Ok(status)
     }
 
     /// Production takeover entry point: refuse to open a utun unless the
@@ -288,20 +300,16 @@ impl SessionManager {
                 ),
             ));
         }
-        if state.journal_pending || self.journal_path.exists() {
-            // Retry recovery opportunistically; a conflict stays fail-closed.
-            let report = recover_journal(&self.journal_path, &*self.system)?;
-            if !report.clean() {
-                state.journal_pending = true;
-                return Err(MeshError::with_context(
-                    ErrorCode::TunOpenFailed,
-                    format!(
-                        "unresolved native TUN journal conflicts: {}",
-                        report.conflicts.join("; ")
-                    ),
-                ));
-            }
-            state.journal_pending = false;
+        // Recovery treats only a confirmed missing journal as a no-op.
+        let report = recover_journal(&self.journal_path, &*self.system)?;
+        if !report.clean() {
+            return Err(MeshError::with_context(
+                ErrorCode::TunOpenFailed,
+                format!(
+                    "unresolved native TUN journal conflicts: {}",
+                    report.conflicts.join("; ")
+                ),
+            ));
         }
 
         let preflight = self.preflight(config)?;
@@ -508,14 +516,7 @@ impl SessionManager {
     /// If we cannot persist recovery state, we must not take over networking.
     fn check_journal_writable(&self) -> Result<(), MeshError> {
         let path = &self.journal_path;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() {
-                return Err(MeshError::with_context(
-                    ErrorCode::ControlUnauthorized,
-                    format!("journal {} is a symlink; refusing to start", path.display()),
-                ));
-            }
-        }
+        self.require_no_journal()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 MeshError::with_context(
@@ -780,8 +781,7 @@ impl SessionManager {
             // A stale or foreign transaction id must never tear down a newer
             // session. Re-read the pending identity under the same lock.
             if state.active.is_some()
-                || crate::journal::read_journal(&self.journal_path)?
-                    .is_some_and(|journal| journal.txn_id != txn_id)
+                || read_journal(&self.journal_path)?.is_some_and(|journal| journal.txn_id != txn_id)
             {
                 return Err(MeshError::with_context(
                     ErrorCode::NotRunning,
@@ -789,7 +789,9 @@ impl SessionManager {
                 ));
             }
             let report = recover_journal(&self.journal_path, &*self.system)?;
-            state.journal_pending = self.journal_path.exists();
+            if report.clean() {
+                self.require_no_journal()?;
+            }
             return Ok(report);
         }
         let active = state.active.take().expect("checked above");
@@ -825,10 +827,9 @@ impl SessionManager {
         // still holds a clone, the interface is closed when that task ends.
         drop(reader);
         drop(writer);
-        state.journal_pending = true;
         journal.finish_recovery(&self.journal_path, &report)?;
         if report.clean() {
-            state.journal_pending = false;
+            self.require_no_journal()?;
             state.last_recovery = Some(format!(
                 "cleanup: removed={} absent={}",
                 report.removed.len(),
@@ -891,7 +892,6 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use crate::config::NativeTunAddress;
-    use crate::journal::read_journal;
     use crate::system::fake::FakeSystem;
 
     struct DummyIo {
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(registered[0].1, config.dns_servers());
         assert_eq!(registered[0].2, config.txn_id);
 
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert!(status.active);
         assert_eq!(status.ifname.as_deref(), Some("utun7"));
         assert_eq!(status.mtu, Some(1500));
@@ -1132,12 +1132,12 @@ mod tests {
         // A second session is refused without disturbing the active one.
         let error = harness.manager.open(&config).unwrap_err();
         assert_eq!(error.code, ErrorCode::AlreadyRunning);
-        assert!(harness.manager.status().active);
+        assert!(harness.manager.status().unwrap().active);
 
         // A stale transaction id must not tear down the active session.
         let error = harness.manager.cleanup("txn-other-00000000").unwrap_err();
         assert_eq!(error.code, ErrorCode::NotRunning);
-        assert!(harness.manager.status().active);
+        assert!(harness.manager.status().unwrap().active);
         assert!(harness.journal_path.exists());
 
         // Normal cleanup: release relay handles, then cleanup restores routes.
@@ -1150,7 +1150,7 @@ mod tests {
         assert!(harness.system.routes.lock().unwrap().is_empty());
         assert_eq!(harness.dns_state.lock().unwrap().deactivated, 1);
         assert_eq!(harness.utun.drops.load(Ordering::SeqCst), 2);
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert!(!status.active);
         assert!(!status.journal_pending);
 
@@ -1374,7 +1374,7 @@ mod tests {
         assert!(!harness.journal_path.exists());
         assert_eq!(harness.utun.drops.load(Ordering::SeqCst), 2);
         assert!(harness.dns_state.lock().unwrap().registered.is_empty());
-        assert!(!harness.manager.status().active);
+        assert!(!harness.manager.status().unwrap().active);
         // The session is still usable after the failed attempt.
         *harness.system.fail_route_add.lock().unwrap() = None;
         harness.manager.open(&full_config()).unwrap();
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::TunOpenFailed);
         assert!(harness.system.routes.lock().unwrap().is_empty());
         assert!(!harness.journal_path.exists());
-        assert!(!harness.manager.status().active);
+        assert!(!harness.manager.status().unwrap().active);
 
         let harness2 = make_harness();
         *harness2.dns.inner.fail.lock().unwrap() = true;
@@ -1398,7 +1398,7 @@ mod tests {
         assert!(!harness2.journal_path.exists());
         assert!(harness2.dns_state.lock().unwrap().registered.is_empty());
         assert_eq!(harness2.utun.drops.load(Ordering::SeqCst), 2);
-        assert!(!harness2.manager.status().active);
+        assert!(!harness2.manager.status().unwrap().active);
     }
 
     #[test]
@@ -1431,7 +1431,7 @@ mod tests {
         let journal = read_journal(&harness.journal_path).unwrap().unwrap();
         assert_eq!(journal.stage, JournalStage::Conflict);
         assert_eq!(harness.dns_state.lock().unwrap().deactivated, 1);
-        assert!(harness.manager.status().journal_pending);
+        assert!(harness.manager.status().unwrap().journal_pending);
 
         let recreated = RouteSpec::bypass_route(
             "2001:db8:ffff::7".parse().unwrap(),
@@ -1453,10 +1453,52 @@ mod tests {
     }
 
     #[test]
+    fn inaccessible_journal_parent_is_not_an_idle_status() {
+        let mut harness = make_harness();
+        std::fs::write(&harness.journal_path, b"not a directory").unwrap();
+        harness.manager.journal_path.push("journal.json");
+        let status = harness.manager.status();
+        assert_eq!(status.unwrap_err().code, ErrorCode::PlatformIo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_stat_error_in_writable_directory_prevents_utun_open() {
+        let mut harness = make_harness();
+        harness.manager.journal_path = harness._dir.path().join("x".repeat(4096));
+        let result = harness.manager.open(&full_config());
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert_eq!(result.unwrap_err().code, ErrorCode::PlatformIo);
+    }
+
+    #[test]
+    fn inaccessible_journal_parent_prevents_utun_open() {
+        let mut harness = make_harness();
+        std::fs::write(&harness.journal_path, b"not a directory").unwrap();
+        harness.manager.journal_path.push("journal.json");
+        let result = harness.manager.open(&full_config());
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert_eq!(result.unwrap_err().code, ErrorCode::PlatformIo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_journal_is_not_replaced_by_takeover() {
+        let harness = make_harness();
+        std::os::unix::fs::symlink("missing", &harness.journal_path).unwrap();
+        let result = harness.manager.open(&full_config());
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert!(harness.journal_path.is_symlink());
+        assert_eq!(result.unwrap_err().code, ErrorCode::ControlUnauthorized);
+        let status = harness.manager.status();
+        assert_eq!(status.unwrap_err().code, ErrorCode::ControlUnauthorized);
+    }
+
+    #[test]
     fn startup_without_pending_journal_does_not_claim_a_recovery() {
         let harness = make_harness();
         assert!(harness.manager.recover_pending().unwrap().clean());
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert!(!status.journal_pending);
         assert!(status.last_recovery.is_none());
     }
@@ -1476,7 +1518,7 @@ mod tests {
             },
         )
         .unwrap();
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert_eq!(status.health_state, None);
         assert!(harness
             .manager
@@ -1499,11 +1541,11 @@ mod tests {
         let result = harness.manager.cleanup(&opened.info.txn_id);
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_err());
-        assert!(harness.manager.status().journal_pending);
-        assert!(harness.manager.status().last_recovery.is_none());
+        assert!(harness.manager.status().unwrap().journal_pending);
+        assert!(harness.manager.status().unwrap().last_recovery.is_none());
         drop(opened);
         assert!(harness.manager.recover_pending().unwrap().clean());
-        assert!(!harness.manager.status().journal_pending);
+        assert!(!harness.manager.status().unwrap().journal_pending);
     }
 
     #[test]
@@ -1564,7 +1606,7 @@ mod tests {
         assert!(report.clean(), "{report:?}");
         assert_eq!(report.removed.len(), 1);
         assert!(!harness.journal_path.exists());
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert!(!status.journal_pending);
         assert!(status.last_recovery.unwrap().starts_with("recovered:"));
     }
@@ -1675,7 +1717,7 @@ mod tests {
             },
         )
         .unwrap();
-        let status = harness.manager.status();
+        let status = harness.manager.status().unwrap();
         assert_eq!(status.health_state.as_deref(), Some("recovered"));
         assert_eq!(
             status.health_detail.as_deref(),
@@ -1687,7 +1729,7 @@ mod tests {
             .manager
             .open_with_recovery_guard(&full_config())
             .unwrap();
-        assert_eq!(harness.manager.status().health_state, None);
+        assert_eq!(harness.manager.status().unwrap().health_state, None);
         let report = harness.manager.cleanup(&opened.info.txn_id).unwrap();
         assert!(report.clean(), "{report:?}");
     }

@@ -3701,7 +3701,7 @@ impl NetworkService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let mut own = OwnResources {
+        let own = OwnResources {
             active_ifname: self
                 .native_tun
                 .lock()
@@ -3721,14 +3721,25 @@ impl NetworkService {
             Ok(Ok(status)) => Some(status),
             _ => None,
         };
-        if let Some(status) = &helper_status {
+        Self::observe_tun_journal(
+            own,
+            helper_status.as_ref(),
+            &muxlayer_native_tun::journal::default_journal_path(),
+        )
+    }
+
+    fn observe_tun_journal(
+        mut own: OwnResources,
+        helper_status: Option<&muxlayer_native_tun::protocol::HelperStatus>,
+        journal_path: &std::path::Path,
+    ) -> OwnResources {
+        if let Some(status) = helper_status {
             if status.active && own.active_ifname.is_none() {
                 own.active_ifname = status.ifname.clone();
             }
             own.journal_pending = status.journal_pending;
         }
-        let journal_path = muxlayer_native_tun::journal::default_journal_path();
-        match muxlayer_native_tun::journal::read_journal(&journal_path) {
+        match muxlayer_native_tun::journal::read_journal(journal_path) {
             Ok(Some(journal)) => {
                 own.journal_present = true;
                 own.journal_ifname = Some(journal.ifname.clone());
@@ -3781,16 +3792,12 @@ impl NetworkService {
                     }
                 }
             }
-            Ok(None) => {}
-            Err(_) => {
-                // A root-owned journal exists but cannot be read without the
-                // helper: fail closed only when the helper is also unreachable.
-                if journal_path.exists() && helper_status.is_none() {
-                    own.journal_present = true;
-                    own.journal_stage = Some("unreadable".to_owned());
-                    own.journal_pending = true;
-                }
+            // NotFound is Ok(None). A stat/read failure proves neither presence
+            // nor absence. Prefer the helper's view of its private directory.
+            Err(_) if helper_status.is_none() => {
+                own.journal_stage = Some("unreadable".to_owned());
             }
+            Ok(None) | Err(_) => {}
         }
         own
     }
@@ -6681,6 +6688,33 @@ mod tun_coexistence_service_tests {
             preserved_dns: Vec::new(),
             fallback_system_dns: Vec::new(),
         }
+    }
+
+    #[test]
+    fn unreadable_journal_requires_helper_evidence_and_never_implies_recovery() {
+        use muxlayer_native_tun::protocol::HelperStatus;
+
+        // A non-directory parent gives a deterministic metadata error even as root.
+        let executable = std::env::current_exe().unwrap();
+        let path = executable.join("journal.json");
+        for pending in [false, true] {
+            let helper = HelperStatus {
+                journal_pending: pending,
+                ..Default::default()
+            };
+            let own =
+                NetworkService::observe_tun_journal(OwnResources::default(), Some(&helper), &path);
+            assert_eq!(own.journal_pending, pending);
+            assert!(own.journal_stage.is_none());
+        }
+        let missing = executable.with_extension("absent-journal");
+        assert_eq!(
+            NetworkService::observe_tun_journal(OwnResources::default(), None, &missing),
+            OwnResources::default()
+        );
+        let own = NetworkService::observe_tun_journal(OwnResources::default(), None, &path);
+        assert_eq!(own.journal_stage.as_deref(), Some("unreadable"));
+        assert!(!own.journal_present && !own.journal_pending);
     }
 
     #[test]

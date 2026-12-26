@@ -44,6 +44,7 @@ pub enum ConflictScenario {
     FakeIpAddressOverlap,
     DnsResolverOverlap,
     OwnResidualTransaction,
+    OwnJournalUnreadable,
     UnknownRouteOwnership,
     RoutingTableUnreadable,
     InterfaceTableUnreadable,
@@ -72,6 +73,7 @@ impl ConflictScenario {
             Self::FakeIpAddressOverlap => "fake_ip_address_overlap",
             Self::DnsResolverOverlap => "dns_resolver_overlap",
             Self::OwnResidualTransaction => "own_residual_transaction",
+            Self::OwnJournalUnreadable => "own_journal_unreadable",
             Self::UnknownRouteOwnership => "unknown_route_ownership",
             Self::RoutingTableUnreadable => "routing_table_unreadable",
             Self::InterfaceTableUnreadable => "interface_table_unreadable",
@@ -1512,10 +1514,26 @@ impl RouteCoordinator {
             }
         }
 
+        // Keep observed route conflicts first in the summary, even before
+        // installation when the helper cannot confirm the journal state.
+        if inventory.own.journal_stage.as_deref() == Some("unreadable") {
+            findings.push(finding(
+                ConflictScenario::OwnJournalUnreadable,
+                TunConflictKind::Unconfirmed("own_journal_unreadable".to_owned()),
+                "无法确认原生 TUN 恢复日志状态，请检查特权服务是否已安装并运行。".to_owned(),
+                Vec::new(),
+            ));
+        }
+
         let classification = findings
             .iter()
             .filter(|finding| finding.is_blocking())
-            .max_by_key(|finding| classification_rank(&finding.classification))
+            .max_by_key(|finding| {
+                (
+                    classification_rank(&finding.classification),
+                    finding.scenario != ConflictScenario::OwnJournalUnreadable,
+                )
+            })
             .map(|finding| finding.classification.clone())
             .unwrap_or(TunConflictKind::NoConflict);
 
@@ -2134,6 +2152,59 @@ mod tests {
             TunConflictKind::Explicit(ref detail)
                 if detail.contains("third_party_tunnel_address_overlap")
         ));
+    }
+
+    #[test]
+    fn unreadable_journal_does_not_mask_an_unreadable_routing_table() {
+        let mut inventory = base_inventory();
+        inventory.routing_table_unreadable = true;
+        let request = auto_request();
+        let original = RouteCoordinator::plan(&inventory, &request);
+        assert_eq!(
+            original.detail().as_deref(),
+            Some("routing_table_unreadable")
+        );
+        inventory.own.journal_stage = Some("unreadable".to_owned());
+        let fresh = verify_plan_before_commit(&original, &inventory, &request).unwrap_err();
+        assert_eq!(fresh.new_classification, original.classification);
+        assert_eq!(
+            fresh
+                .fresh_plan
+                .findings
+                .iter()
+                .filter(|f| f.is_blocking())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn unreadable_journal_is_unconfirmed_without_masking_split_defaults() {
+        let mut inventory = base_inventory();
+        inventory.own.journal_stage = Some("unreadable".to_owned());
+        let plan = RouteCoordinator::plan(&inventory, &auto_request());
+        assert!(matches!(
+            plan.classification,
+            TunConflictKind::Unconfirmed(_)
+        ));
+        let view = crate::coexistence::build_view(&plan, &inventory, Default::default());
+        assert!(!view.own.journal_present && !view.own.journal_pending);
+        assert!(view
+            .findings
+            .iter()
+            .any(|finding| finding.blocking && finding.scenario == "own_journal_unreadable"));
+        assert!(!view
+            .findings
+            .iter()
+            .any(|f| f.scenario == "own_residual_transaction"));
+
+        inventory.routes.push(route("utun6", "0.0.0.0", 1, None));
+        let plan = RouteCoordinator::plan(&inventory, &auto_request());
+        assert!(matches!(plan.classification, TunConflictKind::Explicit(_)));
+        let view = crate::coexistence::build_view(&plan, &inventory, Default::default());
+        let mut blockers = view.findings.iter().filter(|f| f.blocking);
+        assert_eq!(blockers.next().unwrap().scenario, "split_default_takeover");
+        assert_eq!(blockers.next().unwrap().scenario, "own_journal_unreadable");
     }
 
     #[test]

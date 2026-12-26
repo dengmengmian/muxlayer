@@ -2896,7 +2896,67 @@ describe("M1-R9 native TUN control plane UI", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a helper-confirmed pending journal without direct file access", async () => {
+    api.tunCoexistence.mockResolvedValue(
+      coexistenceView({
+        own: { journal_present: false, journal_pending: true, routes: [] },
+      })
+    );
+    await open("takeover");
+    expect(
+      await screen.findByText(/Journal：.*待恢复 true/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText("日志状态未知")).toBeNull();
+  });
+
   describe.each(["zh", "en"])("TUN conflict guidance (%s)", (locale) => {
+    it("distinguishes an unreadable journal from pending recovery", async () => {
+      api.tunCoexistence.mockResolvedValue(
+        coexistenceView({
+          classification: "unconfirmed",
+          own: {
+            journal_present: false,
+            journal_pending: false,
+            journal_stage: "unreadable",
+            routes: [],
+          },
+          findings: [
+            {
+              scenario: "own_journal_unreadable",
+              classification: "unconfirmed",
+              blocking: true,
+              summary: "",
+              evidence: [],
+            },
+          ],
+        })
+      );
+      localStorage.setItem("agentgate_locale", locale);
+      renderWithProviders(
+        <Routes>
+          <Route path="/network/:section" element={<NetworkCenter />} />
+        </Routes>,
+        { route: "/network/takeover" }
+      );
+      const notice = await screen.findByTestId("coexistence-conflicts");
+      expect(notice).toHaveTextContent(
+        locale === "zh"
+          ? /无法确认.*日志.*特权服务/
+          : /cannot verify.*journal.*helper/i
+      );
+      expect(
+        screen.getByText(
+          locale === "zh" ? "日志状态未知" : "Journal status unknown"
+        )
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          /无活动会话或可读|No active session or readable|未完成的路由事务|unfinished MuxLayer route/i
+        )
+      ).toBeNull();
+      expect(api.setTunEnabled).not.toHaveBeenCalled();
+    });
+
     it.each<[string, string[]]>([
       ["third_party_global_tun", ["0.0.0.0/0"]],
       ["split_default_takeover", ["0.0.0.0/1"]],

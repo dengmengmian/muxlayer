@@ -211,6 +211,7 @@ export function coexistenceScenarioKey(scenario: string): string {
     "address_range_overlap",
     "fake_ip_address_overlap",
     "own_residual_transaction",
+    "own_journal_unreadable",
     "unknown_route_ownership",
     "routing_table_unreadable",
     "interface_table_unreadable",
@@ -2058,8 +2059,13 @@ export function Proxy({ section }: { section: string }) {
                   <div className="font-medium">
                     {t("net.coexistence.adv.own")}
                   </div>
-                  {coexistence.own.interface ||
-                  coexistence.own.journal_present ? (
+                  {coexistence.own.journal_stage === "unreadable" ? (
+                    <code className="block font-mono text-[11px]">
+                      {t("net.coexistence.adv.own_unknown")}
+                    </code>
+                  ) : coexistence.own.interface ||
+                    coexistence.own.journal_present ||
+                    coexistence.own.journal_pending ? (
                     <code className="block break-all font-mono text-[11px]">
                       {t("net.coexistence.adv.journal", {
                         ifname: coexistence.own.interface ?? "-",

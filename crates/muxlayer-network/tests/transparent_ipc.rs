@@ -454,6 +454,37 @@ async fn read_flow_reply(stream: &mut UnixStream) -> TransparentFlowReply {
 
 // ── identity resolution ─────────────────────────────────────────
 
+#[cfg(target_os = "macos")]
+#[test]
+fn extension_snapshot_resolves_the_nested_bundle_executable() {
+    let dir = temp_dir("code-path");
+    let resources = dir.join("Main.app/Contents/Resources");
+    fake_bundle(&dir, "Main", "com.example.main", "Main");
+    let helper = fake_bundle(&resources, "Spot", "com.example.helper", "ChatGPT Dot");
+    std::fs::write(&helper, b"").unwrap();
+    let evidence = SourceIdentityEvidence {
+        executable_path: Some(resources.join("Spot.app").to_string_lossy().into_owned()),
+        signing_identifier: Some("com.example.helper".to_owned()),
+        ..SourceIdentityEvidence::default()
+    };
+    let resolved = resolve_flow_identity(&evidence, &BundleIdCache::new());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        resolved.identity.executable_path.as_deref(),
+        Some(helper.as_str())
+    );
+    assert_eq!(resolved.trust, IdentityEvidenceTrust::ExtensionSnapshot);
+    assert_eq!(resolved.identity.process_names, ["ChatGPT Dot", "Main"]);
+    assert_eq!(
+        resolved.identity.app_keys,
+        [
+            "bundle:com.example.main".to_owned(),
+            format!("path:{}", resources.join("Spot.app").display()),
+            format!("path:{helper}")
+        ]
+    );
+}
+
 #[test]
 fn identity_aggregates_nested_helpers_to_outermost_bundle_and_never_trusts_display_names() {
     let dir = temp_dir("identity");
@@ -717,6 +748,16 @@ async fn ipc_evaluates_and_tunnels_tcp_flows_with_resolved_identity_and_policy_u
     let service = open_service(&dir).await;
     let mut profile = build_profile(proxy.addr, echo.addr.port());
     profile.inbound.transparent_enabled = true;
+    let legacy_dir = app_root.join("Legacy.app");
+    let legacy_exec = fake_bundle(&app_root, "Legacy", "com.example.legacy", "Legacy Binary");
+    std::fs::write(legacy_exec, b"").unwrap();
+    let mut legacy_policy = profile
+        .app_policy_by_identity("bundle:com.example.app_d")
+        .unwrap()
+        .clone();
+    legacy_policy.id = "legacy_block".into();
+    legacy_policy.identity_key = format!("path:{}", legacy_dir.display());
+    profile.app_policies.push(legacy_policy);
     service.save_profile(profile.clone()).await.unwrap();
     service.set_connected(true, true).await.unwrap();
     let bridge = service.start_transparent_bridge().await.unwrap();
@@ -781,6 +822,27 @@ async fn ipc_evaluates_and_tunnels_tcp_flows_with_resolved_identity_and_policy_u
     .unwrap();
     assert_eq!(decision.kind, TransparentDecisionKind::Reject);
     assert!(decision.managed);
+
+    // A pre-existing policy on the exact directory returned by SecCodeCopyPath
+    // must remain effective when the executable can now be resolved.
+    let legacy = evaluate(
+        &mut control,
+        meta_for(
+            "flow-eval-legacy",
+            TransparentTransport::Tcp,
+            "unmanaged.example",
+            443,
+            SourceIdentityEvidence {
+                executable_path: Some(legacy_dir.to_string_lossy().into_owned()),
+                ..SourceIdentityEvidence::default()
+            },
+        ),
+    )
+    .await
+    .decision
+    .unwrap();
+    assert_eq!(legacy.kind, TransparentDecisionKind::Reject);
+    assert_eq!(legacy.app_policy_id.as_deref(), Some("legacy_block"));
 
     // Evaluate spoofed identity: claimed bundle id does not match path → unmanaged.
     let spoof = evaluate(

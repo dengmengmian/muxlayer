@@ -229,11 +229,11 @@ func testNestedHelperAggregatesToOutermostBundle() throws {
     let fm = FileManager.default
     let mainBundle = "\(root)/Main.app"
     let helperBundle = "\(mainBundle)/Contents/Frameworks/Helper.app"
-    let helperExec = "\(helperBundle)/Contents/MacOS/Helper"
+    let helperExec = "\(helperBundle)/Contents/MacOS/Helper Binary"
     try fm.createDirectory(atPath: (helperExec as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
     defer { try? fm.removeItem(atPath: root) }
     let mainPlist: NSDictionary = ["CFBundleIdentifier": "com.example.main"]
-    let helperPlist: NSDictionary = ["CFBundleIdentifier": "com.example.helper"]
+    let helperPlist: NSDictionary = ["CFBundleIdentifier": "com.example.helper", "CFBundleExecutable": "Helper Binary"]
     try check(mainPlist.write(toFile: "\(mainBundle)/Contents/Info.plist", atomically: true), "write main plist")
     try check(helperPlist.write(toFile: "\(helperBundle)/Contents/Info.plist", atomically: true), "write helper plist")
     try Data().write(to: URL(fileURLWithPath: helperExec))
@@ -242,6 +242,15 @@ func testNestedHelperAggregatesToOutermostBundle() throws {
     try check(resolved.keys.contains("bundle:com.example.main"), "expected outermost bundle key, got \(resolved.keys)")
     try check(resolved.keys.contains("path:\(helperExec)"), "expected exact executable path key, got \(resolved.keys)")
     try check(resolved.label == "Main", "expected main app label, got \(String(describing: resolved.label))")
+    let fromCode = IdentityResolver().resolvePath(path: helperBundle, signingIdentifier: "com.example.helper")
+    try check(resolved.keys == ["bundle:com.example.main", "path:\(helperExec)"], "do not infer directory keys from a binary")
+    let legacy = PlacementSnapshot(revision: 1, managed: [], blocked: ["path:\(helperBundle)"])
+    for port: UInt16 in [53, 443] {
+        try check(FlowAdmission.decide(keys: fromCode.keys, port: port, snapshot: legacy, healthy: false) == .reject, "legacy block escaped during an outage on \(port)")
+    }
+    try check(fromCode.keys == ["bundle:com.example.main", "path:\(helperBundle)", "path:\(helperExec)"], "wrong code location precedence: \(fromCode.keys)")
+    let snapshot = PlacementSnapshot(revision: 1, managed: ["path:\(helperExec)"], blocked: [])
+    try check(FlowAdmission.decide(keys: fromCode.keys, port: 443, snapshot: snapshot, healthy: false) == .reject, "path-managed helper escaped during an outage")
 }
 
 

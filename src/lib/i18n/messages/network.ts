@@ -1593,6 +1593,7 @@ export const network: MessageTable = {
     "LAN / unqualified fallback resolvers",
   ],
   "net.coexistence.adv.own": ["本产品事务", "MuxLayer transaction"],
+  "net.coexistence.adv.own_unknown": ["日志状态未知", "Journal status unknown"],
   "net.coexistence.adv.own_none": [
     "无活动会话或可读 Journal",
     "No active session or readable journal",
@@ -1636,6 +1637,10 @@ export const network: MessageTable = {
   "net.coexistence.scenario.fake_ip_address_overlap": [
     "Fake-IP 地址池与现有接口地址/路由重叠。请关闭 Fake-IP 或释放该地址范围。",
     "The Fake-IP pool overlaps an existing interface address or route. Disable Fake-IP or release that range.",
+  ],
+  "net.coexistence.scenario.own_journal_unreadable": [
+    "无法确认原生 TUN 恢复日志状态，请检查特权服务是否已安装并运行。",
+    "MuxLayer cannot verify the native TUN recovery journal. Check that the privileged helper is installed and running.",
   ],
   "net.coexistence.scenario.own_residual_transaction": [
     "检测到 MuxLayer 自己未完成的路由事务。请先运行恢复脚本/Watchdog 完成恢复后再启动。",

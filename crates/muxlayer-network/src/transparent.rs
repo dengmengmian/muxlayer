@@ -203,6 +203,29 @@ fn sanitized_path(raw: &str) -> Option<String> {
     Some(trimmed.trim_end_matches('/').to_owned())
 }
 
+// SecCodeCopyPath returns the bundle directory for a bundled executable.
+// Resolve the innermost bundle before deriving process rules and path keys.
+// Keep the original location if the bundle cannot be read so the outer
+// application policy still applies.
+fn resolved_executable_path(location: &str) -> Option<String> {
+    if !location.ends_with(".app") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use core_foundation::{bundle::CFBundle, url::CFURL};
+
+        let bundle = CFBundle::new(CFURL::from_path(location, true)?)?;
+        let executable = bundle.executable_url()?.to_path()?;
+        if !executable.starts_with(location) {
+            return None;
+        }
+        sanitized_path(executable.to_str()?)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 fn file_name(path: &str) -> Option<String> {
     Path::new(path)
         .file_name()
@@ -268,7 +291,8 @@ pub fn resolve_flow_identity(
     let mut process_names: Vec<String> = Vec::new();
     let mut label: Option<String> = None;
 
-    if let Some(path) = path {
+    if let Some(location) = path {
+        let path = resolved_executable_path(&location).unwrap_or_else(|| location.clone());
         let bundle = app_bundle_path(&path);
         let bundle_id = bundle
             .as_ref()
@@ -296,7 +320,12 @@ pub fn resolve_flow_identity(
         if let Some(bundle_id) = bundle_id {
             keys.push(format!("bundle:{bundle_id}"));
         }
-        keys.push(format!("path:{path}"));
+        // Preserve exact legacy policies on the attested code location.
+        // Never derive extra directory keys from arbitrary binary paths.
+        keys.push(format!("path:{location}"));
+        if path != location {
+            keys.push(format!("path:{path}"));
+        }
         if keys.is_empty() {
             return ResolvedFlowIdentity {
                 identity: TransparentIdentity::default(),
