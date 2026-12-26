@@ -441,6 +441,13 @@ async fn start_transparent_host_from_status(
     status: &muxlayer_network::service::TransparentStatus,
 ) -> Result<(), AppError> {
     check_transparent_start(service).await?;
+    // Never attach the gateway bridge to an extension copy that does not match
+    // the extension embedded in this signed app build (for example a leftover
+    // copy from an earlier release activated by macOS).
+    let verified = crate::app::transparent_host::status("").await;
+    if let Some(error) = transparent_identity_error(&verified) {
+        return Err(error);
+    }
     let bridge = status.bridge.as_ref().ok_or_else(|| {
         AppError::new("transparent_bridge_unavailable", "透明代理本地桥接未能启动")
     })?;
@@ -927,6 +934,43 @@ pub(crate) fn uninstall_failure(
     )
 }
 
+/// Fail closed when the system reports an active transparent extension whose
+/// identity does not match the extension embedded in this app build.
+pub(crate) fn transparent_identity_error(host: &serde_json::Value) -> Option<AppError> {
+    let ok = host.get("ok").and_then(|value| value.as_bool()) == Some(true);
+    let identity_match = host.get("identity_match").and_then(|value| value.as_bool());
+    if ok && identity_match == Some(true) {
+        return None;
+    }
+    let detail = serde_json::json!({
+        "installed_found": host.get("installed_found"),
+        "installed_version": host.get("installed_version"),
+        "installed_cdhash": host.get("installed_cdhash"),
+        "installed_state": host.get("installed_state"),
+        "embedded_version": host.get("embedded_version"),
+        "embedded_cdhash": host.get("embedded_cdhash"),
+        "identity_state": host.get("identity_state"),
+        "activation_state": host.get("activation_state"),
+    })
+    .to_string();
+    if ok && identity_match == Some(false) {
+        return Some(
+            AppError::new(
+                "transparent_extension_outdated",
+                "已安装的系统扩展与当前应用版本不一致，请重新开启透明应用代理并在系统设置中批准更新",
+            )
+            .with_detail(detail),
+        );
+    }
+    Some(
+        AppError::new(
+            "transparent_extension_unverified",
+            "无法确认当前系统扩展与当前应用一致，请重新开启透明应用代理并在系统设置中批准",
+        )
+        .with_detail(detail),
+    )
+}
+
 fn transparent_view(
     service_status: muxlayer_network::service::TransparentStatus,
     host: serde_json::Value,
@@ -1294,8 +1338,8 @@ pub fn network_app_icon(
 mod transparent_error_tests {
     use super::TransparentRestorePlan::*;
     use super::{
-        require_uninstall_confirmation, transparent_host_transitional, transparent_restore_plan,
-        uninstall_failure,
+        require_uninstall_confirmation, transparent_host_transitional, transparent_identity_error,
+        transparent_restore_plan, uninstall_failure,
     };
 
     #[test]
@@ -1319,6 +1363,37 @@ mod transparent_error_tests {
             .expect_err("an owned TUN must prevent extension authorization");
         assert_eq!(conflict.code, "network_mode_conflict");
         assert!(conflict.message.contains("TUN"));
+    }
+
+    #[test]
+    fn extension_identity_mismatch_blocks_activation() {
+        let matching = serde_json::json!({
+            "ok": true,
+            "identity_match": true,
+            "embedded_version": "2.0.22",
+            "installed_version": "2.0.22",
+            "installed_found": true,
+        });
+        assert!(transparent_identity_error(&matching).is_none());
+        let outdated = serde_json::json!({
+            "ok": true,
+            "identity_match": false,
+            "embedded_version": "2.0.22",
+            "installed_version": "2.0.21",
+            "installed_found": true,
+        });
+        let error = transparent_identity_error(&outdated)
+            .expect("a mismatched active extension must block startup");
+        assert_eq!(error.code, "transparent_extension_outdated");
+        assert!(error.message.contains("系统扩展"));
+        for host in [
+            serde_json::json!({"ok": true, "embedded_version": "2.0.22", "installed_found": true}),
+            serde_json::json!({"ok": false}),
+        ] {
+            let error = transparent_identity_error(&host)
+                .expect("missing identity evidence must fail closed");
+            assert_eq!(error.code, "transparent_extension_unverified");
+        }
     }
 
     #[tokio::test]

@@ -60,16 +60,16 @@ static NSString *mux_extension_id(NSString *passed) {
     return [host stringByAppendingString:@".transparent"];
 }
 
-static BOOL mux_extension_embedded(NSString *extensionId) {
+static NSString *mux_embedded_extension_path(NSString *extensionId) {
     if (extensionId.length == 0) {
-        return NO;
+        return nil;
     }
     NSString *directory = [[[NSBundle mainBundle] bundlePath]
         stringByAppendingPathComponent:@"Contents/Library/SystemExtensions"];
     NSString *expected = [[directory stringByAppendingPathComponent:extensionId]
         stringByAppendingPathExtension:@"systemextension"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:expected]) {
-        return YES;
+        return expected;
     }
     // Fall back to scanning the directory: the embedded bundle name normally
     // equals the bundle identifier, and the Info.plist check keeps a renamed
@@ -79,14 +79,143 @@ static BOOL mux_extension_embedded(NSString *extensionId) {
         if (![entry.pathExtension isEqualToString:@"systemextension"]) {
             continue;
         }
-        NSString *plistPath = [[directory stringByAppendingPathComponent:entry]
-            stringByAppendingPathComponent:@"Contents/Info.plist"];
-        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+        NSString *path = [directory stringByAppendingPathComponent:entry];
+        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+            [path stringByAppendingPathComponent:@"Contents/Info.plist"]];
         if ([plist[@"CFBundleIdentifier"] isEqualToString:extensionId]) {
-            return YES;
+            return path;
         }
     }
-    return NO;
+    return nil;
+}
+
+static BOOL mux_extension_embedded(NSString *extensionId) {
+    return mux_embedded_extension_path(extensionId) != nil;
+}
+
+static NSString *mux_hex_string(NSData *data) {
+    if (![data isKindOfClass:[NSData class]]) {
+        return nil;
+    }
+    const unsigned char *bytes = data.bytes;
+    NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
+    for (NSUInteger index = 0; index < data.length; index++) {
+        [hex appendFormat:@"%02x", bytes[index]];
+    }
+    return hex;
+}
+
+static NSDictionary *mux_static_code_info(NSString *bundlePath) {
+    if (bundlePath.length == 0) {
+        return nil;
+    }
+    SecStaticCodeRef code = NULL;
+    OSStatus status = SecStaticCodeCreateWithPath(
+        (__bridge CFURLRef)[NSURL fileURLWithPath:bundlePath],
+        kSecCSDefaultFlags,
+        &code);
+    if (status != errSecSuccess || !code) {
+        return nil;
+    }
+    CFDictionaryRef signing = NULL;
+    status = SecCodeCopySigningInformation(code, kSecCSSigningInformation, &signing);
+    CFRelease(code);
+    if (status != errSecSuccess || !signing) {
+        return nil;
+    }
+    NSDictionary *info = CFBridgingRelease(signing);
+    return [info isKindOfClass:[NSDictionary class]] ? info : nil;
+}
+
+/// Compare the extension copy that macOS reports as active with the extension
+/// embedded in this app bundle. The system extension database is read-only
+/// evidence; a missing or unreadable database is reported as unverified.
+static NSDictionary *mux_installed_extension_identity(NSString *extensionId,
+                                                      NSString *embeddedCdhash,
+                                                      NSString *embeddedVersion,
+                                                      NSString *embeddedTeam) {
+    NSDictionary *db = [NSDictionary dictionaryWithContentsOfFile:@"/Library/SystemExtensions/db.plist"];
+    NSArray *extensions = [db isKindOfClass:[NSDictionary class]] ? db[@"extensions"] : nil;
+    if (![extensions isKindOfClass:[NSArray class]]) {
+        return @{
+            @"found": @NO,
+            @"state": @"unavailable",
+            @"identity_match": @NO,
+            @"identity_state": @"database_unavailable",
+        };
+    }
+    NSDictionary *active = nil;
+    NSDictionary *fallback = nil;
+    for (id item in extensions) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *entry = (NSDictionary *)item;
+        if (![entry[@"identifier"] isEqualToString:extensionId]) {
+            continue;
+        }
+        NSString *state = [entry[@"state"] isKindOfClass:[NSString class]] ? entry[@"state"] : @"";
+        if ([state isEqualToString:@"activated_enabled"]) {
+            active = entry;
+            break;
+        }
+        if (!fallback) {
+            fallback = entry;
+        }
+    }
+    NSDictionary *entry = active ?: fallback;
+    if (!entry) {
+        return @{
+            @"found": @NO,
+            @"state": @"not_installed",
+            @"identity_match": @NO,
+            @"identity_state": @"not_installed",
+        };
+    }
+    NSDictionary *version = [entry[@"bundleVersion"] isKindOfClass:[NSDictionary class]]
+        ? entry[@"bundleVersion"] : @{};
+    NSString *shortVersion = [version[@"CFBundleShortVersionString"] isKindOfClass:[NSString class]]
+        ? version[@"CFBundleShortVersionString"] : @"";
+    NSDictionary *staged = [entry[@"stagedCdhashes"] isKindOfClass:[NSDictionary class]]
+        ? entry[@"stagedCdhashes"] : @{};
+    NSArray<NSString *> *cdhashKeys = staged.allKeys;
+    NSString *cdhash = @"";
+    BOOL cdhashMatch = NO;
+    for (id key in cdhashKeys) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        if (cdhash.length == 0) {
+            cdhash = key;
+        }
+        if (embeddedCdhash.length > 0 &&
+            [key caseInsensitiveCompare:embeddedCdhash] == NSOrderedSame) {
+            cdhashMatch = YES;
+        }
+    }
+    NSString *state = [entry[@"state"] isKindOfClass:[NSString class]] ? entry[@"state"] : @"unknown";
+    NSString *team = [entry[@"teamID"] isKindOfClass:[NSString class]] ? entry[@"teamID"] : @"";
+    NSString *origin = [entry[@"originPath"] isKindOfClass:[NSString class]] ? entry[@"originPath"] : @"";
+    BOOL activeEnabled = [state isEqualToString:@"activated_enabled"];
+    BOOL teamMatch = embeddedTeam.length > 0 &&
+        [team caseInsensitiveCompare:embeddedTeam] == NSOrderedSame;
+    BOOL versionMatch = embeddedVersion.length > 0 &&
+        [shortVersion isEqualToString:embeddedVersion];
+    BOOL identityMatch = activeEnabled && cdhashMatch && versionMatch && teamMatch;
+    NSString *identityState = identityMatch ? @"match" :
+        (!activeEnabled ? @"not_activated" :
+            (!versionMatch ? @"version_mismatch" :
+                (!cdhashMatch ? @"cdhash_mismatch" : @"team_mismatch")));
+    return @{
+        @"found": @YES,
+        @"state": state,
+        @"version": shortVersion,
+        @"cdhash": cdhash,
+        @"origin": origin,
+        @"team_id": team,
+        @"identity_match": @(identityMatch),
+        @"identity_state": identityState,
+    };
 }
 
 static BOOL mux_host_has_network_extension_entitlement(void) {
@@ -307,7 +436,33 @@ void mux_transparent_host_status(const char *extension_id,
                                  MuxTransparentCallback callback, void *context) {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
-    BOOL embedded = mux_extension_embedded(extensionId);
+    NSString *embeddedPath = mux_embedded_extension_path(extensionId);
+    BOOL embedded = embeddedPath != nil;
+    NSString *embeddedVersion = nil;
+    NSString *embeddedCdhash = nil;
+    NSString *embeddedTeam = nil;
+    if (embedded) {
+        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+            [embeddedPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+        if ([plist[@"CFBundleShortVersionString"] isKindOfClass:[NSString class]]) {
+            embeddedVersion = plist[@"CFBundleShortVersionString"];
+        }
+        NSDictionary *codeInfo = mux_static_code_info(embeddedPath);
+        if ([codeInfo[@"unique"] isKindOfClass:[NSData class]]) {
+            embeddedCdhash = mux_hex_string(codeInfo[@"unique"]);
+        }
+        if ([codeInfo[@"teamid"] isKindOfClass:[NSString class]]) {
+            embeddedTeam = codeInfo[@"teamid"];
+        }
+    }
+    NSDictionary *installed = embedded
+        ? mux_installed_extension_identity(extensionId, embeddedCdhash, embeddedVersion, embeddedTeam)
+        : @{
+            @"found": @NO,
+            @"state": @"not_installed",
+            @"identity_match": @NO,
+            @"identity_state": @"embedded_unavailable",
+        };
     BOOL entitlement = mux_host_has_network_extension_entitlement();
     mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable manager, NSError *_Nullable error) {
         NSMutableDictionary *payload = [@{
@@ -320,6 +475,15 @@ void mux_transparent_host_status(const char *extension_id,
             @"configured": @(manager != nil),
             @"enabled": @(manager != nil && manager.isEnabled),
             @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
+            @"embedded_version": embeddedVersion ?: (id)[NSNull null],
+            @"embedded_cdhash": embeddedCdhash ?: (id)[NSNull null],
+            @"installed_found": installed[@"found"] ?: @NO,
+            @"installed_version": installed[@"version"] ?: (id)[NSNull null],
+            @"installed_cdhash": installed[@"cdhash"] ?: (id)[NSNull null],
+            @"installed_state": installed[@"state"] ?: @"unavailable",
+            @"installed_origin": installed[@"origin"] ?: (id)[NSNull null],
+            @"identity_match": installed[@"identity_match"] ?: @NO,
+            @"identity_state": installed[@"identity_state"] ?: @"unverified",
         } mutableCopy];
         if (gLastError) {
             payload[@"last_error"] = gLastError;

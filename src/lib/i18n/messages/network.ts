@@ -951,6 +951,10 @@ export const network: MessageTable = {
     "{nodes} 节点 · {groups} 策略组 · {rules} 规则",
     "{nodes} nodes · {groups} groups · {rules} rules",
   ],
+  "net.sysproxy.scope_hint": [
+    "系统代理只对遵循 macOS 代理设置的应用生效。不读取系统代理的进程（例如部分 Node / Electron 辅助进程）会自行直连；请改用透明应用代理或原生 TUN 接管这类应用。",
+    "System proxy only applies to apps that honor macOS proxy settings. Processes that ignore it (for example some Node / Electron helpers) connect directly; use the transparent app proxy or native TUN to capture them.",
+  ],
   "net.sysproxy.state.disabled": ["未接管", "Not taken over"],
   "net.sysproxy.state.active": ["已接管", "Active"],
   "net.sysproxy.state.occupied": ["被其他应用占用", "Occupied by another app"],
@@ -1198,6 +1202,14 @@ export const network: MessageTable = {
     "Disabled in System Settings",
   ],
   "net.transparent.extension_not_installed": ["未安装", "Not installed"],
+  "net.transparent.extension_outdated": [
+    "需更新系统扩展",
+    "Extension update required",
+  ],
+  "net.transparent.extension_outdated_hint": [
+    "已安装 {installed}，当前构建 {embedded}。开启透明应用代理会请求 macOS 更新扩展，请在系统设置中批准。",
+    "Installed {installed}, current build {embedded}. Turning on the transparent app proxy asks macOS to replace the extension; approve it in System Settings.",
+  ],
   "net.transparent.extension_status_normal": ["正常", "OK"],
   "net.transparent.advanced_management": ["高级管理", "Advanced management"],
   "net.transparent.advanced_title": [

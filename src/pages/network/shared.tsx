@@ -119,13 +119,6 @@ export function extensionStatus(host: TransparentHostStatus): {
       ready: false,
     };
   }
-  if (host.activation_state === "activated") {
-    return {
-      labelKey: "net.transparent.extension_ready",
-      tone: "live",
-      ready: true,
-    };
-  }
   if (
     [
       "needs_user_approval",
@@ -138,6 +131,20 @@ export function extensionStatus(host: TransparentHostStatus): {
       labelKey: "net.transparent.extension_pending",
       tone: "warn",
       ready: false,
+    };
+  }
+  if (host.identity_match === false && host.installed_found) {
+    return {
+      labelKey: "net.transparent.extension_outdated",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  if (host.activation_state === "activated") {
+    return {
+      labelKey: "net.transparent.extension_ready",
+      tone: "live",
+      ready: true,
     };
   }
   if (host.configured && host.enabled) {

@@ -2499,6 +2499,36 @@ describe("M1-R9 transparent app proxy UI", () => {
       screen.getAllByText("混合入口（显式/系统代理）").length
     ).toBeGreaterThan(0);
   });
+
+  it("does not label an older installed extension as ready when its identity differs", async () => {
+    api.transparentStatus.mockResolvedValue(
+      liveTransparent({
+        host: {
+          ok: true,
+          embedded: true,
+          host_entitlement: true,
+          system_extension_install_entitlement: true,
+          activation_state: "unknown",
+          configured: true,
+          enabled: true,
+          connection_state: "disconnected",
+          embedded_version: "2.0.22",
+          embedded_cdhash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          installed_found: true,
+          installed_version: "2.0.21",
+          installed_cdhash: "72a317c9860d48c5703a7aba1aea049fe6f62187",
+          installed_state: "activated_enabled",
+          identity_match: false,
+        },
+      })
+    );
+    await open("takeover");
+    expect(await screen.findByText("需更新系统扩展")).toBeInTheDocument();
+    expect(screen.queryByText("已安装 · 已启用")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/已安装 2\.0\.21.*当前构建 2\.0\.22/)
+    ).toBeInTheDocument();
+  });
 });
 
 describe("M1-R9 native TUN control plane UI", () => {
@@ -3273,6 +3303,10 @@ describe("Network interaction safeguards", () => {
     ).toBeDisabled();
     expect(screen.getByRole("button", { name: "强制接管" })).toBeDisabled();
     expect(screen.getByText("请先启动本地代理")).toBeVisible();
+    expect(
+      screen.getByText(/系统代理只对遵循 macOS 代理设置的应用生效/)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/透明应用代理或原生 TUN/)).toBeInTheDocument();
   });
 
   it.each([

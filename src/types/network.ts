@@ -891,6 +891,15 @@ export interface TransparentHostStatus {
   enabled: boolean;
   connection_state: string;
   last_error?: string | null;
+  embedded_version?: string | null;
+  embedded_cdhash?: string | null;
+  installed_found?: boolean;
+  installed_version?: string | null;
+  installed_cdhash?: string | null;
+  installed_state?: string | null;
+  installed_origin?: string | null;
+  identity_match?: boolean;
+  identity_state?: string | null;
 }
 
 export interface TransparentCenterView {

@@ -1400,6 +1400,9 @@ export function Proxy({ section }: { section: string }) {
           </>
         }
       >
+        <p className="text-xs text-text-secondary">
+          {t("net.sysproxy.scope_hint")}
+        </p>
         {!center.system_proxy.owned &&
           center.system_proxy.supported &&
           center.system_proxy.state !== "unsupported" &&
@@ -1514,6 +1517,16 @@ export function Proxy({ section }: { section: string }) {
             {t("net.transparent.advanced_management")}
           </Link>
         </div>
+        {transparentService.platform_supported &&
+          transparentHost.identity_match === false &&
+          transparentHost.installed_found && (
+            <Notice tone="warn">
+              {t("net.transparent.extension_outdated_hint", {
+                installed: transparentHost.installed_version ?? "?",
+                embedded: transparentHost.embedded_version ?? "?",
+              })}
+            </Notice>
+          )}
         {transparentService.platform_supported &&
           !transparentPermissionMissing &&
           !transparentService.gateway_ready &&
