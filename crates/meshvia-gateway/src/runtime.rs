@@ -3578,21 +3578,101 @@ mod tests {
         let status = runtime.apply(config).await.unwrap();
         assert_eq!(status.state, GatewayState::Running);
         let listen = status.listen.unwrap();
-        let (_control, relay) = open_udp_association(listen).await;
+        let (mut control, relay) = open_udp_association(listen).await;
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut request = vec![0u8, 0, 0, 1];
         request.extend_from_slice(&[127, 0, 0, 1]);
         request.extend_from_slice(&udp_echo.port().to_be_bytes());
         request.extend_from_slice(b"ss-udp");
-        client.send_to(&request, relay).await.unwrap();
         let mut buffer = [0u8; 4096];
-        let (read, _) = tokio::time::timeout(Duration::from_secs(3), client.recv_from(&mut buffer))
-            .await
-            .expect("UDP through native Shadowsocks must reach the target")
-            .unwrap();
-        assert_eq!(&buffer[10..read], b"ss-udp");
+        let mut totals = Vec::new();
+        for _ in 0..2 {
+            client.send_to(&request, relay).await.unwrap();
+            let (read, _) =
+                tokio::time::timeout(Duration::from_secs(3), client.recv_from(&mut buffer))
+                    .await
+                    .expect("UDP through native Shadowsocks must reach the target")
+                    .unwrap();
+            assert_eq!(&buffer[10..read], b"ss-udp");
+            let before = runtime.connections();
+            let flow = before
+                .connections
+                .iter()
+                .find(|c| {
+                    c.protocol == crate::connections::ConnectionProtocol::Socks5Udp
+                        && c.target_port == udp_echo.port()
+                })
+                .expect("tracked Shadowsocks UDP echo");
+            assert_eq!(flow.status, crate::connections::ConnectionStatus::Active);
+            totals.push((flow.upload_bytes, flow.download_bytes));
+        }
+        assert_eq!(totals, [(6, 6), (12, 12)]);
         runtime.stop().await.unwrap();
+        assert_eq!(runtime.connections().stats.active, 0);
+        let eof = tokio::time::timeout(Duration::from_secs(2), control.read(&mut buffer))
+            .await
+            .unwrap();
+        assert_eq!(eof.unwrap(), 0);
         cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn udp_ingress_stop_releases_relay_even_when_control_and_target_are_open() {
+        let runtime = GatewayRuntime::new(
+            Arc::new(StaticSecrets::default()),
+            GatewayOptions::default(),
+        );
+        let running = runtime
+            .apply(GatewayConfig {
+                enabled: true,
+                listen_port: 0,
+                ..GatewayConfig::default()
+            })
+            .await
+            .unwrap();
+        let (mut control, relay) = open_udp_association(running.listen.unwrap()).await;
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut request = vec![0, 0, 0, 1, 127, 0, 0, 1];
+        request.extend_from_slice(&target.local_addr().unwrap().port().to_be_bytes());
+        request.extend_from_slice(b"one-way");
+        client.send_to(&request, relay).await.unwrap();
+        let mut buffer = [0; 32];
+        let (n, outbound_source) =
+            tokio::time::timeout(Duration::from_secs(2), target.recv_from(&mut buffer))
+                .await
+                .expect("target should receive the datagram")
+                .unwrap();
+        assert_eq!(&buffer[..n], b"one-way");
+        let pending = runtime.connections();
+        assert_eq!(pending.stats.active, 1);
+        assert_eq!(
+            pending.connections[0].status,
+            crate::connections::ConnectionStatus::Connecting
+        );
+        assert_eq!(pending.connections[0].download_bytes, 0);
+
+        runtime.stop().await.unwrap();
+        let stopped = runtime.connections();
+        let relay_socket = std::net::UdpSocket::bind(relay);
+        let outbound_socket = std::net::UdpSocket::bind(outbound_source);
+        assert_eq!(
+            (
+                stopped.stats.active,
+                relay_socket.is_ok(),
+                outbound_socket.is_ok()
+            ),
+            (0, true, true),
+            "stop must close the flow and release both UDP sockets before returning"
+        );
+        assert_eq!(
+            stopped.connections[0].status,
+            crate::connections::ConnectionStatus::Closed
+        );
+        let eof = tokio::time::timeout(Duration::from_secs(2), control.read(&mut buffer))
+            .await
+            .unwrap();
+        assert_eq!(eof.unwrap(), 0);
     }
 
     #[tokio::test]

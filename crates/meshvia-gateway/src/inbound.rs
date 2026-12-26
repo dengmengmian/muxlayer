@@ -20,6 +20,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::connections::{
     ConnectionFailure, ConnectionHandle, ConnectionMeta, ConnectionProtocol, ConnectionStatus,
@@ -1135,16 +1136,17 @@ impl InboundServer {
         // every connection in the JoinSet and drain/abort it before run()
         // reports the listener released.
         let mut connections: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-        loop {
+        let udp_tasks = TaskTracker::new();
+        let result = loop {
             let accepted = tokio::select! {
-                _ = cancel.cancelled() => break,
+                _ = cancel.cancelled() => break Ok(()),
                 accepted = self.listener.accept() => accepted,
             };
             let (stream, peer) = match accepted {
                 Ok(value) => value,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => {
-                    return Err(MeshError::with_context(
+                    break Err(MeshError::with_context(
                         ErrorCode::PlatformIo,
                         format!("proxy ingress accept failed: {error}"),
                     ))
@@ -1160,6 +1162,7 @@ impl InboundServer {
             self.counters.accepted.fetch_add(1, Ordering::Relaxed);
             self.counters.active.fetch_add(1, Ordering::Relaxed);
             let context = IngressContext {
+                udp_tasks: udp_tasks.clone(),
                 router: self.router.clone(),
                 tracker: self.tracker.clone(),
                 counters: self.counters.clone(),
@@ -1191,16 +1194,20 @@ impl InboundServer {
             // Reap finished tasks so a long-lived ingress does not retain
             // completed JoinHandles without bound.
             while connections.try_join_next().is_some() {}
-        }
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
-        Ok(())
+        };
+        connections.shutdown().await;
+        // A dropped association aborts its JoinSet, but its children may still
+        // own sockets and connection records until their futures are dropped.
+        udp_tasks.close();
+        udp_tasks.wait().await;
+        result
     }
 }
 
 /// Everything one accepted connection needs from the server. Bundling it keeps
 /// the handler signature readable as the feature set grows.
 struct IngressContext {
+    udp_tasks: TaskTracker,
     router: Arc<RouterSlot>,
     tracker: Arc<ConnectionTracker>,
     counters: Arc<InboundCounters>,
@@ -1217,6 +1224,7 @@ async fn handle_connection(
     context: IngressContext,
 ) -> Result<(), MeshError> {
     let IngressContext {
+        udp_tasks,
         router,
         tracker,
         counters,
@@ -1248,6 +1256,7 @@ async fn handle_connection(
             counters,
             handshake_timeout,
             udp_idle,
+            udp_tasks,
             ingress,
             rate,
         )
@@ -1815,6 +1824,7 @@ async fn handle_socks5(
     counters: Arc<InboundCounters>,
     handshake_timeout: Duration,
     udp_idle: Duration,
+    udp_tasks: TaskTracker,
     ingress: IngressTag,
     rate: Option<Arc<RateController>>,
 ) -> Result<(), MeshError> {
@@ -1983,10 +1993,12 @@ async fn handle_socks5(
                 })?;
             counters.udp_associations.fetch_add(1, Ordering::Relaxed);
             counters.udp_active.fetch_add(1, Ordering::Relaxed);
+            let _active = ActiveUdpGuard(counters.clone());
             run_udp_association(
                 client,
                 relay,
                 UdpAssociationContext {
+                    udp_tasks,
                     router,
                     tracker,
                     policy,
@@ -2140,7 +2152,16 @@ impl Drop for UdpFlow {
     }
 }
 
+struct ActiveUdpGuard(Arc<InboundCounters>);
+
+impl Drop for ActiveUdpGuard {
+    fn drop(&mut self) {
+        self.0.udp_active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct UdpAssociationContext {
+    udp_tasks: TaskTracker,
     router: Arc<dyn IngressRouter>,
     tracker: Arc<ConnectionTracker>,
     policy: UdpClientPolicy,
@@ -2168,6 +2189,7 @@ async fn run_udp_association(
     context: UdpAssociationContext,
 ) {
     let UdpAssociationContext {
+        udp_tasks,
         router,
         tracker,
         policy,
@@ -2183,12 +2205,11 @@ async fn run_udp_association(
     let last_activity = Arc::new(AtomicU64::new(now_ms()));
     let flows: Arc<StdMutex<BTreeMap<String, UdpFlow>>> = Arc::new(StdMutex::new(BTreeMap::new()));
     let mut transports: BTreeMap<String, Arc<dyn OutboundUdp>> = BTreeMap::new();
-    let mut recv_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let mut tasks = tokio::task::JoinSet::new();
 
     {
         let cancel = cancel.clone();
-        tasks.spawn(async move {
+        tasks.spawn(udp_tasks.track_future(async move {
             let mut scratch = [0u8; 1];
             loop {
                 let read = tokio::select! {
@@ -2203,7 +2224,7 @@ async fn run_udp_association(
                     Ok(_) => {}
                 }
             }
-        });
+        }));
     }
 
     {
@@ -2213,7 +2234,7 @@ async fn run_udp_association(
         let tick = idle
             .min(Duration::from_secs(1))
             .max(Duration::from_millis(50));
-        tasks.spawn(async move {
+        tasks.spawn(udp_tasks.track_future(async move {
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -2237,12 +2258,13 @@ async fn run_udp_association(
                     }
                 }
             }
-        });
+        }));
     }
 
     let mut buffer = vec![0u8; 65_535];
     loop {
         let received = tokio::select! {
+            biased;
             _ = cancel.cancelled() => break,
             received = relay.recv_from(&mut buffer) => received,
         };
@@ -2277,10 +2299,17 @@ async fn run_udp_association(
             let Some(transport) = transports.get(&outbound_id).cloned() else {
                 continue;
             };
-            if let Some(rate) = rate.as_deref() {
-                rate.acquire(true, payload.len()).await;
-            }
-            match send_udp_datagram(&transport, &target, payload).await {
+            let sent = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                sent = async {
+                    if let Some(rate) = rate.as_deref() {
+                        rate.acquire(true, payload.len()).await;
+                    }
+                    send_udp_datagram(&transport, &target, payload).await
+                } => sent,
+            };
+            match sent {
                 Ok(written) => {
                     handle.add_upload(written as u64);
                     counters.udp_datagrams.fetch_add(1, Ordering::Relaxed);
@@ -2316,11 +2345,15 @@ async fn run_udp_association(
             },
             ingress.clone(),
         );
+        // Own the record even if shutdown interrupts the initial route or handshake.
+        let mut flow = UdpFlow {
+            outbound_id: String::new(),
+            outbound_kind: String::new(),
+            handle: handle.clone(),
+            failed: true,
+        };
         let decision = tokio::select! {
-            _ = cancel.cancelled() => {
-                handle.finish_closed(Some("UDP 关联已结束".to_owned()));
-                break;
-            }
+            _ = cancel.cancelled() => break,
             decision = router.route_for(&target, client_source) => decision,
         };
         let decision = match decision {
@@ -2337,15 +2370,7 @@ async fn run_udp_association(
                 flows
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(
-                        key,
-                        UdpFlow {
-                            outbound_id: String::new(),
-                            outbound_kind: String::new(),
-                            handle,
-                            failed: true,
-                        },
-                    );
+                    .insert(key, flow);
                 counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -2353,6 +2378,8 @@ async fn run_udp_association(
         };
         handle.set_route(decision.rule.clone(), decision.outbound.clone());
         handle.set_resolved(&decision.resolved_ips);
+        flow.outbound_id = decision.outbound.id.clone();
+        flow.outbound_kind = decision.outbound.kind.clone();
         if !decision.connector.udp_supported() {
             handle.finish_failed(
                 ConnectionStatus::Failed,
@@ -2368,41 +2395,25 @@ async fn run_udp_association(
             flows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    key,
-                    UdpFlow {
-                        outbound_id: decision.outbound.id.clone(),
-                        outbound_kind: decision.outbound.kind.clone(),
-                        handle,
-                        failed: true,
-                    },
-                );
+                .insert(key, flow);
             counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let transport = if let Some(transport) = transports.get(&decision.outbound.id).cloned() {
-            transport
+        let (transport, start_receiver) = if let Some(transport) =
+            transports.get(&decision.outbound.id).cloned()
+        {
+            (transport, false)
         } else {
-            let associated =
-                tokio::time::timeout(handshake_timeout, decision.connector.udp_associate()).await;
+            let associated = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                result = tokio::time::timeout(handshake_timeout, decision.connector.udp_associate()) => result,
+            };
             match associated {
                 Ok(Ok(transport)) => {
                     let transport: Arc<dyn OutboundUdp> = transport;
                     transports.insert(decision.outbound.id.clone(), transport.clone());
-                    recv_tasks.push(spawn_udp_receiver(
-                        transport.clone(),
-                        UdpReceiverContext {
-                            outbound_id: decision.outbound.id.clone(),
-                            relay: relay.clone(),
-                            rate: rate.clone(),
-                            flows: flows.clone(),
-                            locked: locked.clone(),
-                            cancel: cancel.clone(),
-                            counters: counters.clone(),
-                            last_activity: last_activity.clone(),
-                        },
-                    ));
-                    transport
+                    (transport, true)
                 }
                 Ok(Err(error)) => {
                     let (category, code, message) =
@@ -2414,15 +2425,7 @@ async fn run_udp_association(
                     flows
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .insert(
-                            key,
-                            UdpFlow {
-                                outbound_id: decision.outbound.id.clone(),
-                                outbound_kind: decision.outbound.kind.clone(),
-                                handle,
-                                failed: true,
-                            },
-                        );
+                        .insert(key, flow);
                     counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -2438,37 +2441,43 @@ async fn run_udp_association(
                     flows
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .insert(
-                            key,
-                            UdpFlow {
-                                outbound_id: decision.outbound.id.clone(),
-                                outbound_kind: decision.outbound.kind.clone(),
-                                handle,
-                                failed: true,
-                            },
-                        );
+                        .insert(key, flow);
                     counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             }
         };
-        match send_udp_datagram(&transport, &target, payload).await {
+        // A fast reply may arrive before the first send future returns.
+        flow.failed = false;
+        flows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key.clone(), flow);
+        if start_receiver {
+            tasks.spawn(udp_tasks.track_future(run_udp_receiver(
+                transport.clone(),
+                UdpReceiverContext {
+                    outbound_id: decision.outbound.id.clone(),
+                    relay: relay.clone(),
+                    rate: rate.clone(),
+                    flows: flows.clone(),
+                    locked: locked.clone(),
+                    cancel: cancel.clone(),
+                    counters: counters.clone(),
+                    last_activity: last_activity.clone(),
+                },
+            )));
+        }
+        let sent = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            result = send_udp_datagram(&transport, &target, payload) => result,
+        };
+        match sent {
             Ok(written) => {
                 handle.add_upload(written as u64);
                 counters.udp_datagrams.fetch_add(1, Ordering::Relaxed);
                 touch(&last_activity);
-                flows
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(
-                        key,
-                        UdpFlow {
-                            outbound_id: decision.outbound.id.clone(),
-                            outbound_kind: decision.outbound.kind.clone(),
-                            handle,
-                            failed: false,
-                        },
-                    );
             }
             Err(error) => {
                 let (category, code, message) =
@@ -2477,43 +2486,23 @@ async fn run_udp_association(
                     ConnectionStatus::Failed,
                     ConnectionFailure::new(category, code, message),
                 );
-                flows
+                if let Some(flow) = flows
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(
-                        key,
-                        UdpFlow {
-                            outbound_id: decision.outbound.id.clone(),
-                            outbound_kind: decision.outbound.kind.clone(),
-                            handle,
-                            failed: true,
-                        },
-                    );
+                    .get_mut(&key)
+                {
+                    flow.failed = true;
+                }
                 counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
     cancel.cancel();
-    while tasks.join_next().await.is_some() {}
-    for task in recv_tasks {
-        task.abort();
-        let _ = task.await;
-    }
-    let pending_flows: Vec<UdpFlow> = {
-        let mut flows = flows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::mem::take(&mut *flows).into_values().collect()
-    };
-    drop(pending_flows);
-    counters.udp_active.fetch_sub(1, Ordering::Relaxed);
+    tasks.shutdown().await;
 }
 
-fn spawn_udp_receiver(
-    transport: Arc<dyn OutboundUdp>,
-    context: UdpReceiverContext,
-) -> tokio::task::JoinHandle<()> {
+async fn run_udp_receiver(transport: Arc<dyn OutboundUdp>, context: UdpReceiverContext) {
     let UdpReceiverContext {
         outbound_id,
         relay,
@@ -2524,66 +2513,90 @@ fn spawn_udp_receiver(
         counters,
         last_activity,
     } = context;
-    tokio::spawn(async move {
-        let mut buffer = vec![0u8; MAX_UDP_PAYLOAD];
-        loop {
-            let received = tokio::select! {
-                _ = cancel.cancelled() => return,
-                received = transport.recv_from(&mut buffer) => received,
-            };
-            let Ok((read, source)) = received else {
-                return;
-            };
-            let client = *locked
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(client) = client else {
-                continue;
-            };
-            {
+    let mut buffer = vec![0u8; MAX_UDP_PAYLOAD];
+    loop {
+        let received = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            received = transport.recv_from(&mut buffer) => received,
+        };
+        let (read, source) = match received {
+            Ok(datagram) => datagram,
+            Err(error) => {
+                // The association cannot reuse a transport with no receiver.
                 let mut flows = flows
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let key = matching_udp_flow(&flows, &outbound_id, &source);
-                if let Some(key) = key {
-                    if let Some(flow) = flows.get_mut(&key) {
-                        if !flow.failed {
-                            flow.handle.add_download(read as u64);
-                        }
+                for flow in flows
+                    .values_mut()
+                    .filter(|flow| flow.outbound_id == outbound_id && !flow.failed)
+                {
+                    if flow.handle.cancel_token().is_cancelled() {
+                        continue;
                     }
+                    flow.failed = true;
+                    let (category, code, message) =
+                        classify_connect_failure(&error, &flow.outbound_kind);
+                    flow.handle.finish_failed(
+                        ConnectionStatus::Failed,
+                        ConnectionFailure::new(category, code, message),
+                    );
                 }
-            }
-            let Ok(datagram) = encode_socks5_udp(&source, &buffer[..read]) else {
                 counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
-                continue;
-            };
-            if let Some(rate) = rate.as_deref() {
-                rate.acquire(false, datagram.len()).await;
+                cancel.cancel();
+                return;
             }
-            match relay.send_to(&datagram, client).await {
-                Ok(_) => {
-                    counters.udp_datagrams.fetch_add(1, Ordering::Relaxed);
-                    touch(&last_activity);
-                }
-                Err(_) => {
-                    counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
+        };
+        let client = *locked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(client) = client else {
+            continue;
+        };
+        {
+            let mut flows = flows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let exact = flow_key(&source);
+            if let Some(key) = matching_udp_flow(&flows, &outbound_id, &exact) {
+                if let Some(flow) = flows.get_mut(&key) {
+                    // Local UDP sends and a single candidate do not prove a reply.
+                    if key == exact && !flow.handle.cancel_token().is_cancelled() {
+                        flow.handle.mark_active();
+                    }
+                    flow.handle.add_download(read as u64);
                 }
             }
         }
-    })
+        let Ok(datagram) = encode_socks5_udp(&source, &buffer[..read]) else {
+            counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        if let Some(rate) = rate.as_deref() {
+            rate.acquire(false, datagram.len()).await;
+        }
+        match relay.send_to(&datagram, client).await {
+            Ok(_) => {
+                counters.udp_datagrams.fetch_add(1, Ordering::Relaxed);
+                touch(&last_activity);
+            }
+            Err(_) => {
+                counters.udp_rejected.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 fn matching_udp_flow(
     flows: &BTreeMap<String, UdpFlow>,
     outbound_id: &str,
-    source: &ProxyTarget,
+    exact: &str,
 ) -> Option<String> {
-    let exact = flow_key(source);
     if flows
-        .get(&exact)
+        .get(exact)
         .is_some_and(|flow| flow.outbound_id == outbound_id && !flow.failed)
     {
-        return Some(exact);
+        return Some(exact.to_owned());
     }
     let mut same_outbound = flows
         .iter()
@@ -2613,6 +2626,8 @@ async fn send_udp_datagram(
                 format!("UDP send to {} timed out", target.authority()),
             )
         })?
+        // Transports may report wire bytes including their own framing.
+        .map(|_| payload.len())
 }
 
 fn flow_key(target: &ProxyTarget) -> String {
@@ -3275,6 +3290,115 @@ mod tests {
         }
         assert_eq!(seen.len(), 16);
         cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_receiver_failure_fails_live_flows_and_ends_association() {
+        struct FailedReceiver;
+        #[async_trait]
+        impl OutboundUdp for FailedReceiver {
+            async fn send_to(&self, _: &ProxyTarget, _: &[u8]) -> Result<usize, MeshError> {
+                unreachable!()
+            }
+            async fn recv_from(&self, _: &mut [u8]) -> Result<(usize, ProxyTarget), MeshError> {
+                Err(MeshError::with_context(
+                    ErrorCode::PlatformIo,
+                    "receiver closed",
+                ))
+            }
+        }
+
+        let tracker = ConnectionTracker::new(Arc::new(crate::connections::NoProcessLookup));
+        let mut map = BTreeMap::new();
+        for port in [1234, 1235] {
+            let target = ProxyTarget::new("127.0.0.1", port).unwrap();
+            let handle = tracker.begin(ConnectionMeta {
+                protocol: ConnectionProtocol::Socks5Udp,
+                source: "127.0.0.1:5000".parse().unwrap(),
+                target: target.clone(),
+            });
+            handle.mark_active();
+            map.insert(
+                flow_key(&target),
+                UdpFlow {
+                    outbound_id: "test".to_owned(),
+                    outbound_kind: "direct".to_owned(),
+                    handle,
+                    failed: false,
+                },
+            );
+        }
+        let cancel = CancellationToken::new();
+        let flows = Arc::new(StdMutex::new(map));
+        run_udp_receiver(
+            Arc::new(FailedReceiver),
+            UdpReceiverContext {
+                outbound_id: "test".to_owned(),
+                relay: Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
+                rate: None,
+                flows: flows.clone(),
+                locked: Arc::new(StdMutex::new(None)),
+                cancel: cancel.clone(),
+                counters: Arc::new(InboundCounters::default()),
+                last_activity: Arc::new(AtomicU64::new(now_ms())),
+            },
+        )
+        .await;
+        let snapshot = tracker.snapshot();
+        assert_eq!((snapshot.stats.active, cancel.is_cancelled()), (0, true));
+        assert!(snapshot
+            .connections
+            .iter()
+            .all(|flow| flow.status == ConnectionStatus::Failed));
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_stop_closes_flow_during_initial_route() {
+        struct PendingRoute(tokio::sync::Notify);
+        #[async_trait]
+        impl IngressRouter for PendingRoute {
+            async fn route(&self, _: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+        let router = Arc::new(PendingRoute(tokio::sync::Notify::new()));
+        let tracker = ConnectionTracker::new(Arc::new(crate::connections::NoProcessLookup));
+        let server = InboundServer::bind_routed(
+            "127.0.0.1:0".parse().unwrap(),
+            RouterSlot::new(router.clone()),
+            InboundLimits::default(),
+            tracker.clone(),
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr().unwrap();
+        let counters = server.counters();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(server.run(cancel.clone()));
+        let (_control, relay) = open_udp_association(address, "0.0.0.0:0".parse().unwrap()).await;
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client
+            .send_to(&udp_request(address, b"pending"), relay)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), router.0.notified())
+            .await
+            .unwrap();
+        assert_eq!(tracker.snapshot().stats.active, 1);
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                tracker.snapshot().stats.active,
+                counters.snapshot(address).udp_active
+            ),
+            (0, 0)
+        );
     }
 
     #[tokio::test]
