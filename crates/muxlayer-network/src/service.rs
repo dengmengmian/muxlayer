@@ -567,26 +567,109 @@ pub struct AppsView {
     pub coverage: ObservationCoverage,
 }
 
-/// True when a system-observed loopback socket is one side of a connection
-/// the gateway already tracks: either the client -> proxy socket or the
-/// proxy's accepted socket. Both endpoints share the client's ephemeral port
-/// and the gateway listener port.
-fn is_gateway_loopback_duplicate(
-    conn: &crate::observer::ObservedConnection,
-    listen_port: u16,
-    source_ports: &std::collections::BTreeSet<u16>,
-) -> bool {
-    let is_loopback = |value: &str| value == "127.0.0.1" || value == "::1";
-    if !is_loopback(&conn.local_addr) && !is_loopback(&conn.remote_addr) {
-        return false;
+/// Only a live mixed TCP flow can own a socket at the main listener.
+/// A reused source port alone cannot identify an app, a protocol, or a past flow.
+fn merge_mixed_observations(
+    gateway: &mut ConnectionSnapshot,
+    system: &mut ObservationSnapshot,
+    listen: std::net::SocketAddr,
+) {
+    use crate::observer::Transport;
+    use std::net::SocketAddr;
+
+    let mut live = BTreeMap::new();
+    for conn in &mut gateway.connections {
+        if conn.ingress != "mixed"
+            || conn.network != "tcp"
+            || !matches!(
+                conn.status,
+                ConnectionStatus::Connecting | ConnectionStatus::Active
+            )
+        {
+            continue;
+        }
+        let Ok(ip) = conn.source_ip.parse::<IpAddr>() else {
+            continue;
+        };
+        if ip.is_loopback() {
+            live.entry(SocketAddr::new(ip, conn.source_port))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(conn));
+        }
     }
-    let client_to_proxy = is_loopback(&conn.remote_addr)
-        && conn.remote_port == listen_port
-        && source_ports.contains(&conn.local_port);
-    let proxy_to_client = is_loopback(&conn.local_addr)
-        && conn.local_port == listen_port
-        && source_ports.contains(&conn.remote_port);
-    client_to_proxy || proxy_to_client
+    if live.is_empty() {
+        return;
+    }
+
+    let mut matches = BTreeMap::new();
+    for (index, row) in system.connections.iter().enumerate() {
+        if row.transport != Transport::Tcp
+            || row.state != "ESTABLISHED"
+            || (row.local_port != listen.port() && row.remote_port != listen.port())
+        {
+            continue;
+        }
+        let (Ok(local), Ok(remote)) = (row.local_addr.parse(), row.remote_addr.parse()) else {
+            continue;
+        };
+        let local = SocketAddr::new(local, row.local_port);
+        let remote = SocketAddr::new(remote, row.remote_port);
+        let (source, client) = if remote == listen {
+            (local, true)
+        } else if local == listen {
+            (remote, false)
+        } else {
+            continue;
+        };
+        let Some(Some(conn)) = live.get(&source) else {
+            continue;
+        };
+        if row.observed_at_ms < conn.started_at_ms {
+            continue;
+        }
+        // Multiple owners for the same socket are ambiguous. Keep those rows visible.
+        matches
+            .entry((source, client))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(index));
+    }
+
+    let mut hidden = BTreeSet::new();
+    for (source, conn) in live {
+        let Some(conn) = conn else { continue };
+        if let Some(Some(index)) = matches.get(&(source, true)) {
+            let row = &system.connections[*index];
+            if matches!((conn.process_pid, row.pid), (Some(a), Some(b)) if a != b)
+                || matches!((&conn.app_key, &row.app_key), (Some(a), Some(b)) if a != b)
+            {
+                // A matching socket tuple cannot override conflicting process evidence.
+                continue;
+            }
+            if conn.app_key.is_none() && row.app_key.is_some() {
+                conn.app_key.clone_from(&row.app_key);
+                if conn.app_name.is_none() {
+                    conn.app_name.clone_from(&row.app_label);
+                }
+            }
+            hidden.insert(*index);
+        }
+        if let Some(Some(index)) = matches.get(&(source, false)) {
+            hidden.insert(*index);
+        }
+    }
+    if !hidden.is_empty() {
+        let mut index = 0;
+        system.connections.retain(|_| {
+            let keep = !hidden.contains(&index);
+            index += 1;
+            keep
+        });
+        system.coverage.connection_count = system.connections.len();
+        system.coverage.limitations.push(format!(
+            "已归并 {} 条指向网关回环端口的系统观测重复视图（同一连接由网关追踪）；未归并的系统连接仍单独展示",
+            hidden.len()
+        ));
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5069,8 +5152,9 @@ impl NetworkService {
                             .map(|port| ("127.0.0.1".to_owned(), *port))
                     })?
                 });
-            let launch_env =
-                launch_listen.map(|(ip, port)| crate::apps::proxy_environment_text(&ip, port, &[]));
+            let launch_env = launch_listen.map(|(ip, port)| {
+                crate::apps::app_proxy_environment_text(&policy.identity_key, &ip, port)
+            });
             let quota_entry = quota.get(&policy.id);
             let quota_view = PolicyQuotaView {
                 quota_bytes: policy.quota_bytes,
@@ -5115,7 +5199,13 @@ impl NetworkService {
                 last_success: policy_connections
                     .iter()
                     .copied()
-                    .filter(|conn| matches!(conn.status.as_str(), "active" | "closed"))
+                    .filter(|conn| {
+                        matches!(
+                            conn.status,
+                            ConnectionStatus::Active | ConnectionStatus::Closed
+                        ) && conn.upload_bytes > 0
+                            && conn.download_bytes > 0
+                    })
                     .max_by_key(|conn| (conn.started_at_ms, conn.id))
                     .map(app_policy_connection_view),
                 created_at_ms: policy.created_at_ms,
@@ -5285,58 +5375,11 @@ impl NetworkService {
         let mut system = system;
         let listen = self.runtime.status().await.listen;
         if let Some(listen) = listen {
-            let source_ports: std::collections::BTreeSet<u16> = gateway
-                .connections
-                .iter()
-                .filter(|conn| matches!(conn.status.as_str(), "connecting" | "active"))
-                .map(|conn| conn.source_port)
-                .collect();
-            if !source_ports.is_empty() {
-                // The client->proxy loopback socket still carries the observed
-                // process attribution. Attach its stable app identity to the
-                // gateway row before the duplicate observation is hidden.
-                let mut attributed: std::collections::BTreeMap<u16, (String, Option<String>)> =
-                    std::collections::BTreeMap::new();
-                for observed in &system.connections {
-                    if observed.remote_port != listen.port()
-                        || !(observed.remote_addr == "127.0.0.1" || observed.remote_addr == "::1")
-                        || !source_ports.contains(&observed.local_port)
-                    {
-                        continue;
-                    }
-                    if let Some(key) = observed.app_key.as_ref() {
-                        attributed.insert(
-                            observed.local_port,
-                            (key.clone(), observed.app_label.clone()),
-                        );
-                    }
-                }
-                for conn in &mut gateway.connections {
-                    if conn.app_key.is_none() {
-                        if let Some((key, label)) = attributed.get(&conn.source_port) {
-                            conn.app_key = Some(key.clone());
-                            if conn.app_name.is_none() {
-                                conn.app_name = label.clone();
-                            }
-                        }
-                    }
-                }
-                let before = system.connections.len();
-                system.connections.retain(|conn| {
-                    !is_gateway_loopback_duplicate(conn, listen.port(), &source_ports)
-                });
-                let hidden = before - system.connections.len();
-                system.coverage.connection_count = system.connections.len();
-                if hidden > 0 {
-                    system.coverage.limitations.push(format!(
-                        "已归并 {hidden} 条指向网关回环端口的系统观测重复视图（同一连接由网关追踪）；未归并的系统连接仍单独展示"
-                    ));
-                }
-            }
+            merge_mixed_observations(&mut gateway, &mut system, listen);
         }
         let mut limitations = system.coverage.limitations.clone();
         limitations.extend(gateway.limitations.clone());
-        limitations.push("代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举；匹配网关监听端口与客户端源端口的回环重复视图已归并，其余各自保留".to_owned());
+        limitations.push("代理连接与系统观测连接分别来自网关追踪器与系统套接字枚举；匹配当前混合入口和客户端地址、端口的已建立 TCP 回环重复视图已归并，其余各自保留".to_owned());
         UnifiedConnectionsView {
             gateway,
             system,
@@ -5854,7 +5897,11 @@ impl NetworkService {
             .ok_or_else(|| {
                 NetworkError::new("app_ingress_unavailable", "应用代理入口无法分配端口")
             })?;
-        Ok(crate::apps::proxy_environment_text("127.0.0.1", port, &[]))
+        Ok(crate::apps::app_proxy_environment_text(
+            &policy.identity_key,
+            "127.0.0.1",
+            port,
+        ))
     }
 }
 
@@ -6659,5 +6706,110 @@ mod tun_coexistence_service_tests {
         )));
         assert!(partial.conflicting_routes);
         assert!(matches!(partial.conflict, TunConflictKind::Partial(_)));
+    }
+}
+
+#[cfg(test)]
+mod loopback_evidence_tests {
+    use super::*;
+    use crate::observer::Transport;
+    use meshvia_gateway::connections::{
+        ConnectionMeta, ConnectionProtocol, ConnectionTracker, IngressTag, NoProcessLookup,
+    };
+
+    fn snapshots() -> (ConnectionSnapshot, ObservationSnapshot) {
+        let tracker = ConnectionTracker::new(Arc::new(NoProcessLookup));
+        let meta = ConnectionMeta {
+            protocol: ConnectionProtocol::HttpConnect,
+            target: ProxyTarget::new("example.org", 443).unwrap(),
+            source: "127.0.0.1:50001".parse().unwrap(),
+        };
+        tracker.begin(meta.clone()).finish_closed(None);
+        tracker
+            .begin_with_ingress(meta.clone(), IngressTag::tun())
+            .mark_active();
+        tracker.begin(meta).mark_active();
+        let system = serde_json::from_value(serde_json::json!({
+            "connections": [{
+                "id":"client", "origin":"system_observed", "transport":"tcp", "family":"ipv4",
+                "local_addr":"127.0.0.1", "local_port":50001, "remote_addr":"127.0.0.1",
+                "remote_port":60482, "app_key":"bundle:client", "state":"ESTABLISHED",
+                "domain_evidence":"unknown", "ingress":"system", "upload_bytes":10, "download_bytes":20,
+                "observed_at_ms":now_ms(), "controllable":false, "exit_verified":false
+            }],
+            "traffic":[], "sampled_at_ms":now_ms(),
+            "coverage":{"source":"test", "process_count":1, "connection_count":1,
+                        "active_processes_with_traffic":1, "limitations":[]}
+        })).unwrap();
+        (tracker.snapshot(), system)
+    }
+
+    #[tokio::test]
+    async fn reused_port_does_not_relabel_closed_or_tun_connections() {
+        let (mut gateway, mut system) = snapshots();
+        merge_mixed_observations(
+            &mut gateway,
+            &mut system,
+            "127.0.0.1:60482".parse().unwrap(),
+        );
+        assert!(system.connections.is_empty());
+        assert_eq!(gateway.connections.len(), 3);
+        for row in &gateway.connections {
+            let expected = (row.status == ConnectionStatus::Active && row.ingress == "mixed")
+                .then_some("bundle:client");
+            assert_eq!(row.app_key.as_deref(), expected, "{}", row.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn app_evidence_rejects_conflicting_pid_or_bundle() {
+        for (pid, key) in [(Some(45), None), (Some(44), Some("bundle:other"))] {
+            let (mut g, mut s) = snapshots();
+            s.connections[0].pid = Some(44);
+            let before = s.connections.clone();
+            let index = g
+                .connections
+                .iter()
+                .position(|c| c.status == ConnectionStatus::Active && c.ingress == "mixed")
+                .unwrap();
+            g.connections[index].process_pid = pid;
+            g.connections[index].app_key = key.map(str::to_owned);
+            merge_mixed_observations(&mut g, &mut s, "127.0.0.1:60482".parse().unwrap());
+            assert_eq!(g.connections[index].app_key.as_deref(), key);
+            assert_eq!(s.connections, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn unrelated_observations_keep_their_own_identity_and_visibility() {
+        let (gateway, system) = snapshots();
+        let client = &system.connections[0];
+        let mut udp = client.clone();
+        udp.transport = Transport::Udp;
+        let mut stale = client.clone();
+        stale.observed_at_ms = 1;
+        let mut closed = client.clone();
+        closed.state = "TIME_WAIT".into();
+        let mut other_source = client.clone();
+        other_source.local_addr = "127.0.0.2".into();
+        let mut other_listener = client.clone();
+        other_listener.remote_addr = "::1".into();
+        let mut ambiguous = client.clone();
+        ambiguous.app_key = Some("bundle:other".into());
+        for rows in [
+            vec![udp],
+            vec![stale],
+            vec![closed],
+            vec![other_source],
+            vec![other_listener],
+            vec![client.clone(), ambiguous],
+        ] {
+            let mut g = gateway.clone();
+            let mut s = system.clone();
+            s.connections = rows.clone();
+            merge_mixed_observations(&mut g, &mut s, "127.0.0.1:60482".parse().unwrap());
+            assert_eq!(s.connections, rows);
+            assert!(g.connections.iter().all(|c| c.app_key.is_none()));
+        }
     }
 }

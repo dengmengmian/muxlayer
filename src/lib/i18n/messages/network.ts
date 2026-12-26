@@ -1019,9 +1019,28 @@ export const network: MessageTable = {
   ],
   "net.apps.status.saved": ["已保存策略", "Policy saved"],
   "net.apps.status.waiting": ["等待首个请求", "Waiting for first request"],
-  "net.apps.status.verified": ["已验证走 {exit}", "Verified via {exit}"],
+  "net.apps.status.verified": [
+    "最近连接经 {exit} 收发数据",
+    "Latest connection exchanged data via {exit}",
+  ],
+  "net.apps.status.no_exchange": [
+    "未见双向流量",
+    "No two-way traffic observed",
+  ],
+  "net.apps.next.check_bytes": [
+    "查看最近连接的收发字节数。",
+    "Check bytes sent and received on the latest connection.",
+  ],
+  "net.apps.earlier_traffic": ["此前双向连接", "Earlier two-way connection"],
   "net.apps.status.failed": ["连接失败", "Connection failed"],
-  "net.apps.status.block_verified": ["已验证阻止", "Blocking verified"],
+  "net.apps.status.block_missed": [
+    "最近连接未被阻止",
+    "Latest connection was not blocked",
+  ],
+  "net.apps.status.block_verified": [
+    "最近连接被规则阻止",
+    "Rule blocked the latest connection",
+  ],
   "net.apps.status.unsupported": [
     "当前接入方式不支持",
     "Current onboarding method unsupported",
@@ -1036,8 +1055,8 @@ export const network: MessageTable = {
   ],
   "net.apps.next.view_settings": ["查看代理设置", "View proxy settings"],
   "net.apps.next.done": [
-    "无需操作 · 已由真实连接验证",
-    "No action needed · verified by a real connection",
+    "该结果仅适用于最近一条网关连接，其他进程的出口仍需核对。",
+    "This covers only the latest gateway connection. Check other processes separately.",
   ],
   "net.apps.next.connect_first": [
     "在顶部连接代理后生效",

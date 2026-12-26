@@ -330,7 +330,7 @@ export function Apps() {
     | "saved"
     | "unsupported"
     | "blocked"
-    | "verified"
+    | "two_way"
     | "failed"
     | "waiting";
 
@@ -340,6 +340,11 @@ export function Apps() {
     if (conn.outbound_kind === "reject") return t("net.rules.target_reject");
     return conn.outbound_kind ?? t("net.unknown");
   };
+
+  const hasTwoWayTraffic = (conn: AppPolicyConnectionView) =>
+    (conn.status === "active" || conn.status === "closed") &&
+    conn.upload_bytes > 0 &&
+    conn.download_bytes > 0;
 
   /// State comes from real gateway connections. A connection opened before
   /// the policy was last saved verifies neither the new policy nor its exit.
@@ -400,57 +405,22 @@ export function Apps() {
       };
     }
     const last = policyView.last_connection ?? null;
-    const success = policyView.last_success ?? null;
     const savedAt = policy.updated_at_ms ?? policyView.updated_at_ms ?? 0;
     const fresh = last && last.started_at_ms >= savedAt ? last : null;
-    const freshSuccess =
-      success && success.started_at_ms >= savedAt ? success : null;
     const previous =
-      last &&
-      !fresh &&
-      (last.status === "active" ||
-        last.status === "closed" ||
-        last.status === "connecting")
+      !fresh && last?.status === "active" && hasTwoWayTraffic(last)
         ? last
         : null;
-    if (policy.mode === "block") {
-      if (fresh && (fresh.status === "rejected" || fresh.status === "failed")) {
-        return {
-          tone: "live",
-          label: t("net.apps.status.block_verified"),
-          kind: "blocked",
-          connection: fresh,
-          oldConnection: null,
-        };
-      }
-      if (!running) {
-        return {
-          tone: "wait",
-          label: t("net.apps.status.saved"),
-          kind: "saved",
-          connection: null,
-          oldConnection: previous,
-        };
-      }
-      return {
-        tone: "wait",
-        label: t("net.apps.status.waiting"),
-        kind: "waiting",
-        connection: null,
-        oldConnection: previous,
-      };
-    }
-    // A later background failure (e.g. an unreachable telemetry host) must
-    // not erase the evidence of a request that really succeeded under this
-    // policy; only a policy without any successful connection is "failed".
-    if (freshSuccess) {
+    if (
+      policy.mode === "block" &&
+      fresh?.status === "rejected" &&
+      fresh.failure_category === "rule_rejected"
+    ) {
       return {
         tone: "live",
-        label: t("net.apps.status.verified", {
-          exit: connectionExit(freshSuccess),
-        }),
-        kind: "verified",
-        connection: freshSuccess,
+        label: t("net.apps.status.block_verified"),
+        kind: "blocked",
+        connection: fresh,
         oldConnection: null,
       };
     }
@@ -464,12 +434,22 @@ export function Apps() {
       };
     }
     if (fresh && (fresh.status === "active" || fresh.status === "closed")) {
+      if (!hasTwoWayTraffic(fresh)) {
+        return {
+          tone: "wait",
+          label: t("net.apps.status.no_exchange"),
+          kind: "waiting",
+          connection: fresh,
+          oldConnection: null,
+        };
+      }
       return {
-        tone: "live",
-        label: t("net.apps.status.verified", {
-          exit: connectionExit(fresh),
-        }),
-        kind: "verified",
+        tone: policy.mode === "block" ? "bad" : "live",
+        label:
+          policy.mode === "block"
+            ? t("net.apps.status.block_missed")
+            : t("net.apps.status.verified", { exit: connectionExit(fresh) }),
+        kind: "two_way",
         connection: fresh,
         oldConnection: null,
       };
@@ -522,8 +502,11 @@ export function Apps() {
         };
       case "blocked":
         return { hint: t("net.apps.status.block_verified") };
-      case "verified":
+      case "two_way":
         return { hint: t("net.apps.next.done") };
+      case "waiting":
+        if (state.connection) return { hint: t("net.apps.next.check_bytes") };
+        break;
       case "failed":
         return {
           hint: localize(
@@ -591,6 +574,22 @@ export function Apps() {
   };
 
   const selectedState = selected ? statusOf(selected) : null;
+  const latest = selectedState?.connection;
+  const success = selected?.policyView?.last_success;
+  const earlierTraffic =
+    selectedState?.kind === "failed" &&
+    latest &&
+    success &&
+    hasTwoWayTraffic(success) &&
+    success.started_at_ms >=
+      (selected?.policy?.updated_at_ms ??
+        selected?.policyView?.updated_at_ms ??
+        0) &&
+    (success.started_at_ms < latest.started_at_ms ||
+      (success.started_at_ms === latest.started_at_ms &&
+        success.id < latest.id))
+      ? success
+      : null;
   const globalPort =
     overview.gateway.listen?.replace(/^.*:/, "") ||
     String(profile.inbound.mixed_port || "auto");
@@ -957,7 +956,11 @@ export function Apps() {
                           </select>
                         </td>
                         <td className="max-w-[190px] px-2 py-2">
-                          <Tag tone={status.tone}>{status.label}</Tag>
+                          <Tag tone={status.tone}>
+                            <span className="whitespace-normal [overflow-wrap:anywhere]">
+                              {status.label}
+                            </span>
+                          </Tag>
                           {status.oldConnection && (
                             <div
                               className="mt-1 text-[11px] text-text-muted"
@@ -1067,7 +1070,7 @@ export function Apps() {
                 <p className="mb-1 text-xs text-text-secondary">
                   {t("net.apps.actual")}
                 </p>
-                {selectedState?.kind === "verified" && selectedState.connection
+                {selectedState?.kind === "two_way" && selectedState.connection
                   ? connectionExit(selectedState.connection)
                   : selectedState?.oldConnection
                     ? connectionExit(selectedState.oldConnection)
@@ -1076,7 +1079,11 @@ export function Apps() {
             </div>
             {selectedState && (
               <div className="flex flex-wrap items-center gap-2">
-                <Tag tone={selectedState.tone}>{selectedState.label}</Tag>
+                <Tag tone={selectedState.tone}>
+                  <span className="whitespace-normal [overflow-wrap:anywhere]">
+                    {selectedState.label}
+                  </span>
+                </Tag>
                 <span className="text-xs leading-5 text-text-secondary">
                   {nextStepOf(selected, selectedState).hint}
                 </span>
@@ -1134,9 +1141,11 @@ export function Apps() {
 
           {selectedState?.connection && (
             <InspectorSection title={t("net.apps.verified_title")}>
-              <KeyValue label={t("net.apps.exit_label")}>
-                {connectionExit(selectedState.connection)}
-              </KeyValue>
+              {selectedState.kind === "two_way" && (
+                <KeyValue label={t("net.apps.exit_label")}>
+                  {connectionExit(selectedState.connection)}
+                </KeyValue>
+              )}
               <KeyValue label={t("net.connections.target")} mono>
                 {selectedState.connection.domain ??
                   selectedState.connection.target_host}
@@ -1153,6 +1162,10 @@ export function Apps() {
                 {" · "}
                 {formatTime(selectedState.connection.started_at_ms)}
               </KeyValue>
+              <KeyValue label={t("net.connections.bytes")}>
+                ↑ {formatBytes(selectedState.connection.upload_bytes)} · ↓{" "}
+                {formatBytes(selectedState.connection.download_bytes)}
+              </KeyValue>
               {selectedState.connection.failure_category && (
                 <Notice tone="bad">
                   {localize(
@@ -1162,6 +1175,13 @@ export function Apps() {
                 </Notice>
               )}
             </InspectorSection>
+          )}
+
+          {earlierTraffic && (
+            <KeyValue label={t("net.apps.earlier_traffic")}>
+              {connectionExit(earlierTraffic)} ·{" "}
+              {formatTime(earlierTraffic.started_at_ms)}
+            </KeyValue>
           )}
 
           {selectedState?.oldConnection && (

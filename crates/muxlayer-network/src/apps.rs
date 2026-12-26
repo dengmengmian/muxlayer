@@ -254,6 +254,16 @@ pub fn proxy_environment_text(host: &str, port: u16, excluded: &[String]) -> Str
         .join(" ")
 }
 
+/// Opt the ChatGPT desktop bundle's supported Node requests into the launch
+/// proxy. This has no effect on native sockets or already-running processes.
+pub(crate) fn app_proxy_environment_text(identity_key: &str, host: &str, port: u16) -> String {
+    let mut env = proxy_environment_text(host, port, &[]);
+    if identity_key == "bundle:com.openai.codex" {
+        env.push_str(" NODE_USE_ENV_PROXY=1");
+    }
+    env
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstalledApp {
     pub identity_key: String,

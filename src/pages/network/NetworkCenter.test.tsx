@@ -1061,7 +1061,8 @@ describe("Apps workspace", () => {
       name: "Browser",
     });
     expect(inspector).toHaveTextContent("配置策略");
-    expect(inspector).toHaveTextContent("已验证走 Tokyo");
+    expect(inspector).toHaveTextContent("最近连接经 Tokyo 收发数据");
+    expect(inspector).toHaveTextContent("实际出口");
     expect(
       within(inspector).getByRole("link", { name: /进程/ })
     ).toHaveAttribute(
@@ -1070,6 +1071,128 @@ describe("Apps workspace", () => {
     );
   });
 
+  it("keeps earlier two-way traffic separate from the newest failure", async () => {
+    const view = appsView();
+    const latest = view.policies[0].last_connection!;
+    latest.id++;
+    latest.status = "failed";
+    latest.failure_category = "upstream_timeout";
+    api.appsView.mockResolvedValue(view);
+    await open("apps?app=bundle%3Acom.example.browser");
+    const inspector = await screen.findByRole("complementary", {
+      name: "Browser",
+    });
+    expect(inspector).toHaveTextContent("连接失败");
+    expect(inspector).toHaveTextContent("此前双向连接");
+    expect(inspector).not.toHaveTextContent("实际出口");
+    expect(inspector).toHaveTextContent("暂无可验证的连接");
+  });
+
+  it.each([
+    ["active", 0, 0],
+    ["active", 8, 0],
+    ["closed", 0, 8],
+  ] as const)(
+    "keeps %s connections with %i up and %i down unverified",
+    async (status, upload_bytes, download_bytes) => {
+      const view = appsView();
+      const last = view.policies[0].last_connection!;
+      Object.assign(last, { status, upload_bytes, download_bytes });
+      view.policies[0].last_success = last;
+      api.appsView.mockResolvedValue(view);
+      await open("apps?app=bundle%3Acom.example.browser");
+      const inspector = await screen.findByRole("complementary", {
+        name: "Browser",
+      });
+      expect(inspector).toHaveTextContent("未见双向流量");
+      expect(inspector).not.toHaveTextContent("实际出口");
+      expect(inspector).not.toHaveTextContent("此前双向连接");
+      expect(inspector).not.toHaveTextContent("最近连接经 Tokyo 收发数据");
+      expect(inspector).toHaveTextContent("暂无可验证的连接");
+    }
+  );
+
+  it.each([
+    ["connecting", 0, 0],
+    ["closed", 8, 8],
+    ["active", 0, 0],
+    ["active", 8, 0],
+    ["active", 0, 8],
+  ] as const)(
+    "hides pre-change %s exits with %i up and %i down",
+    async (status, upload_bytes, download_bytes) => {
+      const prof = profile();
+      prof.app_policies[0].updated_at_ms = 3;
+      api.getActiveProfile.mockResolvedValue(prof);
+      const view = appsView();
+      view.policies[0].updated_at_ms = 3;
+      Object.assign(view.policies[0].last_connection!, {
+        status,
+        upload_bytes,
+        download_bytes,
+        outbound_label: "Earlier",
+      });
+      api.appsView.mockResolvedValue(view);
+      await open("apps?app=bundle%3Acom.example.browser");
+      const inspector = await screen.findByRole("complementary", {
+        name: "Browser",
+      });
+      expect(screen.queryByText(/旧连接仍走/)).toBeNull();
+      expect(inspector).not.toHaveTextContent("实际出口");
+      expect(inspector).not.toHaveTextContent("Earlier");
+      expect(inspector).toHaveTextContent("暂无可验证的连接");
+    }
+  );
+
+  it("flags two-way traffic observed under a block policy", async () => {
+    const prof = profile();
+    prof.app_policies[0].mode = "block";
+    prof.app_policies[0].target = null;
+    api.getActiveProfile.mockResolvedValue(prof);
+    const view = appsView();
+    view.policies[0].mode = "block";
+    api.appsView.mockResolvedValue(view);
+    await open("apps?app=bundle%3Acom.example.browser");
+    const inspector = await screen.findByRole("complementary", {
+      name: "Browser",
+    });
+    expect(inspector).toHaveTextContent("最近连接未被阻止");
+    expect(inspector).toHaveTextContent("Tokyo");
+    expect(inspector).not.toHaveTextContent("暂无可验证的连接");
+  });
+
+  it.each([
+    ["failed", "proxy_unreachable", "连接失败"],
+    ["rejected", "proxy_rejected", "连接失败"],
+    ["rejected", "rule_rejected", "最近连接被规则阻止"],
+  ] as const)(
+    "distinguishes block evidence from %s / %s",
+    async (status, failure_category, expected) => {
+      const prof = profile();
+      prof.app_policies[0].mode = "block";
+      prof.app_policies[0].target = null;
+      api.getActiveProfile.mockResolvedValue(prof);
+      const view = appsView();
+      view.policies[0].mode = "block";
+      view.policies[0].last_success = null;
+      Object.assign(view.policies[0].last_connection!, {
+        status,
+        failure_category,
+        upload_bytes: 0,
+        download_bytes: 0,
+      });
+      api.appsView.mockResolvedValue(view);
+      await open("apps");
+      const row = (await screen.findByText("Browser")).closest(
+        "tr"
+      ) as HTMLElement;
+      expect(row).toHaveTextContent(expected);
+      if (status === "failed" || failure_category !== "rule_rejected") {
+        expect(row).not.toHaveTextContent("最近连接被规则阻止");
+      }
+    }
+  );
+
   it("shows policy status honestly, allows picking an installed app, and saves a policy", async () => {
     await open("apps");
     expect(await screen.findByText("Browser")).toBeInTheDocument();
@@ -1077,7 +1200,9 @@ describe("Apps workspace", () => {
     expect(
       screen.getByText("仅接入专用代理入口的应用受策略控制")
     ).toBeInTheDocument();
-    expect(screen.getAllByText("已验证走 Tokyo").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("最近连接经 Tokyo 收发数据").length
+    ).toBeGreaterThan(0);
 
     // Change Safari's policy directly from the row select.
     const safariRow = screen.getByText("Safari").closest("tr") as HTMLElement;
@@ -1309,7 +1434,9 @@ describe("Apps workspace", () => {
     expect(
       screen.getByRole("columnheader", { name: "下一步" })
     ).toBeInTheDocument();
-    expect(within(browserRow).getByText("已验证走 Tokyo")).toBeInTheDocument();
+    expect(
+      within(browserRow).getByText("最近连接经 Tokyo 收发数据")
+    ).toBeInTheDocument();
     const connectionLink = within(browserRow).getByRole("link", {
       name: /连接记录/,
     });
@@ -1321,7 +1448,9 @@ describe("Apps workspace", () => {
     expect(within(safariRow).getByText("等待首个请求")).toBeInTheDocument();
     expect(within(safariRow).getByText(/旧连接仍走 Tokyo/)).toBeInTheDocument();
     expect(within(safariRow).getByText(/应用运行中/)).toBeInTheDocument();
-    expect(within(safariRow).queryByText("已验证走 Tokyo")).toBeNull();
+    expect(
+      within(safariRow).queryByText("最近连接经 Tokyo 收发数据")
+    ).toBeNull();
     const safariSelect = within(safariRow).getByLabelText(
       "网络策略"
     ) as HTMLSelectElement;
@@ -1335,9 +1464,15 @@ describe("Apps workspace", () => {
     expect(within(notesRow).getByText("连接失败")).toBeInTheDocument();
     expect(within(notesRow).getByText(/查看失败原因/)).toBeInTheDocument();
 
-    // A later background failure must not erase an earlier verified request.
+    // The latest failure takes priority but earlier traffic remains available as history.
     const mixedRow = screen.getByText("Mixed").closest("tr") as HTMLElement;
-    expect(within(mixedRow).getByText("已验证走 Tokyo")).toBeInTheDocument();
+    expect(mixedRow).toHaveTextContent("连接失败");
+    expect(mixedRow).not.toHaveTextContent("最近连接经 Tokyo 收发数据");
+    fireEvent.click(within(mixedRow).getByText("Mixed"));
+    const details = await screen.findByRole("complementary", { name: "Mixed" });
+    expect(details).toHaveTextContent("连接失败");
+    expect(details).toHaveTextContent("此前双向连接");
+    expect(details).toHaveTextContent("Tokyo");
 
     const legacyRow = screen.getByText("Legacy").closest("tr") as HTMLElement;
     expect(

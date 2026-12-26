@@ -1970,6 +1970,92 @@ async fn smart_app_policy_directs_domestic_and_proxies_foreign() {
 }
 
 #[tokio::test]
+async fn app_connect_handshake_without_payload_is_not_success() {
+    let dir = temp_dir("app-evidence");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let echo = spawn_echo().await;
+    service
+        .save_profile(Profile {
+            app_policies: vec![app_policy("empty", "空连接", AppPolicyMode::Direct, None)],
+            ..Profile::default()
+        })
+        .await
+        .unwrap();
+    service.set_connected(true, false).await.unwrap();
+    let apps = service.apps_view().await.unwrap();
+    let listen = apps.policies[0].listen.as_ref().unwrap().parse().unwrap();
+    echo_via(listen, "127.0.0.1", echo.addr.port(), b"")
+        .await
+        .unwrap();
+    let apps = service.apps_view().await.unwrap();
+    service.set_connected(false, false).await.unwrap();
+    drop(service);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let policy = &apps.policies[0];
+    let latest = policy.last_connection.as_ref().unwrap();
+    assert!(matches!(latest.status.as_str(), "active" | "closed"));
+    assert_eq!((latest.upload_bytes, latest.download_bytes), (0, 0));
+    assert!(policy.last_success.is_none());
+}
+
+#[tokio::test]
+async fn app_evidence_codex_node_proxy_is_scoped_and_consistent_online_and_offline() {
+    let dir = temp_dir("app-env-codex");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut codex = app_policy("codex", "ChatGPT", AppPolicyMode::Direct, None);
+    codex.identity_key = "bundle:com.openai.codex".into();
+    let mut other = app_policy("other", "Codex", AppPolicyMode::Direct, None);
+    other.identity_key = "bundle:com.openai.codex.other".into();
+    service
+        .save_profile(Profile {
+            app_policies: vec![codex, other],
+            ..Profile::default()
+        })
+        .await
+        .unwrap();
+
+    let mut samples = Vec::new();
+    for online in [false, true] {
+        if online {
+            service.set_connected(true, false).await.unwrap();
+        }
+        for policy in service.apps_view().await.unwrap().policies {
+            let exported = service.app_launch_env(&policy.id).unwrap();
+            samples.push((policy, exported, online));
+        }
+    }
+    service.set_connected(false, false).await.unwrap();
+    drop(service);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(samples.len(), 4);
+    for (policy, exported, online) in samples {
+        assert_eq!(policy.listen.is_some(), online);
+        assert_eq!(policy.launch_env.as_deref(), Some(exported.as_str()));
+        let endpoint = policy.listen.or(policy.planned_listen).unwrap();
+        assert!(exported.contains(&format!("HTTPS_PROXY=http://{endpoint} ")));
+        assert_eq!(
+            exported
+                .split_whitespace()
+                .filter(|item| item.starts_with("NODE_USE_ENV_PROXY="))
+                .collect::<Vec<_>>(),
+            if policy.id == "codex" {
+                vec!["NODE_USE_ENV_PROXY=1"]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn app_launch_env_keeps_the_same_port_across_reconnects() {
     let dir = temp_dir("envstable");
     let secrets = Arc::new(MemorySecretStore::default());
