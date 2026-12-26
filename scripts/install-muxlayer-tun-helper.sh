@@ -39,12 +39,175 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+export LC_ALL=C
+HEARTBEAT="${JOURNAL%.json}.watchdog-heartbeat"
+
+fail() { echo "MuxLayer installer: $*" >&2; exit 1; }
+
+# Both the on-disk executable and launchd's real processes must satisfy the
+# fixed signing requirement. A pathname or a leftover socket is not identity.
+signed_cdhash() {
+  local subject="$1" info hash
+  if [[ "$subject" == +* ]]; then
+    # macOS does not accept a custom -R requirement for a running PID.
+    # Bind the dynamic signature to the strictly verified file below.
+    codesign --verify "$subject" || fail "invalid running signature: $subject"
+  else
+    codesign --verify --strict --verbose=2 -R "=${HELPER_REQUIREMENT}" "$subject" >/dev/null 2>&1 ||
+      fail "untrusted helper signature: $subject"
+  fi
+  info="$(codesign -d --verbose=4 "$subject" 2>&1)" || fail "cannot inspect signature: $subject"
+  grep -Fxq "Identifier=$HELPER_IDENTIFIER" <<<"$info" || fail "wrong helper identifier"
+  grep -Fxq "TeamIdentifier=$TEAM_ID" <<<"$info" || fail "wrong helper Team ID"
+  grep -Fq '(runtime)' <<<"$info" || fail "Hardened Runtime is required"
+  if [[ "$subject" == +* ]]; then
+    grep -Fxq "Executable=$BINARY" <<<"$info" || fail "unexpected executable for $subject"
+  fi
+  hash="$(awk -F= '/^CDHash=/ {print $2}' <<<"$info")"
+  [[ "$hash" =~ ^[[:xdigit:]]{40}$ ]] || fail "missing or invalid CDHash"
+  echo "$hash"
+}
+
+# Only launchd's explicit service-not-found response means absent.
+job_pid() {
+  local label="$1" info pid rc
+  if info="$(launchctl print "system/$label" 2>&1)"; then
+    [[ "$(awk '/^[[:space:]]*path = / {print $3; exit}' <<<"$info")" == "/Library/LaunchDaemons/$label.plist" ]] ||
+      fail "unexpected plist for $label"
+    [[ "$(awk '/^[[:space:]]*program = / {print $3; exit}' <<<"$info")" == "$BINARY" ]] ||
+      fail "unexpected program for $label"
+    pid="$(awk '/^[[:space:]]*pid = / {print $3; exit}' <<<"$info")"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail "no verifiable PID for $label"
+    echo "$pid"
+  else
+    rc=$?
+    [[ "$rc" == 113 && "$info" == *"Could not find service \"$label\" in domain for system"* ]] ||
+      fail "cannot determine launchd state for $label (status $rc)"
+    echo 0
+  fi
+}
+
+verify_process() {
+  local label="$1" pid="$2" expected="$3" actual inode
+  [[ "$pid" != 0 && "$(ps -p "$pid" -o uid= | tr -d '[:space:]')" == 0 ]] ||
+    fail "$label is not running as root"
+  actual="$(signed_cdhash "+$pid")"
+  inode="$(stat -f '%i' "$BINARY")"
+  lsof -nP -a -p "$pid" -d txt -Fi -- "$BINARY" | grep -Fxq "i$inode" ||
+    fail "running $label is mapped to a different executable"
+  [[ "$actual" == "$expected" && "$(job_pid "$label")" == "$pid" ]] ||
+    fail "running $label does not match the installed binary"
+}
+
+verify_listener() {
+  lsof -nP -a -p "$1" -U -Fn |
+    awk -v path="$SOCKET" '$0=="n"path || $0=="n/private"path {found=1} END {exit !found}' ||
+    fail "cannot establish helper socket ownership"
+}
+
+# Inspect metadata without following links. A helper normally owns the
+# journal lock for its lifetime. Once stopped, even that lock must be free.
+require_idle() {
+  python3 -I -B - "$JOURNAL" "$BINARY" "$PLIST" "$WATCHDOG_PLIST" "$SOCKET" "$LOG" "$1" "$2" <<'PY'
+import fcntl, json, os, pathlib, plistlib, stat, subprocess, sys
+journal, binary, helper, watchdog, sock, log = map(pathlib.Path, sys.argv[1:7])
+helper_pid, watchdog_pid = sys.argv[7:9]
+def inspect(path, kind=stat.S_ISREG):
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not kind(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022
+            or (kind == stat.S_ISREG and meta.st_nlink != 1)):
+        sys.exit(f"unsafe installer path: {path}")
+    return True
+for directory in (journal.parent, binary.parent, sock.parent, helper.parent):
+    inspect(directory, stat.S_ISDIR)
+if inspect(journal):
+    sys.exit("pending native TUN journal; recover before changing services")
+health = journal.with_suffix(".watchdog-health.json")
+if inspect(health) and json.loads(health.read_bytes())["state"] != "recovered":
+    sys.exit("watchdog recovery unresolved; keeping installed services")
+inspect(journal.with_suffix(".watchdog-heartbeat"))
+inspect(log)
+installed = inspect(binary)
+for path, pid in ((helper, helper_pid), (watchdog, watchdog_pid)):
+    if inspect(path):
+        data = plistlib.loads(path.read_bytes())
+        args = data["ProgramArguments"]
+        if (data["Label"] != path.stem or args[0] != str(binary)
+                or ("--watchdog" in args) != (path == watchdog)
+                or args[args.index("--journal") + 1] != str(journal)
+                or (path == helper and args[args.index("--socket") + 1] != str(sock))):
+            sys.exit(f"unrecognized launch daemon: {path}")
+    elif pid != "0":
+        sys.exit(f"missing launch daemon: {path}")
+    if pid != "0" and not installed:
+        sys.exit("missing running helper executable")
+try:
+    if not stat.S_ISSOCK(sock.lstat().st_mode):
+        sys.exit("unsafe helper socket path")
+except FileNotFoundError:
+    pass
+lock = journal.with_suffix(".lock")
+if inspect(lock):
+    with lock.open("rb") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if helper_pid == "0":
+                sys.exit("recovery still owns the journal lock")
+            owner = subprocess.run(["lsof", "-nP", "-a", "-p", helper_pid, "-Fi", "--", str(lock)],
+                                   capture_output=True, text=True, timeout=5)
+            if owner.returncode or f"i{os.fstat(stream.fileno()).st_ino}" not in owner.stdout.splitlines():
+                sys.exit("journal lock is not open in the registered helper")
+PY
+}
+
+stop_job() {
+  local label="$1" pid="$2" rc
+  [[ "$pid" != 0 ]] || return 0
+  [[ "$(job_pid "$label")" == "$pid" ]] || fail "$label changed during preflight"
+  launchctl bootout "system/$label"
+  for _ in {1..50}; do
+    if ps -p "$pid" -o pid= >/dev/null; then
+      sleep 0.1
+    else
+      rc=$?
+      [[ "$rc" == 1 ]] || fail "cannot confirm $label termination"
+      [[ "$(job_pid "$label")" == 0 ]] || fail "$label is still registered"
+      return 0
+    fi
+  done
+  fail "$label did not stop; keeping the recovery binary"
+}
+
+stop_existing() {
+  local helper watchdog hash
+  helper="$(job_pid "$LABEL")"
+  watchdog="$(job_pid "$WATCHDOG_LABEL")"
+  require_idle "$helper" "$watchdog"
+  if [[ -f "$BINARY" ]]; then
+    hash="$(signed_cdhash "$BINARY")"
+    if [[ "$helper" != 0 ]]; then verify_process "$LABEL" "$helper" "$hash"; fi
+    if [[ "$watchdog" != 0 ]]; then verify_process "$WATCHDOG_LABEL" "$watchdog" "$hash"; fi
+  fi
+  if [[ -S "$SOCKET" ]]; then
+    [[ "$helper" != 0 ]] || fail "unmanaged helper socket"
+    verify_listener "$helper"
+  fi
+  require_idle "$helper" "$watchdog"
+  stop_job "$LABEL" "$helper"
+  require_idle 0 "$watchdog"
+  stop_job "$WATCHDOG_LABEL" "$watchdog"
+  require_idle 0 0
+}
+
 if [[ "${1:-}" == "--uninstall" ]]; then
-  launchctl bootout "system/${WATCHDOG_LABEL}" 2>/dev/null || true
-  launchctl bootout "system/${LABEL}" 2>/dev/null || true
-  rm -f "${WATCHDOG_PLIST}" "${PLIST}" "${BINARY}" "${SOCKET}"
-  echo "MuxLayer native TUN helper and watchdog removed. The journal, if any, was kept at: ${JOURNAL}"
-  echo "Recover remaining network state with the signed helper before removing it, or keep the binary installed until recovery completes."
+  [[ $# == 1 ]] || fail "unexpected uninstall arguments"
+  stop_existing
+  rm -f "$WATCHDOG_PLIST" "$PLIST" "$BINARY" "$SOCKET"
+  echo "MuxLayer native TUN helper and watchdog removed."
   exit 0
 fi
 
@@ -53,6 +216,7 @@ if [[ -z "${SOURCE}" || ! -f "${SOURCE}" ]]; then
   echo "usage: sudo $0 <path-to-muxlayer-tun-helper> --user <desktop-user>" >&2
   exit 1
 fi
+[[ "$SOURCE" == /* ]] || SOURCE="$PWD/$SOURCE"
 shift
 TARGET_USER=""
 WINDOW_SECONDS=0
@@ -68,6 +232,7 @@ if ! [[ "${WINDOW_SECONDS}" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 WATCHDOG_DEADLINE_ARGS=""
+DEADLINE_EPOCH="-"
 if [[ "${WINDOW_SECONDS}" -gt 0 ]]; then
   if [[ "${WINDOW_SECONDS}" -lt 60 || "${WINDOW_SECONDS}" -gt 7200 ]]; then
     echo "--window-seconds must be 0 (none) or 60..7200" >&2
@@ -95,30 +260,25 @@ if ! file "${SOURCE}" | grep -q "Mach-O"; then
   echo "helper is not a Mach-O binary: ${SOURCE}" >&2
   exit 1
 fi
-if ! codesign --verify --strict --verbose=2 "${SOURCE}" >/dev/null 2>&1; then
-  echo "refusing an unsigned or invalid helper binary: ${SOURCE}" >&2
-  exit 1
-fi
-if ! codesign --verify --strict --verbose=2 -R "=${HELPER_REQUIREMENT}" "${SOURCE}" >/dev/null 2>&1; then
-  echo "helper signature does not satisfy the fixed MuxLayer requirement (Team ${TEAM_ID}, identifier ${HELPER_IDENTIFIER})" >&2
-  exit 1
-fi
-SIGN_INFO="$(codesign -d --verbose=4 "${SOURCE}" 2>&1 || true)"
-if ! printf '%s\n' "${SIGN_INFO}" | grep -qx "Identifier=${HELPER_IDENTIFIER}"; then
-  echo "helper signing identifier mismatch (expected ${HELPER_IDENTIFIER})" >&2
-  exit 1
-fi
-if ! printf '%s\n' "${SIGN_INFO}" | grep -qx "TeamIdentifier=${TEAM_ID}"; then
-  echo "helper TeamIdentifier mismatch (expected ${TEAM_ID})" >&2
-  exit 1
-fi
-if ! printf '%s\n' "${SIGN_INFO}" | grep -q "(runtime)"; then
-  echo "helper must be signed with Hardened Runtime enabled" >&2
-  exit 1
-fi
+SOURCE_CDHASH="$(signed_cdhash "$SOURCE")"
+SOURCE_SHA="$(shasum -a 256 "$SOURCE" | awk '{print $1}')"
+[[ "$SOURCE_SHA" =~ ^[[:xdigit:]]{64}$ ]] || fail "missing source SHA-256"
+verify_copy() {
+  [[ "$(shasum -a 256 "$1" | awk '{print $1}')" == "$SOURCE_SHA" &&
+     "$(signed_cdhash "$1")" == "$SOURCE_CDHASH" ]] || fail "installed helper differs from source"
+}
 
+stop_existing
 install -d -m 0755 -o root -g wheel "${INSTALL_DIR}"
-install -m 0755 -o root -g wheel "${SOURCE}" "${BINARY}"
+# Existing RunAtLoad plists may still refer to BINARY. Never publish an
+# unverified copy there, even briefly, or destroy the recovery tool on error.
+STAGE="$(mktemp -d "$INSTALL_DIR/.helper.XXXXXXXX")"
+trap 'rm -f "$STAGE/muxlayer-tun-helper"; rmdir "$STAGE"' EXIT
+install -m 0755 -o root -g wheel "$SOURCE" "$STAGE/muxlayer-tun-helper"
+verify_copy "$STAGE/muxlayer-tun-helper"
+require_idle 0 0
+mv -f "$STAGE/muxlayer-tun-helper" "$BINARY"
+verify_copy "$BINARY"
 install -d -m 0755 -o root -g wheel /var/run/muxlayer
 install -d -m 0700 -o root -g wheel "/Library/Application Support/MuxLayer"
 
@@ -189,19 +349,52 @@ chmod 0644 "${PLIST}" "${WATCHDOG_PLIST}"
 chown root:wheel "${PLIST}" "${WATCHDOG_PLIST}"
 plutil -lint "${PLIST}" >/dev/null
 plutil -lint "${WATCHDOG_PLIST}" >/dev/null
-launchctl bootout "system/${WATCHDOG_LABEL}" 2>/dev/null || true
-launchctl bootout "system/${LABEL}" 2>/dev/null || true
-launchctl bootstrap system "${PLIST}"
-launchctl bootstrap system "${WATCHDOG_PLIST}"
-launchctl kickstart -k "system/${LABEL}"
-for _ in $(seq 1 50); do
-  [[ -S "${SOCKET}" ]] && break
+verify_copy "$BINARY"
+require_idle 0 0
+
+check_heartbeat() {
+  python3 -I -B - "$HEARTBEAT" "$WATCHDOG_PID" "$START_MS" "${DEADLINE_EPOCH:--}" <<'PY'
+import os, pathlib, stat, sys, time
+path = pathlib.Path(sys.argv[1])
+pid, started, deadline = sys.argv[2:]
+end = time.monotonic() + 5
+while time.monotonic() < end:
+    try:
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o600:
+            sys.exit("unsafe watchdog heartbeat")
+        owner, updated, limit = path.read_text().split()
+        now = time.time_ns() // 1_000_000
+        if int(updated) >= int(started):
+            if (owner == pid and deadline == limit and 0 <= now - int(updated) <= 20_000
+                    and (deadline == "-" or int(deadline) * 1000 > now)):
+                sys.exit(0)
+            sys.exit("watchdog PID, time or authorization deadline mismatch")
+    except FileNotFoundError:
+        pass
+    time.sleep(0.1)
+sys.exit("no fresh heartbeat from the newly started watchdog")
+PY
+}
+
+START_MS="$(python3 -Ic 'import time;print(time.time_ns() // 1000000)')"
+launchctl bootstrap system "$WATCHDOG_PLIST"
+WATCHDOG_PID="$(job_pid "$WATCHDOG_LABEL")"
+verify_process "$WATCHDOG_LABEL" "$WATCHDOG_PID" "$SOURCE_CDHASH"
+check_heartbeat
+require_idle 0 "$WATCHDOG_PID"
+launchctl bootstrap system "$PLIST"
+for _ in {1..50}; do
+  [[ -S "$SOCKET" ]] && break
   sleep 0.1
 done
-if [[ ! -S "${SOCKET}" ]]; then
-  echo "helper did not create ${SOCKET}; see ${LOG}" >&2
-  exit 1
-fi
+[[ -S "$SOCKET" ]] || fail "helper socket unavailable; see $LOG"
+HELPER_PID="$(job_pid "$LABEL")"
+verify_copy "$BINARY"
+verify_process "$LABEL" "$HELPER_PID" "$SOURCE_CDHASH"
+verify_process "$WATCHDOG_LABEL" "$WATCHDOG_PID" "$SOURCE_CDHASH"
+verify_listener "$HELPER_PID"
+check_heartbeat
 echo "Installed ${LABEL} and ${WATCHDOG_LABEL}."
 echo "  socket: ${SOCKET}"
 echo "  journal: ${JOURNAL}"
