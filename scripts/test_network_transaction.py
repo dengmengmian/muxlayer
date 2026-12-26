@@ -444,6 +444,8 @@ class TransactionTests(unittest.TestCase):
                 self.assertGreater(len(samples) * 400, 1000)
                 self.assertLessEqual(max(samples), 1000)
         self.assertEqual(journal["heartbeat_ms"], now)
+        # The deadline must accommodate all writes and verification of all owned fields.
+        self.assertEqual(len(gaps["verify"]), 1 + len(journal["changes"]))
 
     def test_watchdog_rechecks_heartbeat_under_restore_lock_then_honors_deadline(self):
         path = self.tmp / "txn.json"

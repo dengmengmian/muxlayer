@@ -149,26 +149,29 @@ def parse_dns_output(text: str) -> list:
     return [line.strip() for line in trimmed.splitlines() if line.strip()]
 
 
-def service_snapshot(bin, service: str, progress=None) -> dict:
-    def get(args):
-        output = run_networksetup(bin, args).stdout
+SERVICE_READERS = {
+    "web": ("-getwebproxy", parse_proxy_output),
+    "secure_web": ("-getsecurewebproxy", parse_proxy_output),
+    "socks": ("-getsocksfirewallproxy", parse_proxy_output),
+    "auto_proxy": ("-getautoproxyurl", parse_auto_proxy_output),
+    "auto_discovery": ("-getproxyautodiscovery", parse_auto_discovery_output),
+    "bypass": ("-getproxybypassdomains", parse_bypass_output),
+    "dns": ("-getdnsservers", parse_dns_output),
+}
+
+
+def service_snapshot(bin, service: str, progress=None, fields=None) -> dict:
+    result = {"service": service}
+    for name, (command, parse) in SERVICE_READERS.items():
+        if fields is not None and name not in fields:
+            continue
+        result[name] = parse(run_networksetup(bin, [command, service]).stdout)
         if progress:
             progress()
-        return output
-
-    return {
-        "service": service,
-        "web": parse_proxy_output(get(["-getwebproxy", service])),
-        "secure_web": parse_proxy_output(get(["-getsecurewebproxy", service])),
-        "socks": parse_proxy_output(get(["-getsocksfirewallproxy", service])),
-        "auto_proxy": parse_auto_proxy_output(get(["-getautoproxyurl", service])),
-        "auto_discovery": parse_auto_discovery_output(get(["-getproxyautodiscovery", service])),
-        "bypass": parse_bypass_output(get(["-getproxybypassdomains", service])),
-        "dns": parse_dns_output(get(["-getdnsservers", service])),
-    }
+    return result
 
 
-def current_snapshot(bin, progress=None) -> dict:
+def current_snapshot(bin, progress=None, verify_changes=None) -> dict:
     services = run_networksetup(bin, ["-listallnetworkservices"]).stdout.splitlines()
     if progress:
         progress()
@@ -177,7 +180,10 @@ def current_snapshot(bin, progress=None) -> dict:
         name = line.strip()
         if not name or name.startswith("An asterisk") or name.startswith("*"):
             continue
-        result["services"].append(service_snapshot(bin, name, progress))
+        fields = None if verify_changes is None else {
+            change["field"] for change in verify_changes if change["service"] == name
+        }
+        result["services"].append(service_snapshot(bin, name, progress, fields))
     return result
 
 
@@ -503,7 +509,9 @@ def apply_transaction(
         progress()
         for op in planned_ops:
             progress(op=op)
-        after = current_snapshot(bin, progress)
+        # Only these fields are compared below. Full inventory remains mandatory
+        # for the initial baseline, recovery and standalone diagnostics.
+        after = current_snapshot(bin, progress, verify_changes=changes)
         mismatches = []
         for change in changes:
             svc = find_service(after, change["service"])
