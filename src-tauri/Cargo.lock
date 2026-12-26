@@ -4005,6 +4005,7 @@ dependencies = [
  "meshvia-gateway",
  "meshvia-types",
  "muxlayer-native-tun",
+ "nix",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
