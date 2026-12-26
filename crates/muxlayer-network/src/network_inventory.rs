@@ -659,6 +659,13 @@ pub fn build_inventory(snapshot: &NetworkSnapshot, own: &OwnResources) -> Networ
             };
             let low_signal = route.flags.iter().any(|flag| flag == "b" || flag == "m")
                 || match (network, &route.destination) {
+                    // A zero-based network such as 0/1 or ::/2 carries traffic.
+                    // Only the unspecified host itself is low signal.
+                    (Some(address), RouteDestination::Prefix { prefix_len, .. })
+                        if address.is_unspecified() =>
+                    {
+                        *prefix_len == if address.is_ipv4() { 32 } else { 128 }
+                    }
                     (Some(address), _) => is_low_signal_address(address),
                     (None, RouteDestination::Unparsed { display }) => {
                         let lower = display.to_ascii_lowercase();

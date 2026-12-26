@@ -39,7 +39,7 @@ def write_journal(path, txn="txn-native-0123456789abcdef", stage="applied"):
 class NativeTunRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.base = pathlib.Path(self.temp.name)
+        self.base = pathlib.Path(self.temp.name).resolve()
         self.state = self.base / "state"
         self.state.mkdir()
         self.journal = self.base / "native-tun-journal.json"
@@ -110,6 +110,101 @@ class NativeTunRecoveryTests(unittest.TestCase):
         self.assertIn("requires root", result.stderr)
         self.assertFalse(self.helper_log.exists())
         self.assertEqual(self.journal.read_bytes(), before)
+
+    def test_emergency_is_separate_and_does_not_allow_a_redirected_helper(self):
+        write_journal(self.journal)
+        denied = self.run_script(["--apply", "--emergency", "--skip-connectivity-check"])
+        self.assertEqual(denied.returncode, 2)
+        self.assertIn("fixed native", denied.stderr)
+        self.assertFalse(self.helper_log.exists())
+        self.assertTrue(self.journal.exists())
+
+    def test_offline_emergency_uses_only_the_fixed_signed_helper_and_continues_proxy_verification(self):
+        # Relocate fixed system paths into this isolated fixture.
+        scripts = self.base / "scripts"
+        scripts.mkdir()
+        (scripts / "network_transaction.py").write_bytes((SCRIPT.parent / "network_transaction.py").read_bytes())
+        recovery = scripts / SCRIPT.name
+        sudo = self.base / "sudo"
+        sudo.write_text('#!/bin/bash\nexec "$@"\n')
+        sudo.chmod(0o700)
+        sign = self.base / "codesign"
+        sign.write_text('#!/bin/bash\nexit 0\n')
+        sign.chmod(0o700)
+        stat_bin = self.base / "stat"
+        stat_bin.write_text('#!/bin/bash\necho "0:755"\n')
+        stat_bin.chmod(0o700)
+        recovery.write_text(SCRIPT.read_text().replace(
+            "/usr/local/libexec/muxlayer/muxlayer-tun-helper", str(self.helper)
+        ).replace("/usr/bin/sudo", str(sudo)).replace("/usr/bin/codesign", str(sign)).replace("/usr/bin/stat", str(stat_bin)))
+        env = self.env()
+        env["HOME"] = str(self.base)
+        del env["MUXLAYER_NATIVE_TUN_JOURNAL"]
+        del env["MUXLAYER_TUN_HELPER_BIN"]
+        def emergency():
+            return subprocess.run(["/bin/bash", str(recovery), "--apply", "--emergency",
+                                   "--skip-connectivity-check"], env=env, capture_output=True, text=True)
+        ok = emergency()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.helper_log.read_text().splitlines(), ["--emergency-recover"])
+        self.helper_log.unlink()
+        stat_bin.write_text('#!/bin/bash\necho "501:775"\n')
+        self.assertNotEqual(emergency().returncode, 0)
+        self.assertFalse(self.helper_log.exists())
+        stat_bin.write_text('#!/bin/bash\necho "0:755"\n')
+        env["FAKE_HELPER_RC"] = "7"
+        failed = emergency()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("snapshot", failed.stdout)
+        self.helper_log.unlink()
+        sign.write_text("#!/bin/bash\nexit 1\n")
+        self.assertNotEqual(emergency().returncode, 0)
+        self.assertFalse(self.helper_log.exists())
+
+        log = self.base / "Library/Logs/MuxLayer-Recovery/events.jsonl"
+        self.assertTrue(log.exists(), "missing offline recovery diagnostics")
+        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        events = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([event["native"] for event in events],
+                         ["ok", "unsafe_path", "helper_or_authorization_failed", "signature_rejected"])
+        self.assertEqual(events[2]["exit"], 7)
+        self.assertEqual(events[2]["connectivity"], "skipped")
+        self.assertNotIn(str(self.base), log.read_text())
+        self.assertNotIn("127.0.0.1", log.read_text())
+        self.assertIn("utc", events[0])
+        log.unlink()
+        log.symlink_to(self.helper)
+        before = self.helper.read_bytes()
+        denied = emergency()
+        self.assertIn("diagnostic log unavailable", denied.stderr)
+        self.assertEqual(self.helper.read_bytes(), before)
+        self.assertNotEqual(denied.returncode, 0)
+
+    def test_targeted_recovery_hint_keeps_transaction_id(self):
+        write_journal(self.journal)
+        result = self.run_script(["--apply", "--txn-id", "txn-native-0123456789abcdef"])
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("--txn-id txn-native-0123456789abcdef", result.stderr)
+
+    def test_targeted_apply_passes_identity_through_the_helper_lock(self):
+        write_journal(self.journal)
+        result = self.run_script(["--apply", "--txn-id", "txn-native-0123456789abcdef"], fake_root=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.helper_log.read_text().strip(),
+                         f"--recover --journal {self.journal} --txn-id txn-native-0123456789abcdef")
+
+    def test_preflight_fails_if_journal_exists_without_recovery_binary(self):
+        write_journal(self.journal)
+        self.helper.unlink()
+        result = self.run_script(["--preflight"])
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("preflight: FAIL", result.stdout)
+
+    def test_offline_apply_cannot_report_success_after_verification_fails(self):
+        write_journal(self.journal)
+        result = self.run_script(["--apply", "--networksetup-bin", "/usr/bin/false"], fake_root=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("snapshot", result.stderr)
 
     def test_apply_with_root_invokes_helper_and_txn_filter(self):
         write_journal(self.journal)
@@ -205,6 +300,10 @@ class NativeTunRecoveryTests(unittest.TestCase):
             self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
             self.assertNotIn("No journals found", applied.stdout)
             self.assertIn("cannot be inspected", applied.stderr)
+            targeted = self.run_script(["--apply", "--txn-id", "txn-native-0123456789abcdef"], extra=extra)
+            self.assertEqual(targeted.returncode, 3)
+            self.assertNotIn("run with sudo", targeted.stderr)
+            self.assertIn("--txn-id txn-native-0123456789abcdef", targeted.stderr)
             self.assertFalse(self.helper_log.exists())
         finally:
             os.chmod(hidden, 0o700)

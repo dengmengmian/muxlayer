@@ -25,7 +25,9 @@ use meshvia_types::{ErrorCode, MeshError};
 use crate::config::{NativeTunAddress, NativeTunConfig};
 use crate::journal::{recover_journal, write_journal, JournalStage, RecoveryReport, TunJournal};
 use crate::protocol::{HelperStatus, OpenInfo};
-use crate::system::{DefaultRoute, Family, NativeSystem, RouteLookup, RouteSpec};
+use crate::system::{
+    route_ownership, DefaultRoute, Family, NativeSystem, RouteLookup, RouteOwnership, RouteSpec,
+};
 
 #[async_trait]
 pub trait PacketIo: Send {
@@ -253,6 +255,7 @@ impl SessionManager {
         &self,
         config: &NativeTunConfig,
     ) -> Result<OpenedSession, MeshError> {
+        let _admission = crate::watchdog::acquire_admission_lock(&self.journal_path)?;
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_millis() as u64)
@@ -381,8 +384,9 @@ impl SessionManager {
             self.owner_started.clone(),
             ifname.clone(),
             addresses.clone(),
-            routes.clone(),
+            Vec::new(),
         );
+        journal.mirror_sources = tunnel_routes.clone();
         journal.capture_routes = config.capture_routes.clone();
         if let Err(error) = write_journal(&self.journal_path, &journal) {
             drop(reader);
@@ -397,7 +401,7 @@ impl SessionManager {
                          reader: SharedPacketIo,
                          writer: SharedPacketIo|
          -> MeshError {
-            let report = self.rollback_failed_open(&routes, journal);
+            let report = self.rollback_failed_open(journal);
             drop(reader);
             drop(writer);
             let detail = if report.clean() {
@@ -447,7 +451,7 @@ impl SessionManager {
         journal.stage = JournalStage::Applied;
         journal.conflicts.clear();
         if let Err(error) = write_journal(&self.journal_path, &journal) {
-            let report = self.rollback_failed_open(&routes, &mut journal);
+            let report = self.rollback_failed_open(&mut journal);
             drop(dns);
             drop(reader);
             drop(writer);
@@ -624,6 +628,33 @@ impl SessionManager {
         }
         // No explicit foreign route may cover a route this session wants.
         for (destination, prefix_len) in config.tunnel_routes() {
+            let default = if destination.is_ipv4() {
+                default_v4.as_ref()
+            } else {
+                default_v6.as_ref()
+            };
+            if let Some(default) = default {
+                if let Some(gateway) = default.gateway {
+                    let mirror = RouteSpec::mirror_route(
+                        destination,
+                        prefix_len,
+                        gateway,
+                        &default.interface,
+                    );
+                    if !matches!(
+                        route_ownership(&*self.system, &mirror)?,
+                        RouteOwnership::Absent
+                    ) {
+                        return Err(MeshError::with_context(
+                            ErrorCode::RouteApplyFailed,
+                            format!(
+                                "cannot establish absence of scoped route {}",
+                                mirror.describe()
+                            ),
+                        ));
+                    }
+                }
+            }
             let probe_route = RouteSpec::tunnel_route(destination, prefix_len, "pending");
             for probe in probe_route.probe_addresses() {
                 if let Some(lookup) = self.system.route_lookup(probe)? {
@@ -693,90 +724,27 @@ impl SessionManager {
         // physical path before tunnel routes start capturing traffic.
         let (bypass, tunnel): (Vec<&RouteSpec>, Vec<&RouteSpec>) =
             routes.iter().partition(|route| route.interface != ifname);
-        let mut added: Vec<RouteSpec> = Vec::new();
         for route in bypass.into_iter().chain(tunnel) {
-            if let Err(error) = self.system.add_route(route) {
-                rollback_routes(&*self.system, &added);
-                return Err(error);
-            }
-            added.push(route.clone());
+            // Write ahead one operation at a time. A failed add establishes no
+            // ownership, even if another process just installed the same route.
+            journal.pending_add = Some(route.clone());
+            let result = write_journal(&self.journal_path, journal)
+                .and_then(|_| self.system.add_route(route));
+            journal.pending_add = None;
+            result?;
+            journal.routes.push(route.clone());
         }
-        journal.stage = JournalStage::Applying;
-        Ok(())
+        // Persist the last successful add before commencing DNS registration.
+        journal.mirror_sources.clear();
+        write_journal(&self.journal_path, journal)
     }
 
-    fn rollback_failed_open(
-        &self,
-        routes: &[RouteSpec],
-        journal: &mut TunJournal,
-    ) -> RecoveryReport {
-        let mut report = RecoveryReport::default();
-        for route in routes.iter().rev() {
-            match self.verify_and_delete_route(route) {
-                Ok(DeleteResult::Removed) => report.removed.push(route.describe()),
-                Ok(DeleteResult::Absent) => report.already_absent.push(route.describe()),
-                Ok(DeleteResult::Conflict(reason)) => report
-                    .conflicts
-                    .push(format!("{}: {reason}", route.describe())),
-                Err(error) => report
-                    .conflicts
-                    .push(format!("{}: {error}", route.describe())),
-            }
-        }
-        if report.clean() {
-            if let Err(error) = crate::journal::remove_recovered_journal(&self.journal_path) {
-                report.conflicts.push(error.to_string());
-            }
-            journal.stage = JournalStage::Restoring;
-        } else {
-            journal.stage = JournalStage::Conflict;
-            journal.conflicts = report.conflicts.clone();
-            let _ = write_journal(&self.journal_path, journal);
+    fn rollback_failed_open(&self, journal: &mut TunJournal) -> RecoveryReport {
+        let mut report = journal.release_routes(&*self.system, true);
+        if let Err(error) = journal.finish_recovery(&self.journal_path, &report) {
+            report.conflicts.push(error.to_string());
         }
         report
-    }
-
-    fn verify_and_delete_route(&self, route: &RouteSpec) -> Result<DeleteResult, MeshError> {
-        let lookups: Vec<Option<RouteLookup>> = route
-            .probe_addresses()
-            .into_iter()
-            .map(|probe| self.system.route_lookup_for(route, probe))
-            .collect::<Result<Vec<_>, _>>()?;
-        if lookups.iter().flatten().any(|lookup| lookup.matches(route)) {
-            return match self.system.delete_route_if_owned(route)? {
-                crate::system::RouteDeleteOutcome::Removed => Ok(DeleteResult::Removed),
-                crate::system::RouteDeleteOutcome::AlreadyAbsent => Ok(DeleteResult::Absent),
-                crate::system::RouteDeleteOutcome::Conflict(reason) => {
-                    Ok(DeleteResult::Conflict(reason))
-                }
-            };
-        }
-        if let Some(lookup) = lookups
-            .iter()
-            .flatten()
-            .find(|lookup| !lookup.cloned && lookup.prefix_len == Some(route.prefix_len))
-        {
-            return Ok(DeleteResult::Conflict(format!(
-                "now belongs to {} (gateway {:?})",
-                lookup.interface, lookup.gateway
-            )));
-        }
-        let shadowed = !lookups.is_empty()
-            && lookups.iter().all(|lookup| {
-                matches!(
-                    lookup,
-                    Some(lookup)
-                        if !lookup.cloned
-                            && lookup.prefix_len.unwrap_or(0) > route.prefix_len
-                )
-            });
-        if shadowed {
-            return Ok(DeleteResult::Conflict(
-                "every probe is shadowed by a more specific foreign route; route absence is not provable"
-                    .to_owned(),
-            ));
-        }
-        Ok(DeleteResult::Absent)
     }
 
     pub fn active_txn_id(&self) -> Option<String> {
@@ -810,11 +778,14 @@ impl SessionManager {
             .is_some_and(|active| active.txn_id == txn_id);
         if !matches {
             // A stale or foreign transaction id must never tear down a newer
-            // session. If no session is active, still finish a pending journal.
-            if state.active.is_some() {
+            // session. Re-read the pending identity under the same lock.
+            if state.active.is_some()
+                || crate::journal::read_journal(&self.journal_path)?
+                    .is_some_and(|journal| journal.txn_id != txn_id)
+            {
                 return Err(MeshError::with_context(
                     ErrorCode::NotRunning,
-                    "transaction id does not match the active native TUN session",
+                    "transaction id does not match the active or pending native TUN session",
                 ));
             }
             let report = recover_journal(&self.journal_path, &*self.system)?;
@@ -831,24 +802,19 @@ impl SessionManager {
             writer,
             ..
         } = active;
-        let mut report = RecoveryReport::default();
-        for route in routes.iter().rev() {
-            match self.verify_and_delete_route(route) {
-                Ok(DeleteResult::Removed) => report.removed.push(route.describe()),
-                Ok(DeleteResult::Absent) => report.already_absent.push(route.describe()),
-                Ok(DeleteResult::Conflict(reason)) => report
-                    .conflicts
-                    .push(format!("{}: {reason}", route.describe())),
-                Err(error) => report
-                    .conflicts
-                    .push(format!("{}: {error}", route.describe())),
-            }
-        }
-        let mut dns_ok = true;
+        let mut journal = TunJournal::new(
+            txn_id,
+            self.owner_pid,
+            self.owner_started.clone(),
+            ifname,
+            config.addresses(),
+            routes,
+        );
+        journal.capture_routes = config.capture_routes;
+        let mut report = journal.release_routes(&*self.system, true);
         let mut dns = dns;
         if let Some(registration) = dns.as_mut() {
             if let Err(error) = registration.deactivate() {
-                dns_ok = false;
                 report
                     .conflicts
                     .push(format!("DNS resolver cleanup failed: {error}"));
@@ -859,9 +825,9 @@ impl SessionManager {
         // still holds a clone, the interface is closed when that task ends.
         drop(reader);
         drop(writer);
-        if report.clean() && dns_ok {
-            state.journal_pending = true;
-            crate::journal::remove_recovered_journal(&self.journal_path)?;
+        state.journal_pending = true;
+        journal.finish_recovery(&self.journal_path, &report)?;
+        if report.clean() {
             state.journal_pending = false;
             state.last_recovery = Some(format!(
                 "cleanup: removed={} absent={}",
@@ -869,29 +835,10 @@ impl SessionManager {
                 report.already_absent.len()
             ));
         } else {
-            state.journal_pending = true;
-            let mut journal = TunJournal::new(
-                txn_id,
-                self.owner_pid,
-                self.owner_started.clone(),
-                ifname,
-                config.addresses(),
-                routes,
-            );
-            journal.capture_routes = config.capture_routes.clone();
-            journal.stage = JournalStage::Conflict;
-            journal.conflicts = report.conflicts.clone();
-            let _ = write_journal(&self.journal_path, &journal);
             state.last_recovery = Some(format!("cleanup_conflicts={}", report.conflicts.len()));
         }
         Ok(report)
     }
-}
-
-enum DeleteResult {
-    Removed,
-    Absent,
-    Conflict(String),
 }
 
 struct Preflight {
@@ -927,20 +874,6 @@ fn is_tunnel_interface_name(name: &str) -> bool {
         || ["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf", "wg"]
             .iter()
             .any(|prefix| lower.starts_with(prefix))
-}
-
-fn rollback_routes(system: &dyn NativeSystem, added: &[RouteSpec]) {
-    for route in added.iter().rev() {
-        let owned = route.probe_addresses().into_iter().any(|probe| {
-            matches!(
-                system.route_lookup_for(route, probe),
-                Ok(Some(ref lookup)) if lookup.matches(route)
-            )
-        });
-        if owned {
-            let _ = system.delete_route_if_owned(route);
-        }
-    }
 }
 
 fn is_valid_utun_name(name: &str) -> bool {
@@ -989,6 +922,7 @@ mod tests {
 
     struct FakeUtun {
         opens: Mutex<usize>,
+        route_on_open: Mutex<Option<RouteSpec>>,
         drops: Arc<AtomicUsize>,
         system: Arc<FakeSystem>,
     }
@@ -997,6 +931,7 @@ mod tests {
         fn new(system: Arc<FakeSystem>) -> Self {
             Self {
                 opens: Mutex::new(0),
+                route_on_open: Mutex::new(None),
                 drops: Arc::new(AtomicUsize::new(0)),
                 system,
             }
@@ -1005,6 +940,9 @@ mod tests {
 
     impl UtunBackend for FakeUtun {
         fn open(&self, _mtu: u16) -> Result<OpenedUtun, MeshError> {
+            if let Some(route) = self.route_on_open.lock().unwrap().take() {
+                self.system.add_existing_route(route);
+            }
             let session = *self.opens.lock().unwrap();
             *self.opens.lock().unwrap() += 1;
             let ifname = format!("utun{}", 7 + session);
@@ -1348,6 +1286,85 @@ mod tests {
     }
 
     #[test]
+    fn scoped_mirror_conflict_is_rejected_before_open() {
+        let harness = make_harness();
+        let mirror = RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        harness.system.add_existing_route(mirror.clone());
+        assert!(harness.manager.open(&full_config()).is_err());
+        assert_eq!(harness.system.route_strings(), vec![mirror.describe()]);
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        assert!(harness.system.call_log().is_empty());
+        assert!(!harness.journal_path.exists());
+    }
+
+    #[test]
+    fn failed_add_after_preflight_does_not_rollback_foreign_mirror() {
+        let harness = make_harness();
+        let mirror = RouteSpec::mirror_route(
+            "128.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        *harness.utun.route_on_open.lock().unwrap() = Some(mirror.clone());
+        assert!(harness.manager.open(&full_config()).is_err());
+        assert_eq!(harness.system.route_strings(), vec![mirror.describe()]);
+        assert!(!harness
+            .system
+            .call_log()
+            .contains(&format!("delete {}", mirror.describe())));
+        assert!(!harness.journal_path.exists());
+    }
+
+    #[test]
+    fn interrupted_add_recovers_only_confirmed_routes() {
+        let harness = make_harness();
+        let config = full_config();
+        let gateway = "10.9.9.1".parse().unwrap();
+        let bypass = RouteSpec::bypass_route(config.excluded_ips[0], gateway, "en1");
+        let tunnel = RouteSpec::tunnel_route("0.0.0.0".parse().unwrap(), 1, "utun7");
+        let mirror = RouteSpec::mirror_route(tunnel.destination, 1, gateway, "en1");
+        let mut journal = TunJournal::new(
+            &config.txn_id,
+            4242,
+            "started-now",
+            "utun7",
+            config.addresses(),
+            vec![],
+        );
+        journal.mirror_sources = vec![tunnel.clone()];
+        harness.system.add_existing_route(mirror.clone());
+        let error = harness
+            .manager
+            .configure_and_apply(
+                &config,
+                "utun7",
+                &config.addresses(),
+                &[bypass.clone(), mirror.clone(), tunnel],
+                &mut journal,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::RouteApplyFailed);
+
+        // Crash before in-process rollback. Only the persisted journal survives.
+        harness.system.interfaces.lock().unwrap().remove("utun7");
+        let recover = || recover_journal(&harness.journal_path, &*harness.system).unwrap();
+        let report = recover();
+        assert_eq!(report.removed, vec![bypass.describe()]);
+        assert!(!report.clean());
+        assert_eq!(harness.system.route_strings(), vec![mirror.describe()]);
+        assert!(!recover().clean());
+        harness.system.routes.lock().unwrap().clear();
+        assert!(recover().clean());
+        assert!(!harness.journal_path.exists());
+    }
+
+    #[test]
     fn partial_route_failure_rolls_back_added_routes_and_closes_utun() {
         let harness = make_harness();
         *harness.system.fail_route_add.lock().unwrap() = Some(2);
@@ -1416,9 +1433,23 @@ mod tests {
         assert_eq!(harness.dns_state.lock().unwrap().deactivated, 1);
         assert!(harness.manager.status().journal_pending);
 
+        let recreated = RouteSpec::bypass_route(
+            "2001:db8:ffff::7".parse().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+            "en1",
+        );
+        harness.system.add_existing_route(recreated.clone());
         // A new session cannot start over the unresolved journal.
         let error = harness.manager.open(&full_config()).unwrap_err();
         assert_eq!(error.code, ErrorCode::TunOpenFailed);
+        assert!(
+            harness
+                .system
+                .route_strings()
+                .contains(&recreated.describe()),
+            "retry deleted a previously released bypass"
+        );
+        assert_eq!(journal.routes.len(), 1);
     }
 
     #[test]
@@ -1473,6 +1504,36 @@ mod tests {
         drop(opened);
         assert!(harness.manager.recover_pending().unwrap().clean());
         assert!(!harness.manager.status().journal_pending);
+    }
+
+    #[test]
+    fn targeted_recovery_must_not_clean_a_replacement_pending_transaction() {
+        let harness = make_harness();
+        let route = RouteSpec::bypass_route(
+            "203.0.113.7".parse().unwrap(),
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        harness.system.add_route(&route).unwrap();
+        write_journal(
+            &harness.journal_path,
+            &TunJournal::new(
+                "txn-replacement",
+                999,
+                "old",
+                "utun7",
+                vec![NativeTunAddress::v4()],
+                vec![route],
+            ),
+        )
+        .unwrap();
+        let before = std::fs::read(&harness.journal_path).unwrap();
+        assert!(harness.manager.cleanup("txn-previous").is_err());
+        assert_eq!(std::fs::read(&harness.journal_path).unwrap(), before);
+        let report = harness.manager.cleanup("txn-replacement").unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert!(!harness.journal_path.exists());
+        assert!(harness.manager.cleanup("txn-replacement").unwrap().clean());
     }
 
     #[test]
@@ -1539,6 +1600,33 @@ mod tests {
             "journal preflight must run before opening the utun"
         );
         assert!(harness.system.route_strings().is_empty());
+    }
+
+    #[test]
+    fn emergency_admission_lock_prevents_replacement_during_owner_shutdown() {
+        let harness = make_harness();
+        crate::watchdog::write_watchdog_heartbeat(&harness.journal_path, None).unwrap();
+        let admission = crate::watchdog::try_acquire_journal_lock(
+            &harness.journal_path.with_extension("admission.lock"),
+        )
+        .unwrap()
+        .unwrap();
+        let result = harness.manager.open_with_recovery_guard(&full_config());
+        assert!(
+            result.is_err(),
+            "new session opened during emergency shutdown"
+        );
+        assert_eq!(*harness.utun.opens.lock().unwrap(), 0);
+        drop(admission);
+        let opened = harness
+            .manager
+            .open_with_recovery_guard(&full_config())
+            .unwrap();
+        assert!(harness
+            .manager
+            .cleanup(&opened.info.txn_id)
+            .unwrap()
+            .clean());
     }
 
     #[test]

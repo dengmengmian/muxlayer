@@ -845,12 +845,17 @@ pub fn run() {
             {
                 let network_manager =
                     app::network::NetworkManager::open(app_data_dir.join("network"));
-                match network_manager.service() {
+                let service = network_manager.service();
+                app.manage(network_manager);
+                match service {
                     Ok(service) => {
+                        let handle = app.handle().clone();
                         tauri::async_runtime::spawn(async move {
                             service.start_background().await;
+                            let manager = handle.state::<app::network::NetworkManager>();
                             crate::app::commands::network::restore_transparent_host_after_connect(
                                 &service,
+                                &manager.lifecycle,
                             )
                             .await;
                         });
@@ -863,7 +868,6 @@ pub fn run() {
                         );
                     }
                 }
-                app.manage(network_manager);
             }
 
             {

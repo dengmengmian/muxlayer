@@ -20,14 +20,15 @@ TOOL = ROOT / "scripts" / "network_transaction.py"
 MOCK = ROOT / "scripts" / "tests" / "mock_networksetup.py"
 
 
-def load_identity():
+def load_transaction_module():
     spec = importlib.util.spec_from_file_location("network_transaction", TOOL)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.process_identity
+    return module
 
 
-process_identity = load_identity()
+transaction = load_transaction_module()
+process_identity = transaction.process_identity
 
 
 def base_state():
@@ -109,6 +110,16 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
         return pathlib.Path(payload["journal"])
+
+    def test_write_journal_preserves_existing_temporary_path(self):
+        target = self.tmp / "network.json"
+        other = target.with_suffix(".json.tmp")
+        other.write_text("other pending writer")
+        transaction.write_journal(target, {"txn_id": "txn-one"})
+        self.assertTrue(other.exists(), "another writer lost its temporary file")
+        self.assertEqual(other.read_text(), "other pending writer")
+        self.assertEqual(json.loads(target.read_bytes()), {"txn_id": "txn-one"})
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_round_trip_restores_every_field_and_disables_during_run(self):
         during = self.tmp / "during.json"

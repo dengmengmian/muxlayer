@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::{parse_capture_cidr, CoexistenceStrategy};
 use crate::network_inventory::{
     address_in_fake_ip_space, address_in_tunnel_space, prefix_contains, prefix_overlap,
-    InterfaceRole, NetworkInventory, OwnershipConfidence, PreservedDnsSuffix, ResourceOwner,
-    RouteScope,
+    InterfaceRole, InventoryRoute, NetworkInventory, OwnershipConfidence, PreservedDnsSuffix,
+    ResourceOwner, RouteScope,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +251,106 @@ fn normalize_suffix(raw: &str) -> Option<String> {
 
 fn suffixes_overlap(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
+}
+
+/// Check the union, not the sum of prefix sizes. Nested or duplicate routes
+/// must not hide a gap. The ordinary /0 and /1 guards are independent.
+fn combined_split_default(
+    inventory: &NetworkInventory,
+    family: IpFamily,
+) -> Option<ConflictFinding> {
+    let last = match family {
+        IpFamily::V4 => u128::from(u32::MAX),
+        IpFamily::V6 => u128::MAX,
+    };
+    let mut ranges = Vec::new();
+    for route in &inventory.routes {
+        if route.family != family
+            || route.scope != RouteScope::Global
+            || route.owner == ResourceOwner::MuxLayer
+            || route.self_address_route
+            || !inventory
+                .interface(&route.interface)
+                .map(|iface| iface.role)
+                .unwrap_or_else(|| {
+                    crate::network_inventory::interface_role(
+                        &route.interface,
+                        meshvia_gateway::snapshot::InterfaceKind::Other,
+                    )
+                })
+                .is_tunnel_like()
+        {
+            continue;
+        }
+        let (Some(network), Some(prefix)) = (route.network, route.prefix_len) else {
+            continue;
+        };
+        let width = family_prefix_len(network);
+        if prefix <= 1 || prefix > width {
+            continue;
+        }
+        // A network can start at a multicast address (e.g. 224/3).
+        // Ignore broadcast/multicast entries, not ordinary covering prefixes.
+        if route.low_signal && (prefix == width || route.flags.contains(['b', 'm'])) {
+            continue;
+        }
+        let start = match (network, family) {
+            (IpAddr::V4(ip), IpFamily::V4) => u128::from(u32::from(ip)),
+            (IpAddr::V6(ip), IpFamily::V6) => u128::from(ip),
+            _ => continue,
+        };
+        let end = start | ((1u128 << (width - prefix)) - 1);
+        ranges.push((start, end, route));
+    }
+    ranges.sort_unstable_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+    let mut next = 0;
+    let mut cover: Vec<&InventoryRoute> = Vec::new();
+    for (start, end, route) in ranges {
+        if start > next {
+            return None;
+        }
+        if end < next {
+            continue;
+        }
+        cover.push(route);
+        if end == last {
+            let label = if family == IpFamily::V4 {
+                "IPv4"
+            } else {
+                "IPv6"
+            };
+            return Some(finding(
+                ConflictScenario::SplitDefaultTakeover,
+                TunConflictKind::Explicit(format!("third_party_split_default:{label}")),
+                format!(
+                    "第三方隧道的 {} 条路由合计覆盖全部 {label} 地址，无法同时开启原生 TUN",
+                    cover.len()
+                ),
+                cover
+                    .iter()
+                    .take(8)
+                    .map(|item| {
+                        evidence(
+                            &item.interface,
+                            Some(family),
+                            item.destination.clone(),
+                            item.scope,
+                            item.gateway.clone(),
+                            Some("MuxLayer 原生 TUN".to_owned()),
+                            item.owner,
+                            item.ownership_confidence,
+                            item.provider_hint.clone(),
+                            "third_party_split_default",
+                            None,
+                            "可保留第三方隧道并使用本地代理",
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        next = end + 1;
+    }
+    None
 }
 
 pub struct RouteCoordinator;
@@ -779,6 +879,11 @@ impl RouteCoordinator {
         }
 
         // Existing route analysis.
+        for family in [IpFamily::V4, IpFamily::V6] {
+            if let Some(conflict) = combined_split_default(inventory, family) {
+                findings.push(conflict);
+            }
+        }
         let mut idle_tunnel_interfaces: Vec<String> = Vec::new();
         let mut traffic_tunnel_interfaces: Vec<String> = Vec::new();
         let mut scoped_v6_defaults: Vec<&crate::network_inventory::InventoryDefaultRoute> =
@@ -1796,6 +1901,114 @@ mod tests {
     }
 
     #[test]
+    fn zero_based_half_routes_are_not_unspecified_hosts() {
+        for (family, half, host) in [
+            (IpFamily::V4, "0/1", "0.0.0.0"),
+            (IpFamily::V6, "::/1", "::"),
+        ] {
+            let mut snapshot = observed_snapshot();
+            let (routes, _) = meshvia_gateway::macos::parse_netstat(
+                &format!("{half} link#9 Uc utun6\n{host} link#9 UH utun6"),
+                family,
+            );
+            snapshot.routes.extend(routes);
+            let inventory = build_inventory(&snapshot, &OwnResources::default());
+            assert!(inventory.routes.last().unwrap().low_signal);
+            let plan = RouteCoordinator::plan(&inventory, &auto_request());
+            assert!(plan.is_blocked(), "global {half} was ignored");
+        }
+    }
+
+    #[test]
+    fn third_party_quarters_covering_ipv4_are_a_split_default() {
+        let mut snapshot = observed_snapshot();
+        let (routes, _) = meshvia_gateway::macos::parse_netstat(
+            "128/2 link#9 Uc utun6\n0/2 link#9 Uc utun6\n192/2 link#9 Uc utun6\n64/2 link#9 Uc utun6",
+            IpFamily::V4,
+        );
+        snapshot.routes.extend(routes);
+        let inventory = build_inventory(&snapshot, &OwnResources::default());
+        let plan = RouteCoordinator::plan(&inventory, &auto_request());
+        assert!(plan.is_blocked(), "a union of four /2 routes owns all IPv4");
+        let finding = plan
+            .findings
+            .iter()
+            .find(|item| item.is_blocking())
+            .unwrap();
+        assert_eq!(finding.scenario, ConflictScenario::SplitDefaultTakeover);
+        assert!(matches!(
+            finding.classification,
+            TunConflictKind::Explicit(_)
+        ));
+        assert!(finding
+            .evidence
+            .iter()
+            .any(|item| item.destination_prefix == "0.0.0.0/2"));
+    }
+
+    #[test]
+    fn mixed_prefixes_covering_ipv6_block_commit_even_with_physical_ipv4() {
+        let mut snapshot = observed_snapshot();
+        let request = auto_request();
+        let initial = RouteCoordinator::plan(
+            &build_inventory(&snapshot, &OwnResources::default()),
+            &request,
+        );
+        let (routes, _) = meshvia_gateway::macos::parse_netstat(
+            "::/2 link#9 Uc utun6\n4000::/2 link#9 Uc utun6\n8000::/2 link#9 Uc utun6\ne000::/3 link#9 Uc utun6\nc000::/3 link#9 Uc utun6",
+            IpFamily::V6,
+        );
+        snapshot.routes.extend(routes);
+        // A tunnel may appear after interface enumeration but before netstat.
+        for interface in ["utun6", "utun99"] {
+            for route in snapshot
+                .routes
+                .iter_mut()
+                .filter(|route| route.family == IpFamily::V6)
+            {
+                route.interface = interface.to_owned();
+            }
+            let inventory = build_inventory(&snapshot, &OwnResources::default());
+            let drift = verify_plan_before_commit(&initial, &inventory, &request);
+            assert!(
+                drift.is_err(),
+                "a complete IPv6 takeover on {interface} appeared after planning"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_tunnel_ranges_and_scoped_mirrors_are_not_a_split_default() {
+        let mut inventory = base_inventory();
+        for net in ["0.0.0.0", "64.0.0.0", "192.0.0.0"] {
+            inventory.routes.push(route("utun6", net, 2, None));
+        }
+        inventory.routes.push(route("utun6", "64.0.0.0", 2, None));
+        inventory.routes.push(route("utun6", "64.0.0.0", 3, None));
+        inventory.routes.push(InventoryRoute {
+            owner: ResourceOwner::MuxLayer,
+            ..route("utun6", "128.0.0.0", 2, None)
+        });
+        inventory.routes.push(InventoryRoute {
+            scope: RouteScope::InterfaceScoped,
+            ..route("utun6", "128.0.0.0", 2, None)
+        });
+        for net in ["0.0.0.0", "128.0.0.0"] {
+            inventory.routes.push(InventoryRoute {
+                scope: RouteScope::InterfaceScoped,
+                owner: ResourceOwner::MuxLayer,
+                ..route("en1", net, 1, Some("10.9.9.1"))
+            });
+        }
+        let plan = RouteCoordinator::plan(&inventory, &auto_request());
+        assert!(!plan.is_blocked(), "{:?}", plan.findings);
+        assert!(plan
+            .preserved
+            .iter()
+            .any(|item| item.destination == "192.0.0.0/2"));
+    }
+
+    #[test]
     fn exact_capture_prefix_collision_is_refused() {
         let mut inventory = base_inventory();
         inventory
@@ -2096,9 +2309,8 @@ mod tests {
         assert!(drift.summary.contains("物理默认出口已变化"));
     }
 
-    #[test]
-    fn inventory_build_then_plan_for_observed_real_world_shape() {
-        let snapshot = meshvia_gateway::snapshot::NetworkSnapshot {
+    fn observed_snapshot() -> meshvia_gateway::snapshot::NetworkSnapshot {
+        meshvia_gateway::snapshot::NetworkSnapshot {
             generation: meshvia_gateway::snapshot::SnapshotGeneration(3),
             observed_at_ms: 3,
             platform: "test".to_owned(),
@@ -2231,7 +2443,12 @@ mod tests {
             ],
             mesh: None,
             limitations: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn inventory_build_then_plan_for_observed_real_world_shape() {
+        let snapshot = observed_snapshot();
         let inventory = build_inventory(&snapshot, &OwnResources::default());
         let plan = RouteCoordinator::plan(&inventory, &auto_request());
         assert!(!plan.is_blocked(), "{:?}", plan.findings);

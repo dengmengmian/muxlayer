@@ -17,8 +17,8 @@ use meshvia_types::{ErrorCode, MeshError};
 use crate::config::NativeTunAddress;
 use crate::session::{OpenedUtun, PacketIo, SessionManager, UtunBackend};
 use crate::system::{
-    interface_config_args, route_command_args, DefaultRoute, Family, NativeSystem,
-    RouteDeleteOutcome, RouteLookup, RouteSpec,
+    interface_config_args, route_command_args, route_ownership, DefaultRoute, Family, NativeSystem,
+    RouteDeleteOutcome, RouteLookup, RouteOwnership, RouteSpec,
 };
 
 const IFCONFIG: &str = "/sbin/ifconfig";
@@ -190,62 +190,27 @@ impl NativeSystem for MacNativeSystem {
 
     fn delete_route_if_owned(&self, route: &RouteSpec) -> Result<RouteDeleteOutcome, MeshError> {
         route.validate()?;
-        let lookups = || -> Result<Vec<RouteLookup>, MeshError> {
-            let mut found = Vec::new();
-            for probe in route.probe_addresses() {
-                if let Some(lookup) = NativeSystem::route_lookup_for(self, route, probe)? {
-                    found.push(lookup);
-                }
-            }
-            Ok(found)
-        };
-        let before = lookups()?;
-        if !before.iter().any(|lookup| lookup.matches(route)) {
-            if let Some(lookup) = before
-                .iter()
-                .find(|lookup| !lookup.cloned && lookup.prefix_len == Some(route.prefix_len))
-            {
-                return Ok(RouteDeleteOutcome::Conflict(format!(
-                    "route now belongs to {} (gateway {:?})",
-                    lookup.interface, lookup.gateway
-                )));
-            }
-            let probe_count = route.probe_addresses().len();
-            let shadowed = probe_count > 0
-                && before.len() == probe_count
-                && before.iter().all(|lookup| {
-                    !lookup.cloned && lookup.prefix_len.unwrap_or(0) > route.prefix_len
-                });
-            if shadowed {
-                return Ok(RouteDeleteOutcome::Conflict(
-                    "every probe is shadowed by a more specific foreign route; route absence is not provable"
-                        .to_owned(),
-                ));
-            }
-            return Ok(RouteDeleteOutcome::AlreadyAbsent);
+        match route_ownership(self, route)? {
+            RouteOwnership::Owned => {}
+            RouteOwnership::Absent => return Ok(RouteDeleteOutcome::AlreadyAbsent),
+            RouteOwnership::Conflict(reason) => return Ok(RouteDeleteOutcome::Conflict(reason)),
         }
         let args = route_command_args("delete", route);
         let output = run(ROUTE, &args)?;
-        if !output.success() {
-            // The kernel may remove a route together with its interface, or
-            // reject `-interface` on delete. Only report success when the
-            // route is verifiably no longer ours.
-            let after = lookups()?;
-            if !after.iter().any(|lookup| lookup.matches(route)) {
-                return Ok(RouteDeleteOutcome::AlreadyAbsent);
-            }
-            return Ok(RouteDeleteOutcome::Conflict(format!(
+        // The kernel can drop a route as its interface disappears. Accept a
+        // failed deletion only when the follow-up probes confirm absence.
+        Ok(match route_ownership(self, route)? {
+            RouteOwnership::Absent if output.success() => RouteDeleteOutcome::Removed,
+            RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
+            RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
+            RouteOwnership::Owned if output.success() => RouteDeleteOutcome::Conflict(
+                "route still points at the native TUN after delete".to_owned(),
+            ),
+            RouteOwnership::Owned => RouteDeleteOutcome::Conflict(format!(
                 "route delete failed: {}",
                 output.stderr.trim()
-            )));
-        }
-        let after = lookups()?;
-        if after.iter().any(|lookup| lookup.matches(route)) {
-            return Ok(RouteDeleteOutcome::Conflict(
-                "route still points at the native TUN after delete".to_owned(),
-            ));
-        }
-        Ok(RouteDeleteOutcome::Removed)
+            )),
+        })
     }
 
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {
@@ -290,16 +255,20 @@ impl MacNativeSystem {
                 format!("route get {destination} failed: {}", output.stderr.trim()),
             ));
         }
-        let mut lookup = parse_route_get_output(&output.stdout)?;
-        if let Some(lookup) = lookup.as_mut() {
-            if lookup.destination.is_none() {
-                if let Some(prefix_len) = lookup.prefix_len.filter(|prefix| *prefix > 0) {
-                    lookup.destination = Some(canonical_network(destination, prefix_len));
-                }
+        parse_probe_lookup(&output.stdout, destination)
+    }
+}
+
+fn parse_probe_lookup(output: &str, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {
+    let mut lookup = parse_route_get_output(output)?;
+    if let Some(lookup) = lookup.as_mut() {
+        if lookup.destination.is_none() {
+            if let Some(prefix_len) = lookup.prefix_len.filter(|prefix| *prefix > 0) {
+                lookup.destination = Some(canonical_network(destination, prefix_len));
             }
         }
-        Ok(lookup)
     }
+    Ok(lookup)
 }
 
 fn canonical_network(address: IpAddr, prefix_len: u8) -> IpAddr {
@@ -342,13 +311,17 @@ pub fn parse_default_route_output(output: &str) -> Option<DefaultRoute> {
 }
 
 fn prefix_from_mask(mask: &str) -> Option<u8> {
-    if let Ok(address) = mask.parse::<Ipv4Addr>() {
-        return Some(u32::from(address).count_ones() as u8);
+    match mask.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let bits = u32::from(ip);
+            (bits.leading_ones() == bits.count_ones()).then_some(bits.leading_ones() as u8)
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let bits = u128::from(ip);
+            (bits.leading_ones() == bits.count_ones()).then_some(bits.leading_ones() as u8)
+        }
+        Err(_) => mask.parse::<u8>().ok(),
     }
-    if let Ok(prefix) = mask.parse::<u8>() {
-        return Some(prefix);
-    }
-    None
 }
 
 pub fn parse_route_get_output(output: &str) -> Result<Option<RouteLookup>, MeshError> {
@@ -357,6 +330,7 @@ pub fn parse_route_get_output(output: &str) -> Result<Option<RouteLookup>, MeshE
     let mut interface = None;
     let mut gateway = None;
     let mut cloned = false;
+    let mut host = false;
     for line in output.lines() {
         let line = line.trim();
         if let Some(value) = line.strip_prefix("destination:") {
@@ -368,47 +342,46 @@ pub fn parse_route_get_output(output: &str) -> Result<Option<RouteLookup>, MeshE
         } else if let Some(value) = line.strip_prefix("interface:") {
             interface = Some(value.trim().to_owned());
         } else if let Some(value) = line.strip_prefix("flags:") {
-            cloned = value
-                .split(',')
-                .any(|flag| flag.trim().trim_matches(|c| c == '<' || c == '>') == "WASCLONED");
+            for flag in value.trim().trim_matches(['<', '>']).split(',') {
+                cloned |= flag.trim() == "WASCLONED";
+                host |= flag.trim() == "HOST";
+            }
         }
     }
-    let Some(interface) = interface else {
-        return Ok(None);
+    // A nonzero route(8) result explicitly reporting "not in table" is
+    // handled by lookup_route. Incomplete successful output proves nothing.
+    let invalid = || {
+        MeshError::with_context(
+            ErrorCode::PlatformIo,
+            "incomplete or invalid route get output",
+        )
     };
-    let destination_text = destination.unwrap_or_default();
-    let mask_prefix = match mask.as_deref() {
-        Some("default") | None => None,
-        Some(text) => prefix_from_mask(text),
+    let interface = interface
+        .filter(|name| !name.is_empty())
+        .ok_or_else(invalid)?;
+    let destination: Option<IpAddr> = match destination.as_deref() {
+        Some("default") => None,
+        Some(text) => Some(text.parse().map_err(|_| invalid())?),
+        None => return Err(invalid()),
     };
-    let (destination_address, prefix_len) = if destination_text == "default" {
-        // A scoped /1 route is printed by `route get` as destination
-        // "default" with mask 128.0.0.0 (/1); keep the mask-derived prefix so
-        // interface-scoped mirror routes are still recognized as owned.
-        match mask_prefix {
-            Some(prefix) if prefix > 0 => (None, Some(prefix)),
-            _ => (None, Some(0)),
-        }
-    } else if destination_text.is_empty() {
-        (None, None)
+    let max = if matches!(destination, Some(IpAddr::V4(_))) {
+        32
     } else {
-        let parsed: IpAddr = destination_text.parse().map_err(|_| {
-            MeshError::with_context(
-                ErrorCode::PlatformIo,
-                format!("route get returned an invalid destination {destination_text:?}"),
-            )
-        })?;
-        let max = if parsed.is_ipv4() { 32 } else { 128 };
-        let prefix = match mask.as_deref() {
-            Some("default") => 0,
-            Some(text) => prefix_from_mask(text).unwrap_or(max),
-            None => max,
-        };
-        (Some(parsed), Some(prefix))
+        128
+    };
+    // A scoped /1 can render as "default" with its actual mask. A HOST
+    // lookup can omit the mask entirely.
+    let prefix = match mask.as_deref() {
+        Some("default") => 0,
+        Some(text) => prefix_from_mask(text)
+            .filter(|prefix| *prefix <= max)
+            .ok_or_else(invalid)?,
+        None if host && destination.is_some() => max,
+        None => return Err(invalid()),
     };
     Ok(Some(RouteLookup {
-        destination: destination_address,
-        prefix_len,
+        destination,
+        prefix_len: Some(prefix),
         interface,
         gateway,
         cloned,
@@ -776,7 +749,9 @@ mod tests {
     #[test]
     fn route_get_parses_ifscope_half_prefix_mask_as_owned_mirror() {
         let output = "   route to: 0.0.0.1\ndestination: default\nmask: 128.0.0.0\ngateway: 10.9.9.1\ninterface: en1\nflags: <UP,GATEWAY,DONE,STATIC,PRCLONING,IFSCOPE,GLOBAL>\n";
-        let lookup = parse_route_get_output(output).unwrap().unwrap();
+        let lookup = parse_probe_lookup(output, "0.0.0.1".parse().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(lookup.prefix_len, Some(1));
         assert_eq!(lookup.interface, "en1");
         assert_eq!(lookup.gateway, Some("10.9.9.1".parse().unwrap()));
@@ -834,6 +809,29 @@ mod tests {
         assert_eq!(lookup.destination, None);
         assert_eq!(lookup.prefix_len, Some(0));
         assert_eq!(lookup.gateway, Some("10.9.9.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn recovery_rejects_incomplete_successful_route_output() {
+        for output in [
+            "destination: default\nmask: default\n",
+            "destination: default\nmask: default\ninterface:   \n",
+            "interface: en1\n",
+            "destination: 192.0.2.1\nmask: broken\ninterface: en1\n",
+            "destination: default\nmask: broken\ninterface: en1\n",
+            "destination: 192.0.2.1\nmask: 255.0.255.0\ninterface: en1\n",
+            "destination: 192.0.2.1\nmask: 64\ninterface: en1\n",
+            "destination: 192.0.2.1\ninterface: en1\nflags: <UP,STATIC>\n",
+        ] {
+            assert!(
+                parse_route_get_output(output).is_err(),
+                "accepted {output:?}"
+            );
+        }
+        let v6 = parse_route_get_output("destination: 8000::\nmask: 8000::\ninterface: utun7\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(v6.prefix_len, Some(1));
     }
 
     #[test]

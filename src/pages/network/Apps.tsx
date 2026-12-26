@@ -35,6 +35,7 @@ import {
   Empty,
   formatBytes,
   formatTime,
+  isTransparentLive,
   KeyValue,
   newId,
   RuleEditor,
@@ -180,10 +181,7 @@ export function Apps() {
   );
   useNetworkChanged(() => void res.refreshSilent());
   const transparentActive = Boolean(
-    res.data &&
-    res.data.transparent.service.enabled &&
-    res.data.transparent.service.bridge_running &&
-    res.data.transparent.host.connection_state === "connected"
+    res.data && isTransparentLive(res.data.transparent)
   );
 
   const catalog = useMemo<CatalogEntry[]>(() => {

@@ -53,6 +53,8 @@ mod imp {
         gid: u32,
         journal: PathBuf,
         recover: bool,
+        emergency: bool,
+        txn_id: Option<String>,
         watchdog: bool,
         interval_secs: u64,
         deadline_epoch: Option<u64>,
@@ -87,7 +89,8 @@ mod imp {
     fn usage() -> &'static str {
         "usage: muxlayer-tun-helper --socket PATH --uid UID --gid GID \\\n\
          \x20      [--journal PATH] [--version]\n\
-         \x20      muxlayer-tun-helper --recover [--journal PATH]\n\
+         \x20      muxlayer-tun-helper --emergency-recover\n\
+         \x20      muxlayer-tun-helper --recover [--journal PATH] [--txn-id ID]\n\
          \x20      muxlayer-tun-helper --watchdog [--journal PATH] [--interval SECONDS]"
     }
 
@@ -96,7 +99,9 @@ mod imp {
         let mut uid = None;
         let mut gid = None;
         let mut journal = None;
+        let emergency = std::env::args().skip(1).eq(["--emergency-recover"]);
         let mut recover = false;
+        let mut txn_id = None;
         let mut watchdog_mode = false;
         let mut interval_secs = 5u64;
         let mut deadline_epoch: Option<u64> = None;
@@ -132,6 +137,15 @@ mod imp {
                     ))
                 }
                 "--recover" => recover = true,
+                "--emergency-recover" if emergency => recover = true,
+                "--txn-id" => {
+                    let value = arguments.next().ok_or("--txn-id needs a value")?;
+                    muxlayer_native_tun::config::validate_txn_id(&value)
+                        .map_err(|error| error.to_string())?;
+                    if txn_id.replace(value).is_some() {
+                        return Err("--txn-id specified twice".to_owned());
+                    }
+                }
                 "--watchdog" => watchdog_mode = true,
                 "--deadline-epoch" => {
                     let value = arguments.next().ok_or("--deadline-epoch needs a value")?;
@@ -165,6 +179,9 @@ mod imp {
         if !journal.is_absolute() {
             return Err("--journal must be an absolute path".to_owned());
         }
+        if txn_id.is_some() && (!recover || watchdog_mode) {
+            return Err("--txn-id is only valid with --recover".to_owned());
+        }
         if recover || watchdog_mode {
             return Ok(Args {
                 socket: PathBuf::new(),
@@ -172,6 +189,8 @@ mod imp {
                 gid: 0,
                 journal,
                 recover,
+                emergency,
+                txn_id,
                 watchdog: watchdog_mode && !recover,
                 interval_secs,
                 deadline_epoch,
@@ -195,6 +214,8 @@ mod imp {
             gid,
             journal,
             recover: false,
+            emergency: false,
+            txn_id: None,
             watchdog: false,
             interval_secs,
             deadline_epoch: None,
@@ -314,6 +335,100 @@ mod imp {
             ));
         }
         Ok(file)
+    }
+
+    // The regular helper holds the lock for its whole lifetime. An explicit
+    // emergency request may stop only the signed launchd job owning this txn.
+    fn signal_installed_owner(
+        path: &Path,
+        initial: &muxlayer_native_tun::journal::TunJournal,
+        signal: i32,
+    ) -> Result<(), String> {
+        let pid = i32::try_from(initial.owner_pid).map_err(|_| "invalid owner pid")?;
+        if pid <= 1 {
+            return Err("invalid owner pid".into());
+        }
+        let identity = read_process_identity(pid)?;
+        if identity.uid != 0 {
+            return Err("journal owner is not root".into());
+        }
+        verify_peer_signature(pid, &muxlayer_native_tun::mac::helper_requirement())?;
+        let job = std::process::Command::new("/bin/launchctl")
+            .args(["print", "system/com.mengmian.agentgate.tun-helper"])
+            .env_clear()
+            .output()
+            .map_err(|error| error.to_string())?;
+        let output = String::from_utf8_lossy(&job.stdout);
+        if !job.status.success()
+            || !output
+                .lines()
+                .any(|line| line.trim() == format!("pid = {pid}"))
+            || !output
+                .lines()
+                .any(|line| line.trim() == format!("program = {HELPER_INSTALL_PATH}"))
+        {
+            return Err("journal owner is not the installed helper job".into());
+        }
+        let Some(current) =
+            muxlayer_native_tun::journal::read_journal(path).map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        if current.txn_id != initial.txn_id
+            || current.owner_pid != initial.owner_pid
+            || current.owner_started != initial.owner_started
+        {
+            return Err("transaction changed during emergency recovery".into());
+        }
+        confirm_peer_identity(&identity, read_process_identity)?;
+        watchdog::signal_owner(current.owner_pid, &current.owner_started, signal)
+    }
+
+    fn emergency_recover(path: &Path) -> Result<(), String> {
+        use std::time::{Duration, Instant};
+        let read =
+            || muxlayer_native_tun::journal::read_journal(path).map_err(|error| error.to_string());
+        let _admission =
+            watchdog::acquire_admission_lock(path).map_err(|error| error.to_string())?;
+        let Some(initial) = read()? else {
+            return Ok(());
+        };
+        let start = Instant::now();
+        let mut requested = false;
+        let mut escalated = false;
+        loop {
+            let Some(current) = read()? else {
+                return Ok(());
+            };
+            if current.txn_id != initial.txn_id {
+                return Err("another transaction replaced the requested session".into());
+            }
+            if let Some(_lock) =
+                watchdog::try_acquire_journal_lock(path).map_err(|error| error.to_string())?
+            {
+                let pid = std::process::id();
+                let manager = mac_session_manager(path.to_owned(), pid, process_started(pid));
+                let report = manager
+                    .cleanup(&initial.txn_id)
+                    .map_err(|error| error.to_string())?;
+                return if report.clean() && read()?.is_none() {
+                    Ok(())
+                } else {
+                    Err("owned state could not be fully restored; check the journal".into())
+                };
+            }
+            if start.elapsed() >= Duration::from_secs(12) {
+                return Err("emergency recovery timed out; check the pending journal".into());
+            }
+            if !requested {
+                signal_installed_owner(path, &initial, libc::SIGTERM)?;
+                requested = true;
+            } else if !escalated && start.elapsed() >= Duration::from_secs(6) {
+                signal_installed_owner(path, &initial, libc::SIGKILL)?;
+                escalated = true;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
     }
 
     fn process_started(pid: u32) -> String {
@@ -706,7 +821,7 @@ mod imp {
                                 match outcome {
                                     Ok(Ok(watchdog::WatchdogOutcome::Recovered(report))) => {
                                         eprintln!(
-                                            "muxlayer-tun-helper: watchdog recovered removed={} absent={} conflicts={}",
+                                            "muxlayer-tun-helper: watchdog recovery pass removed={} absent={} conflicts={}",
                                             report.removed.len(),
                                             report.already_absent.len(),
                                             report.conflicts.len()
@@ -844,6 +959,18 @@ mod imp {
                 ExitCode::SUCCESS
             });
         }
+        if args.emergency {
+            return match emergency_recover(&args.journal) {
+                Ok(()) => {
+                    println!("No pending native TUN journal. Connectivity not checked.");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("emergency native recovery failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         if args.recover {
             let _lock = match acquire_lock(&args.journal) {
                 Ok(lock) => lock,
@@ -854,8 +981,18 @@ mod imp {
                     return ExitCode::from(1);
                 }
             };
-            let system = muxlayer_native_tun::mac::MacNativeSystem;
-            return match muxlayer_native_tun::journal::recover_journal(&args.journal, &system) {
+            // The shell's inspection predates this exclusive lock. A different
+            // session could have replaced the journal in the meantime.
+            let manager = mac_session_manager(
+                args.journal,
+                std::process::id(),
+                process_started(std::process::id()),
+            );
+            let result = match args.txn_id {
+                Some(id) => manager.cleanup(&id),
+                None => manager.recover_pending(),
+            };
+            return match result {
                 Ok(report) => {
                     println!(
                         "recover: clean={} removed={} absent={} conflicts={}",

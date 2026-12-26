@@ -12,6 +12,7 @@ import {
   Dialog,
   Field,
 } from "@/components/ui";
+import { toast } from "@/components/common/Toast";
 import { errorText, networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type {
@@ -34,6 +35,7 @@ import {
   formatBytes,
   formatRate,
   formatTime,
+  isTransparentLive,
   IssueList,
   newId,
   Panel,
@@ -587,10 +589,11 @@ export function Proxy({ section }: { section: string }) {
       examples.join(", ") + (routes.length > 4 ? ` +${routes.length - 4}` : "")
     );
   };
-  const transparentLive =
-    transparentService.enabled &&
-    transparentService.bridge_running &&
-    transparentHost.connection_state === "connected";
+  const transparentLive = isTransparentLive(transparent);
+  const transparentPending =
+    transparentHost.connection_state === "connected"
+      ? t("net.transparent.status.waiting_gateway")
+      : t("net.transparent.status.pending");
   const transparentPermissionMissing =
     !transparentHost.embedded ||
     !transparentHost.host_entitlement ||
@@ -1450,7 +1453,7 @@ export function Proxy({ section }: { section: string }) {
               {transparentLive
                 ? t("net.transparent.status.active")
                 : transparentService.enabled
-                  ? t("net.transparent.status.pending")
+                  ? transparentPending
                   : t("net.transparent.status.off")}
             </Tag>
             <Switch
@@ -1465,12 +1468,22 @@ export function Proxy({ section }: { section: string }) {
               }
               onChange={(checked) =>
                 void submit
-                  .run(
-                    () => networkApi.setTransparentEnabled(checked),
-                    checked
-                      ? t("net.transparent.enabled_toast")
-                      : t("net.transparent.disabled_toast")
-                  )
+                  .run(async () => {
+                    const result =
+                      await networkApi.setTransparentEnabled(checked);
+                    if (!checked) {
+                      toast("success", t("net.transparent.disabled_toast"));
+                    } else if (isTransparentLive(result)) {
+                      toast("success", t("net.transparent.enabled_toast"));
+                    } else {
+                      toast(
+                        "warning",
+                        result.host.connection_state === "connected"
+                          ? t("net.transparent.start_waiting_gateway_toast")
+                          : t("net.transparent.start_requested_toast")
+                      );
+                    }
+                  })
                   .then(() => {
                     refresh();
                   })
@@ -2186,7 +2199,7 @@ export function Proxy({ section }: { section: string }) {
                     {transparentLive
                       ? t("net.transparent.status.active")
                       : transparentService.enabled
-                        ? t("net.transparent.status.pending")
+                        ? transparentPending
                         : transparentPermissionMissing
                           ? t("net.proxy.unavailable_build")
                           : t("net.transparent.status.off")}

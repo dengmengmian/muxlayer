@@ -8,6 +8,8 @@
 #   bash scripts/recover-network.sh                    # diagnostics only
 #   bash scripts/recover-network.sh --preflight        # read-only recovery permission checks
 #   bash scripts/recover-network.sh --apply            # restore owned journals + connectivity check
+#   bash scripts/recover-network.sh --apply --emergency --skip-connectivity-check
+#     Run as the desktop user. Includes all owned product and test journals.
 #   bash scripts/recover-network.sh --apply --journal <txn.json>
 #   bash scripts/recover-network.sh --apply --txn-id <txn_id> # restore one transaction only
 #   bash scripts/recover-network.sh --apply --skip-connectivity-check
@@ -25,13 +27,15 @@
 #     journal;
 #   - restores only fields that still equal what the owning transaction wrote;
 #     a third party's settings are reported as a conflict and left untouched;
-#   - does not kill MuxLayer or unrelated processes; quit the test app first;
+#   - quit MuxLayer first. Only --emergency may stop the verified native
+#     helper owning the current transaction, never other apps or VPNs;
 #   - repeated --apply runs are idempotent.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOL="$ROOT/scripts/network_transaction.py"
 APPLY=0
+EMERGENCY=0
 PREFLIGHT=0
 STATE_DIR="${MUXLAYER_NETWORK_STATE_DIR:-$HOME/Library/Application Support/com.mengmian.agentgate/network}"
 NETWORKSETUP_BIN="${MUXLAYER_NETWORKSETUP_BIN:-}"
@@ -49,6 +53,7 @@ usage() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
+    --emergency) EMERGENCY=1; shift ;;
     --state-dir) STATE_DIR="${2:?missing directory}"; shift 2 ;;
     --journal) EXTRA_JOURNAL="${2:?missing journal path}"; shift 2 ;;
     --networksetup-bin) NETWORKSETUP_BIN="${2:?missing binary path}"; shift 2 ;;
@@ -76,6 +81,12 @@ if [[ "$PREFLIGHT" -eq 1 && ( "$APPLY" -eq 1 || -n "$CAPTURE_BASELINE" || -n "$V
 fi
 if [[ -n "$TXN_ID" && "$APPLY" -ne 1 ]]; then
   echo "--txn-id only applies together with --apply" >&2
+  exit 2
+fi
+
+if [[ "$EMERGENCY" -eq 1 && ( "$EUID" -eq 0 || "$APPLY" -ne 1 || -n "$TXN_ID" || -n "$EXTRA_JOURNAL" ||
+      -n "${MUXLAYER_NATIVE_TUN_JOURNAL+x}" || -n "${MUXLAYER_TUN_HELPER_BIN+x}" ) ]]; then
+  echo "--emergency requires a desktop user, --apply, fixed native paths and no transaction selector" >&2
   exit 2
 fi
 
@@ -222,7 +233,7 @@ native_tun_summary() {
     return 0
   fi
   if [[ "$state" == "unreadable" ]]; then
-    echo "unreadable (cannot inspect $journal: permission denied; run with sudo; do not assume none)"
+    echo "unreadable (cannot inspect $journal: permission denied; use a verified native helper; do not assume none)"
     return 0
   fi
   if [[ -L "$journal" || ! -f "$journal" ]]; then
@@ -256,6 +267,15 @@ print(f"to recover: sudo {sys.argv[2]} --recover --journal \"{path}\" (signed he
 PYNATIVE
 }
 
+native_recovery_hint() {
+  local journal="$NATIVE_TUN_JOURNAL"
+  local recovery_args=(--recover --journal "$journal")
+  [[ -n "$TXN_ID" ]] && recovery_args+=(--txn-id "$TXN_ID")
+  printf '  sudo %q' "$NATIVE_TUN_HELPER" >&2
+  printf ' %q' "${recovery_args[@]}" >&2
+  printf '\n' >&2
+}
+
 restore_native_tun_journal() {
   local journal="$NATIVE_TUN_JOURNAL"
   local state
@@ -264,7 +284,8 @@ restore_native_tun_journal() {
     return 0
   fi
   if [[ "$state" == "unreadable" ]]; then
-    echo "native TUN journal cannot be inspected ($journal): permission denied; run with sudo; refusing to assume there is no journal" >&2
+    native_recovery_hint
+    echo "native TUN journal cannot be inspected ($journal): permission denied; use a verified native helper; refusing to assume there is no journal" >&2
     return 3
   fi
   if [[ -L "$journal" || ! -f "$journal" ]]; then
@@ -281,17 +302,19 @@ restore_native_tun_journal() {
     echo "native TUN journal txn $journal_txn does not match --txn-id $TXN_ID; leaving it untouched"
     return 0
   fi
-  if [[ ! -x "$NATIVE_TUN_HELPER" ]]; then
-    echo "native TUN journal needs the signed helper at $NATIVE_TUN_HELPER to run conditional recovery" >&2
-    echo "  install/restore that helper, then run: sudo $NATIVE_TUN_HELPER --recover --journal \"$journal\"" >&2
-    return 3
-  fi
-  if [[ "$(id -u)" -ne 0 ]]; then
-    echo "native TUN route recovery requires root; run: sudo $NATIVE_TUN_HELPER --recover --journal \"$journal\"" >&2
+  if [[ ! -x "$NATIVE_TUN_HELPER" || "$(id -u)" -ne 0 ]]; then
+    if [[ ! -x "$NATIVE_TUN_HELPER" ]]; then
+      echo "native TUN recovery requires the signed helper; restore that helper first" >&2
+    else
+      echo "native TUN route recovery requires root" >&2
+    fi
+    native_recovery_hint
     return 3
   fi
   echo "== restore native TUN journal: $journal (txn $journal_txn) =="
-  "$NATIVE_TUN_HELPER" --recover --journal "$journal"
+  local recovery_args=(--recover --journal "$journal")
+  [[ -n "$TXN_ID" ]] && recovery_args+=(--txn-id "$TXN_ID")
+  "$NATIVE_TUN_HELPER" "${recovery_args[@]}"
 }
 
 # Read-only snapshot used before an authorized host network test. It records
@@ -385,7 +408,7 @@ preflight() {
   local native_state
   native_state="$(journal_state "$NATIVE_TUN_JOURNAL")"
   if [[ "$native_state" == "unreadable" ]]; then
-    echo "  native TUN journal: UNKNOWN (cannot inspect $NATIVE_TUN_JOURNAL: permission denied; run with sudo)"
+    echo "  native TUN journal: UNKNOWN (cannot inspect $NATIVE_TUN_JOURNAL: permission denied; use a verified native helper)"
     rc=1
   elif [[ "$native_state" == "present" ]]; then
     if [[ -L "$NATIVE_TUN_JOURNAL" || ! -f "$NATIVE_TUN_JOURNAL" ]]; then
@@ -403,10 +426,13 @@ preflight() {
   if [[ -x "$NATIVE_TUN_HELPER" ]]; then
     echo "  native TUN helper: present ($NATIVE_TUN_HELPER)"
     if [[ "$(id -u)" -ne 0 ]]; then
-      echo "  native TUN helper recovery requires root: use sudo for --apply when a journal exists"
+      echo "  native TUN helper recovery requires root: use --apply --emergency as the desktop user to recover all owned journals"
     fi
   else
     echo "  native TUN helper: not installed (native TUN recovery will report BLOCKED if a journal exists)"
+    if [[ "$native_state" == present ]]; then
+      rc=1
+    fi
   fi
   local active_locks=0
   local lock_file
@@ -510,12 +536,87 @@ verify_baseline() {
   return "$rc"
 }
 
+emergency_native() {
+  native_result=helper_missing_or_journal_unreadable
+  # Never elevate this user-owned script, Python transaction data or a custom binary.
+  if [[ ! -e "$NATIVE_TUN_HELPER" && ! -L "$NATIVE_TUN_HELPER" ]]; then
+    if [[ "$1" == missing ]]; then
+      echo "No native TUN journal or installed helper."
+      return 0
+    fi
+    # The system journal directory is normally root-only. Distinguish ENOENT
+    # from denied access or an unsafe file even after a clean uninstall.
+    /usr/bin/sudo /usr/bin/python3 -I -S -c '
+import os, sys
+try:
+    os.lstat("/Library/Application Support/MuxLayer/native-tun-journal.json")
+except FileNotFoundError:
+    sys.exit(0)
+sys.exit("Native journal present but helper missing. Recovery incomplete.")
+' || return 3
+    echo "No native TUN journal or installed helper."
+    return 0
+  fi
+  # The command must remain immutable to the caller during the sudo prompt.
+  native_result=unsafe_path
+  local component="$NATIVE_TUN_HELPER" mode
+  while [[ -n "$component" ]]; do
+    mode="$(/usr/bin/stat -f '%u:%OLp' "$component")" || return 3
+    if [[ -L "$component" || ! "$mode" =~ ^0:[0-7][0145][0145]$ ]]; then
+      echo "Untrusted native helper installation path. No elevation attempted." >&2
+      return 3
+    fi
+    component="${component%/*}"
+  done
+  native_result=signature_rejected
+  if [[ ! -f "$NATIVE_TUN_HELPER" || ! -x "$NATIVE_TUN_HELPER" || -L "$NATIVE_TUN_HELPER" ]] ||
+      ! /usr/bin/codesign --verify --strict -R '=anchor apple generic and identifier "com.mengmian.agentgate.tun-helper" and certificate leaf[subject.OU] = "2X563CM9Y5"' "$NATIVE_TUN_HELPER"; then
+    echo "Native helper not trusted. No elevated recovery attempted." >&2
+    return 3
+  fi
+  native_result=helper_or_authorization_failed
+  /usr/bin/sudo "$NATIVE_TUN_HELPER" --emergency-recover
+}
+
+# Log fixed stage labels only. Never persist subprocess output, settings,
+# identifying paths, credentials, endpoint addresses or transaction contents.
+record_emergency() {
+  /usr/bin/python3 -I -S - "$@" <<'PYLOG'
+import datetime, json, os, pathlib, stat, sys
+folder = pathlib.Path.home() / "Library/Logs/MuxLayer-Recovery"
+folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+meta = folder.lstat()
+if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o077:
+    sys.exit("unsafe diagnostics directory")
+fd = os.open(folder / "events.jsonl", os.O_APPEND | os.O_WRONLY | os.O_CREAT |
+             os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+with os.fdopen(fd, "a") as stream:
+    meta = os.fstat(fd)
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_nlink != 1 or meta.st_mode & 0o077):
+        sys.exit("unsafe diagnostics file")
+    event = dict(utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 exit=int(sys.argv[1]), native=sys.argv[2], proxy=sys.argv[3],
+                 test_journals=sys.argv[4], snapshot=sys.argv[5], connectivity=sys.argv[6])
+    print(json.dumps(event), file=stream)
+print("Recovery diagnostics: ~/Library/Logs/MuxLayer-Recovery/events.jsonl")
+PYLOG
+}
+
 apply_journals() {
+  local native_result=unknown proxy_result=none test_result=none snapshot_result=ok connectivity=skipped
   local rc=0
   local found=0
   local native_state
   native_state="$(journal_state "$NATIVE_TUN_JOURNAL")"
-  if [[ "$native_state" == "present" ]]; then
+  if [[ "$EMERGENCY" -eq 1 ]]; then
+    found=1
+    if emergency_native "$native_state"; then
+      native_result=ok
+    else
+      rc=$?
+    fi
+  elif [[ "$native_state" == "present" ]]; then
     found=1
     local native_rc=0
     restore_native_tun_journal || native_rc=$?
@@ -525,7 +626,8 @@ apply_journals() {
     fi
   elif [[ "$native_state" == "unreadable" ]]; then
     found=1
-    echo "native TUN journal cannot be inspected ($NATIVE_TUN_JOURNAL): permission denied; run with sudo; not assuming absence" >&2
+    native_recovery_hint
+    echo "native TUN journal cannot be inspected ($NATIVE_TUN_JOURNAL): permission denied; use a verified native helper; not assuming absence" >&2
     [[ "$rc" -eq 0 ]] && rc=3
   fi
   if [[ -n "$EXTRA_JOURNAL" ]]; then
@@ -539,21 +641,25 @@ apply_journals() {
   product_state="$(journal_state "$PRODUCT_JOURNAL")"
   if [[ "$product_state" == "unreadable" ]]; then
     found=1
+    proxy_result=unreadable
     echo "product journal cannot be inspected ($PRODUCT_JOURNAL); not assuming absence" >&2
     [[ "$rc" -eq 0 ]] && rc=3
   elif [[ "$product_state" == "present" ]]; then
     found=1
     echo "== restore product system-proxy journal =="
+    proxy_result=ok
     local product_rc=0
     local product_args=(product-journal --journal "$PRODUCT_JOURNAL" --apply)
     [[ -n "$TXN_ID" ]] && product_args+=(--txn-id "$TXN_ID")
     tool "${product_args[@]}" || product_rc=$?
     if [[ "$product_rc" -ne 0 ]]; then
+      proxy_result=restore_failed
       echo "product journal restore did not complete (rc=$product_rc); journal kept for review" >&2
       [[ "$rc" -eq 0 ]] && rc="$product_rc"
     fi
   fi
   if ! test_transactions_inspectable; then
+    test_result=unreadable
     found=1
     [[ "$rc" -eq 0 ]] && rc=3
   elif [[ -d "$TEST_TXN_DIR" ]]; then
@@ -561,11 +667,13 @@ apply_journals() {
       [[ -e "$journal" || -L "$journal" ]] || continue
       found=1
       echo "== restore test transaction: $journal =="
+      [[ "$test_result" == none ]] && test_result=ok
       local txn_rc=0
       local txn_args=(restore --journal "$journal")
       [[ -n "$TXN_ID" ]] && txn_args+=(--txn-id "$TXN_ID")
       tool "${txn_args[@]}" || txn_rc=$?
       if [[ "$txn_rc" -ne 0 ]]; then
+        test_result=restore_failed
         echo "test transaction restore did not complete (rc=$txn_rc); journal kept for review" >&2
         [[ "$rc" -eq 0 ]] && rc="$txn_rc"
       fi
@@ -575,12 +683,23 @@ apply_journals() {
     echo "No journals found under $STATE_DIR; no network settings were changed and no defaults were guessed."
   else
     echo "== verification: current snapshot after restore attempts =="
-    tool snapshot
+    if ! tool snapshot; then
+      snapshot_result=failed
+      echo "recovery verification failed: cannot read network snapshot" >&2
+      [[ "$rc" -eq 0 ]] && rc=1
+    fi
   fi
   local conn_rc=0
   connectivity_check || conn_rc=$?
   if [[ "$rc" -eq 0 && "$conn_rc" -ne 0 ]]; then
     rc="$conn_rc"
+  fi
+  if [[ "$EMERGENCY" -eq 1 ]]; then
+    if [[ "$SKIP_CONNECTIVITY" != 1 ]]; then
+      if [[ "$conn_rc" -eq 0 ]]; then connectivity=ok; else connectivity=failed; fi
+    fi
+    record_emergency "$rc" "$native_result" "$proxy_result" "$test_result" "$snapshot_result" "$connectivity" ||
+      echo "Recovery diagnostic log unavailable. Preserve the terminal error." >&2
   fi
   return "$rc"
 }

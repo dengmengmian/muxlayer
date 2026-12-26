@@ -198,6 +198,17 @@ pub fn try_acquire_journal_lock(journal: &Path) -> Result<Option<JournalLock>, M
     }
 }
 
+/// Serialize emergency owner termination with new session admission. The
+/// lifetime journal lock and the independent watchdog remain unaffected.
+pub fn acquire_admission_lock(journal: &Path) -> Result<JournalLock, MeshError> {
+    try_acquire_journal_lock(&journal.with_extension("admission.lock"))?.ok_or_else(|| {
+        MeshError::with_context(
+            ErrorCode::AlreadyRunning,
+            "another TUN open or emergency recovery is in progress",
+        )
+    })
+}
+
 /// One watchdog pass. Never creates or modifies anything when no journal
 /// exists, and never interferes while the helper holds its lifetime lock.
 pub fn run_once(

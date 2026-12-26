@@ -20,6 +20,7 @@ import type {
   Rule,
   RuleSet,
   Target,
+  TransparentCenterView,
   TransparentHostStatus,
 } from "@/types/network";
 
@@ -83,6 +84,18 @@ export function useResource<T>(
     refresh: () => run(false),
     refreshSilent: () => run(true),
   };
+}
+
+export function isTransparentLive({ service, host }: TransparentCenterView) {
+  // A connected extension can outlive its bridge. The control socket should
+  // remain open even when no application is sending traffic.
+  return (
+    service.enabled &&
+    service.gateway_ready &&
+    service.bridge_running &&
+    service.connected_clients > 0 &&
+    host.connection_state === "connected"
+  );
 }
 
 /// Truthful system-extension status derived only from host-reported fields;

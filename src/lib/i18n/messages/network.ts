@@ -1206,6 +1206,14 @@ export const network: MessageTable = {
     "当前没有可卸载的已配置系统扩展。",
     "No configured system extension to uninstall.",
   ],
+  "net.transparent.start_requested_toast": [
+    "已请求启动透明应用代理，等待 macOS 确认连接。",
+    "Transparent app proxy startup requested. Waiting for macOS to confirm the connection.",
+  ],
+  "net.transparent.start_waiting_gateway_toast": [
+    "已请求启动透明应用代理，等待本地代理就绪。",
+    "Transparent app proxy startup requested. Waiting for the local proxy to be ready.",
+  ],
   "net.transparent.enabled_toast": [
     "透明应用代理已开启",
     "Transparent app proxy enabled",
@@ -1216,6 +1224,10 @@ export const network: MessageTable = {
   ],
   "net.transparent.status.active": ["已接管", "Controlled"],
   "net.transparent.status.pending": ["等待系统扩展", "Waiting for extension"],
+  "net.transparent.status.waiting_gateway": [
+    "等待本地代理就绪",
+    "Waiting for local proxy",
+  ],
   "net.transparent.status.off": ["未启用", "Off"],
   "net.transparent.summary": [
     "按应用策略接管忽略代理设置的软件，无需开启系统代理或 TUN。",
@@ -1236,8 +1248,8 @@ export const network: MessageTable = {
     "Requires a signed transparent proxy extension, Network Extension entitlements and macOS approval.",
   ],
   "net.transparent.waiting_host": [
-    "已保存启用意图，但系统扩展尚未连接（激活：{activation}，连接：{connection}）。",
-    "Enablement is saved but the system extension is not connected (activation: {activation}, connection: {connection}).",
+    "已保存启用意图，透明应用代理尚未就绪（激活：{activation}，连接：{connection}）。",
+    "The transparent app proxy is enabled in settings but is not ready yet (activation: {activation}, connection: {connection}).",
   ],
   "net.transparent.active_hint": [
     "透明接管已生效：应用正常启动即可按策略运行；关闭窗口不会中断代理。",
@@ -1307,8 +1319,8 @@ export const network: MessageTable = {
     "An unfinished TUN network transaction was detected; waiting for independent recovery before any new takeover.",
   ],
   "net.tun.recovery.completed": [
-    "网络恢复完成：{detail}",
-    "Network recovery completed: {detail}",
+    "TUN 恢复日志已清理，尚未验证网络连通性。{detail}",
+    "TUN recovery journal cleared. Network connectivity has not been verified. {detail}",
   ],
   "net.tun.recovery.failed": [
     "网络恢复失败或需要处理：{detail}",
@@ -1591,8 +1603,8 @@ export const network: MessageTable = {
     "The Tailscale Exit Node route conflicts with MuxLayer’s native TUN. You can keep the exit node active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
   "net.coexistence.scenario.split_default_takeover": [
-    "第三方 /1 路由与 MuxLayer 原生 TUN 的接管范围重叠。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
-    "A third-party /1 route overlaps the range used by MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
+    "第三方分流默认路由与 MuxLayer 原生 TUN 的接管范围重叠。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
+    "Third-party split default routes overlap the range used by MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
   "net.coexistence.scenario.capture_range_overlap": [
     "计划接管的范围与现有路由冲突（同前缀或更宽路由覆盖）。请释放同前缀路由或改用不重叠范围。",

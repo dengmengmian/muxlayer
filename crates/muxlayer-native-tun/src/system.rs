@@ -302,11 +302,8 @@ impl RouteLookup {
         if self.cloned || self.interface != route.interface {
             return false;
         }
-        if let Some(gateway) = route.gateway {
-            return self.prefix_len == Some(route.prefix_len) && self.gateway == Some(gateway);
-        }
         self.prefix_len == Some(route.prefix_len)
-            && self.gateway.is_none()
+            && self.gateway == route.gateway
             && self.destination == Some(route.destination)
     }
 }
@@ -316,6 +313,53 @@ pub enum RouteDeleteOutcome {
     Removed,
     AlreadyAbsent,
     Conflict(String),
+}
+
+pub(crate) enum RouteOwnership {
+    Owned,
+    Absent,
+    Conflict(String),
+}
+
+/// Use the same scoped probes before and after a conditional route deletion.
+/// If all lookups hit more specific routes, the original may still be present.
+pub(crate) fn route_ownership(
+    system: &dyn NativeSystem,
+    route: &RouteSpec,
+) -> Result<RouteOwnership, MeshError> {
+    let mut owned = false;
+    let mut shadowed = true;
+    for probe in route.probe_addresses() {
+        let Some(lookup) = system.route_lookup_for(route, probe)? else {
+            shadowed = false;
+            continue;
+        };
+        let Some(prefix) = lookup.prefix_len else {
+            return Ok(RouteOwnership::Conflict(
+                "route lookup returned no prefix; absence is not provable".to_owned(),
+            ));
+        };
+        if lookup.matches(route) {
+            owned = true;
+        } else if !lookup.cloned && prefix == route.prefix_len {
+            return Ok(RouteOwnership::Conflict(format!(
+                "route now belongs to {} (gateway {:?})",
+                lookup.interface, lookup.gateway
+            )));
+        }
+        // A WASCLONED host can hide its parent prefix just like an explicit host.
+        shadowed &= prefix > route.prefix_len;
+    }
+    if owned {
+        Ok(RouteOwnership::Owned)
+    } else if shadowed {
+        Ok(RouteOwnership::Conflict(
+            "every probe is shadowed by a more specific route; route absence is not provable"
+                .to_owned(),
+        ))
+    } else {
+        Ok(RouteOwnership::Absent)
+    }
 }
 
 pub trait NativeSystem: Send + Sync {
@@ -617,6 +661,13 @@ pub mod fake {
             &self,
             route: &RouteSpec,
         ) -> Result<RouteDeleteOutcome, MeshError> {
+            match route_ownership(self, route)? {
+                RouteOwnership::Owned => {}
+                RouteOwnership::Absent => return Ok(RouteDeleteOutcome::AlreadyAbsent),
+                RouteOwnership::Conflict(reason) => {
+                    return Ok(RouteDeleteOutcome::Conflict(reason))
+                }
+            }
             self.calls
                 .lock()
                 .unwrap()
@@ -688,7 +739,7 @@ pub mod fake {
             };
             Ok(default.map(|default| RouteLookup {
                 destination: None,
-                prefix_len: None,
+                prefix_len: Some(0),
                 interface: default.interface,
                 gateway: default.gateway,
                 cloned: true,
@@ -910,6 +961,13 @@ mod tests {
             cloned: false,
         };
         assert!(lookup.matches(&bypass));
+        for destination in [None, Some("203.0.113.8".parse().unwrap())] {
+            let other = RouteLookup {
+                destination,
+                ..lookup.clone()
+            };
+            assert!(!other.matches(&bypass), "unproven destination: {other:?}");
+        }
         let cloned_default = RouteLookup {
             cloned: true,
             ..lookup.clone()

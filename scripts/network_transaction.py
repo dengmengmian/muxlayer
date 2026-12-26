@@ -28,6 +28,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -233,16 +234,16 @@ def owned_fields_for_proxy_off(svc: dict, disable_dns=None):
 
 def write_journal(path: pathlib.Path, journal: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
     data = json.dumps(journal, ensure_ascii=False, indent=2).encode()
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.write(fd, data)
-        os.fsync(fd)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp, path)
     finally:
-        os.close(fd)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+        pathlib.Path(tmp).unlink(missing_ok=True)
 
 
 def read_regular_file(path: pathlib.Path) -> str:

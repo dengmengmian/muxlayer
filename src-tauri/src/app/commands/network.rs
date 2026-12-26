@@ -8,7 +8,7 @@ use tauri::State;
 use crate::app::network::NetworkManager;
 use crate::errors::AppError;
 use muxlayer_network::error::NetworkError;
-use muxlayer_network::service::{ConnectOutcome, NetworkService, TunStatus};
+use muxlayer_network::service::{ConnectOutcome, NetworkService, TransparentStatus, TunStatus};
 
 fn to_app(error: NetworkError) -> AppError {
     let mut mapped = AppError::new(error.code, error.message);
@@ -344,15 +344,53 @@ pub(crate) fn transparent_restore_plan(
     TransparentRestorePlan::ActivateAndStart
 }
 
-/// Restore the host-side transparent tunnel after the service connected on its
-/// own (persisted auto-connect). Failures are logged, never fatal to startup.
-pub async fn restore_transparent_host_after_connect(
-    service_instance: &muxlayer_network::service::NetworkService,
-) {
-    let Ok(status) = service_instance.transparent_status().await else {
-        return;
-    };
-    let host = crate::app::transparent_host::status("").await;
+fn require_transparent_start(
+    platform_supported: bool,
+    gateway_ready: bool,
+    owns_tun: bool,
+) -> Result<(), AppError> {
+    if !platform_supported {
+        return Err(AppError::new(
+            "platform_unsupported",
+            "当前平台不支持 macOS 透明应用代理",
+        ));
+    }
+    if !gateway_ready {
+        return Err(AppError::new(
+            "gateway_not_running",
+            "请先连接本地代理，再开启透明应用代理",
+        ));
+    }
+    if owns_tun {
+        return Err(AppError::new(
+            "network_mode_conflict",
+            "请先停止 MuxLayer 原生 TUN，等待资源释放后再开启透明应用代理",
+        ));
+    }
+    Ok(())
+}
+
+async fn check_transparent_start(service: &NetworkService) -> Result<(), AppError> {
+    let status = service.transparent_status().await.map_err(to_app)?;
+    require_transparent_start(
+        status.platform_supported,
+        status.gateway_ready,
+        service.owns_tun(),
+    )
+}
+
+async fn pending_transparent_restore<'a>(
+    lifecycle: &'a tokio::sync::Mutex<()>,
+    service_status: impl std::future::Future<
+        Output = muxlayer_network::NetworkResult<TransparentStatus>,
+    >,
+    host_status: impl std::future::Future<Output = serde_json::Value>,
+) -> Option<(tokio::sync::MutexGuard<'a, ()>, TransparentStatus)> {
+    // Let a user stop finish while macOS reads preferences. Read intent only
+    // under the shared lock and keep the lock through activation and start.
+    let host = host_status.await;
+    let guard = lifecycle.lock().await;
+    let status = service_status.await.ok()?;
     let plan = transparent_restore_plan(
         status.enabled,
         status.bridge_running,
@@ -366,7 +404,26 @@ pub async fn restore_transparent_host_after_connect(
             .unwrap_or("unknown"),
         status.connected_clients,
     );
-    if plan == TransparentRestorePlan::Skip {
+    (plan == TransparentRestorePlan::ActivateAndStart).then_some((guard, status))
+}
+
+/// Restore the host-side transparent tunnel after the service connected on its
+/// own (persisted auto-connect). Failures are logged, never fatal to startup.
+pub async fn restore_transparent_host_after_connect(
+    service_instance: &NetworkService,
+    lifecycle: &tokio::sync::Mutex<()>,
+) {
+    let Some((_guard, status)) = pending_transparent_restore(
+        lifecycle,
+        service_instance.transparent_status(),
+        crate::app::transparent_host::status(""),
+    )
+    .await
+    else {
+        return;
+    };
+    if let Err(error) = check_transparent_start(service_instance).await {
+        eprintln!("[transparent] restore blocked {}", error.message);
         return;
     }
     let activated = crate::app::transparent_host::activate("").await;
@@ -383,6 +440,7 @@ async fn start_transparent_host_from_status(
     service: &NetworkService,
     status: &muxlayer_network::service::TransparentStatus,
 ) -> Result<(), AppError> {
+    check_transparent_start(service).await?;
     let bridge = status.bridge.as_ref().ok_or_else(|| {
         AppError::new("transparent_bridge_unavailable", "透明代理本地桥接未能启动")
     })?;
@@ -910,22 +968,7 @@ pub async fn network_set_transparent_enabled(
         return transparent_view(status, host);
     }
 
-    let current = service_instance
-        .transparent_status()
-        .await
-        .map_err(to_app)?;
-    if !current.platform_supported {
-        return Err(AppError::new(
-            "platform_unsupported",
-            "当前平台不支持 macOS 透明应用代理",
-        ));
-    }
-    if !current.gateway_ready {
-        return Err(AppError::new(
-            "gateway_not_running",
-            "请先连接本地代理，再开启透明应用代理",
-        ));
-    }
+    check_transparent_start(&service_instance).await?;
     let host = crate::app::transparent_host::status("").await;
     if host.get("embedded").and_then(|value| value.as_bool()) != Some(true) {
         return Err(transparent_host_error(
@@ -953,6 +996,8 @@ pub async fn network_set_transparent_enabled(
             &serde_json::json!({"error": "missing_system_extension_entitlement"}),
         ));
     }
+    // The host status request may have waited on macOS. Check again before authorization.
+    check_transparent_start(&service_instance).await?;
     let activated = crate::app::transparent_host::activate("").await;
     let state_name = activated
         .get("state")
@@ -1001,6 +1046,7 @@ pub async fn network_transparent_uninstall(
     state: State<'_, NetworkManager>,
 ) -> Result<String, AppError> {
     require_uninstall_confirmation(confirm)?;
+    let _guard = state.lifecycle.lock().await;
     let service_instance = service(&state)?;
     service_instance
         .begin_transparent_stop()
@@ -1251,6 +1297,71 @@ mod transparent_error_tests {
         require_uninstall_confirmation, transparent_host_transitional, transparent_restore_plan,
         uninstall_failure,
     };
+
+    #[test]
+    fn transparent_activation_requires_ready_gateway_and_released_tun() {
+        use super::require_transparent_start;
+
+        assert_eq!(
+            require_transparent_start(false, true, false)
+                .unwrap_err()
+                .code,
+            "platform_unsupported"
+        );
+        assert_eq!(
+            require_transparent_start(true, false, false)
+                .unwrap_err()
+                .code,
+            "gateway_not_running"
+        );
+        assert!(require_transparent_start(true, true, false).is_ok());
+        let conflict = require_transparent_start(true, true, true)
+            .expect_err("an owned TUN must prevent extension authorization");
+        assert_eq!(conflict.code, "network_mode_conflict");
+        assert!(conflict.message.contains("TUN"));
+    }
+
+    #[tokio::test]
+    async fn transparent_restore_honors_disable_during_host_status() {
+        let lifecycle = tokio::sync::Mutex::new(());
+        let enabled = std::cell::Cell::new(true);
+        let service_status = async {
+            assert!(
+                lifecycle.try_lock().is_err(),
+                "restore must recheck intent under the lifecycle lock"
+            );
+            Ok(super::TransparentStatus {
+                platform_supported: true,
+                enabled: enabled.get(),
+                bridge_running: enabled.get(),
+                gateway_ready: true,
+                socket_path: None,
+                protocol_version: 1,
+                peer_requirement_configured: true,
+                connected_clients: 0,
+                detail: None,
+                bridge: None,
+            })
+        };
+        let host_status = async {
+            let _stop = lifecycle
+                .try_lock()
+                .expect("a user stop must not wait on host status");
+            enabled.set(false);
+            serde_json::json!({
+                "embedded": true,
+                "host_entitlement": true,
+                "connection_state": "disconnected"
+            })
+        };
+
+        let restore =
+            super::pending_transparent_restore(&lifecycle, service_status, host_status).await;
+        assert!(
+            restore.is_none(),
+            "a completed user stop must cancel startup activation"
+        );
+    }
 
     #[test]
     fn restore_requires_enabled_bridge_gateway_and_entitlements() {

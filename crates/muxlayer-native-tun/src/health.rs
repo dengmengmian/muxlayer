@@ -880,8 +880,7 @@ impl HealthMonitor {
             let escalated = self.phase == MonitorPhase::Escalated;
             self.phase = MonitorPhase::Recovered;
             self.detail = if escalated {
-                "helper stopped after hard-kill escalation; journal cleared and network restored"
-                    .to_owned()
+                "journal cleared after hard-kill escalation".to_owned()
             } else {
                 "helper cleanup completed after automatic rollback; journal cleared".to_owned()
             };
@@ -1411,6 +1410,9 @@ mod tests {
         assert_eq!(monitor.phase(), MonitorPhase::Escalated);
         assert!(monitor.on_journal_absent());
         assert_eq!(monitor.status(8_000).state, "recovered");
+        let detail = monitor.status(8_000).detail;
+        assert!(detail.contains("journal cleared"));
+        assert!(!detail.contains("network restored"), "{detail}");
     }
 
     #[test]

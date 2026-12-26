@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
 import { renderPage, renderWithProviders } from "@/components/test-utils";
+import { ToastContainer } from "@/components/common/Toast";
 import { networkApi } from "@/lib/networkApi";
 import { NetworkCenter } from "./NetworkCenter";
 import {
@@ -2079,6 +2080,7 @@ describe("M1-R9 transparent app proxy UI", () => {
     await waitFor(() =>
       expect(api.setTransparentEnabled).toHaveBeenCalledWith(false)
     );
+    expect(await screen.findByText("透明应用代理已关闭")).toBeVisible();
     expect(api.transparentUninstall).not.toHaveBeenCalled();
   });
 
@@ -2181,7 +2183,113 @@ describe("M1-R9 transparent app proxy UI", () => {
     await waitFor(() =>
       expect(api.setTransparentEnabled).toHaveBeenCalledWith(true)
     );
+    expect(await screen.findByText("透明应用代理已开启")).toBeVisible();
   });
+
+  it.each(["zh", "en"])(
+    "reports a pending transparent start until macOS confirms the connection (%s)",
+    async (locale) => {
+      const off = transparentCenter();
+      off.service.gateway_ready = true;
+      off.host = {
+        ...liveTransparent().host,
+        enabled: false,
+        connection_state: "disconnected",
+      };
+      const pending = liveTransparent();
+      pending.service.connected_clients = 0;
+      pending.host.connection_state = "connecting";
+      api.transparentStatus.mockResolvedValue(off);
+      api.setTransparentEnabled.mockImplementation(async () => {
+        api.transparentStatus.mockResolvedValue(pending);
+        return pending;
+      });
+      localStorage.setItem("agentgate_locale", locale);
+      renderWithProviders(
+        <>
+          <div data-testid="toasts">
+            <ToastContainer />
+          </div>
+          <Routes>
+            <Route path="/network/:section" element={<NetworkCenter />} />
+          </Routes>
+        </>,
+        { route: "/network/takeover" }
+      );
+
+      const zh = locale === "zh";
+      fireEvent.click(
+        await screen.findByRole("switch", {
+          name: zh ? "透明应用代理开关" : "Transparent app proxy switch",
+        })
+      );
+      const toasts = within(screen.getByTestId("toasts"));
+      expect(await toasts.findByRole("status")).toHaveTextContent(
+        zh
+          ? /已请求启动透明应用代理.*等待 macOS 确认连接/
+          : /requested.*waiting for macOS to confirm/i
+      );
+      expect(
+        screen.queryByText(
+          zh ? "透明应用代理已开启" : "Transparent app proxy enabled"
+        )
+      ).toBeNull();
+      expect(
+        await screen.findByText(zh ? "等待系统扩展" : "Waiting for extension")
+      ).toBeVisible();
+    }
+  );
+
+  it.each([
+    { gateway_ready: false, connected_clients: 1 },
+    { gateway_ready: true, connected_clients: 0 },
+  ])(
+    "keeps a connected extension pending without a ready gateway and current client %j",
+    async (service) => {
+      const off = transparentCenter();
+      off.service.gateway_ready = true;
+      off.host = {
+        ...liveTransparent().host,
+        enabled: false,
+        connection_state: "disconnected",
+      };
+      const stale = liveTransparent();
+      Object.assign(stale.service, service);
+      api.transparentStatus.mockResolvedValue(off);
+      api.setTransparentEnabled.mockImplementation(async () => {
+        api.transparentStatus.mockResolvedValue(stale);
+        return stale;
+      });
+      await open("takeover");
+      fireEvent.click(
+        await screen.findByRole("switch", { name: "透明应用代理开关" })
+      );
+      const notice = await screen.findByText(
+        /透明应用代理已开启|已请求启动透明应用代理/
+      );
+      expect(notice).toHaveTextContent(
+        /已请求启动透明应用代理.*等待本地代理就绪/
+      );
+      expect(await screen.findByText("等待本地代理就绪")).toBeVisible();
+      expect(screen.queryByText(/系统扩展尚未连接|透明接管已生效/)).toBeNull();
+    }
+  );
+
+  it.each([
+    { gateway_ready: false, connected_clients: 1 },
+    { gateway_ready: true, connected_clients: 0 },
+  ])(
+    "does not claim transparent app routing for a stale extension %j",
+    async (service) => {
+      const stale = liveTransparent();
+      Object.assign(stale.service, service);
+      api.transparentStatus.mockResolvedValue(stale);
+      await open("apps");
+      expect(
+        await screen.findByText(/仅接入专用代理入口|透明应用代理已启用/)
+      ).toHaveTextContent("仅接入专用代理入口的应用受策略控制");
+    }
+  );
 
   it("filters connections by Transparent Proxy source and labels the ingress", async () => {
     const view = connectionsView();
@@ -2395,8 +2503,8 @@ describe("M1-R9 native TUN control plane UI", () => {
       route: "/network/takeover",
     });
     expect(
-      await screen.findByText("网络恢复完成：cleanup: removed=6 absent=0")
-    ).toBeInTheDocument();
+      await screen.findByText(/cleanup: removed=6 absent=0/)
+    ).toHaveTextContent("TUN 恢复日志已清理，尚未验证网络连通性。");
     completed.unmount();
 
     api.tunStatus.mockResolvedValue(
@@ -2584,7 +2692,7 @@ describe("M1-R9 native TUN control plane UI", () => {
       await screen.findByText(/网络恢复失败或需要处理：watchdog cleanup failed/)
     ).toBeInTheDocument();
     expect(screen.queryByText(/正在等待独立恢复完成/)).toBeNull();
-    expect(screen.queryByText(/网络恢复完成：/)).toBeNull();
+    expect(screen.queryByText(/网络恢复完成|TUN 恢复日志已清理/)).toBeNull();
     failed.unmount();
 
     api.tunStatus.mockResolvedValue(
@@ -2601,11 +2709,38 @@ describe("M1-R9 native TUN control plane UI", () => {
     );
     await open("takeover");
     expect(
-      await screen.findByText(
-        /网络恢复完成：journal recovery completed: removed=6 absent=0/
-      )
-    ).toBeInTheDocument();
+      await screen.findByText(/journal recovery completed: removed=6 absent=0/)
+    ).toHaveTextContent("TUN 恢复日志已清理，尚未验证网络连通性。");
   });
+
+  it.each(["zh", "en"])(
+    "distinguishes a cleared watchdog journal from verified connectivity (%s)",
+    async (locale) => {
+      const status = tunCenter();
+      status.host.health_state = "recovered";
+      status.host.health_detail = "journal cleared after hard-kill escalation";
+      api.tunStatus.mockResolvedValue(status);
+      localStorage.setItem("agentgate_locale", locale);
+      renderWithProviders(
+        <Routes>
+          <Route path="/network/:section" element={<NetworkCenter />} />
+        </Routes>,
+        { route: "/network/takeover" }
+      );
+
+      const notice = await screen.findByText(
+        /journal cleared after hard-kill escalation/
+      );
+      expect(notice).not.toHaveTextContent(
+        /网络恢复完成|Network recovery completed/i
+      );
+      expect(notice).toHaveTextContent(
+        locale === "zh"
+          ? /TUN 恢复日志已清理.*尚未验证网络连通性/
+          : /TUN recovery journal cleared.*connectivity has not been verified/i
+      );
+    }
+  );
 
   it("shows verified coexistence evidence, preserved networks and DNS", async () => {
     await open("takeover");
@@ -2627,12 +2762,16 @@ describe("M1-R9 native TUN control plane UI", () => {
   });
 
   describe.each(["zh", "en"])("TUN conflict guidance (%s)", (locale) => {
-    it.each([
-      ["third_party_global_tun", "0.0.0.0/0"],
-      ["split_default_takeover", "0.0.0.0/1"],
+    it.each<[string, string[]]>([
+      ["third_party_global_tun", ["0.0.0.0/0"]],
+      ["split_default_takeover", ["0.0.0.0/1"]],
+      [
+        "split_default_takeover",
+        ["0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/2"],
+      ],
     ])(
-      "keeps the local proxy option clear for %s",
-      async (scenario, prefix) => {
+      "keeps the local proxy option clear for %s %j",
+      async (scenario, prefixes) => {
         api.tunCoexistence.mockResolvedValue(
           coexistenceView({
             classification: "explicit",
@@ -2642,18 +2781,16 @@ describe("M1-R9 native TUN control plane UI", () => {
                 classification: "explicit",
                 blocking: true,
                 summary: "conflict",
-                evidence: [
-                  {
-                    interface: "utun9",
-                    family: "v4",
-                    destination_prefix: prefix,
-                    scope: "global",
-                    owner: "third_party",
-                    ownership_confidence: "confirmed",
-                    conflict_type: scenario,
-                    user_action: "",
-                  },
-                ],
+                evidence: prefixes.map((prefix) => ({
+                  interface: "utun9",
+                  family: "v4",
+                  destination_prefix: prefix,
+                  scope: "global",
+                  owner: "third_party",
+                  ownership_confidence: "confirmed",
+                  conflict_type: scenario,
+                  user_action: "",
+                })),
               },
             ],
           })
@@ -2667,7 +2804,15 @@ describe("M1-R9 native TUN control plane UI", () => {
         );
 
         const notice = await screen.findByTestId("coexistence-conflicts");
-        expect(notice).toHaveTextContent(prefix);
+        for (const prefix of prefixes) expect(notice).toHaveTextContent(prefix);
+        if (prefixes.length > 1) {
+          expect(notice).not.toHaveTextContent("/1");
+          expect(notice).toHaveTextContent(
+            locale === "zh"
+              ? "第三方分流默认路由"
+              : /third-party split default routes/i
+          );
+        }
         expect(notice).toHaveTextContent(
           locale === "zh" ? "MuxLayer 原生 TUN" : /MuxLayer.s native TUN/i
         );

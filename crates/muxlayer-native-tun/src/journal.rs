@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::NativeTunAddress;
 use crate::protocol::now_ms;
-use crate::system::{NativeSystem, RouteDeleteOutcome, RouteSpec};
+use crate::system::{route_ownership, NativeSystem, RouteDeleteOutcome, RouteOwnership, RouteSpec};
 
 pub const JOURNAL_VERSION: u16 = 1;
 pub const DEFAULT_JOURNAL_PATH: &str =
@@ -48,6 +48,14 @@ pub struct TunJournal {
     pub ifname: String,
     pub addresses: Vec<NativeTunAddress>,
     pub routes: Vec<RouteSpec>,
+    /// An interrupted add may have collided with another owner's route.
+    /// This is only an intent, never authority to delete a matching route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_add: Option<RouteSpec>,
+    /// Validation only. A scoped mirror may be installed before its tunnel
+    /// route, or remain pending after the tunnel route was released.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) mirror_sources: Vec<RouteSpec>,
     /// Selective Capture prefixes for this session (empty = split-default).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_routes: Vec<crate::config::NativeTunCaptureRoute>,
@@ -77,6 +85,8 @@ impl TunJournal {
             ifname: ifname.into(),
             addresses,
             routes,
+            pending_add: None,
+            mirror_sources: Vec::new(),
             capture_routes: Vec::new(),
             dns_mode: "system_configuration_temporary".to_owned(),
             stage: JournalStage::Applying,
@@ -135,7 +145,20 @@ impl TunJournal {
                 "journal has too many capture routes",
             ));
         }
-        for route in &self.routes {
+        if self.mirror_sources.iter().any(|source| {
+            source.interface != self.ifname || source.ifscope.is_some() || source.gateway.is_some()
+        }) {
+            return Err(MeshError::with_context(
+                ErrorCode::InvalidRoute,
+                "invalid capture reference for scoped mirror",
+            ));
+        }
+        for route in self
+            .routes
+            .iter()
+            .chain(&self.pending_add)
+            .chain(&self.mirror_sources)
+        {
             route.validate()?;
             if route.interface == self.ifname {
                 let split_default = match (route.destination, route.prefix_len) {
@@ -166,13 +189,17 @@ impl TunJournal {
                         "journal mirror route has no physical gateway",
                     )
                 })?;
-                let mirrors_owned_capture = self.routes.iter().any(|tunnel| {
-                    tunnel.interface == self.ifname
-                        && tunnel.gateway.is_none()
-                        && tunnel.ifscope.is_none()
-                        && tunnel.destination == route.destination
-                        && tunnel.prefix_len == route.prefix_len
-                });
+                let mirrors_owned_capture =
+                    self.routes
+                        .iter()
+                        .chain(&self.mirror_sources)
+                        .any(|tunnel| {
+                            tunnel.interface == self.ifname
+                                && tunnel.gateway.is_none()
+                                && tunnel.ifscope.is_none()
+                                && tunnel.destination == route.destination
+                                && tunnel.prefix_len == route.prefix_len
+                        });
                 if route.interface.starts_with("utun")
                     || route.interface == "lo0"
                     || scope != route.interface
@@ -404,50 +431,95 @@ pub fn recover_journal(
             ));
         }
     }
-    let mut report = RecoveryReport::default();
-    for route in journal.routes.iter().rev() {
-        let probe = route.probe_address();
-        let lookup = system.route_lookup_for(route, probe)?;
-        match lookup {
-            Some(lookup) if lookup.matches(route) => match system.delete_route_if_owned(route)? {
-                RouteDeleteOutcome::Removed => report.removed.push(route.describe()),
-                RouteDeleteOutcome::AlreadyAbsent => report.already_absent.push(route.describe()),
-                RouteDeleteOutcome::Conflict(reason) => report
-                    .conflicts
-                    .push(format!("{}: {reason}", route.describe())),
-            },
-            Some(lookup)
-                if lookup.cloned
-                    || lookup.prefix_len != Some(route.prefix_len)
-                    || (route.gateway.is_none()
-                        && route.interface.starts_with("utun")
-                        && lookup.interface != route.interface) =>
-            {
-                // A dead tunnel's routes vanish with its interface; a lookup
-                // that now falls through to the physical default (or another
-                // interface) means our tunnel route is absent, not a conflict.
-                // Likewise a scoped mirror falling through to the physical
-                // default is already absent.
-                report.already_absent.push(route.describe())
-            }
-            Some(lookup) => report.conflicts.push(format!(
-                "{} now belongs to {} (gateway {:?})",
-                route.describe(),
-                lookup.interface,
-                lookup.gateway
-            )),
-            None => report.already_absent.push(route.describe()),
-        }
-    }
-    if report.clean() {
-        remove_recovered_journal(path)?;
-    } else {
-        let mut updated = journal.clone();
-        updated.stage = JournalStage::Conflict;
-        updated.conflicts = report.conflicts.clone();
-        write_journal(path, &updated)?;
-    }
+    let mut journal = journal;
+    let report = journal.release_routes(system, false);
+    journal.finish_recovery(path, &report)?;
     Ok(report)
+}
+
+impl TunJournal {
+    /// Both live rollback and crash recovery retire confirmed removals and
+    /// absences. A retry must never reclaim a subsequently recreated route.
+    pub(crate) fn release_routes(
+        &mut self,
+        system: &dyn NativeSystem,
+        live: bool,
+    ) -> RecoveryReport {
+        let mut report = RecoveryReport::default();
+        let mut pending = Vec::new();
+        let mut pending_add = None;
+        for route in self.pending_add.iter().chain(self.routes.iter().rev()) {
+            // An unconfirmed add and a reused utun name are observation-only.
+            let unconfirmed = self.pending_add.as_ref() == Some(route);
+            let observe_only = if unconfirmed {
+                Some("route add was never confirmed; route ownership is unknown")
+            } else if !live
+                && route.interface == self.ifname
+                && system.interface_exists(&self.ifname)
+            {
+                Some("utun name has been reused; route ownership is unknown")
+            } else {
+                None
+            };
+            let outcome = if let Some(reason) = observe_only {
+                route_ownership(system, route).map(|ownership| match ownership {
+                    RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
+                    RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
+                    RouteOwnership::Owned => RouteDeleteOutcome::Conflict(reason.to_owned()),
+                })
+            } else {
+                system.delete_route_if_owned(route)
+            };
+            let reason = match outcome {
+                Ok(RouteDeleteOutcome::Removed) => {
+                    report.removed.push(route.describe());
+                    continue;
+                }
+                Ok(RouteDeleteOutcome::AlreadyAbsent) => {
+                    report.already_absent.push(route.describe());
+                    continue;
+                }
+                Ok(RouteDeleteOutcome::Conflict(reason)) => reason,
+                Err(error) => error.to_string(),
+            };
+            if unconfirmed {
+                pending_add = Some(route.clone());
+            } else {
+                pending.push(route.clone());
+            }
+            report
+                .conflicts
+                .push(format!("{}: {reason}", route.describe()));
+        }
+        self.pending_add = pending_add;
+        pending.reverse();
+        let mut sources = std::mem::replace(&mut self.routes, pending);
+        sources.append(&mut self.mirror_sources);
+        sources.retain(|source| {
+            source.interface == self.ifname
+                && !self.routes.contains(source)
+                && self.routes.iter().chain(&self.pending_add).any(|route| {
+                    route.ifscope.is_some()
+                        && route.destination == source.destination
+                        && route.prefix_len == source.prefix_len
+                })
+        });
+        self.mirror_sources = sources;
+        report
+    }
+
+    pub(crate) fn finish_recovery(
+        &mut self,
+        path: &Path,
+        report: &RecoveryReport,
+    ) -> Result<(), MeshError> {
+        if report.clean() {
+            return remove_recovered_journal(path);
+        }
+        self.stage = JournalStage::Conflict;
+        self.conflicts = report.conflicts.clone();
+        write_journal(path, self)
+    }
 }
 
 pub(crate) fn remove_recovered_journal(path: &Path) -> Result<(), MeshError> {
@@ -591,6 +663,67 @@ mod tests {
     }
 
     #[test]
+    fn recovery_finds_scoped_mirror_when_first_probe_is_shadowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::with_physical_default("en1", "10.9.9.1", None);
+        let tunnel = sample_routes().remove(0);
+        let mirror = RouteSpec::mirror_route(
+            tunnel.destination,
+            tunnel.prefix_len,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let foreign = RouteSpec::mirror_route(
+            mirror.probe_address(),
+            32,
+            "10.9.9.2".parse().unwrap(),
+            "en1",
+        );
+        system.add_existing_route(mirror.clone());
+        system.add_existing_route(foreign.clone());
+        write_journal(&path, &sample_journal(vec![tunnel, mirror.clone()])).unwrap();
+
+        let report = recover_journal(&path, &system).unwrap();
+        assert!(report.clean(), "{report:?}");
+        assert_eq!(report.removed, vec![mirror.describe()]);
+        assert_eq!(*system.routes.lock().unwrap(), vec![foreign]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn recovery_retains_journal_when_all_probes_are_shadowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::default();
+        let route = sample_routes().remove(0);
+        system.add_existing_route(route.clone());
+        for address in route.probe_addresses() {
+            system.add_existing_route(RouteSpec::tunnel_route(address, 32, "utun9"));
+        }
+        let before = system.route_strings();
+        write_journal(&path, &sample_journal(vec![route.clone()])).unwrap();
+
+        let report = recover_journal(&path, &system).unwrap();
+        assert!(
+            !report.clean(),
+            "shadowed route reported absent: {report:?}"
+        );
+        assert_eq!(system.route_strings(), before);
+        assert_eq!(
+            read_journal(&path).unwrap().unwrap().stage,
+            JournalStage::Conflict
+        );
+
+        // Once a probe becomes visible, a retry removes only our route.
+        system.routes.lock().unwrap().pop();
+        let retry = recover_journal(&path, &system).unwrap();
+        assert!(retry.clean(), "{retry:?}");
+        assert_eq!(retry.removed, vec![route.describe()]);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn recovery_keeps_route_that_now_belongs_to_another_application() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.json");
@@ -624,6 +757,141 @@ mod tests {
         let journal = read_journal(&path).unwrap().unwrap();
         assert_eq!(journal.stage, JournalStage::Conflict);
         assert!(!journal.conflicts.is_empty());
+    }
+
+    #[test]
+    fn recovery_retry_excludes_released_routes_but_validates_pending_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::default();
+        let mut routes = sample_routes();
+        let absent = routes.pop().unwrap();
+        let tunnel = routes.remove(0);
+        let mirror = RouteSpec::mirror_route(
+            tunnel.destination,
+            tunnel.prefix_len,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let mut foreign = mirror.clone();
+        foreign.gateway = Some("10.9.9.2".parse().unwrap());
+        system.add_existing_route(tunnel.clone());
+        system.add_existing_route(foreign);
+        write_journal(
+            &path,
+            &sample_journal(vec![tunnel.clone(), absent.clone(), mirror.clone()]),
+        )
+        .unwrap();
+        let first = recover_journal(&path, &system).unwrap();
+        assert!(!first.clean());
+        assert_eq!(first.removed, vec![tunnel.describe()]);
+        assert_eq!(first.already_absent, vec![absent.describe()]);
+        let pending = read_journal(&path).unwrap().unwrap();
+
+        system.routes.lock().unwrap().clear();
+        system.add_existing_route(tunnel.clone());
+        system.add_existing_route(absent.clone());
+        let before = system.route_strings();
+        assert!(recover_journal(&path, &system).unwrap().clean());
+        assert_eq!(
+            system.route_strings(),
+            before,
+            "retry touched a released prefix"
+        );
+        assert_eq!(pending.routes, vec![mirror]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn recovery_preserves_same_prefix_on_reused_utun() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::with_physical_default("en1", "10.9.9.1", None);
+        let mut routes = sample_routes();
+        let bypass = routes.pop().unwrap();
+        let reused = routes.remove(0);
+        system
+            .interfaces
+            .lock()
+            .unwrap()
+            .insert("utun7".to_owned(), vec!["192.0.2.8".parse().unwrap()]);
+        system.add_existing_route(reused.clone());
+        system.add_existing_route(bypass.clone());
+        write_journal(&path, &sample_journal(vec![reused.clone(), bypass.clone()])).unwrap();
+
+        let report = recover_journal(&path, &system).unwrap();
+        assert_eq!(system.route_strings(), vec![reused.describe()]);
+        assert_eq!(report.removed, vec![bypass.describe()]);
+        assert!(!report.clean());
+        assert_eq!(
+            read_journal(&path).unwrap().unwrap().stage,
+            JournalStage::Conflict
+        );
+
+        // The new tunnel can remain up while its competing route disappears.
+        system.routes.lock().unwrap().clear();
+        assert!(recover_journal(&path, &system).unwrap().clean());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn recovery_keeps_hidden_prefix_until_a_probe_sees_past_cloned_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::default();
+        let route = sample_routes().remove(0);
+        system.add_existing_route(route.clone());
+        for probe in route.probe_addresses() {
+            let mut lookup = system.route_lookup(probe).unwrap().unwrap();
+            lookup.destination = Some(probe);
+            lookup.prefix_len = Some(32);
+            lookup.cloned = true;
+            system.lookups.lock().unwrap().insert(probe, lookup);
+        }
+        write_journal(&path, &sample_journal(vec![route.clone()])).unwrap();
+
+        let report = recover_journal(&path, &system).unwrap();
+        assert!(!report.clean(), "cloned hosts hid a live route: {report:?}");
+        assert!(report.already_absent.is_empty());
+        assert_eq!(system.route_strings(), vec![route.describe()]);
+        assert_eq!(
+            read_journal(&path).unwrap().unwrap().routes,
+            vec![route.clone()]
+        );
+
+        system
+            .lookups
+            .lock()
+            .unwrap()
+            .remove(&route.probe_address());
+        let retry = recover_journal(&path, &system).unwrap();
+        assert_eq!(retry.removed, vec![route.describe()]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn recovery_preserves_journal_for_incomplete_route_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let system = FakeSystem::default();
+        let bypass = sample_routes().pop().unwrap();
+        system.add_existing_route(bypass.clone());
+        let probe = bypass.probe_address();
+        let mut lookup = system.route_lookup(probe).unwrap().unwrap();
+        lookup.prefix_len = None;
+        system.lookups.lock().unwrap().insert(probe, lookup);
+        write_journal(&path, &sample_journal(vec![bypass.clone()])).unwrap();
+
+        let report = recover_journal(&path, &system).unwrap();
+        assert!(!report.clean(), "an unknown prefix does not prove absence");
+        assert!(report.already_absent.is_empty());
+        assert_eq!(system.route_strings(), vec![bypass.describe()]);
+        assert!(path.exists());
+        system.lookups.lock().unwrap().clear();
+        assert_eq!(
+            recover_journal(&path, &system).unwrap().removed,
+            vec![bypass.describe()]
+        );
     }
 
     #[test]
