@@ -1201,6 +1201,130 @@ async fn ipc_udp_flow_round_trips_and_refuses_unsupported_or_blocked_exits() {
 }
 
 #[tokio::test]
+async fn app_connections_disconnect_in_batch_by_identity() {
+    let _serialized = serialize_services().await;
+    let dir = temp_dir("batch-disconnect");
+    let proxy = spawn_http_proxy().await;
+    let echo = spawn_echo().await;
+    let app_root = dir.join("apps");
+    std::fs::create_dir_all(&app_root).unwrap();
+    let app_a_exe = fake_bundle(&app_root, "ExampleA", "com.example.app_a", "ExampleA");
+    let app_a_bundle = Path::new(&app_a_exe)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let app_a_helper = app_a_bundle.join("Contents/Resources/Spot.app/Contents/MacOS/Spot");
+    let app_c_exe = fake_bundle(&app_root, "ExampleC", "com.example.app_c", "ExampleC");
+
+    let service = open_service(&dir).await;
+    let mut profile = build_profile(proxy.addr, echo.addr.port());
+    profile.inbound.transparent_enabled = true;
+    service.save_profile(profile).await.unwrap();
+    service.set_connected(true, true).await.unwrap();
+    let bridge = service.start_transparent_bridge().await.unwrap();
+    let token = std::fs::read_to_string(Path::new(&bridge.token_path)).unwrap();
+    let echo_port = echo.addr.port();
+    let helper_identity = SourceIdentityEvidence {
+        executable_path: Some(app_a_helper.to_string_lossy().into_owned()),
+        process_name: Some("Spot".to_owned()),
+        pid: Some(999),
+        ..SourceIdentityEvidence::default()
+    };
+
+    let mut app_a_flows = Vec::new();
+    for flow_id in ["batch-1", "batch-2"] {
+        let (mut flow, auth) = hello(Path::new(&bridge.socket_path), &token).await;
+        assert!(auth.ok);
+        write_line(
+            &mut flow,
+            &TransparentRequest::TcpFlow {
+                meta: meta_for(
+                    flow_id,
+                    TransparentTransport::Tcp,
+                    "127.0.0.1",
+                    echo_port,
+                    helper_identity.clone(),
+                ),
+            },
+        )
+        .await;
+        let reply = read_flow_reply(&mut flow).await;
+        assert!(reply.ok, "{:?}", reply.error);
+        flow.write_all(b"x").await.unwrap();
+        let mut echoed = [0u8; 1];
+        flow.read_exact(&mut echoed).await.unwrap();
+        app_a_flows.push((flow, reply.connection_id.unwrap()));
+    }
+
+    let (mut other_flow, auth) = hello(Path::new(&bridge.socket_path), &token).await;
+    assert!(auth.ok);
+    write_line(
+        &mut other_flow,
+        &TransparentRequest::TcpFlow {
+            meta: meta_for(
+                "batch-other",
+                TransparentTransport::Tcp,
+                "127.0.0.1",
+                echo_port,
+                SourceIdentityEvidence {
+                    executable_path: Some(app_c_exe.clone()),
+                    ..SourceIdentityEvidence::default()
+                },
+            ),
+        },
+    )
+    .await;
+    let other_reply = read_flow_reply(&mut other_flow).await;
+    assert!(other_reply.ok, "{:?}", other_reply.error);
+    let other_id = other_reply.connection_id.unwrap();
+    other_flow.write_all(b"y").await.unwrap();
+    let mut other_echoed = [0u8; 1];
+    other_flow.read_exact(&mut other_echoed).await.unwrap();
+
+    let removed = service.disconnect_app_connections("bundle:com.example.app_a");
+    assert_eq!(
+        removed, 2,
+        "both active connections of app A must be closed"
+    );
+    for (mut flow, _id) in app_a_flows {
+        let mut sink = [0u8; 4];
+        let read = tokio::time::timeout(Duration::from_secs(3), flow.read(&mut sink))
+            .await
+            .expect("batch disconnect closes flow")
+            .unwrap_or(0);
+        assert_eq!(read, 0);
+    }
+    let snapshot = service.runtime().connections();
+    for conn in snapshot
+        .connections
+        .iter()
+        .filter(|conn| conn.app_key.as_deref() == Some("bundle:com.example.app_a"))
+    {
+        assert_eq!(conn.status, ConnectionStatus::Closed);
+        assert_eq!(conn.detail.as_deref(), Some("已由用户断开"));
+    }
+    let other = snapshot
+        .connections
+        .iter()
+        .find(|conn| conn.id == other_id)
+        .expect("other app connection remains tracked");
+    assert_eq!(other.status, ConnectionStatus::Active);
+    assert_eq!(
+        service.disconnect_app_connections("bundle:com.example.app_a"),
+        0
+    );
+    assert_eq!(
+        service.disconnect_app_connections("bundle:com.example.none"),
+        0
+    );
+
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
 async fn active_bridge_blocks_unsynchronized_profile_replacement() {
     let _serialized = serialize_services().await;
     let service = open_service(&temp_dir("switch")).await;

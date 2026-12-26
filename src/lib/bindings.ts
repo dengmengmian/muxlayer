@@ -2507,6 +2507,14 @@ async networkDisconnectConnection(id: number) : Promise<Result<boolean, AppError
     else return { status: "error", error: e  as any };
 }
 },
+async networkDisconnectAppConnections(appKey: string) : Promise<Result<number, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_disconnect_app_connections", { appKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkConnectionsView() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_connections_view") };

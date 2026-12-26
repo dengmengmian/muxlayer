@@ -77,6 +77,7 @@ vi.mock("@/lib/networkApi", () => ({
     clearDnsCache: vi.fn(),
     appLaunchEnv: vi.fn(),
     resetPolicyQuota: vi.fn(),
+    disconnectAppConnections: vi.fn(),
     httpsDebugView: vi.fn(),
     httpsDebugGenerateCa: vi.fn(),
     httpsDebugRemoveCa: vi.fn(),
@@ -140,6 +141,7 @@ beforeEach(() => {
   api.appsView.mockResolvedValue(appsView());
   api.connectionsView.mockResolvedValue(connectionsView());
   api.disconnectConnection.mockResolvedValue(true);
+  api.disconnectAppConnections.mockResolvedValue(1);
   api.processesView.mockResolvedValue(processesView());
   api.observeNow.mockResolvedValue({
     connections: [],
@@ -1218,6 +1220,26 @@ describe("Apps workspace", () => {
     );
     expect(added?.mode).toBe("direct");
     expect(added?.label).toBe("Safari");
+  });
+
+  it("disconnects all active connections of a policy app in one action", async () => {
+    const view = appsView();
+    view.policies[0].active_connections = 2;
+    api.appsView.mockResolvedValue(view);
+    api.disconnectAppConnections.mockResolvedValue(2);
+    await open("apps");
+    fireEvent.click(await screen.findByText("Browser"));
+    const inspector = await screen.findByRole("complementary", {
+      name: "Browser",
+    });
+    fireEvent.click(
+      within(inspector).getByRole("button", { name: "断开全部连接" })
+    );
+    await waitFor(() =>
+      expect(api.disconnectAppConnections).toHaveBeenCalledWith(
+        "bundle:com.example.browser"
+      )
+    );
   });
 
   it("shows quota and launch env in the inspector and edits a fixed policy", async () => {

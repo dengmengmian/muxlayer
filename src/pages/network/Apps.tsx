@@ -1120,6 +1120,30 @@ export function Apps() {
                   {t("net.apps.system_route_note")}
                 </Notice>
               )}
+            {(selected.policyView?.active_connections ?? 0) > 0 &&
+              selected.policy && (
+                <div>
+                  <Button
+                    kind="ghost"
+                    busy={submit.busy}
+                    onClick={() =>
+                      void submit
+                        .run(
+                          () =>
+                            networkApi.disconnectAppConnections(
+                              selected.policy!.identity_key
+                            ),
+                          t("net.apps.disconnect_all_done")
+                        )
+                        .then((ok) => {
+                          if (ok) refresh();
+                        })
+                    }
+                  >
+                    {t("net.apps.disconnect_all")}
+                  </Button>
+                </div>
+              )}
             <KeyValue label={t("net.connections.bytes")}>
               ↑ {formatBytes(selected.observed?.upload_bytes ?? 0)} · ↓{" "}
               {formatBytes(selected.observed?.download_bytes ?? 0)}

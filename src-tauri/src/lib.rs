@@ -447,6 +447,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_proxy_center,
             commands::network_apps_view,
             commands::network_disconnect_connection,
+            commands::network_disconnect_app_connections,
             commands::network_connections_view,
             commands::network_processes_view,
             commands::network_observe_now,

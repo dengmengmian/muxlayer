@@ -5402,6 +5402,37 @@ impl NetworkService {
         self.runtime.disconnect_connection(id)
     }
 
+    /// Disconnect every active gateway connection attributed to one stable
+    /// application identity (by connection app key or the active policy id).
+    pub fn disconnect_app_connections(&self, app_key: &str) -> usize {
+        let key = app_key.trim();
+        if key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
+            return 0;
+        }
+        let policy_id = self.get_active_profile().ok().and_then(|profile| {
+            profile
+                .app_policies
+                .into_iter()
+                .find(|policy| policy.identity_key == key)
+                .map(|policy| policy.id)
+        });
+        let snapshot = self.runtime.connections();
+        let mut count = 0;
+        for conn in snapshot.connections {
+            if conn.status != ConnectionStatus::Active {
+                continue;
+            }
+            let matches = conn.app_key.as_deref() == Some(key)
+                || policy_id
+                    .as_deref()
+                    .is_some_and(|id| conn.app_policy_id.as_deref() == Some(id));
+            if matches && self.runtime.disconnect_connection(conn.id) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn processes_view(&self) -> ProcessPageView {
         let inventory = match list_processes() {
             Ok(inventory) => inventory,

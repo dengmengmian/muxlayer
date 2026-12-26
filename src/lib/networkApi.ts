@@ -85,6 +85,8 @@ export const networkApi = {
     unwrapJson<UnifiedConnectionsView>(commands.networkConnectionsView()),
   disconnectConnection: (id: number) =>
     unwrapValue(commands.networkDisconnectConnection(id)),
+  disconnectAppConnections: (appKey: string) =>
+    unwrapValue(commands.networkDisconnectAppConnections(appKey)),
   processesView: () =>
     unwrapJson<ProcessPageView>(commands.networkProcessesView()),
   observeNow: () =>

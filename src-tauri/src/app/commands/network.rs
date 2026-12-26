@@ -74,6 +74,19 @@ pub fn network_disconnect_connection(
 
 #[tauri::command]
 #[specta::specta]
+pub fn network_disconnect_app_connections(
+    app_key: String,
+    state: State<'_, NetworkManager>,
+) -> Result<usize, AppError> {
+    let key = app_key.trim();
+    if key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
+        return Err(AppError::new("invalid_app_key", "应用身份无效"));
+    }
+    Ok(service(&state)?.disconnect_app_connections(key))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn network_processes_view(state: State<'_, NetworkManager>) -> Result<String, AppError> {
     let service = service(&state)?;
     let service_for_task = service.clone();
@@ -968,9 +981,7 @@ pub(crate) fn transparent_identity_error(host: &serde_json::Value) -> Option<App
             "已安装的系统扩展与当前应用不一致，请重新开启透明应用代理并在系统设置中批准更新"
                 .to_owned()
         };
-        return Some(
-            AppError::new("transparent_extension_outdated", message).with_detail(detail),
-        );
+        return Some(AppError::new("transparent_extension_outdated", message).with_detail(detail));
     }
     Some(
         AppError::new(

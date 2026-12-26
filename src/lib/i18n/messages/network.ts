@@ -52,6 +52,11 @@ export const network: MessageTable = {
   "net.filter.clear": ["清除关联筛选", "Clear linked filter"],
   "net.ai.evidence": ["关联依据", "Evidence"],
   "net.connections.path": ["连接路径", "Connection path"],
+  "net.apps.disconnect_all": ["断开全部连接", "Disconnect all"],
+  "net.apps.disconnect_all_done": [
+    "已断开该应用的活动连接",
+    "Active connections for this app were disconnected",
+  ],
   "net.apps.actual": ["已有连接出口", "Existing connection exit"],
   "net.apps.no_evidence": ["暂无可验证的连接", "No verified connection yet"],
   "net.disconnect": ["停止本地代理", "Stop local proxy"],

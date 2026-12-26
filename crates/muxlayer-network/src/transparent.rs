@@ -894,10 +894,7 @@ fn bridge_ipc_dir(state_dir: &Path, uid: u32) -> (PathBuf, Option<PathBuf>) {
         return (state_dir.to_path_buf(), None);
     }
     let digest = Sha256::digest(state_dir.as_os_str().as_bytes());
-    let dir = PathBuf::from("/tmp").join(format!(
-        "muxlayer-t-{uid}-{}",
-        hex::encode(&digest[..8])
-    ));
+    let dir = PathBuf::from("/tmp").join(format!("muxlayer-t-{uid}-{}", hex::encode(&digest[..8])));
     (dir.clone(), Some(dir))
 }
 
@@ -926,15 +923,13 @@ fn ensure_private_bridge_dir(dir: &Path, own_uid: u32) -> NetworkResult<()> {
                         error.to_string(),
                     )
                 })?;
-            std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).map_err(
-                |error| {
-                    NetworkError::with_detail(
-                        "bridge_io",
-                        "无法设置透明代理 IPC 兜底目录权限",
-                        error.to_string(),
-                    )
-                },
-            )?;
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).map_err(|error| {
+                NetworkError::with_detail(
+                    "bridge_io",
+                    "无法设置透明代理 IPC 兜底目录权限",
+                    error.to_string(),
+                )
+            })?;
         }
         Err(error) => {
             return Err(NetworkError::with_detail(
@@ -1184,7 +1179,11 @@ mod tests {
         assert_ne!(dir, long);
         assert_eq!(cleanup.as_deref(), Some(dir.as_path()));
         let socket = dir.join("bridge.sock");
-        assert!(socket.as_os_str().len() < 104, "short socket path: {}", socket.display());
+        assert!(
+            socket.as_os_str().len() < 104,
+            "short socket path: {}",
+            socket.display()
+        );
         assert_eq!(dir.parent(), Some(Path::new("/tmp")));
         assert!(
             dir.file_name()
