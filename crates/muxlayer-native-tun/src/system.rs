@@ -327,6 +327,19 @@ pub(crate) fn route_ownership(
     system: &dyn NativeSystem,
     route: &RouteSpec,
 ) -> Result<RouteOwnership, MeshError> {
+    route_ownership_with_peers(system, route, &[])
+}
+
+/// Same ownership check, with the other still-owned routes of this same
+/// transaction (for example the interface-scoped mirror of a capture route).
+/// A probe that lands on one of those companions proves only that the route
+/// being checked is gone; it is not a third-party takeover. Routes outside
+/// `owned_peers` keep the strict conflict classification.
+pub(crate) fn route_ownership_with_peers(
+    system: &dyn NativeSystem,
+    route: &RouteSpec,
+    owned_peers: &[RouteSpec],
+) -> Result<RouteOwnership, MeshError> {
     let mut owned = false;
     let mut shadowed = true;
     for probe in route.probe_addresses() {
@@ -341,6 +354,11 @@ pub(crate) fn route_ownership(
         };
         if lookup.matches(route) {
             owned = true;
+        } else if owned_peers
+            .iter()
+            .any(|peer| peer != route && lookup.matches(peer))
+        {
+            // Our own companion route (a scoped mirror) is still present.
         } else if !lookup.cloned && prefix == route.prefix_len {
             return Ok(RouteOwnership::Conflict(format!(
                 "route now belongs to {} (gateway {:?})",
@@ -381,7 +399,11 @@ pub trait NativeSystem: Send + Sync {
     fn add_route(&self, route: &RouteSpec) -> Result<(), MeshError>;
     /// Deletes the route only when the kernel still shows it as owned by this
     /// route spec. A route now pointing elsewhere is a conflict and is kept.
-    fn delete_route_if_owned(&self, route: &RouteSpec) -> Result<RouteDeleteOutcome, MeshError>;
+    fn delete_route_if_owned(
+        &self,
+        route: &RouteSpec,
+        owned_peers: &[RouteSpec],
+    ) -> Result<RouteDeleteOutcome, MeshError>;
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError>;
     /// Scoped lookup used for interface-scoped physical mirror routes.
     fn route_lookup_scoped(
@@ -660,8 +682,9 @@ pub mod fake {
         fn delete_route_if_owned(
             &self,
             route: &RouteSpec,
+            owned_peers: &[RouteSpec],
         ) -> Result<RouteDeleteOutcome, MeshError> {
-            match route_ownership(self, route)? {
+            match route_ownership_with_peers(self, route, owned_peers)? {
                 RouteOwnership::Owned => {}
                 RouteOwnership::Absent => return Ok(RouteDeleteOutcome::AlreadyAbsent),
                 RouteOwnership::Conflict(reason) => {
@@ -981,5 +1004,49 @@ mod tests {
             ..lookup.clone()
         };
         assert!(!wrong_gateway.matches(&bypass));
+    }
+
+    #[test]
+    fn own_mirror_peer_is_not_a_third_party_conflict_after_capture_route_removal() {
+        // Real kernel observation: after the utun capture route is deleted
+        // while its interface-scoped mirror is still installed, an unscoped
+        // route lookup falls through to that mirror route (flags include
+        // IFSCOPE,GLOBAL). It must not be classified as a foreign takeover.
+        let system = crate::system::fake::FakeSystem::default();
+        let tunnel = RouteSpec::tunnel_route("0.0.0.0".parse().unwrap(), 1, "utun7");
+        let mirror = RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        system.lookups.lock().unwrap().insert(
+            "0.0.0.1".parse().unwrap(),
+            RouteLookup {
+                destination: Some("0.0.0.0".parse().unwrap()),
+                prefix_len: Some(1),
+                interface: "en1".to_owned(),
+                gateway: Some("10.9.9.1".parse().unwrap()),
+                cloned: false,
+            },
+        );
+        assert!(matches!(
+            route_ownership(&system, &tunnel),
+            Ok(RouteOwnership::Conflict(_))
+        ));
+        assert!(matches!(
+            route_ownership_with_peers(&system, &tunnel, std::slice::from_ref(&mirror)),
+            Ok(RouteOwnership::Absent)
+        ));
+        let foreign = RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.2".parse().unwrap(),
+            "en1",
+        );
+        assert!(matches!(
+            route_ownership_with_peers(&system, &tunnel, &[foreign]),
+            Ok(RouteOwnership::Conflict(_))
+        ));
     }
 }

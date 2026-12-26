@@ -17,8 +17,8 @@ use meshvia_types::{ErrorCode, MeshError};
 use crate::config::NativeTunAddress;
 use crate::session::{OpenedUtun, PacketIo, SessionManager, UtunBackend};
 use crate::system::{
-    interface_config_args, route_command_args, route_ownership, DefaultRoute, Family, NativeSystem,
-    RouteDeleteOutcome, RouteLookup, RouteOwnership, RouteSpec,
+    interface_config_args, route_command_args, route_ownership_with_peers, DefaultRoute, Family,
+    NativeSystem, RouteDeleteOutcome, RouteLookup, RouteOwnership, RouteSpec,
 };
 
 const IFCONFIG: &str = "/sbin/ifconfig";
@@ -188,9 +188,13 @@ impl NativeSystem for MacNativeSystem {
         Ok(())
     }
 
-    fn delete_route_if_owned(&self, route: &RouteSpec) -> Result<RouteDeleteOutcome, MeshError> {
+    fn delete_route_if_owned(
+        &self,
+        route: &RouteSpec,
+        owned_peers: &[RouteSpec],
+    ) -> Result<RouteDeleteOutcome, MeshError> {
         route.validate()?;
-        match route_ownership(self, route)? {
+        match route_ownership_with_peers(self, route, owned_peers)? {
             RouteOwnership::Owned => {}
             RouteOwnership::Absent => return Ok(RouteDeleteOutcome::AlreadyAbsent),
             RouteOwnership::Conflict(reason) => return Ok(RouteDeleteOutcome::Conflict(reason)),
@@ -199,18 +203,20 @@ impl NativeSystem for MacNativeSystem {
         let output = run(ROUTE, &args)?;
         // The kernel can drop a route as its interface disappears. Accept a
         // failed deletion only when the follow-up probes confirm absence.
-        Ok(match route_ownership(self, route)? {
-            RouteOwnership::Absent if output.success() => RouteDeleteOutcome::Removed,
-            RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
-            RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
-            RouteOwnership::Owned if output.success() => RouteDeleteOutcome::Conflict(
-                "route still points at the native TUN after delete".to_owned(),
-            ),
-            RouteOwnership::Owned => RouteDeleteOutcome::Conflict(format!(
-                "route delete failed: {}",
-                output.stderr.trim()
-            )),
-        })
+        Ok(
+            match route_ownership_with_peers(self, route, owned_peers)? {
+                RouteOwnership::Absent if output.success() => RouteDeleteOutcome::Removed,
+                RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
+                RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
+                RouteOwnership::Owned if output.success() => RouteDeleteOutcome::Conflict(
+                    "route still points at the native TUN after delete".to_owned(),
+                ),
+                RouteOwnership::Owned => RouteDeleteOutcome::Conflict(format!(
+                    "route delete failed: {}",
+                    output.stderr.trim()
+                )),
+            },
+        )
     }
 
     fn route_lookup(&self, destination: IpAddr) -> Result<Option<RouteLookup>, MeshError> {

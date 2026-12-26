@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::NativeTunAddress;
 use crate::protocol::now_ms;
-use crate::system::{route_ownership, NativeSystem, RouteDeleteOutcome, RouteOwnership, RouteSpec};
+use crate::system::{
+    route_ownership_with_peers, NativeSystem, RouteDeleteOutcome, RouteOwnership, RouteSpec,
+};
 
 pub const JOURNAL_VERSION: u16 = 1;
 pub const DEFAULT_JOURNAL_PATH: &str =
@@ -448,7 +450,17 @@ impl TunJournal {
         let mut report = RecoveryReport::default();
         let mut pending = Vec::new();
         let mut pending_add = None;
-        for route in self.pending_add.iter().chain(self.routes.iter().rev()) {
+        // Tear down capture routes on the tunnel before their physical
+        // interface-scoped mirrors. With the mirrors still present, a scoped
+        // probe for a removed mirror can lose the en1 fallback; with the
+        // capture routes gone, the mirror removal probe falls back to the
+        // ordinary physical default route. Order within each group stays
+        // reverse-add order, and bypass routes are released last so the
+        // gateway keeps its physical path for as long as possible.
+        let mut ordered: Vec<&RouteSpec> = self.routes.iter().rev().collect();
+        ordered.sort_by_key(|route| route.interface != self.ifname);
+        let owned_peers = self.routes.clone();
+        for route in self.pending_add.iter().chain(ordered) {
             // An unconfirmed add and a reused utun name are observation-only.
             let unconfirmed = self.pending_add.as_ref() == Some(route);
             let observe_only = if unconfirmed {
@@ -462,13 +474,15 @@ impl TunJournal {
                 None
             };
             let outcome = if let Some(reason) = observe_only {
-                route_ownership(system, route).map(|ownership| match ownership {
-                    RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
-                    RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
-                    RouteOwnership::Owned => RouteDeleteOutcome::Conflict(reason.to_owned()),
+                route_ownership_with_peers(system, route, &owned_peers).map(|ownership| {
+                    match ownership {
+                        RouteOwnership::Absent => RouteDeleteOutcome::AlreadyAbsent,
+                        RouteOwnership::Conflict(reason) => RouteDeleteOutcome::Conflict(reason),
+                        RouteOwnership::Owned => RouteDeleteOutcome::Conflict(reason.to_owned()),
+                    }
                 })
             } else {
-                system.delete_route_if_owned(route)
+                system.delete_route_if_owned(route, &owned_peers)
             };
             let reason = match outcome {
                 Ok(RouteDeleteOutcome::Removed) => {
@@ -632,6 +646,61 @@ mod tests {
         assert!(path.exists());
         assert!(recover_journal(&path, &system).unwrap().clean());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn live_cleanup_removes_capture_routes_before_their_scoped_mirrors() {
+        let system = FakeSystem::with_physical_default("en1", "10.9.9.1", None);
+        let tunnel0 = RouteSpec::tunnel_route("0.0.0.0".parse().unwrap(), 1, "utun7");
+        let tunnel128 = RouteSpec::tunnel_route("128.0.0.0".parse().unwrap(), 1, "utun7");
+        let mirror0 = RouteSpec::mirror_route(
+            "0.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let mirror128 = RouteSpec::mirror_route(
+            "128.0.0.0".parse().unwrap(),
+            1,
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let bypass = RouteSpec::bypass_route(
+            "203.0.113.7".parse().unwrap(),
+            "10.9.9.1".parse().unwrap(),
+            "en1",
+        );
+        let routes = vec![
+            bypass.clone(),
+            tunnel0.clone(),
+            tunnel128.clone(),
+            mirror0.clone(),
+            mirror128.clone(),
+        ];
+        for route in &routes {
+            system.add_route(route).unwrap();
+        }
+        system.calls.lock().unwrap().clear();
+        let mut journal = sample_journal(routes);
+        let report = journal.release_routes(&system, true);
+        assert!(report.clean(), "{report:?}");
+        let calls = system.call_log();
+        let deletes: Vec<&String> = calls
+            .iter()
+            .filter(|call| call.starts_with("delete "))
+            .collect();
+        let last_tunnel = deletes
+            .iter()
+            .rposition(|call| call.contains("dev utun7"))
+            .expect("capture route deletion missing");
+        let first_mirror = deletes
+            .iter()
+            .position(|call| call.contains("ifscope en1"))
+            .expect("mirror route deletion missing");
+        assert!(
+            last_tunnel < first_mirror,
+            "mirrors were deleted while capture routes still existed: {calls:?}"
+        );
     }
 
     #[test]
