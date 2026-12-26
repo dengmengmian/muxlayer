@@ -3616,6 +3616,28 @@ mod tests {
         cancel.cancel();
     }
 
+    /// Re-binding an ephemeral UDP port also races with unrelated tests in
+    /// this binary that may be handed the same port by the OS immediately
+    /// after it is released. Retry briefly so only a socket that is still
+    /// owned (never released) fails the assertion after the deadline.
+    async fn rebound_udp_socket(
+        address: std::net::SocketAddr,
+    ) -> std::io::Result<std::net::UdpSocket> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::net::UdpSocket::bind(address) {
+                Ok(socket) => return Ok(socket),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AddrInUse
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn udp_ingress_stop_releases_relay_even_when_control_and_target_are_open() {
         let runtime = GatewayRuntime::new(
@@ -3654,8 +3676,8 @@ mod tests {
 
         runtime.stop().await.unwrap();
         let stopped = runtime.connections();
-        let relay_socket = std::net::UdpSocket::bind(relay);
-        let outbound_socket = std::net::UdpSocket::bind(outbound_source);
+        let relay_socket = rebound_udp_socket(relay).await;
+        let outbound_socket = rebound_udp_socket(outbound_source).await;
         assert_eq!(
             (
                 stopped.stats.active,
