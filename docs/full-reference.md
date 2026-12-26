@@ -28,11 +28,11 @@
 
 | Your machine | Download |
 |---|---|
-| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.21](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.21/MuxLayer_2.0.21_aarch64.dmg) |
-| 🍎 macOS — Intel | [MuxLayer 2.0.21](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.21/MuxLayer_2.0.21_x64.dmg) |
-| 🪟 Windows 10 / 11 | [MuxLayer 2.0.21](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.21/MuxLayer_2.0.21_x64-setup.exe) |
-| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.21](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.21/MuxLayer_2.0.21_amd64.deb) |
-| 🐧 Linux — other distros | [MuxLayer 2.0.21](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.21/MuxLayer_2.0.21_amd64.AppImage) |
+| 🍎 macOS — Apple Silicon (M1–M4) | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_aarch64.dmg) |
+| 🍎 macOS — Intel | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_x64.dmg) |
+| 🪟 Windows 10 / 11 | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_x64-setup.exe) |
+| 🐧 Linux — Debian / Ubuntu | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_amd64.deb) |
+| 🐧 Linux — other distros | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_amd64.AppImage) |
 
 On macOS you can also install with Homebrew:
 
