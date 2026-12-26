@@ -741,19 +741,18 @@ async fn reader_loop(session: Arc<AnyTlsSession>, mut reader: impl AsyncRead + U
                     }
                 }
             }
-            CMD_SERVER_SETTINGS => {
-                // A peer that never advertises v2 is a v1 peer.
+            // A peer that never advertises v2 is a v1 peer.
+            CMD_SERVER_SETTINGS
                 if payload
                     .as_deref()
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .is_some_and(|settings| settings.lines().any(|line| line == "v=2"))
-                {
-                    session
-                        .streams
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .peer_v2 = true;
-                }
+                    .is_some_and(|settings| settings.lines().any(|line| line == "v=2")) =>
+            {
+                session
+                    .streams
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .peer_v2 = true;
             }
             CMD_HEART_RESPONSE if len == 0 => {
                 let mut table = session.streams.lock().unwrap_or_else(|p| p.into_inner());
