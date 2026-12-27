@@ -414,6 +414,14 @@ def sample_processes(regex):
     return rows
 
 
+def udp_path_selection(http_proxy, socks):
+    if socks is not None:
+        return "socks5"
+    if http_proxy is not None:
+        return "unsupported"
+    return "direct"
+
+
 # ── workload ──────────────────────────────────────────────────────
 
 
@@ -550,7 +558,10 @@ class Runner:
         errors = 0
         host = self.target_host
         port = self.udp_port
-        if self.http_proxy is None and self.socks is not None:
+        selection = udp_path_selection(self.http_proxy, self.socks)
+        if selection == "unsupported":
+            return [], iterations or 1
+        if selection == "socks5":
             # SOCKS5 UDP path (used by proxy modes that expose SOCKS).
             try:
                 control, relay = self.socks.udp_associate(self.args.timeout)
