@@ -334,7 +334,9 @@ write_baseline() {
     echo "## routes-v6"
     netstat -rn -f inet6 | awk '$1=="Destination" || $1=="default" || $1 ~ /\// || /^Routing tables/ || /^Internet/ {print}' | sed -E 's/[[:space:]]+[0-9]+$//' || return 1
     echo "## interfaces"
-    ifconfig -a | grep -E '^[a-z0-9]+:|inet |inet6 |status:|media:' || return 1
+    # Kernel interface listing order is not stable across reads; sort the
+    # extracted fields so --verify-baseline compares real state, not ordering.
+    ifconfig -a | grep -E '^[a-z0-9]+:|inet |inet6 |status:|media:' | LC_ALL=C sort || return 1
     echo "## system-extensions"
     systemextensionsctl list || return 1
     echo "## muxlayer-processes"
