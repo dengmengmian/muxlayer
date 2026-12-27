@@ -4514,8 +4514,15 @@ impl NetworkService {
             .take();
         let mut stop_detail: Option<String> = None;
         if let Some(session) = session {
+            // The desired end state is the data plane stopped. A task that
+            // already ended because the helper was rolled back reports an I/O
+            // error here; the helper's confirmed route/DNS cleanup below is the
+            // authoritative recovery result, not that stale task error.
             if let Err(error) = session.stop().await {
-                stop_detail = Some(format!("native_tun_data_plane: {}", error.code.name()));
+                eprintln!(
+                    "[network] native TUN data-plane stop observed ended task: {}",
+                    error.code.name()
+                );
             }
             let client = crate::native_tun::helper_client_from_env();
             if let Err(error) =
@@ -6749,6 +6756,65 @@ mod tun_control_tests {
             .expect_err("bookkeeping cannot complete while the state lock is held");
         assert_eq!(error.code, "tun_stop_state_busy");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stop_native_tun_accepts_failed_data_plane_task_when_helper_confirms_recovery() {
+        let dir = temp_service_dir("stop-session-error");
+        let sock = std::env::temp_dir().join(format!(
+            "muxlayer-stop-session-{}-{}.sock",
+            std::process::id(),
+            now_ms()
+        ));
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = muxlayer_native_tun::protocol::read_control_line(&mut stream)
+                .await
+                .unwrap()
+                .unwrap();
+            muxlayer_native_tun::protocol::write_control_line(
+                &mut stream,
+                &muxlayer_native_tun::protocol::HelperReply::ok_status(
+                    muxlayer_native_tun::protocol::HelperStatus {
+                        version: muxlayer_native_tun::NATIVE_TUN_VERSION,
+                        ..muxlayer_native_tun::protocol::HelperStatus::default()
+                    },
+                    "unused",
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let previous = std::env::var_os("MUXLAYER_TUN_HELPER_SOCKET");
+        std::env::set_var("MUXLAYER_TUN_HELPER_SOCKET", &sock);
+        let service = test_service(&dir);
+        service
+            .mode_start(NetworkMode::Tun, &EnvironmentOwnership::default())
+            .unwrap();
+        service.mode_confirm_connected(NetworkMode::Tun);
+        *service
+            .native_tun
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(
+            crate::native_tun::NativeTunSession::failed_for_test(service.runtime.clone()),
+        );
+        let outcome = service.stop_native_tun().await;
+        match previous {
+            Some(value) => std::env::set_var("MUXLAYER_TUN_HELPER_SOCKET", value),
+            None => std::env::remove_var("MUXLAYER_TUN_HELPER_SOCKET"),
+        }
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            outcome.is_ok(),
+            "helper-confirmed recovery must not be reported as failed because the old data-plane task ended early: {outcome:?}"
+        );
+        assert_eq!(
+            service.mode_state(NetworkMode::Tun),
+            ModeState::Disconnected
+        );
     }
 
     #[tokio::test]

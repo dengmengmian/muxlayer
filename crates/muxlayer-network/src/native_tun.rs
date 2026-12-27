@@ -947,16 +947,38 @@ pub async fn open_session(
     Ok(NativeTunSession::start(runtime, connection, info, &config))
 }
 
+fn transient_helper_status_error(error: &NetworkError) -> bool {
+    let detail = error.detail.as_deref().unwrap_or(&error.message);
+    detail.starts_with("connecting to native TUN helper socket")
+        || detail.starts_with("native TUN helper closed before status reply")
+}
+
 /// Waits until the helper reports no active session (its conditional cleanup
 /// finished). A conflict keeps the helper active/journal-pending and is
 /// surfaced as an error instead of being reported as a successful stop.
+/// A watchdog-triggered rollback restarts the launchd helper; transient socket
+/// absence during that restart window is retried within the bounded timeout.
 pub async fn wait_helper_stopped(
     client: &HelperClient,
     timeout: Duration,
 ) -> NetworkResult<HelperStatus> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let status = helper_status(client).await?;
+        let status = match helper_status(client).await {
+            Ok(status) => status,
+            Err(error) if transient_helper_status_error(&error) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(NetworkError::with_detail(
+                        "native_tun_stop_timeout",
+                        "未能确认原生 TUN 特权服务完成停止与路由恢复",
+                        format!("{}: {}", error.code, error.message),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if !status.active {
             if status.journal_pending {
                 return Err(NetworkError::with_detail(
@@ -986,12 +1008,38 @@ pub fn map_mesh_error(error: MeshError, code: &str) -> NetworkError {
 }
 
 #[cfg(test)]
+impl NativeTunSession {
+    pub(crate) fn failed_for_test(runtime: Arc<GatewayRuntime>) -> Self {
+        let plane = TunDataPlane::new(runtime, TunConfig::default());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(async { Err(MeshError::new(ErrorCode::PlatformIo)) });
+        Self {
+            txn_id: "txn-failed-test".to_owned(),
+            info: OpenInfo {
+                txn_id: "txn-failed-test".to_owned(),
+                ifname: "utun-test".to_owned(),
+                mtu: 1500,
+                addresses: Vec::new(),
+                tunnel_routes: Vec::new(),
+                bypass_routes: Vec::new(),
+                dns_servers: Vec::new(),
+                started_at_ms: 0,
+            },
+            plane,
+            cancel,
+            task,
+        }
+    }
+}
+
+#[cfg(test)]
 mod stopping_tests {
     use super::*;
     use async_trait::async_trait;
     use meshvia_gateway::runtime::{GatewayOptions, SecretResolver};
     use meshvia_types::ErrorCode;
     use muxlayer_native_tun::config::{NativeTunAddress, NativeTunConfig};
+    use muxlayer_native_tun::protocol::HelperReply;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use zeroize::Zeroizing;
 
@@ -1056,6 +1104,54 @@ mod stopping_tests {
         );
         let _ = NativeTunConfig::default_config("txn-unused");
     }
+    #[tokio::test]
+    async fn wait_helper_stopped_retries_transient_socket_absence_during_restart() {
+        let path = std::env::temp_dir().join(format!(
+            "muxlayer-wait-restart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let server_path = path.clone();
+        let server = tokio::spawn(async move {
+            // Simulate launchd bringing the helper back a moment after the old one exited.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let listener = tokio::net::UnixListener::bind(&server_path).unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = muxlayer_native_tun::protocol::read_control_line(&mut stream)
+                .await
+                .unwrap()
+                .unwrap();
+            muxlayer_native_tun::protocol::write_control_line(
+                &mut stream,
+                &HelperReply::ok_status(
+                    HelperStatus {
+                        version: muxlayer_native_tun::NATIVE_TUN_VERSION,
+                        ..HelperStatus::default()
+                    },
+                    "unused",
+                ),
+            )
+            .await
+            .unwrap();
+            // Keep the listener alive until the test finishes.
+            let _ = tokio::time::sleep(Duration::from_secs(3)).await;
+        });
+        let client = HelperClient::new(&path);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_helper_stopped(&client, Duration::from_secs(2)),
+        )
+        .await
+        .expect("wait must stay bounded")
+        .expect("a transient restart window must not be reported as a failed stop");
+        assert!(!outcome.active);
+        server.abort();
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[tokio::test]
     async fn wait_helper_stopped_is_bounded_when_the_helper_ipc_stalls() {
         let path = std::env::temp_dir().join(format!(
