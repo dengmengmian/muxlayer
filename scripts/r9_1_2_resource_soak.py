@@ -27,7 +27,55 @@ def run(cmd, timeout=5):
         return ""
 
 
-def match_processes(regex):
+def parse_footprint_kb(text):
+    m = re.search(r"Footprint:\s+([\d\.]+)\s*(KB|MB|GB)\b", text)
+    if not m:
+        return None
+    value = float(m.group(1))
+    unit = m.group(2)
+    scale = {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[unit]
+    return int(round(value * scale))
+
+
+def footprint_kb(pid):
+    out = run(["/usr/bin/footprint", "-p", str(pid)], timeout=10)
+    if not out:
+        return None
+    parsed = parse_footprint_kb(out)
+    if parsed is not None:
+        return parsed
+    out = run(["/usr/bin/vmmap", "-summary", "-p", str(pid)], timeout=15)
+    m = re.search(r"Physical footprint:\s+([\d\.]+)([KMG])", out)
+    if m:
+        value = float(m.group(1))
+        unit = m.group(2)
+        if unit == "K":
+            return int(value)
+        if unit == "M":
+            return int(value * 1024)
+        return int(value * 1024 * 1024)
+    return None
+
+
+def parse_coalition_pids(text, pid):
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"\s*pid = (\d+)\b", line)
+        if m:
+            current = int(m.group(1))
+            continue
+        m = re.search(r"coalition:\s+\d+\s*\{([\d\s]+)\}", line)
+        if m and current == pid:
+            return {int(value) for value in m.group(1).split()}
+    return set()
+
+
+def coalition_pids_for(pid):
+    out = run(["/usr/bin/lsappinfo", "list"], timeout=10)
+    return parse_coalition_pids(out, pid) if out else set()
+
+
+def match_processes(regex, pid_filter=None):
     if not regex:
         return []
     try:
@@ -43,6 +91,8 @@ def match_processes(regex):
         pid, rss, cpu, comm = parts
         if not pattern.search(comm):
             continue
+        if pid_filter is not None and int(pid) not in pid_filter:
+            continue
         try:
             fds = max(0, len(run(["/usr/sbin/lsof", "-nP", "-p", pid]).splitlines()) - 1)
         except Exception:
@@ -52,26 +102,6 @@ def match_processes(regex):
         rows.append({"pid": int(pid), "rss_kb": int(rss), "cpu_pct": float(cpu),
                      "fds": fds, "threads": threads, "comm": comm})
     return rows
-
-
-def footprint_kb(pid):
-    out = run(["/usr/bin/footprint", "-p", str(pid)], timeout=10)
-    if not out:
-        return None
-    m = re.search(r"Footprint:\s+(\d+)\s+bytes", out)
-    if m:
-        return int(m.group(1)) // 1024
-    out = run(["/usr/bin/vmmap", "-summary", "-p", str(pid)], timeout=15)
-    m = re.search(r"Physical footprint:\s+([\d\.]+)([KMG])", out)
-    if m:
-        value = float(m.group(1))
-        unit = m.group(2)
-        if unit == "K":
-            return int(value)
-        if unit == "M":
-            return int(value * 1024)
-        return int(value * 1024 * 1024)
-    return None
 
 
 def heap_objects(pid):
@@ -169,6 +199,9 @@ def main():
     parser.add_argument("--helper-regex", default="")
     parser.add_argument("--watchdog-regex", default="")
     parser.add_argument("--webcontent-regex", default="")
+    parser.add_argument("--webcontent-pid", type=int, help="exact WebContent pid to sample")
+    parser.add_argument("--webcontent-app-coalition", action="store_true",
+                        help="limit webcontent-regex matches to WebContent in the app process coalition")
     parser.add_argument("--probe-url", action="append", default=[])
     parser.add_argument("--dns-server", help="host:port (e.g. 172.19.0.2:53)")
     parser.add_argument("--dns-name", default="www.baidu.com")
@@ -183,7 +216,7 @@ def main():
     if args.duration <= 0 or args.interval <= 0:
         raise SystemExit("duration and interval must be positive")
     if not any([args.app_regex, args.sidecar_regex, args.helper_regex,
-                args.watchdog_regex, args.webcontent_regex, args.probe_url,
+                args.watchdog_regex, args.webcontent_regex, args.webcontent_pid, args.probe_url,
                 args.dns_server, args.heap_pid]):
         raise SystemExit("no sampling targets configured")
 
@@ -224,7 +257,13 @@ def main():
             sidecar = match_processes(args.sidecar_regex)
             helper = match_processes(args.helper_regex)
             watchdog = match_processes(args.watchdog_regex)
-            web = match_processes(args.webcontent_regex)
+            if args.webcontent_pid:
+                web = match_processes(args.webcontent_regex or ".", {args.webcontent_pid})
+            elif args.webcontent_app_coalition and app:
+                allowed = coalition_pids_for(app[0]["pid"])
+                web = match_processes(args.webcontent_regex, allowed) if allowed else []
+            else:
+                web = match_processes(args.webcontent_regex)
             app_rss = sum(item["rss_kb"] for item in app) or ""
             app_cpu = round(sum(item["cpu_pct"] for item in app), 2) if app else ""
             app_fd = sum(item["fds"] or 0 for item in app) if app else ""
@@ -296,6 +335,8 @@ def main():
             "app_regex": args.app_regex, "sidecar_regex": args.sidecar_regex,
             "helper_regex": args.helper_regex, "watchdog_regex": args.watchdog_regex,
             "webcontent_regex": args.webcontent_regex,
+            "webcontent_pid": args.webcontent_pid,
+            "webcontent_app_coalition": args.webcontent_app_coalition,
             "probe_urls": args.probe_url, "dns_server": args.dns_server,
             "dns_name": args.dns_name, "interval": args.interval,
         },

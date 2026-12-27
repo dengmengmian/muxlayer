@@ -36,10 +36,7 @@ def main():
     for index in range(args.nodes):
         nodes.append({
             "id": f"node_ui_{index:03d}",
-            "label": (
-                f"大型数据集节点 {index:03d} · 上海-东京-洛杉矶长名称链路测试 "
-                f"Long Node Label {index:03d} — MuxLayer R9.1.2"
-            ),
+            "label": f"节点{index:03d}·上海-东京-长链路 Large Node {index:03d}"[:60],
             "protocol": "socks5" if index % 3 else "http_connect",
             "host": f"node-{index:03d}.invalid",
             "port": 1080 + (index % 5),
@@ -68,9 +65,9 @@ def main():
         elif index % 5 == 3:
             kind, value = "ip_cidr", f"198.51.{(index // 250) % 256}.{index % 250}/32"
         else:
-            kind, value = "domain_suffix", f"公司内部-{index:05d}.large-dataset.example.test"
+            kind, value = "domain_suffix", f"corp-{index:05d}.large-dataset.example.test"
         if kind == "domain_keyword":
-            value = f"keyword-{index:05d}-long-text"
+            value = f"keyword-{index:05d}-long"
         rules.append({
             "id": f"rule_ui_{index:05d}",
             "kind": kind,
