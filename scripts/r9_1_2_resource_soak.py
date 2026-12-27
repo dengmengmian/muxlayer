@@ -104,18 +104,22 @@ def match_processes(regex, pid_filter=None):
     return rows
 
 
-def heap_objects(pid):
-    out = run(["/usr/bin/heap", str(pid)], timeout=30)
+def parse_heap_counts(text):
     counts = {}
     for name in ("NETunnelProviderSession", "CFString", "CFData", "CFArray",
                  "NSMutableDictionary", "NSPathStore2"):
-        m = re.search(rf"^\s*\d+\s+\d+\s+{re.escape(name)}\b.*?(\d+)\s+\d+\s+\d+", out, re.M)
+        m = re.search(rf"^\s*(\d+)\s+\d+\s+[\d.]+\s+{re.escape(name)}\s", text, re.M)
         if m:
             counts[name] = int(m.group(1))
-    total = re.search(r"(\d+) allocated instances", out)
+    total = re.search(r"All zones:\s+(\d+)\s+nodes", text)
     if total:
         counts["allocated_instances"] = int(total.group(1))
     return counts or None
+
+
+def heap_objects(pid):
+    out = run(["/usr/bin/heap", str(pid)], timeout=30)
+    return parse_heap_counts(out)
 
 
 def probe_url(url, timeout):

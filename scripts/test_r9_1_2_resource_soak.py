@@ -35,5 +35,21 @@ class CoalitionParsingTest(unittest.TestCase):
         self.assertEqual(soak.parse_coalition_pids(self.SAMPLE, 12345), set())
 
 
+class HeapParsingTest(unittest.TestCase):
+    SAMPLE = """All zones: 179275 nodes (37376732 bytes)
+   COUNT      BYTES       AVG   CLASS_NAME                                        TYPE    BINARY
+   =====      =====       ===   ==========                                        ====    ======
+   43289    2884160      66.6   CFString                                          ObjC    CoreFoundation
+     439      35120      80.0   NETunnelProviderSession                           ObjC    NetworkExtension
+     439      21072      48.0   NETunnelProviderSession._session (malloc)         C       NetworkExtension
+     236      13280      56.3   CFString (Storage)                                C       CoreFoundation
+"""
+    def test_heap_counts_parse_nodes_and_exact_class_names(self):
+        counts = soak.parse_heap_counts(self.SAMPLE)
+        self.assertEqual(counts["allocated_instances"], 179275)
+        self.assertEqual(counts["CFString"], 43289)
+        self.assertEqual(counts["NETunnelProviderSession"], 439)
+
+
 if __name__ == "__main__":
     unittest.main()
