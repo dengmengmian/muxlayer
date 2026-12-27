@@ -1207,12 +1207,6 @@ pub async fn network_open_extension_settings() -> Result<(), AppError> {
     }
 }
 
-fn regular_non_symlink_file(path: &std::path::Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.file_type().is_file())
-        .unwrap_or(false)
-}
-
 async fn current_os_user() -> Result<String, AppError> {
     if let Ok(output) = tokio::process::Command::new("/usr/bin/id")
         .arg("-un")
@@ -1647,26 +1641,19 @@ async fn native_tun_host_status(
     let bundled = std::env::current_exe()
         .ok()
         .and_then(|executable| executable.parent().map(|dir| dir.join("muxlayer-tun-helper")));
-    let bundled_present = bundled
-        .as_deref()
-        .map(regular_non_symlink_file)
-        .unwrap_or(false);
-    let installed = std::path::Path::new(muxlayer_network::native_tun::INSTALLED_HELPER_PATH);
-    let installed_present = regular_non_symlink_file(installed);
-    let matches = if bundled_present && installed_present {
-        bundled
-            .as_deref()
-            .and_then(|path| muxlayer_network::native_tun::helper_files_match(path, installed))
-    } else {
-        None
-    };
+    let identity = tokio::task::spawn_blocking(move || {
+        muxlayer_network::native_tun::probe_helper_identity(
+            bundled.as_deref(),
+            std::path::Path::new(muxlayer_network::native_tun::INSTALLED_HELPER_PATH),
+        )
+    })
+    .await
+    .unwrap_or_default();
     let result = muxlayer_network::native_tun::helper_status(client).await;
     let availability = muxlayer_network::native_tun::classify_helper_availability(
         result.is_ok(),
         result.as_ref().ok().map(|status| status.version),
-        bundled_present,
-        installed_present,
-        matches,
+        &identity,
     );
     let fields = serde_json::json!({
         "helper_state": availability.state,
@@ -1674,6 +1661,20 @@ async fn native_tun_host_status(
         "helper_installed_present": availability.installed_present,
         "helper_installable": availability.installable,
         "helper_detail": availability.detail,
+        "helper_identity": {
+            "bundled_trusted": identity.bundled.trusted,
+            "bundled_cdhash": identity.bundled.cdhash,
+            "installed_trusted": identity.installed.trusted,
+            "installed_file_secure": identity.installed_file_secure,
+            "installed_cdhash": identity.installed.cdhash,
+            "helper_job_configured": identity.helper_job.configured,
+            "helper_job_running": identity.helper_job.running,
+            "watchdog_job_configured": identity.watchdog_job.configured,
+            "watchdog_job_running": identity.watchdog_job.running,
+            "helper_runtime_trusted": identity.helper_runtime.trusted,
+            "watchdog_runtime_trusted": identity.watchdog_runtime.trusted,
+            "detail": identity.detail,
+        },
     });
     match result {
         Ok(status) if availability.state == "ready" => {
