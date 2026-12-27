@@ -1368,9 +1368,9 @@ impl NetworkService {
                     let mut interval = tokio::time::interval(TUN_RECONCILE_FALLBACK_INTERVAL);
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
-                        tokio::select! {
+                        let from_event = tokio::select! {
                             _ = token.cancelled() => break,
-                            _ = interval.tick() => {}
+                            _ = interval.tick() => false,
                             event = event_rx.recv() => {
                                 if event.is_none() {
                                     if token.is_cancelled() { break; }
@@ -1379,22 +1379,25 @@ impl NetworkService {
                                     tokio::time::sleep(TUN_RECONCILE_FALLBACK_INTERVAL).await;
                                     continue;
                                 }
+                                true
                             }
+                        };
+                        if from_event {
+                            // Coalesce bursts (Wi-Fi switch or VPN start emits
+                            // many interface, DNS and global notifications) and
+                            // cancel promptly on shutdown.
+                            tokio::select! {
+                                _ = token.cancelled() => break,
+                                _ = tokio::time::sleep(TUN_RECONCILE_DEBOUNCE) => {}
+                            }
+                            while event_rx.try_recv().is_ok() {}
                         }
                         let Some(service) = weak.upgrade() else { break };
-                        if !service.native_tun_owned() {
-                            continue;
+                        if from_event {
+                            service.handle_system_network_event().await;
+                        } else {
+                            service.reconcile_network_modes().await;
                         }
-                        // Coalesce bursts (Wi-Fi switch or VPN start emits many
-                        // interface, DNS and global notifications) and cancel
-                        // promptly on shutdown.
-                        tokio::select! {
-                            _ = token.cancelled() => break,
-                            _ = tokio::time::sleep(TUN_RECONCILE_DEBOUNCE) => {}
-                        }
-                        while event_rx.try_recv().is_ok() {}
-                        let Some(service) = weak.upgrade() else { break };
-                        service.reconcile_native_tun().await;
                     }
                 }));
             }
@@ -4234,6 +4237,52 @@ impl NetworkService {
             .is_some()
     }
 
+    /// Real SystemConfiguration change event for every takeover mode: drop
+    /// cached resolver snapshots/answers so DNS follows the new network, then
+    /// reconcile the mode that currently owns system traffic.
+    pub async fn handle_system_network_event(&self) {
+        self.dns.handle_network_change();
+        self.reconcile_network_modes().await;
+    }
+
+    /// Mode-aware dynamic reconciliation on network changes. TUN keeps its
+    /// full route-plan arbitration; system proxy and transparent proxy report
+    /// external changes/stopped bridges as an error instead of pretending to
+    /// stay connected, without overwriting third-party network settings or
+    /// silently switching to another takeover mode.
+    pub async fn reconcile_network_modes(&self) {
+        if self.native_tun_owned() {
+            self.reconcile_native_tun().await;
+            return;
+        }
+        if self.mode_owns(NetworkMode::SystemProxy)
+            && self.mode_state(NetworkMode::SystemProxy) == ModeState::Connected
+        {
+            let status = self.runtime.status().await;
+            if let Ok(proxy) = self.system_proxy_status_async(&status).await {
+                if !proxy.owned
+                    && matches!(
+                        proxy.state,
+                        meshvia_desktop::SystemProxyState::Overridden
+                            | meshvia_desktop::SystemProxyState::Disabled
+                            | meshvia_desktop::SystemProxyState::Occupied
+                    )
+                {
+                    self.mode_fail_connected(
+                        NetworkMode::SystemProxy,
+                        "system_proxy_externally_changed",
+                    );
+                }
+            }
+        }
+        if self.mode_owns(NetworkMode::TransparentProxy)
+            && self.mode_state(NetworkMode::TransparentProxy) == ModeState::Connected
+            && !self.transparent_bridge_status().running
+        {
+            self.mode_fail_connected(NetworkMode::TransparentProxy, "transparent_bridge_stopped");
+        }
+    }
+
     /// Dynamic reconciliation for an active Native TUN session. Bounded and
     /// serialized: it never fights third-party routes, never loops trying to
     /// reclaim them, and stops only MuxLayer's own takeover with a Conflict
@@ -6726,6 +6775,40 @@ mod tun_control_tests {
             service.mode_state(NetworkMode::Tun),
             ModeState::Disconnected
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn network_change_marks_stopped_transparent_bridge_as_error() {
+        let dir = temp_service_dir("dynamic-transparent");
+        let service = test_service(&dir);
+        service
+            .apply_profile_to_runtime(&Profile::default(), false)
+            .await
+            .unwrap();
+        service
+            .mode_start(
+                NetworkMode::TransparentProxy,
+                &EnvironmentOwnership::default(),
+            )
+            .unwrap();
+        service.mode_confirm_connected(NetworkMode::TransparentProxy);
+        assert!(!service.transparent_bridge_status().running);
+        service.reconcile_network_modes().await;
+        assert_eq!(
+            service.mode_state(NetworkMode::TransparentProxy),
+            ModeState::Error
+        );
+        assert!(service.mode_owns(NetworkMode::TransparentProxy));
+        assert_eq!(
+            service
+                .mode_detail(NetworkMode::TransparentProxy)
+                .as_deref(),
+            Some("transparent_bridge_stopped")
+        );
+        service.mode_request_stop(NetworkMode::TransparentProxy);
+        service.mode_confirm_stopped(NetworkMode::TransparentProxy);
+        assert!(!service.mode_owns(NetworkMode::TransparentProxy));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

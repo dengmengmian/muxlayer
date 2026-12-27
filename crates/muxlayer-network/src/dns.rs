@@ -321,6 +321,20 @@ impl DnsRuntime {
             .clear();
     }
 
+    /// Called on real SystemConfiguration network changes for every takeover
+    /// mode: drops cached live resolvers and resolved answers so the next
+    /// query follows the new Wi-Fi/VPN/DNS configuration immediately.
+    pub fn handle_network_change(&self) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        *self
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     pub fn cache_len(&self) -> usize {
         self.cache
             .lock()
@@ -3691,5 +3705,57 @@ mod tests {
             vec!["10.0.0.7".parse::<IpAddr>().unwrap()]
         );
         assert!(physical.queries.load(Ordering::SeqCst) >= 1);
+    }
+    #[tokio::test]
+    async fn network_change_invalidates_resolver_and_answer_cache() {
+        let first = spawn_dns_server(vec!["10.0.0.1".parse().unwrap()], 0).await;
+        let second = spawn_dns_server(vec!["10.0.0.2".parse().unwrap()], 0).await;
+        let runtime = DnsRuntime::new(DnsConfig {
+            default_route: DnsRoute::System,
+            servers: Vec::new(),
+            cache: true,
+            ..DnsConfig::default()
+        });
+        *runtime
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((
+            Instant::now(),
+            SystemDnsResolvers {
+                default: vec![first.addr],
+                scoped: Vec::new(),
+            },
+        ));
+        let before = runtime
+            .resolve_record("www.example.com", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(before.addresses, vec!["10.0.0.1".to_owned()]);
+        assert!(runtime.cache_len() > 0);
+
+        // Simulate an upstream network change: new live snapshot and event.
+        runtime.handle_network_change();
+        assert_eq!(runtime.cache_len(), 0);
+        assert!(runtime
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_none());
+        *runtime
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((
+            Instant::now(),
+            SystemDnsResolvers {
+                default: vec![second.addr],
+                scoped: Vec::new(),
+            },
+        ));
+        let after = runtime
+            .resolve_record("www.example.com", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(after.addresses, vec!["10.0.0.2".to_owned()]);
+        assert!(!after.cached);
     }
 }
