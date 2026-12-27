@@ -21,10 +21,6 @@ export const network: MessageTable = {
   "net.proxy.scope": ["接管范围", "Traffic capture"],
   "net.proxy.manage": ["管理", "Manage"],
   "net.default_profile": ["默认配置", "Default profile"],
-  "net.proxy.unavailable_build": [
-    "当前构建不可用",
-    "Unavailable in this build",
-  ],
   "net.proxy.simulation": ["模拟运行", "Simulation"],
   "net.proxy.force_confirm": ["确认接管", "Confirm takeover"],
   "net.proxy.force_description": [
@@ -36,10 +32,6 @@ export const network: MessageTable = {
     "System activity includes traffic outside the local proxy.",
   ],
   "net.proxy.view_connections": ["查看连接", "View connections"],
-  "net.proxy.start_scope": [
-    "启动时同时尝试开启 {modes}",
-    "Also requested on startup: {modes}",
-  ],
   "net.proxy.local_only": [
     "启动后仅监听本地端口",
     "Starts a local listener only",
@@ -164,7 +156,6 @@ export const network: MessageTable = {
   "net.proxy.group.url_test": ["延迟优选", "URL test"],
   "net.proxy.group.fallback": ["故障转移", "Fallback"],
   "net.proxy.group.load_balance": ["负载均衡", "Load balance"],
-  "net.proxy.system_proxy_switch": ["系统代理", "System proxy"],
   "net.proxy.system_proxy_force": ["强制接管", "Force takeover"],
   "net.proxy.import_title": ["导入订阅或配置", "Import subscription or config"],
   "net.proxy.import_formats": ["支持的格式", "Supported formats"],
@@ -554,10 +545,6 @@ export const network: MessageTable = {
   "net.settings.import_profile": ["导入原生配置", "Import native config"],
   "net.settings.export_profile": ["导出原生配置", "Export native config"],
   "net.settings.port": ["混合端口（0 为自动）", "Mixed port (0 = auto)"],
-  "net.settings.system_proxy": [
-    "连接时接管系统代理",
-    "Take over system proxy when connecting",
-  ],
   "net.settings.auto_connect": [
     "启动网络中心时自动连接",
     "Auto-connect when Network Center starts",
@@ -634,43 +621,11 @@ export const network: MessageTable = {
   "net.proxy.system_proxy_col": ["系统代理", "System proxy"],
   "net.proxy.mode_col": ["分流模式", "Routing mode"],
   "net.proxy.default_exit_col": ["默认出口", "Default exit"],
-  "net.proxy.import_issues_link": [
-    "导入提示 {n} 条 · 查看详情",
-    "{n} import notes · View details",
-  ],
-  "net.proxy.system_proxy_off": ["未接管", "Not taken over"],
-  "net.proxy.system_proxy_owned": ["已接管系统代理", "System proxy taken over"],
-  "net.proxy.recovery_pending": [
-    "系统代理有待恢复记录",
-    "System proxy restore pending",
-  ],
   "net.proxy.recovery_protection": [
     "网络恢复保护",
     "Network recovery protection",
   ],
-  "net.proxy.recovery_protection_state.ready": ["就绪", "Ready"],
-  "net.proxy.recovery_protection_state.attention": [
-    "需要处理",
-    "Needs attention",
-  ],
-  "net.proxy.recovery_protection_state.conflict": ["已冲突", "Conflict"],
   "net.proxy.recovery_protection_state.idle": ["未接管", "Not active"],
-  "net.proxy.recovery_protection_detail.ready": [
-    "网络配置事务已记录；退出或异常终止时只恢复仍由 MuxLayer 拥有的设置。",
-    "Network configuration transactions are journaled and restored on exit or abnormal termination only while MuxLayer still owns them.",
-  ],
-  "net.proxy.recovery_protection_detail.attention": [
-    "检测到未完成的网络配置恢复记录，请在当前网络下检查并重试。",
-    "An unfinished network configuration restore was detected; review and retry on the current network.",
-  ],
-  "net.proxy.recovery_protection_detail.conflict": [
-    "当前网络设置已被其他应用修改，MuxLayer 不会覆盖。",
-    "Another app changed the current network settings; MuxLayer will not overwrite them.",
-  ],
-  "net.proxy.recovery_protection_detail.idle": [
-    "未接管系统代理或透明代理，当前没有需要恢复的系统网络事务。",
-    "No system proxy or transparent takeover is active; there is no system network transaction to restore.",
-  ],
   "net.proxy.recovery_retry": ["重试恢复", "Retry restore"],
   "net.proxy.recovery_retry_done": [
     "已执行恢复检查",
@@ -956,10 +911,6 @@ export const network: MessageTable = {
     "{nodes} 节点 · {groups} 策略组 · {rules} 规则",
     "{nodes} nodes · {groups} groups · {rules} rules",
   ],
-  "net.sysproxy.scope_hint": [
-    "系统代理只对遵循 macOS 代理设置的应用生效。不读取系统代理的进程（例如部分 Node / Electron 辅助进程）会自行直连；请改用透明应用代理或原生 TUN 接管这类应用。",
-    "System proxy only applies to apps that honor macOS proxy settings. Processes that ignore it (for example some Node / Electron helpers) connect directly; use the transparent app proxy or native TUN to capture them.",
-  ],
   "net.sysproxy.state.disabled": ["未接管", "Not taken over"],
   "net.sysproxy.state.active": ["已接管", "Active"],
   "net.sysproxy.state.occupied": ["被其他应用占用", "Occupied by another app"],
@@ -1172,10 +1123,6 @@ export const network: MessageTable = {
 
   // ── M1-R9 transparent proxy ───────────────────────────────────
   "net.transparent.title": ["透明应用代理", "Transparent app proxy"],
-  "net.transparent.switch": [
-    "透明应用代理开关",
-    "Transparent app proxy switch",
-  ],
   "net.transparent.uninstall": ["卸载系统扩展…", "Uninstall system extension…"],
   "net.transparent.uninstalled": [
     "已请求 macOS 停用系统扩展",
@@ -1242,54 +1189,10 @@ export const network: MessageTable = {
     "当前没有可卸载的已配置系统扩展。",
     "No configured system extension to uninstall.",
   ],
-  "net.transparent.start_requested_toast": [
-    "已请求启动透明应用代理，等待 macOS 确认连接。",
-    "Transparent app proxy startup requested. Waiting for macOS to confirm the connection.",
-  ],
-  "net.transparent.start_waiting_gateway_toast": [
-    "已请求启动透明应用代理，等待本地代理就绪。",
-    "Transparent app proxy startup requested. Waiting for the local proxy to be ready.",
-  ],
-  "net.transparent.enabled_toast": [
-    "透明应用代理已开启",
-    "Transparent app proxy enabled",
-  ],
-  "net.transparent.disabled_toast": [
-    "透明应用代理已关闭",
-    "Transparent app proxy disabled",
-  ],
-  "net.transparent.status.active": ["已接管", "Controlled"],
-  "net.transparent.status.pending": ["等待系统扩展", "Waiting for extension"],
-  "net.transparent.status.waiting_gateway": [
-    "等待本地代理就绪",
-    "Waiting for local proxy",
-  ],
-  "net.transparent.status.off": ["未启用", "Off"],
-  "net.transparent.summary": [
-    "按应用策略接管忽略代理设置的软件，无需开启系统代理或 TUN。",
-    "Route apps that ignore proxy settings by policy without the system proxy or TUN.",
-  ],
-  "net.transparent.summary_active": [
-    "内核流量正按应用策略接管（当前 IPC 客户端 {clients}）。",
-    "App flows are being routed by policy (IPC clients: {clients}).",
-  ],
-  "net.transparent.requirements": ["启用条件", "Requirements"],
-  "net.transparent.hint": [
-    "启动本地代理后，在 macOS 中批准网络扩展。",
-    "Start the local proxy and approve the network extension in macOS.",
-  ],
   "net.proxy.need_gateway": ["请先启动本地代理", "Start the local proxy first"],
-  "net.transparent.permission": [
-    "需要已签名的透明代理系统扩展、网络扩展权限和 macOS 批准。",
-    "Requires a signed transparent proxy extension, Network Extension entitlements and macOS approval.",
-  ],
   "net.transparent.waiting_host": [
     "已保存启用意图，透明应用代理尚未就绪（激活：{activation}，连接：{connection}）。",
     "The transparent app proxy is enabled in settings but is not ready yet (activation: {activation}, connection: {connection}).",
-  ],
-  "net.transparent.active_hint": [
-    "透明接管已生效：应用正常启动即可按策略运行；关闭窗口不会中断代理。",
-    "Transparent routing is active: apps follow their policy when launched normally; closing the window does not stop the proxy.",
   ],
   "net.transparent.dns_summary": [
     "DNS 接管：{mode} · 已处理 {queries} 次查询",
@@ -1303,11 +1206,6 @@ export const network: MessageTable = {
     "域名证据（Fake-IP 关闭）",
     "Domain evidence (fake-IP off)",
   ],
-  "net.transparent.dns_off": [
-    "未接管（系统解析器）",
-    "Not intercepted (system resolver)",
-  ],
-  "net.transparent.tun_switch": ["原生 TUN 模式", "Native TUN mode"],
   "net.transparent.tun_hint": [
     "使用独立签名的原生 utun 特权服务创建虚拟网卡和路由，代理内核仍在普通用户进程运行。TUN 无法可靠识别应用，按应用分流请使用透明应用代理。",
     "A separately signed native utun privileged service creates the interface and routes while the proxy core stays unprivileged. Use the transparent app proxy for per-app routing because TUN cannot reliably identify apps.",
@@ -1315,20 +1213,6 @@ export const network: MessageTable = {
   "net.tun.simulated": [
     "本地 TUN 会话模拟器认证成功也不会接管系统路由、DNS 或真实流量。",
     "The local TUN simulator does not take over system routes, DNS or real traffic, even after authentication.",
-  ],
-  "net.tun.enabled_toast": ["TUN 已启动", "TUN started"],
-  "net.tun.disabled_toast": ["TUN 已停止", "TUN stopped"],
-  "net.tun.status.pending": ["待接管", "Pending"],
-  "net.tun.status.off": ["未开启", "Off"],
-  "net.tun.status.starting": ["启动中", "Starting"],
-  "net.tun.status.active": ["已接管", "Active"],
-  "net.tun.status.stopping": ["停止中", "Stopping"],
-  "net.tun.status.recovering": ["正在恢复", "Recovering"],
-  "net.tun.status.error": ["错误", "Error"],
-  "net.tun.status.conflict": ["网络冲突", "Conflict"],
-  "net.tun.permission": [
-    "当前构建缺少可用的原生 TUN 特权服务",
-    "No usable native TUN privileged service in this build",
   ],
   "net.tun.waiting_host": [
     "等待原生 TUN 服务确认（activation: {activation} · connection: {connection}）",
@@ -1381,14 +1265,6 @@ export const network: MessageTable = {
   "net.tun.active_hint": [
     "TUN 已接管系统流量。TUN 入口无法提供可靠的软件身份，应用专属策略请使用透明应用代理。",
     "TUN owns system traffic. TUN ingress cannot reliably identify apps; use the transparent app proxy for per-app policies.",
-  ],
-  "net.tun.summary": [
-    "接管系统 IP 流量，与系统代理和透明应用代理互斥",
-    "Routes system IP traffic. Cannot run alongside the system or transparent app proxy.",
-  ],
-  "net.tun.summary_active": [
-    "原生 TUN 已确认 · {clients} 个数据面会话",
-    "Native TUN confirmed · {clients} data-plane session(s)",
   ],
   "net.tun.stats_traffic": [
     "数据面：收 {rx_packets} 包 / {rx_bytes} · 发 {tx_packets} 包 / {tx_bytes}",
@@ -1827,10 +1703,6 @@ export const network: MessageTable = {
     "修复网络服务",
     "Repair Network Service",
   ],
-  "net.takeover.action.waiting_approval": [
-    "等待系统批准",
-    "Waiting for approval",
-  ],
   "net.takeover.action.force_system": ["强制接管", "Force takeover"],
   "net.takeover.switch_hint": [
     "将先安全停止当前 {from} 接管，再启用 {to} 接管。",
@@ -1905,10 +1777,6 @@ export const network: MessageTable = {
     "已安装 {installed}，当前应用 {embedded}。点击下方操作更新系统扩展并按 macOS 提示批准。",
     "Installed {installed}, current app {embedded}. Use the action below to update the extension and approve the macOS prompt.",
   ],
-  "net.takeover.transparent.ready_hint": [
-    "需要 macOS 批准网络扩展；选择本模式不会立即生效，需确认主操作。",
-    "Requires macOS network extension approval; selecting this mode changes nothing until you confirm the main action.",
-  ],
   "net.takeover.tun.not_installed_hint": [
     "尚未安装原生 TUN 网络服务。安装需要管理员授权，并由 macOS 系统对话框确认；没有任意 root 命令。",
     "The native TUN network service is not installed. Installation requires macOS administrator authorization and is confirmed in the system dialog; no arbitrary root command is used.",
@@ -1925,11 +1793,6 @@ export const network: MessageTable = {
     "网络服务已安装并确认就绪",
     "Network service installed and confirmed ready",
   ],
-  "net.takeover.tun.install_busy_hint": [
-    "TUN 正在使用中，请先停止接管再更新网络服务。",
-    "TUN is in use; stop takeover before updating the network service.",
-  ],
-  "net.takeover.disabled_reason": ["当前不可选择", "Currently unavailable"],
   "net.takeover.selected_unavailable": [
     "当前选择的模式尚不可用，请先处理上方提示。",
     "The selected mode is not available yet; resolve the guidance above first.",
@@ -1957,10 +1820,6 @@ export const network: MessageTable = {
   "net.takeover.advanced_summary": [
     "查看系统扩展、网络服务、IPC、DNS、Fake-IP、utun、路由、Journal 与 Watchdog 详情",
     "Inspect system extension, network service, IPC, DNS, Fake-IP, utun, routes, Journal and Watchdog details",
-  ],
-  "net.takeover.advanced_extension": [
-    "系统扩展详情",
-    "System extension details",
   ],
   "net.takeover.advanced_host_bundle": ["宿主 Bundle ID", "Host Bundle ID"],
   "net.takeover.advanced_ext_bundle": ["扩展 Bundle ID", "Extension Bundle ID"],
@@ -2002,7 +1861,6 @@ export const network: MessageTable = {
     "System extension advanced management",
   ],
   "net.takeover.advanced_diagnostics_link": ["网络诊断", "Network diagnostics"],
-  "net.takeover.advanced_refresh": ["刷新", "Refresh"],
   "net.takeover.recovery_title": ["网络恢复", "Network recovery"],
   "net.takeover.recovery_state.ready": ["就绪", "Ready"],
   "net.takeover.recovery_state.recovering": ["恢复中", "Recovering"],
@@ -2040,8 +1898,4 @@ export const network: MessageTable = {
     "There is no system network transaction to restore.",
   ],
   "net.takeover.recovery_check": ["检查恢复状态", "Check recovery"],
-  "net.takeover.recovery_retrying": [
-    "正在执行生产恢复流程…",
-    "Running the production recovery flow…",
-  ],
 };
