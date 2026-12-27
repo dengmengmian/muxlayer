@@ -17,7 +17,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::proxy::ProxyTarget;
 
-pub const MAX_RETAINED_CONNECTIONS: usize = 512;
+/// Bounded retained connection history (active + closed). Large enough for
+/// meaningful history inspection in the UI while still capped so long-running
+/// gateways cannot grow connection state without bound.
+pub const MAX_RETAINED_CONNECTIONS: usize = 2048;
 pub const MAX_RECENT_FAILURES: usize = 100;
 pub const DEFAULT_RULE_ID: &str = "__default__";
 
