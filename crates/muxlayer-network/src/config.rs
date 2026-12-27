@@ -1875,6 +1875,38 @@ fn default_leak_policy() -> DnsLeakPolicy {
     DnsLeakPolicy::FailClosed
 }
 
+fn is_self_virtual_dns(ip: IpAddr) -> bool {
+    ip == IpAddr::V4(muxlayer_native_tun::config::TUN_IPV4_DNS)
+        || ip == IpAddr::V6(muxlayer_native_tun::config::TUN_IPV6_DNS)
+}
+
+/// Extracts a literal IP host from a DNS server address without resolving
+/// hostnames (validation must stay offline and deterministic).
+fn dns_server_literal_ip(raw: &str, protocol: DnsServerProtocol) -> Option<IpAddr> {
+    let raw = raw.trim();
+    let authority = match protocol {
+        DnsServerProtocol::Doh => {
+            let rest = raw
+                .strip_prefix("https://")
+                .or_else(|| raw.strip_prefix("http://"))?;
+            let authority = rest.split('/').next()?;
+            authority.rsplit('@').next().unwrap_or(authority)
+        }
+        _ => raw,
+    };
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        return rest[..end].parse::<IpAddr>().ok();
+    }
+    if let Ok(ip) = authority.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if authority.matches(':').count() == 1 {
+        return authority.split(':').next()?.parse::<IpAddr>().ok();
+    }
+    None
+}
+
 impl Default for DnsConfig {
     fn default() -> Self {
         Self {
@@ -1969,13 +2001,23 @@ impl DnsConfig {
                     format!("{field}.address"),
                     "DNS 服务器地址无效",
                 ));
-            } else if server.protocol == DnsServerProtocol::Doh && !address.starts_with("https://")
-            {
-                issues.push(ConfigIssue::blocking(
-                    "doh_requires_https",
-                    format!("{field}.address"),
-                    "DoH 服务器必须使用 https:// 地址",
-                ));
+            } else {
+                if let Some(ip) = dns_server_literal_ip(address, server.protocol) {
+                    if is_self_virtual_dns(ip) {
+                        issues.push(ConfigIssue::blocking(
+                            "dns_server_self_loop",
+                            format!("{field}.address"),
+                            "DNS 服务器地址为 MuxLayer 虚拟解析器，会导致 DNS 递归",
+                        ));
+                    }
+                }
+                if server.protocol == DnsServerProtocol::Doh && !address.starts_with("https://") {
+                    issues.push(ConfigIssue::blocking(
+                        "doh_requires_https",
+                        format!("{field}.address"),
+                        "DoH 服务器必须使用 https:// 地址",
+                    ));
+                }
             }
             if let Some(via) = &server.via {
                 if !valid_id(via) {
@@ -2649,5 +2691,34 @@ mod tests {
         );
         assert!(parse_capture_cidr("127.0.0.0/8").is_err());
         assert!(parse_capture_cidr("fe80::/64").is_err());
+    }
+    #[test]
+    fn dns_rejects_muxlayer_virtual_resolver_as_configured_upstream() {
+        let mut config = DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![DnsServer {
+                id: "self".to_owned(),
+                name: "self".to_owned(),
+                protocol: DnsServerProtocol::Udp,
+                address: "172.19.0.2:53".to_owned(),
+                via: None,
+            }],
+            ..DnsConfig::default()
+        };
+        assert!(config
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "dns_server_self_loop"));
+        config.servers[0].protocol = DnsServerProtocol::Doh;
+        config.servers[0].address = "https://[fdfe:dcba:9876::2]/dns-query".to_owned();
+        assert!(config
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "dns_server_self_loop"));
+        config.servers[0].address = "https://dns.example.com/dns-query".to_owned();
+        assert!(!config
+            .validate()
+            .iter()
+            .any(|issue| issue.code == "dns_server_self_loop"));
     }
 }
