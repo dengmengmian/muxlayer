@@ -21,7 +21,8 @@ use meshvia_gateway::transparent::{
 };
 use meshvia_types::MeshError;
 use muxlayer_network::config::{
-    DnsConfig, DnsRoute, DnsServer, DnsServerProtocol, InboundConfig, Profile, RuntimeConfig,
+    DnsConfig, DnsRoute, DnsServer, DnsServerProtocol, InboundConfig, Profile, ProxyNode,
+    ProxyProtocol, Rule, RuleKind, RuntimeConfig, Target,
 };
 use muxlayer_network::secret::MemorySecretStore;
 use muxlayer_network::service::NetworkService;
@@ -887,10 +888,42 @@ async fn shared_ip_ambiguity_fails_closed_until_evidence_ttl_expires() {
     let (udp_addr, _udp_hits, udp_cancel) = spawn_udp_echo().await;
     let dir = temp_dir("ambig");
     let service = open_service(&dir);
-    service
-        .save_profile(build_profile(dns_addr.port()))
-        .await
-        .unwrap();
+    // Real-IP evidence is required for raw-IP ambiguity; Fake-IP attribution
+    // is covered by the dedicated DNS matrix. Give the two ambiguous domains
+    // conflicting routes: uniform routes are allowed by attribution, while
+    // conflicting routes must fail closed.
+    let mut ambiguous_profile = build_profile(dns_addr.port());
+    ambiguous_profile.dns.fake_ip = false;
+    ambiguous_profile.nodes.push(ProxyNode {
+        id: "node_alt".to_owned(),
+        label: "alt".to_owned(),
+        protocol: ProxyProtocol::Socks5,
+        host: "127.0.0.1".to_owned(),
+        port: 9,
+        method: None,
+        secret_ref: None,
+        tls_sni: None,
+        tls_insecure: false,
+        credential_fingerprint: None,
+        enabled: true,
+        favorite: false,
+        tags: Vec::new(),
+        subscription_id: None,
+        source: "manual".to_owned(),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+    });
+    ambiguous_profile.rules.push(Rule {
+        id: "ambig_b_alt".to_owned(),
+        kind: RuleKind::DomainSuffix,
+        value: "ambig-b.test".to_owned(),
+        target: Target::Outbound {
+            id: "node_alt".to_owned(),
+        },
+        no_resolve: false,
+        enabled: true,
+    });
+    service.save_profile(ambiguous_profile).await.unwrap();
     service.set_connected(true, true).await.unwrap();
     let bridge = service.start_transparent_bridge().await.unwrap();
     let path = PathBuf::from(&bridge.socket_path);
