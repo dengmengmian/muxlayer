@@ -3565,6 +3565,14 @@ impl NetworkService {
                 drop(_op);
                 return self.transparent_status().await;
             }
+            let active_profile = self.get_active_profile()?;
+            if let Some(detail) = self.transparent_fake_ip_conflict(&active_profile).await {
+                return Err(NetworkError::with_detail(
+                    "transparent_fake_ip_conflict",
+                    "Fake-IP 地址池与当前第三方网络地址范围冲突，已拒绝接管",
+                    detail,
+                ));
+            }
             self.mode_start(
                 NetworkMode::TransparentProxy,
                 &EnvironmentOwnership::default(),
@@ -4237,6 +4245,25 @@ impl NetworkService {
             .is_some()
     }
 
+    fn blocking_fake_ip_conflict(plan: &RoutePlan) -> Option<String> {
+        plan.findings
+            .iter()
+            .find(|finding| {
+                finding.scenario == crate::route_coordinator::ConflictScenario::FakeIpAddressOverlap
+                    && finding.is_blocking()
+            })
+            .map(|finding| finding.summary.clone())
+    }
+
+    async fn transparent_fake_ip_conflict(&self, profile: &Profile) -> Option<String> {
+        if !profile.dns.fake_ip {
+            return None;
+        }
+        let inventory = self.collect_inventory().await.ok()?;
+        let (plan, _) = self.plan_for_profile(profile, inventory).ok()?;
+        Self::blocking_fake_ip_conflict(&plan)
+    }
+
     /// Real SystemConfiguration change event for every takeover mode: drop
     /// cached resolver snapshots/answers so DNS follows the new network, then
     /// reconcile the mode that currently owns system traffic.
@@ -4277,9 +4304,27 @@ impl NetworkService {
         }
         if self.mode_owns(NetworkMode::TransparentProxy)
             && self.mode_state(NetworkMode::TransparentProxy) == ModeState::Connected
-            && !self.transparent_bridge_status().running
         {
-            self.mode_fail_connected(NetworkMode::TransparentProxy, "transparent_bridge_stopped");
+            if !self.transparent_bridge_status().running {
+                self.mode_fail_connected(
+                    NetworkMode::TransparentProxy,
+                    "transparent_bridge_stopped",
+                );
+            } else if let Ok(profile) = self.get_active_profile() {
+                if let Some(detail) = self.transparent_fake_ip_conflict(&profile).await {
+                    // A third-party TUN/interface started occupying the Fake-IP
+                    // range while Smart App Proxy is live: stop our host data
+                    // path (fail closed), keep third-party settings untouched,
+                    // and mark the mode error instead of pretending connected.
+                    self.runtime.begin_dns_ingress_stop();
+                    self.stop_transparent_bridge_inner().await;
+                    self.runtime.invalidate_dns_state_for_stop();
+                    self.mode_fail_connected(
+                        NetworkMode::TransparentProxy,
+                        &format!("fake_ip_address_conflict:{detail}"),
+                    );
+                }
+            }
         }
     }
 
@@ -6927,6 +6972,26 @@ mod tun_coexistence_service_tests {
         let own = NetworkService::observe_tun_journal(OwnResources::default(), None, &path);
         assert_eq!(own.journal_stage.as_deref(), Some("unreadable"));
         assert!(!own.journal_present && !own.journal_pending);
+    }
+
+    #[test]
+    fn fake_ip_overlap_finding_is_detected_for_transparent_preflight() {
+        use crate::route_coordinator::{ConflictFinding, ConflictScenario};
+        let mut plan = minimal_plan(TunConflictKind::NoConflict);
+        plan.findings.push(ConflictFinding {
+            scenario: ConflictScenario::FakeIpAddressOverlap,
+            classification: TunConflictKind::Explicit(
+                "fake_ip_route_conflict:198.18.0.0/15".to_owned(),
+            ),
+            summary: "第三方路由 198.18.0.0/15 占用 Fake-IP 地址池范围".to_owned(),
+            evidence: Vec::new(),
+        });
+        assert_eq!(
+            NetworkService::blocking_fake_ip_conflict(&plan).as_deref(),
+            Some("第三方路由 198.18.0.0/15 占用 Fake-IP 地址池范围")
+        );
+        let clean = minimal_plan(TunConflictKind::NoConflict);
+        assert!(NetworkService::blocking_fake_ip_conflict(&clean).is_none());
     }
 
     #[test]
