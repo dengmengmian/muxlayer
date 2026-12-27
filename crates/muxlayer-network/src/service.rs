@@ -4256,7 +4256,10 @@ impl NetworkService {
     }
 
     async fn transparent_fake_ip_conflict(&self, profile: &Profile) -> Option<String> {
-        if !profile.dns.fake_ip {
+        // Production services (armed watchdog = real desktop lifecycle) check
+        // live host topology. Injected test/embedded services do not own live
+        // system network state and use deterministic fixtures instead.
+        if !self.spawn_watchdog || !profile.dns.fake_ip {
             return None;
         }
         let inventory = self.collect_inventory().await.ok()?;
