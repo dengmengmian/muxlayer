@@ -10,6 +10,7 @@
 #import <NetworkExtension/NetworkExtension.h>
 #import <Security/Security.h>
 #import <SystemExtensions/SystemExtensions.h>
+#import <sys/stat.h>
 
 typedef void (*MuxTransparentCallback)(void *context, const char *json);
 
@@ -20,8 +21,14 @@ static id gRequestDelegate = nil;
 static OSSystemExtensionRequest *gActiveRequest = nil;
 static NETransparentProxyManager *gLastManager = nil;
 static NETunnelProviderSession *gLastSession = nil;
+static NSString *gManagerCacheExtensionId = nil;
 static BOOL gManagerCacheLoaded = NO;
+static uint64_t gManagerCacheGeneration = 0;
+static long gManagerCacheDbStamp = 0;
+static id gStatusObserver = nil;
 static NSLock *gTransparentCacheLock = nil;
+
+static void mux_debug(NSString *format, ...);
 
 static NSLock *mux_cache_lock(void) {
     static dispatch_once_t once;
@@ -31,32 +38,144 @@ static NSLock *mux_cache_lock(void) {
     return gTransparentCacheLock;
 }
 
-static void mux_set_manager_cache(NETransparentProxyManager * _Nullable manager) {
-    NETunnelProviderSession *session = manager ? (NETunnelProviderSession *)manager.connection : nil;
+static long mux_system_extension_db_stamp(void) {
+    struct stat info;
+    if (stat("/Library/SystemExtensions/db.plist", &info) != 0) {
+        return 0;
+    }
+    return (long)info.st_mtime ^ (long)info.st_size;
+}
+
+static uint64_t mux_cache_generation(void) {
     [mux_cache_lock() lock];
-    gLastManager = manager;
-    gLastSession = session;
-    gManagerCacheLoaded = YES;
+    uint64_t generation = gManagerCacheGeneration;
     [mux_cache_lock() unlock];
+    return generation;
+}
+
+static BOOL mux_cache_generation_matches(uint64_t generation) {
+    [mux_cache_lock() lock];
+    BOOL matches = (gManagerCacheGeneration == generation);
+    [mux_cache_lock() unlock];
+    return matches;
 }
 
 static void mux_clear_manager_cache(void) {
+    id oldObserver = nil;
     [mux_cache_lock() lock];
+    oldObserver = gStatusObserver;
+    gStatusObserver = nil;
     gLastManager = nil;
     gLastSession = nil;
+    gManagerCacheExtensionId = nil;
     gManagerCacheLoaded = NO;
+    gManagerCacheDbStamp = 0;
+    gManagerCacheGeneration += 1;
     [mux_cache_lock() unlock];
+    if (oldObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:oldObserver];
+    }
 }
 
-static void mux_get_manager_cache(BOOL *loaded,
+static void mux_set_manager_cache(NSString *extensionId,
+                                  NETransparentProxyManager * _Nullable manager) {
+    NETunnelProviderSession *session = manager ? (NETunnelProviderSession *)manager.connection : nil;
+    id observer = nil;
+    if (session) {
+        observer = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NEVPNStatusDidChangeNotification
+                        object:session
+                         queue:nil
+                    usingBlock:^(__unused NSNotification *note) {
+                        @autoreleasepool {
+                            mux_debug(@"cached connection status changed; refreshing preferences");
+                            mux_clear_manager_cache();
+                        }
+                    }];
+    }
+    long dbStamp = mux_system_extension_db_stamp();
+    id oldObserver = nil;
+    [mux_cache_lock() lock];
+    oldObserver = gStatusObserver;
+    gStatusObserver = observer;
+    gLastManager = manager;
+    gLastSession = session;
+    gManagerCacheExtensionId = [extensionId copy];
+    // A missing manager is cheap to re-check and must not hide preferences
+    // created outside this app; only a configured manager/session is cached.
+    gManagerCacheLoaded = (manager != nil);
+    gManagerCacheDbStamp = dbStamp;
+    gManagerCacheGeneration += 1;
+    [mux_cache_lock() unlock];
+    if (oldObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:oldObserver];
+    }
+}
+
+/// Reads the cached manager/session only when it belongs to `extensionId`
+/// and the system extension database has not changed since it was loaded.
+/// Any mismatch invalidates the cache so the next caller reloads preferences.
+static void mux_get_manager_cache(NSString *extensionId,
+                                  BOOL *loaded,
                                   NETransparentProxyManager * _Nullable * _Nonnull manager,
                                   NETunnelProviderSession * _Nullable * _Nonnull session) {
+    long dbStamp = mux_system_extension_db_stamp();
+    BOOL invalidate = NO;
     [mux_cache_lock() lock];
-    *loaded = gManagerCacheLoaded;
-    *manager = gLastManager;
-    *session = gLastSession;
+    if (gManagerCacheLoaded &&
+        (![gManagerCacheExtensionId isEqualToString:extensionId] ||
+         gManagerCacheDbStamp != dbStamp)) {
+        invalidate = YES;
+    }
+    BOOL usable = gManagerCacheLoaded && !invalidate;
+    *loaded = usable;
+    if (usable) {
+        *manager = gLastManager;
+        *session = gLastSession;
+    } else {
+        *manager = nil;
+        *session = nil;
+    }
     [mux_cache_lock() unlock];
+    if (invalidate) {
+        mux_clear_manager_cache();
+    }
 }
+
+#ifdef MUXLAYER_TRANSPARENT_HOST_TESTING
+uint64_t mux_transparent_host_test_cache_generation(void) {
+    return mux_cache_generation();
+}
+
+BOOL mux_transparent_host_test_cache_generation_matches(uint64_t generation) {
+    return mux_cache_generation_matches(generation);
+}
+
+void mux_transparent_host_test_cache_clear(void) {
+    mux_clear_manager_cache();
+}
+
+BOOL mux_transparent_host_test_cache_set_nil(const char *extension_id) {
+    if (!extension_id) {
+        return NO;
+    }
+    NSString *extensionId = [NSString stringWithUTF8String:extension_id];
+    mux_set_manager_cache(extensionId, nil);
+    return YES;
+}
+
+BOOL mux_transparent_host_test_cache_get_loaded(const char *extension_id) {
+    if (!extension_id) {
+        return NO;
+    }
+    NSString *extensionId = [NSString stringWithUTF8String:extension_id];
+    BOOL loaded = NO;
+    NETransparentProxyManager *manager = nil;
+    NETunnelProviderSession *session = nil;
+    mux_get_manager_cache(extensionId, &loaded, &manager, &session);
+    return loaded;
+}
+#endif
 
 static void mux_debug(NSString *format, ...) {
     if (!getenv("MUXLAYER_TRANSPARENT_HOST_DEBUG")) {
@@ -323,13 +442,14 @@ static void mux_find_manager(NSString *extensionId,
                                                 NSError * _Nullable error)) {
     NSString *requestedId = [extensionId copy];
     void (^completionCopy)(NETransparentProxyManager * _Nullable, NSError * _Nullable) = [completion copy];
+    uint64_t generation = mux_cache_generation();
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
     [NETransparentProxyManager loadAllFromPreferencesWithCompletionHandler:^(
         NSArray<NETransparentProxyManager *> *_Nullable managers, NSError *_Nullable error) {
         @autoreleasepool {
             if (error) {
-                completion(nil, error);
+                completionCopy(nil, error);
                 return;
             }
             NETransparentProxyManager *match = nil;
@@ -344,7 +464,11 @@ static void mux_find_manager(NSString *extensionId,
                     break;
                 }
             }
-            mux_set_manager_cache(match);
+            // A lifecycle operation or newer load invalidated this read while
+            // it was in flight: never let the stale completion repopulate cache.
+            if (mux_cache_generation_matches(generation)) {
+                mux_set_manager_cache(extensionId, match);
+            }
             completionCopy(match, nil);
         }
     }];
@@ -419,6 +543,7 @@ static NSString *mux_extension_error_code(NSError *error) {
 - (void)requestNeedsUserApproval:(OSSystemExtensionRequest *)request {
     gActivationState = @"needs_user_approval";
     gLastError = @"user_approval_required";
+    mux_clear_manager_cache();
     [self replyOnce:@{
         @"ok": @NO,
         @"state": @"needs_user_approval",
@@ -439,6 +564,7 @@ static NSString *mux_extension_error_code(NSError *error) {
             : @"activated";
     }
     gLastError = nil;
+    mux_clear_manager_cache();
     [self replyOnce:@{
         @"ok": @YES,
         @"state": gActivationState,
@@ -454,6 +580,7 @@ static NSString *mux_extension_error_code(NSError *error) {
         gActivationState = code;
     }
     gLastError = code;
+    mux_clear_manager_cache();
     NSMutableDictionary *payload = [mux_error_payload(error, code) mutableCopy];
     payload[@"state"] = gActivationState;
     [self replyOnce:payload];
@@ -557,7 +684,7 @@ void mux_transparent_host_status(const char *extension_id,
         BOOL loaded = NO;
         NETransparentProxyManager *manager = nil;
         NETunnelProviderSession *session = nil;
-        mux_get_manager_cache(&loaded, &manager, &session);
+        mux_get_manager_cache(extensionId, &loaded, &manager, &session);
         if (loaded) {
             mux_transparent_host_reply_status(callback, context, extensionId, embedded,
                                               embeddedVersion, embeddedCdhash, embeddedTeam,
@@ -569,7 +696,7 @@ void mux_transparent_host_status(const char *extension_id,
                 BOOL cacheLoaded = NO;
                 NETransparentProxyManager *cachedManager = nil;
                 NETunnelProviderSession *cachedSession = nil;
-                mux_get_manager_cache(&cacheLoaded, &cachedManager, &cachedSession);
+                mux_get_manager_cache(extensionId, &cacheLoaded, &cachedManager, &cachedSession);
                 mux_transparent_host_reply_status(callback, context, extensionId, embedded,
                                                   embeddedVersion, embeddedCdhash, embeddedTeam,
                                                   installed, entitlement,
@@ -717,7 +844,7 @@ void mux_transparent_host_start(const char *extension_id, const char *options_js
                 return;
             }
             mux_debug(@"save preferences ok; connection class=%@", NSStringFromClass([target.connection class]));
-            mux_set_manager_cache(target);
+            mux_set_manager_cache(extensionId, target);
             NETunnelProviderSession *session = (NETunnelProviderSession *)target.connection;
             mux_start_tunnel_with_options(session, options, callback, context, 0);
             }
@@ -752,7 +879,12 @@ void mux_transparent_host_stop_cached(const char *extension_id) {
     @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
-    NETransparentProxyManager *manager = gLastManager;
+    NETransparentProxyManager *manager = nil;
+    NETunnelProviderSession *session = nil;
+    [mux_cache_lock() lock];
+    manager = gLastManager;
+    session = gLastSession;
+    [mux_cache_lock() unlock];
     if (!manager) {
         return;
     }
@@ -761,10 +893,6 @@ void mux_transparent_host_stop_cached(const char *extension_id) {
         ![((NETunnelProviderProtocol *)protocol).providerBundleIdentifier isEqualToString:extensionId]) {
         return;
     }
-    NETunnelProviderSession *session = nil;
-    [mux_cache_lock() lock];
-    session = gLastSession;
-    [mux_cache_lock() unlock];
     if (session) {
         [session stopTunnel];
     }
