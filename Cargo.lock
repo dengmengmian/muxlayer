@@ -2199,6 +2199,7 @@ dependencies = [
  "meshvia-types",
  "muxlayer-native-tun",
  "nix",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-native-certs",

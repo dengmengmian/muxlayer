@@ -1533,24 +1533,23 @@ async fn resolve_host_loop_safe(host: &str, fallback: &[SocketAddr]) -> NetworkR
             IpAddr::V6(Ipv6Addr::LOCALHOST),
         ]);
     }
-    let resolvers = load_system_resolvers().await;
-    let mut servers: Vec<SocketAddr> = select_system_servers(&resolvers, &bare)
-        .into_iter()
+    // Prefer the captured physical snapshot when Native TUN supplied one;
+    // then append live system resolvers not already present. This keeps DoH /
+    // DoT bootstrap resolution loop-safe even when live scutil is polluted.
+    let mut servers: Vec<SocketAddr> = fallback
+        .iter()
+        .copied()
         .filter(|address| !is_virtual_tun_dns(address.ip()))
         .collect();
-    if servers.is_empty() {
-        servers = resolvers
-            .default
-            .into_iter()
-            .filter(|address| !is_virtual_tun_dns(address.ip()))
-            .collect();
+    let resolvers = load_system_resolvers().await;
+    let mut live = select_system_servers(&resolvers, &bare);
+    if live.is_empty() {
+        live = resolvers.default;
     }
-    if servers.is_empty() {
-        servers = fallback
-            .iter()
-            .copied()
-            .filter(|address| !is_virtual_tun_dns(address.ip()))
-            .collect();
+    for address in live {
+        if !is_virtual_tun_dns(address.ip()) && !servers.contains(&address) {
+            servers.push(address);
+        }
     }
     if servers.is_empty() {
         return Err(NetworkError::new(
@@ -1604,6 +1603,12 @@ async fn build_doh_client(
         .connect_timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::limited(3))
         .user_agent("MuxLayer-Network/2.0");
+    #[cfg(test)]
+    for der in test_tls_roots() {
+        if let Ok(certificate) = reqwest::Certificate::from_der(&der) {
+            builder = builder.add_root_certificate(certificate);
+        }
+    }
     if let Ok(url) = reqwest::Url::parse(server.address.trim()) {
         if let Some(host) = url.host_str() {
             let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -1727,24 +1732,36 @@ async fn query_tcp_at(
 }
 
 fn dot_tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            let native = rustls_native_certs::load_native_certs();
-            for certificate in native.certs {
-                let _ = roots.add(certificate);
-            }
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            Arc::new(
-                rustls::ClientConfig::builder_with_provider(provider)
-                    .with_safe_default_protocol_versions()
-                    .expect("tls versions")
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            )
-        })
-        .clone()
+    #[cfg(not(test))]
+    {
+        static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+        return CONFIG
+            .get_or_init(|| build_dot_tls_config(Vec::new()))
+            .clone();
+    }
+    #[cfg(test)]
+    {
+        build_dot_tls_config(test_tls_roots())
+    }
+}
+
+fn build_dot_tls_config(extra_roots: Vec<Vec<u8>>) -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for certificate in native.certs {
+        let _ = roots.add(certificate);
+    }
+    for der in extra_roots {
+        let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("tls versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 async fn query_dot(
@@ -2107,6 +2124,25 @@ fn reject_virtual_upstream(address: SocketAddr) -> NetworkResult<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+static TEST_TLS_ROOTS: StdMutex<Vec<Vec<u8>>> = StdMutex::new(Vec::new());
+
+#[cfg(test)]
+fn install_test_tls_root(der: Vec<u8>) {
+    TEST_TLS_ROOTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(der);
+}
+
+#[cfg(test)]
+fn test_tls_roots() -> Vec<Vec<u8>> {
+    TEST_TLS_ROOTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 pub fn parse_scutil_dns(text: &str) -> SystemDnsResolvers {
@@ -3757,5 +3793,268 @@ mod tests {
             .unwrap();
         assert_eq!(after.addresses, vec!["10.0.0.2".to_owned()]);
         assert!(!after.cached);
+    }
+    struct TlsTestAuthority {
+        ca_der: rustls::pki_types::CertificateDer<'static>,
+        key: rcgen::KeyPair,
+    }
+
+    impl TlsTestAuthority {
+        fn generate() -> Self {
+            let key = rcgen::KeyPair::generate().expect("CA key");
+            let mut params = rcgen::CertificateParams::new(Vec::new()).expect("CA params");
+            let mut name = rcgen::DistinguishedName::new();
+            name.push(rcgen::DnType::CommonName, "MuxLayer DNS Test CA");
+            params.distinguished_name = name;
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params.key_usages = vec![
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::CrlSign,
+            ];
+            params.not_before = rcgen::date_time_ymd(2024, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2036, 1, 1);
+            let certificate = params.self_signed(&key).expect("self-signed CA");
+            Self {
+                ca_der: certificate.der().clone(),
+                key,
+            }
+        }
+
+        fn server_config(&self, host: &str) -> Arc<rustls::ServerConfig> {
+            let key = rcgen::KeyPair::generate().expect("leaf key");
+            let mut params =
+                rcgen::CertificateParams::new(vec![host.to_owned()]).expect("leaf params");
+            let mut name = rcgen::DistinguishedName::new();
+            name.push(rcgen::DnType::CommonName, host);
+            params.distinguished_name = name;
+            params.is_ca = rcgen::IsCa::ExplicitNoCa;
+            params.key_usages = vec![
+                rcgen::KeyUsagePurpose::DigitalSignature,
+                rcgen::KeyUsagePurpose::KeyEncipherment,
+            ];
+            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+            params.not_before = rcgen::date_time_ymd(2024, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2036, 1, 1);
+            let issuer = rcgen::Issuer::from_ca_cert_der(&self.ca_der, &self.key).expect("issuer");
+            let leaf = params.signed_by(&key, &issuer).expect("leaf");
+            let chain = vec![leaf.der().clone(), self.ca_der.clone()];
+            let private = rustls::pki_types::PrivateKeyDer::Pkcs8(
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
+            );
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            Arc::new(
+                rustls::ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .expect("tls versions")
+                    .with_no_client_auth()
+                    .with_single_cert(chain, private)
+                    .expect("server config"),
+            )
+        }
+    }
+
+    fn build_test_dns_response(query: &[u8]) -> Option<Vec<u8>> {
+        let (qname, _qtype, question_end) = parse_question_parts(query)?;
+        let mut response = Vec::new();
+        response.extend_from_slice(&query[0..2]);
+        response.extend_from_slice(&0x8180u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&query[12..question_end]);
+        response.extend_from_slice(&test_answer_record(&qname, 1, 30, &[10, 9, 9, 9]));
+        Some(response)
+    }
+
+    struct TestTlsServer {
+        addr: SocketAddr,
+        cancel: tokio_util::sync::CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for TestTlsServer {
+        fn drop(&mut self) {
+            self.cancel.cancel();
+            self.task.abort();
+        }
+    }
+
+    async fn spawn_dot_server(host: &str, authority: &TlsTestAuthority) -> TestTlsServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(authority.server_config(host));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = listener.accept() => result,
+                };
+                let Ok((stream, _)) = accepted else { break };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    loop {
+                        let mut len = [0u8; 2];
+                        if tls.read_exact(&mut len).await.is_err() {
+                            break;
+                        }
+                        let length = u16::from_be_bytes(len) as usize;
+                        if length == 0 || length > MAX_DNS_MESSAGE {
+                            break;
+                        }
+                        let mut query = vec![0u8; length];
+                        if tls.read_exact(&mut query).await.is_err() {
+                            break;
+                        }
+                        let Some(response) = build_test_dns_response(&query) else {
+                            break;
+                        };
+                        if tls
+                            .write_all(&(response.len() as u16).to_be_bytes())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if tls.write_all(&response).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        TestTlsServer { addr, cancel, task }
+    }
+
+    async fn spawn_doh_server(host: &str, authority: &TlsTestAuthority) -> TestTlsServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(authority.server_config(host));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = token.cancelled() => break,
+                    result = listener.accept() => result,
+                };
+                let Ok((stream, _)) = accepted else { break };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    loop {
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                            if tls.read_exact(&mut byte).await.is_err() {
+                                return;
+                            }
+                            head.push(byte[0]);
+                        }
+                        let text = String::from_utf8_lossy(&head);
+                        let mut content_length = 0usize;
+                        for line in text.lines() {
+                            if let Some(value) = line.strip_prefix("content-length:") {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if content_length == 0 || content_length > MAX_DNS_MESSAGE {
+                            return;
+                        }
+                        let mut query = vec![0u8; content_length];
+                        if tls.read_exact(&mut query).await.is_err() {
+                            return;
+                        }
+                        let Some(response) = build_test_dns_response(&query) else {
+                            return;
+                        };
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            response.len()
+                        );
+                        if tls.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if tls.write_all(&response).await.is_err() {
+                            return;
+                        }
+                        let _ = tls.shutdown().await;
+                        return;
+                    }
+                });
+            }
+        });
+        TestTlsServer { addr, cancel, task }
+    }
+
+    #[tokio::test]
+    async fn doh_and_dot_resolve_locally_and_use_captured_physical_fallback() {
+        let authority = TlsTestAuthority::generate();
+        install_test_tls_root(authority.ca_der.to_vec());
+        let fallback_dns = spawn_dns_server(vec!["127.0.0.1".parse().unwrap()], 0).await;
+        let doh = spawn_doh_server("doh.test", &authority).await;
+        let dot = spawn_dot_server("dot.test", &authority).await;
+
+        let doh_runtime = DnsRuntime::new(DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![DnsServer {
+                id: "doh".to_owned(),
+                name: "doh".to_owned(),
+                protocol: DnsServerProtocol::Doh,
+                address: format!("https://doh.test:{}/dns-query", doh.addr.port()),
+                via: None,
+            }],
+            cache: false,
+            ipv6: false,
+            ..DnsConfig::default()
+        });
+        assert!(doh_runtime.config().validate().is_empty());
+        doh_runtime.set_coexistence_dns(&[], &[fallback_dns.addr.to_string()]);
+        *doh_runtime
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((Instant::now(), SystemDnsResolvers::default()));
+        let answer = doh_runtime
+            .resolve_record("www.doh.test", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(answer.addresses, vec!["10.9.9.9".to_owned()]);
+        assert!(answer.source.contains("doh"));
+
+        let dot_runtime = DnsRuntime::new(DnsConfig {
+            default_route: DnsRoute::Direct,
+            servers: vec![DnsServer {
+                id: "dot".to_owned(),
+                name: "dot".to_owned(),
+                protocol: DnsServerProtocol::Dot,
+                address: format!("dot.test:{}", dot.addr.port()),
+                via: None,
+            }],
+            cache: false,
+            ipv6: false,
+            ..DnsConfig::default()
+        });
+        assert!(dot_runtime.config().validate().is_empty());
+        dot_runtime.set_coexistence_dns(&[], &[fallback_dns.addr.to_string()]);
+        *dot_runtime
+            .system_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((Instant::now(), SystemDnsResolvers::default()));
+        let answer = dot_runtime
+            .resolve_record("www.dot.test", 1, None, false)
+            .await
+            .unwrap();
+        assert_eq!(answer.addresses, vec!["10.9.9.9".to_owned()]);
+        assert!(answer.source.contains("dot"));
+        assert!(fallback_dns.queries.load(Ordering::SeqCst) >= 2);
     }
 }

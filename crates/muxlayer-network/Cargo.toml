@@ -41,6 +41,7 @@ nix = { version = "0.31", features = ["user"] }
 security-framework.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 smoltcp.workspace = true
 tokio = { workspace = true, features = ["full"] }
 
