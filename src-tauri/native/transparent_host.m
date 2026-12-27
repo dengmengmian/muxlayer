@@ -19,6 +19,44 @@ static NSString *gLastError = nil;
 static id gRequestDelegate = nil;
 static OSSystemExtensionRequest *gActiveRequest = nil;
 static NETransparentProxyManager *gLastManager = nil;
+static NETunnelProviderSession *gLastSession = nil;
+static BOOL gManagerCacheLoaded = NO;
+static NSLock *gTransparentCacheLock = nil;
+
+static NSLock *mux_cache_lock(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gTransparentCacheLock = [[NSLock alloc] init];
+    });
+    return gTransparentCacheLock;
+}
+
+static void mux_set_manager_cache(NETransparentProxyManager * _Nullable manager) {
+    NETunnelProviderSession *session = manager ? (NETunnelProviderSession *)manager.connection : nil;
+    [mux_cache_lock() lock];
+    gLastManager = manager;
+    gLastSession = session;
+    gManagerCacheLoaded = YES;
+    [mux_cache_lock() unlock];
+}
+
+static void mux_clear_manager_cache(void) {
+    [mux_cache_lock() lock];
+    gLastManager = nil;
+    gLastSession = nil;
+    gManagerCacheLoaded = NO;
+    [mux_cache_lock() unlock];
+}
+
+static void mux_get_manager_cache(BOOL *loaded,
+                                  NETransparentProxyManager * _Nullable * _Nonnull manager,
+                                  NETunnelProviderSession * _Nullable * _Nonnull session) {
+    [mux_cache_lock() lock];
+    *loaded = gManagerCacheLoaded;
+    *manager = gLastManager;
+    *session = gLastSession;
+    [mux_cache_lock() unlock];
+}
 
 static void mux_debug(NSString *format, ...) {
     if (!getenv("MUXLAYER_TRANSPARENT_HOST_DEBUG")) {
@@ -32,16 +70,18 @@ static void mux_debug(NSString *format, ...) {
 }
 
 static void mux_reply(MuxTransparentCallback callback, void *context, NSDictionary *payload) {
-    if (!callback) {
-        return;
+    @autoreleasepool {
+        if (!callback) {
+            return;
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+        if (!data) {
+            callback(context, "{\"ok\":false,\"error\":\"host_serialize_failed\"}");
+            return;
+        }
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        callback(context, text.UTF8String ?: "{}");
     }
-    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
-    if (!data) {
-        callback(context, "{\"ok\":false,\"error\":\"host_serialize_failed\"}");
-        return;
-    }
-    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    callback(context, text.UTF8String ?: "{}");
 }
 
 static NSString *mux_host_bundle_id(void) {
@@ -281,27 +321,35 @@ static NSString *mux_connection_state_name(NEVPNStatus status) {
 static void mux_find_manager(NSString *extensionId,
                              void (^completion)(NETransparentProxyManager * _Nullable manager,
                                                 NSError * _Nullable error)) {
+    NSString *requestedId = [extensionId copy];
+    void (^completionCopy)(NETransparentProxyManager * _Nullable, NSError * _Nullable) = [completion copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
     [NETransparentProxyManager loadAllFromPreferencesWithCompletionHandler:^(
         NSArray<NETransparentProxyManager *> *_Nullable managers, NSError *_Nullable error) {
-        if (error) {
-            completion(nil, error);
-            return;
-        }
-        NETransparentProxyManager *match = nil;
-        for (NETransparentProxyManager *manager in managers) {
-            NEVPNProtocol *protocol = manager.protocolConfiguration;
-            if (![protocol isKindOfClass:[NETunnelProviderProtocol class]]) {
-                continue;
+        @autoreleasepool {
+            if (error) {
+                completion(nil, error);
+                return;
             }
-            NETunnelProviderProtocol *provider = (NETunnelProviderProtocol *)protocol;
-            if ([provider.providerBundleIdentifier isEqualToString:extensionId]) {
-                match = manager;
-                break;
+            NETransparentProxyManager *match = nil;
+            for (NETransparentProxyManager *manager in managers) {
+                NEVPNProtocol *protocol = manager.protocolConfiguration;
+                if (![protocol isKindOfClass:[NETunnelProviderProtocol class]]) {
+                    continue;
+                }
+                NETunnelProviderProtocol *provider = (NETunnelProviderProtocol *)protocol;
+                if ([provider.providerBundleIdentifier isEqualToString:requestedId]) {
+                    match = manager;
+                    break;
+                }
             }
+            mux_set_manager_cache(match);
+            completionCopy(match, nil);
         }
-        gLastManager = match;
-        completion(match, nil);
     }];
+        }
+    });
 }
 
 static NSDictionary *mux_error_payload(NSError *error, NSString *fallback) {
@@ -432,71 +480,109 @@ static void mux_submit_request(NSString *extensionId, NSString *kind,
     [[OSSystemExtensionManager sharedManager] submitRequest:request];
 }
 
+static void mux_transparent_host_reply_status(MuxTransparentCallback callback,
+                                               void *context,
+                                               NSString *extensionId,
+                                               BOOL embedded,
+                                               NSString *embeddedVersion,
+                                               NSString *embeddedCdhash,
+                                               NSString *embeddedTeam,
+                                               NSDictionary *installed,
+                                               BOOL entitlement,
+                                               NETransparentProxyManager * _Nullable manager,
+                                               NETunnelProviderSession * _Nullable session,
+                                               NSError * _Nullable error) {
+    NSMutableDictionary *payload = [@{
+        @"host_bundle_id": mux_host_bundle_id(),
+        @"extension_bundle_id": extensionId,
+        @"embedded": @(embedded),
+        @"host_entitlement": @(entitlement),
+        @"system_extension_install_entitlement": @(mux_host_has_system_extension_install_entitlement()),
+        @"activation_state": gActivationState ?: kMuxActivationStateUnknown,
+        @"configured": @(manager != nil),
+        @"enabled": @(manager != nil && manager.isEnabled),
+        @"connection_state": session ? mux_connection_state_name(session.status) : (manager ? @"invalid" : @"unconfigured"),
+        @"embedded_version": embeddedVersion ?: (id)[NSNull null],
+        @"embedded_cdhash": embeddedCdhash ?: (id)[NSNull null],
+        @"installed_found": installed[@"found"] ?: @NO,
+        @"installed_version": installed[@"version"] ?: (id)[NSNull null],
+        @"installed_cdhash": installed[@"cdhash"] ?: (id)[NSNull null],
+        @"installed_state": installed[@"state"] ?: @"unavailable",
+        @"installed_origin": installed[@"origin"] ?: (id)[NSNull null],
+        @"identity_match": installed[@"identity_match"] ?: @NO,
+        @"identity_state": installed[@"identity_state"] ?: @"unverified",
+    } mutableCopy];
+    if (gLastError) {
+        payload[@"last_error"] = gLastError;
+    }
+    if (error) {
+        payload[@"load_error"] = @{@"domain": error.domain ?: @"", @"code": @(error.code), @"message": error.localizedDescription ?: @""};
+    }
+    mux_reply(callback, context, payload);
+}
+
 void mux_transparent_host_status(const char *extension_id,
                                  MuxTransparentCallback callback, void *context) {
-    NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
-    NSString *extensionId = mux_extension_id(requested);
-    NSString *embeddedPath = mux_embedded_extension_path(extensionId);
-    BOOL embedded = embeddedPath != nil;
-    NSString *embeddedVersion = nil;
-    NSString *embeddedCdhash = nil;
-    NSString *embeddedTeam = nil;
-    if (embedded) {
-        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
-            [embeddedPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
-        if ([plist[@"CFBundleShortVersionString"] isKindOfClass:[NSString class]]) {
-            embeddedVersion = plist[@"CFBundleShortVersionString"];
+    @autoreleasepool {
+        NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
+        NSString *extensionId = mux_extension_id(requested);
+        NSString *embeddedPath = mux_embedded_extension_path(extensionId);
+        BOOL embedded = embeddedPath != nil;
+        NSString *embeddedVersion = nil;
+        NSString *embeddedCdhash = nil;
+        NSString *embeddedTeam = nil;
+        if (embedded) {
+            NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+                [embeddedPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+            if ([plist[@"CFBundleShortVersionString"] isKindOfClass:[NSString class]]) {
+                embeddedVersion = plist[@"CFBundleShortVersionString"];
+            }
+            NSDictionary *codeInfo = mux_static_code_info(embeddedPath);
+            if ([codeInfo[@"unique"] isKindOfClass:[NSData class]]) {
+                embeddedCdhash = mux_hex_string(codeInfo[@"unique"]);
+            }
+            if ([codeInfo[@"teamid"] isKindOfClass:[NSString class]]) {
+                embeddedTeam = codeInfo[@"teamid"];
+            }
         }
-        NSDictionary *codeInfo = mux_static_code_info(embeddedPath);
-        if ([codeInfo[@"unique"] isKindOfClass:[NSData class]]) {
-            embeddedCdhash = mux_hex_string(codeInfo[@"unique"]);
+        NSDictionary *installed = embedded
+            ? mux_installed_extension_identity(extensionId, embeddedCdhash, embeddedVersion, embeddedTeam)
+            : @{
+                @"found": @NO,
+                @"state": @"not_installed",
+                @"identity_match": @NO,
+                @"identity_state": @"embedded_unavailable",
+            };
+        BOOL entitlement = mux_host_has_network_extension_entitlement();
+        BOOL loaded = NO;
+        NETransparentProxyManager *manager = nil;
+        NETunnelProviderSession *session = nil;
+        mux_get_manager_cache(&loaded, &manager, &session);
+        if (loaded) {
+            mux_transparent_host_reply_status(callback, context, extensionId, embedded,
+                                              embeddedVersion, embeddedCdhash, embeddedTeam,
+                                              installed, entitlement, manager, session, nil);
+            return;
         }
-        if ([codeInfo[@"teamid"] isKindOfClass:[NSString class]]) {
-            embeddedTeam = codeInfo[@"teamid"];
-        }
+        mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable fresh, NSError *_Nullable error) {
+            @autoreleasepool {
+                BOOL cacheLoaded = NO;
+                NETransparentProxyManager *cachedManager = nil;
+                NETunnelProviderSession *cachedSession = nil;
+                mux_get_manager_cache(&cacheLoaded, &cachedManager, &cachedSession);
+                mux_transparent_host_reply_status(callback, context, extensionId, embedded,
+                                                  embeddedVersion, embeddedCdhash, embeddedTeam,
+                                                  installed, entitlement,
+                                                  cacheLoaded ? cachedManager : fresh,
+                                                  cacheLoaded ? cachedSession : nil, error);
+            }
+        });
     }
-    NSDictionary *installed = embedded
-        ? mux_installed_extension_identity(extensionId, embeddedCdhash, embeddedVersion, embeddedTeam)
-        : @{
-            @"found": @NO,
-            @"state": @"not_installed",
-            @"identity_match": @NO,
-            @"identity_state": @"embedded_unavailable",
-        };
-    BOOL entitlement = mux_host_has_network_extension_entitlement();
-    mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable manager, NSError *_Nullable error) {
-        NSMutableDictionary *payload = [@{
-            @"host_bundle_id": mux_host_bundle_id(),
-            @"extension_bundle_id": extensionId,
-            @"embedded": @(embedded),
-            @"host_entitlement": @(entitlement),
-            @"system_extension_install_entitlement": @(mux_host_has_system_extension_install_entitlement()),
-            @"activation_state": gActivationState ?: kMuxActivationStateUnknown,
-            @"configured": @(manager != nil),
-            @"enabled": @(manager != nil && manager.isEnabled),
-            @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
-            @"embedded_version": embeddedVersion ?: (id)[NSNull null],
-            @"embedded_cdhash": embeddedCdhash ?: (id)[NSNull null],
-            @"installed_found": installed[@"found"] ?: @NO,
-            @"installed_version": installed[@"version"] ?: (id)[NSNull null],
-            @"installed_cdhash": installed[@"cdhash"] ?: (id)[NSNull null],
-            @"installed_state": installed[@"state"] ?: @"unavailable",
-            @"installed_origin": installed[@"origin"] ?: (id)[NSNull null],
-            @"identity_match": installed[@"identity_match"] ?: @NO,
-            @"identity_state": installed[@"identity_state"] ?: @"unverified",
-        } mutableCopy];
-        if (gLastError) {
-            payload[@"last_error"] = gLastError;
-        }
-        if (error) {
-            payload[@"load_error"] = @{@"domain": error.domain ?: @"", @"code": @(error.code), @"message": error.localizedDescription ?: @""};
-        }
-        mux_reply(callback, context, payload);
-    });
 }
 
 void mux_transparent_host_activate(const char *extension_id,
                                    MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     if (!mux_extension_embedded(extensionId)) {
@@ -521,15 +607,20 @@ void mux_transparent_host_activate(const char *extension_id,
         return;
     }
     gActivationState = @"requesting";
+    mux_clear_manager_cache();
     mux_submit_request(extensionId, @"activate", callback, context);
+    }
 }
 
 void mux_transparent_host_deactivate(const char *extension_id,
                                      MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     gActivationState = @"deactivating";
+    mux_clear_manager_cache();
     mux_submit_request(extensionId, @"deactivate", callback, context);
+    }
 }
 
 static void mux_start_tunnel_with_options(NETunnelProviderSession *session,
@@ -537,6 +628,7 @@ static void mux_start_tunnel_with_options(NETunnelProviderSession *session,
                                           MuxTransparentCallback callback,
                                           void *context,
                                           int attempt) {
+    @autoreleasepool {
     NEVPNStatus status = session.status;
     if (status == NEVPNStatusConnected || status == NEVPNStatusConnecting ||
         status == NEVPNStatusReasserting || status == NEVPNStatusDisconnecting) {
@@ -554,7 +646,9 @@ static void mux_start_tunnel_with_options(NETunnelProviderSession *session,
         [session stopTunnel];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), ^{
-            mux_start_tunnel_with_options(session, options, callback, context, attempt + 1);
+            @autoreleasepool {
+                mux_start_tunnel_with_options(session, options, callback, context, attempt + 1);
+            }
         });
         return;
     }
@@ -571,10 +665,12 @@ static void mux_start_tunnel_with_options(NETunnelProviderSession *session,
         @"state": @"starting",
         @"connection_state": mux_connection_state_name(session.status),
     });
+    }
 }
 
 void mux_transparent_host_start(const char *extension_id, const char *options_json,
                                 MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     NSData *optionsData = [NSData dataWithBytes:options_json length:strlen(options_json)];
@@ -614,20 +710,25 @@ void mux_transparent_host_start(const char *extension_id, const char *options_js
         }
         target.enabled = YES;
         [target saveToPreferencesWithCompletionHandler:^(NSError *_Nullable saveError) {
+            @autoreleasepool {
             if (saveError) {
                 mux_debug(@"save preferences failed: %@ %ld %@", saveError.domain, (long)saveError.code, saveError.localizedDescription);
                 mux_reply(callback, context, mux_error_payload(saveError, @"preferences_save_failed"));
                 return;
             }
             mux_debug(@"save preferences ok; connection class=%@", NSStringFromClass([target.connection class]));
+            mux_set_manager_cache(target);
             NETunnelProviderSession *session = (NETunnelProviderSession *)target.connection;
             mux_start_tunnel_with_options(session, options, callback, context, 0);
+            }
         }];
     });
+    }
 }
 
 void mux_transparent_host_stop(const char *extension_id,
                                MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable manager, NSError *_Nullable error) {
@@ -644,9 +745,11 @@ void mux_transparent_host_stop(const char *extension_id,
             @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
         });
     });
+    }
 }
 
 void mux_transparent_host_stop_cached(const char *extension_id) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     NETransparentProxyManager *manager = gLastManager;
@@ -658,12 +761,20 @@ void mux_transparent_host_stop_cached(const char *extension_id) {
         ![((NETunnelProviderProtocol *)protocol).providerBundleIdentifier isEqualToString:extensionId]) {
         return;
     }
-    [(NETunnelProviderSession *)manager.connection stopTunnel];
+    NETunnelProviderSession *session = nil;
+    [mux_cache_lock() lock];
+    session = gLastSession;
+    [mux_cache_lock() unlock];
+    if (session) {
+        [session stopTunnel];
+    }
     mux_debug(@"stop tunnel requested from cached manager");
+    }
 }
 
 void mux_transparent_host_remove(const char *extension_id,
                                  MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     mux_find_manager(extensionId, ^(NETransparentProxyManager *_Nullable manager, NSError *_Nullable error) {
@@ -677,17 +788,22 @@ void mux_transparent_host_remove(const char *extension_id,
         }
         [(NETunnelProviderSession *)manager.connection stopTunnel];
         [manager removeFromPreferencesWithCompletionHandler:^(NSError *_Nullable removeError) {
-            if (removeError) {
-                mux_reply(callback, context, mux_error_payload(removeError, @"preferences_remove_failed"));
-                return;
+            @autoreleasepool {
+                if (removeError) {
+                    mux_reply(callback, context, mux_error_payload(removeError, @"preferences_remove_failed"));
+                    return;
+                }
+                mux_clear_manager_cache();
+                mux_reply(callback, context, @{@"ok": @YES, @"state": @"removed"});
             }
-            mux_reply(callback, context, @{@"ok": @YES, @"state": @"removed"});
         }];
     });
+    }
 }
 
 void mux_transparent_host_send_message(const char *extension_id, const char *message_json,
                                        MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_extension_id(requested);
     NSString *message = message_json ? [NSString stringWithUTF8String:message_json] : nil;
@@ -709,22 +825,25 @@ void mux_transparent_host_send_message(const char *extension_id, const char *mes
         BOOL sent = [session sendProviderMessage:[message dataUsingEncoding:NSUTF8StringEncoding]
                                    returnError:&sendError
                                  responseHandler:^(NSData *_Nullable responseData) {
-            if (!responseData) {
-                mux_reply(callback, context, @{@"ok": @NO, @"error": @"provider_no_reply"});
-                return;
-            }
-            NSString *response = [[NSString alloc] initWithData:responseData encoding:NSUTF8StringEncoding];
-            NSData *parsed = [NSJSONSerialization JSONObjectWithData:responseData options:0 error:NULL];
-            if (parsed) {
-                mux_reply(callback, context, @{@"ok": @YES, @"response": parsed});
-            } else {
-                mux_reply(callback, context, @{@"ok": @NO, @"error": @"provider_invalid_reply", @"raw": response ?: @""});
+            @autoreleasepool {
+                if (!responseData) {
+                    mux_reply(callback, context, @{@"ok": @NO, @"error": @"provider_no_reply"});
+                    return;
+                }
+                NSString *response = [[NSString alloc] initWithData:responseData encoding:NSUTF8StringEncoding];
+                NSData *parsed = [NSJSONSerialization JSONObjectWithData:responseData options:0 error:NULL];
+                if (parsed) {
+                    mux_reply(callback, context, @{@"ok": @YES, @"response": parsed});
+                } else {
+                    mux_reply(callback, context, @{@"ok": @NO, @"error": @"provider_invalid_reply", @"raw": response ?: @""});
+                }
             }
         }];
         if (!sent) {
             mux_reply(callback, context, mux_error_payload(sendError, @"provider_message_failed"));
         }
     });
+    }
 }
 // ── Native Packet Tunnel host lifecycle (TUN mode) ─────────────────────
 //
@@ -780,27 +899,35 @@ static BOOL mux_host_has_packet_tunnel_entitlement(void) {
 static void mux_find_tun_manager(NSString *extensionId,
                                  void (^completion)(NETunnelProviderManager * _Nullable manager,
                                                     NSError * _Nullable error)) {
+    NSString *requestedId = [extensionId copy];
+    void (^completionCopy)(NETunnelProviderManager * _Nullable, NSError * _Nullable) = [completion copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
     [NETunnelProviderManager loadAllFromPreferencesWithCompletionHandler:^(
         NSArray<NETunnelProviderManager *> *_Nullable managers, NSError *_Nullable error) {
-        if (error) {
-            completion(nil, error);
-            return;
-        }
-        NETunnelProviderManager *match = nil;
-        for (NETunnelProviderManager *manager in managers) {
-            NEVPNProtocol *protocol = manager.protocolConfiguration;
-            if (![protocol isKindOfClass:[NETunnelProviderProtocol class]]) {
-                continue;
+        @autoreleasepool {
+            if (error) {
+                completion(nil, error);
+                return;
             }
-            NETunnelProviderProtocol *provider = (NETunnelProviderProtocol *)protocol;
-            if ([provider.providerBundleIdentifier isEqualToString:extensionId]) {
-                match = manager;
-                break;
+            NETunnelProviderManager *match = nil;
+            for (NETunnelProviderManager *manager in managers) {
+                NEVPNProtocol *protocol = manager.protocolConfiguration;
+                if (![protocol isKindOfClass:[NETunnelProviderProtocol class]]) {
+                    continue;
+                }
+                NETunnelProviderProtocol *provider = (NETunnelProviderProtocol *)protocol;
+                if ([provider.providerBundleIdentifier isEqualToString:requestedId]) {
+                    match = manager;
+                    break;
+                }
             }
+            gLastTunManager = match;
+            completionCopy(match, nil);
         }
-        gLastTunManager = match;
-        completion(match, nil);
     }];
+        }
+    });
 }
 
 @interface MuxTunExtensionRequestDelegate : NSObject <OSSystemExtensionRequestDelegate>
@@ -889,6 +1016,7 @@ static void mux_tun_submit_request(NSString *extensionId, NSString *kind,
 
 void mux_tun_host_status(const char *extension_id,
                          MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_tun_extension_id(requested);
     BOOL embedded = mux_extension_embedded(extensionId);
@@ -914,10 +1042,12 @@ void mux_tun_host_status(const char *extension_id,
         }
         mux_reply(callback, context, payload);
     });
+    }
 }
 
 void mux_tun_host_activate(const char *extension_id,
                            MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_tun_extension_id(requested);
     if (!mux_extension_embedded(extensionId)) {
@@ -953,10 +1083,12 @@ void mux_tun_host_activate(const char *extension_id,
     }
     gTunActivationState = @"requesting";
     mux_tun_submit_request(extensionId, @"activate", callback, context);
+    }
 }
 
 void mux_tun_host_start(const char *extension_id, const char *options_json,
                         MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_tun_extension_id(requested);
     NSData *optionsData = [NSData dataWithBytes:options_json length:strlen(options_json)];
@@ -990,18 +1122,22 @@ void mux_tun_host_start(const char *extension_id, const char *options_json,
         }
         target.enabled = YES;
         [target saveToPreferencesWithCompletionHandler:^(NSError *_Nullable saveError) {
+            @autoreleasepool {
             if (saveError) {
                 mux_reply(callback, context, mux_error_payload(saveError, @"preferences_save_failed"));
                 return;
             }
             NETunnelProviderSession *session = (NETunnelProviderSession *)target.connection;
             mux_start_tunnel_with_options(session, options, callback, context, 0);
+            }
         }];
     });
+    }
 }
 
 void mux_tun_host_stop_with_callback(const char *extension_id,
                                     MuxTransparentCallback callback, void *context) {
+    @autoreleasepool {
     NSString *requested = extension_id ? [NSString stringWithUTF8String:extension_id] : nil;
     NSString *extensionId = mux_tun_extension_id(requested);
     mux_find_tun_manager(extensionId, ^(NETunnelProviderManager *_Nullable manager, NSError *_Nullable error) {
@@ -1018,4 +1154,5 @@ void mux_tun_host_stop_with_callback(const char *extension_id,
             @"connection_state": manager ? mux_connection_state_name(manager.connection.status) : @"unconfigured",
         });
     });
+    }
 }
