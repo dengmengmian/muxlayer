@@ -316,8 +316,16 @@ fn tray_network_summary(net: &NetworkTrayState, zh: bool) -> String {
 fn append_tray_recovery(base: String, state: &str, zh: bool) -> String {
     let suffix = match state {
         "recovering" => Some(if zh { "恢复中" } else { "Recovering" }),
-        "failed" => Some(if zh { "恢复失败" } else { "Recovery failed" }),
-        "conflict" => Some(if zh { "恢复冲突" } else { "Recovery conflict" }),
+        "failed" => Some(if zh {
+            "恢复失败"
+        } else {
+            "Recovery failed"
+        }),
+        "conflict" => Some(if zh {
+            "恢复冲突"
+        } else {
+            "Recovery conflict"
+        }),
         "needs_action" => Some(if zh { "需要处理" } else { "Needs action" }),
         "done" => Some(if zh { "恢复完成" } else { "Recovered" }),
         _ => None,
@@ -352,8 +360,7 @@ async fn collect_network_state(app: &AppHandle) -> NetworkTrayState {
     let Ok(view) = service.proxy_center().await else {
         return NetworkTrayState::default();
     };
-    let Ok(takeover) =
-        crate::app::commands::network::takeover_view_for_service(&service).await
+    let Ok(takeover) = crate::app::commands::network::takeover_view_for_service(&service).await
     else {
         return NetworkTrayState::default();
     };
@@ -549,14 +556,7 @@ fn build_menu(
     )
     .enabled(net.available && !net.transitional)
     .build(app)?;
-    let mut mode_builder = SubmenuBuilder::new(
-        app,
-        if zh {
-            "接管方式"
-        } else {
-            "Takeover mode"
-        },
-    );
+    let mut mode_builder = SubmenuBuilder::new(app, if zh { "接管方式" } else { "Takeover mode" });
     for mode in ["transparent", "system_proxy", "tun", "local_proxy"] {
         let item = CheckMenuItemBuilder::with_id(
             format!("network_mode:{mode}"),
@@ -978,10 +978,7 @@ pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
                 .map_err(|error| error.message)?;
                 Ok(None)
             } else if let Some(mode) = menu_id.strip_prefix("network_mode:") {
-                if !matches!(
-                    mode,
-                    "local_proxy" | "system_proxy" | "transparent" | "tun"
-                ) {
+                if !matches!(mode, "local_proxy" | "system_proxy" | "transparent" | "tun") {
                     return Err("未知的网络接管方式".to_owned());
                 }
                 crate::app::commands::network::apply_takeover_mode_for_service(&service, mode)
@@ -1068,10 +1065,7 @@ mod tests {
         );
         net.configured_mode = "local_proxy".to_owned();
         assert_eq!(tray_network_summary(&net, true), "代理服务已停止");
-        assert_eq!(
-            tray_network_summary(&net, false),
-            "Proxy Service Stopped"
-        );
+        assert_eq!(tray_network_summary(&net, false), "Proxy Service Stopped");
         net.recovery_state = "failed".to_owned();
         assert_eq!(
             tray_network_summary(&net, true),

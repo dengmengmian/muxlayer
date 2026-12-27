@@ -481,9 +481,7 @@ async fn start_transparent_host_from_status(
     Ok(())
 }
 
-async fn collect_takeover_signals(
-    service: &NetworkService,
-) -> Result<serde_json::Value, AppError> {
+async fn collect_takeover_signals(service: &NetworkService) -> Result<serde_json::Value, AppError> {
     let profile = service.get_active_profile().map_err(to_app)?;
     let center = service.proxy_center().await.map_err(to_app)?;
     let transparent = service.transparent_status().await.map_err(to_app)?;
@@ -506,9 +504,7 @@ async fn collect_takeover_signals(
     }))
 }
 
-async fn collect_takeover_view(
-    service: &NetworkService,
-) -> Result<serde_json::Value, AppError> {
+async fn collect_takeover_view(service: &NetworkService) -> Result<serde_json::Value, AppError> {
     let signals = collect_takeover_signals(service).await?;
     Ok(compute_takeover_view(&signals))
 }
@@ -592,9 +588,7 @@ pub(crate) async fn set_gateway_connected(
         .map_err(to_app)?;
     // Outcome warnings from the service remain truthful.
     if outcome.warnings.is_empty() && service.owns_tun() {
-        outcome
-            .warnings
-            .push("TUN 接管资源尚未释放".to_owned());
+        outcome.warnings.push("TUN 接管资源尚未释放".to_owned());
     }
     Ok(outcome)
 }
@@ -610,10 +604,7 @@ fn transparent_status_live(
         && field_str(host, "connection_state") == "connected"
 }
 
-async fn preflight_system_proxy(
-    service: &NetworkService,
-    force: bool,
-) -> Result<(), AppError> {
+async fn preflight_system_proxy(service: &NetworkService, force: bool) -> Result<(), AppError> {
     let status = service.system_proxy_status().await.map_err(to_app)?;
     let raw_state = serde_json::to_value(status.state)
         .ok()
@@ -635,9 +626,7 @@ async fn preflight_system_proxy(
     Ok(())
 }
 
-async fn activate_transparent_extension(
-    service: &NetworkService,
-) -> Result<(), AppError> {
+async fn activate_transparent_extension(service: &NetworkService) -> Result<(), AppError> {
     let status = service.transparent_status().await.map_err(to_app)?;
     if !status.platform_supported {
         return Err(AppError::new(
@@ -726,18 +715,13 @@ async fn preflight_tun(service: &NetworkService) -> Result<(), AppError> {
     }
     let coexistence = service.tun_coexistence_status().await.map_err(to_app)?;
     if let Some(finding) = coexistence.findings.iter().find(|finding| finding.blocking) {
-        let detail = first_text(&[
-            Some(finding.summary.clone()),
-            finding.detail.clone(),
-        ])
-        .unwrap_or_default();
-        return Err(
-            AppError::new(
-                "tun_coexistence_conflict",
-                "当前网络环境与第三方 VPN 或既有路由存在冲突，未启用 TUN，原接管保持不变",
-            )
-            .with_detail(detail),
-        );
+        let detail = first_text(&[Some(finding.summary.clone()), finding.detail.clone()])
+            .unwrap_or_default();
+        return Err(AppError::new(
+            "tun_coexistence_conflict",
+            "当前网络环境与第三方 VPN 或既有路由存在冲突，未启用 TUN，原接管保持不变",
+        )
+        .with_detail(detail));
     }
     Ok(())
 }
@@ -830,9 +814,7 @@ async fn wait_transparent_live(service: &NetworkService) -> Result<(), AppError>
     }
 }
 
-async fn enable_transparent_after_activation(
-    service: &NetworkService,
-) -> Result<(), AppError> {
+async fn enable_transparent_after_activation(service: &NetworkService) -> Result<(), AppError> {
     check_transparent_start(service).await?;
     let status = service
         .set_transparent_enabled(true)
@@ -855,11 +837,10 @@ async fn verify_target_active(
             if view["active_mode"].as_str() == Some("local_proxy") {
                 Ok(())
             } else {
-                Err(AppError::new(
-                    "takeover_verify_failed",
-                    "未能确认仅本地代理模式已就绪",
+                Err(
+                    AppError::new("takeover_verify_failed", "未能确认仅本地代理模式已就绪")
+                        .with_detail(view.to_string()),
                 )
-                .with_detail(view.to_string()))
             }
         }
         TakeoverMode::SystemProxy => {
@@ -869,11 +850,10 @@ async fn verify_target_active(
             {
                 Ok(())
             } else {
-                Err(AppError::new(
-                    "takeover_verify_failed",
-                    "未能确认系统代理实际接管",
+                Err(
+                    AppError::new("takeover_verify_failed", "未能确认系统代理实际接管")
+                        .with_detail(center.system_proxy.detail),
                 )
-                .with_detail(center.system_proxy.detail))
             }
         }
         TakeoverMode::Transparent => {
@@ -882,11 +862,10 @@ async fn verify_target_active(
             if view["active_mode"].as_str() == Some("transparent") {
                 Ok(())
             } else {
-                Err(AppError::new(
-                    "takeover_verify_failed",
-                    "未能确认透明应用代理实际接管",
+                Err(
+                    AppError::new("takeover_verify_failed", "未能确认透明应用代理实际接管")
+                        .with_detail(view.to_string()),
                 )
-                .with_detail(view.to_string()))
             }
         }
         TakeoverMode::Tun => {
@@ -896,23 +875,20 @@ async fn verify_target_active(
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .unwrap_or_default();
-            if tun_mode == "connected"
-                && field_str(&host, "connection_state") == "connected"
-            {
+            if tun_mode == "connected" && field_str(&host, "connection_state") == "connected" {
                 Ok(())
             } else {
-                Err(AppError::new(
-                    "takeover_verify_failed",
-                    "未能确认原生 TUN 实际接管",
+                Err(
+                    AppError::new("takeover_verify_failed", "未能确认原生 TUN 实际接管")
+                        .with_detail(
+                            serde_json::json!({
+                                "mode_state": tun.mode_state,
+                                "mode_detail": tun.mode_detail,
+                                "connection_state": field_str(&host, "connection_state"),
+                            })
+                            .to_string(),
+                        ),
                 )
-                .with_detail(
-                    serde_json::json!({
-                        "mode_state": tun.mode_state,
-                        "mode_detail": tun.mode_detail,
-                        "connection_state": field_str(&host, "connection_state"),
-                    })
-                    .to_string(),
-                ))
             }
         }
     }
@@ -969,12 +945,22 @@ async fn rollback_and_merge(
     initial_intents: (bool, bool, bool),
     original: AppError,
 ) -> AppError {
-    match rollback_switch(service, previous_mode, previous_gateway_running, initial_intents).await {
+    match rollback_switch(
+        service,
+        previous_mode,
+        previous_gateway_running,
+        initial_intents,
+    )
+    .await
+    {
         Ok(()) => original,
         Err(rollback) => {
             let mut detail = format!("回滚到之前状态失败：{}", rollback.message);
             if let Some(rollback_detail) = rollback.detail {
-                detail.push_str(&format!("（{}）", rollback_detail.chars().take(400).collect::<String>()));
+                detail.push_str(&format!(
+                    "（{}）",
+                    rollback_detail.chars().take(400).collect::<String>()
+                ));
             }
             if let Some(original_detail) = original.detail.clone() {
                 detail.push_str(&format!(
@@ -1159,9 +1145,7 @@ pub async fn network_apply_takeover_mode(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn network_retry_recovery(
-    state: State<'_, NetworkManager>,
-) -> Result<String, AppError> {
+pub async fn network_retry_recovery(state: State<'_, NetworkManager>) -> Result<String, AppError> {
     let _guard = state.lifecycle.lock().await;
     let service_instance = service(&state)?;
     let system = service_instance
@@ -1202,8 +1186,10 @@ pub async fn network_open_extension_settings() -> Result<(), AppError> {
     if status.success() {
         Ok(())
     } else {
-        Err(AppError::new("system_settings_unavailable", "无法打开系统设置")
-            .with_detail(format!("open exit status {status}")))
+        Err(
+            AppError::new("system_settings_unavailable", "无法打开系统设置")
+                .with_detail(format!("open exit status {status}")),
+        )
     }
 }
 
@@ -1271,11 +1257,8 @@ pub async fn network_install_tun_helper(
         }
     }
     let script_meta = std::fs::symlink_metadata(&script).map_err(|error| {
-        AppError::new(
-            "tun_helper_bundle_invalid",
-            "当前应用缺少网络服务安装脚本",
-        )
-        .with_detail(error.to_string())
+        AppError::new("tun_helper_bundle_invalid", "当前应用缺少网络服务安装脚本")
+            .with_detail(error.to_string())
     })?;
     if !script_meta.file_type().is_file() || script_meta.len() > 512 * 1024 {
         return Err(AppError::new(
@@ -1293,9 +1276,7 @@ pub async fn network_install_tun_helper(
             .output(),
     )
     .await
-    .map_err(|_| {
-        AppError::new("tun_helper_install_failed", "安装网络服务超时")
-    })?
+    .map_err(|_| AppError::new("tun_helper_install_failed", "安装网络服务超时"))?
     .map_err(|error| {
         AppError::new("tun_helper_install_failed", "无法启动管理员授权安装")
             .with_detail(error.to_string())
@@ -1318,15 +1299,15 @@ pub async fn network_install_tun_helper(
     // Re-detect the real host state: success of the installer exit is never
     // treated as availability until the helper responds as ready.
     let host = tun_host_status().await;
-    if field_str(&host, "helper_state") != "ready"
-        || !field_bool(&host, "embedded")
-    {
+    if field_str(&host, "helper_state") != "ready" || !field_bool(&host, "embedded") {
         let detail = first_text(&[
             field_trimmed(&host, "helper_detail"),
             field_trimmed(&host, "message"),
             field_trimmed(&host, "last_error"),
         ])
-        .unwrap_or_else(|| serde_json::json!({"helper_state": field_str(&host, "helper_state")}).to_string());
+        .unwrap_or_else(|| {
+            serde_json::json!({"helper_state": field_str(&host, "helper_state")}).to_string()
+        });
         return Err(AppError::new(
             "tun_helper_install_unverified",
             "安装脚本已完成，但未能确认网络服务就绪",
@@ -1638,9 +1619,11 @@ fn merge_json_fields(payload: &mut serde_json::Value, fields: &serde_json::Value
 async fn native_tun_host_status(
     client: &muxlayer_network::native_tun::HelperClient,
 ) -> serde_json::Value {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|executable| executable.parent().map(|dir| dir.join("muxlayer-tun-helper")));
+    let bundled = std::env::current_exe().ok().and_then(|executable| {
+        executable
+            .parent()
+            .map(|dir| dir.join("muxlayer-tun-helper"))
+    });
     let identity = tokio::task::spawn_blocking(move || {
         muxlayer_network::native_tun::probe_helper_identity(
             bundled.as_deref(),
@@ -2244,10 +2227,7 @@ pub(crate) fn parse_takeover_mode(value: &str) -> Result<TakeoverMode, AppError>
         "system_proxy" => Ok(TakeoverMode::SystemProxy),
         "transparent" => Ok(TakeoverMode::Transparent),
         "tun" => Ok(TakeoverMode::Tun),
-        _ => Err(AppError::new(
-            "takeover_mode_invalid",
-            "未知的网络接管方式",
-        )),
+        _ => Err(AppError::new("takeover_mode_invalid", "未知的网络接管方式")),
     }
 }
 
@@ -2350,21 +2330,20 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
             .and_then(|value| value.as_str())
             .map(str::to_owned)
     });
-    let (system_mode_state, system_available) = if !system_supported
-        || system_raw_state == "unsupported"
-    {
-        ("unsupported", false)
-    } else if system_owned {
-        ("active", true)
-    } else if system_raw_state == "occupied" || system_raw_state == "overridden" {
-        ("conflict", false)
-    } else if system_raw_state == "failed" {
-        ("error", false)
-    } else if !gateway_running {
-        ("service_stopped", true)
-    } else {
-        ("ready", true)
-    };
+    let (system_mode_state, system_available) =
+        if !system_supported || system_raw_state == "unsupported" {
+            ("unsupported", false)
+        } else if system_owned {
+            ("active", true)
+        } else if system_raw_state == "occupied" || system_raw_state == "overridden" {
+            ("conflict", false)
+        } else if system_raw_state == "failed" {
+            ("error", false)
+        } else if !gateway_running {
+            ("service_stopped", true)
+        } else {
+            ("ready", true)
+        };
 
     // ── transparent app proxy card ──
     let transparent_platform = field_bool(transparent_service, "platform_supported");
@@ -2401,48 +2380,51 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
         transparent_activation.as_str(),
         "needs_user_approval" | "will_activate_after_reboot" | "deactivation_pending_reboot"
     );
-    let (transparent_mode_state, transparent_available, transparent_requires_approval, transparent_starting) =
-        if !transparent_platform {
-            ("unsupported", false, false, false)
-        } else if !transparent_embedded {
-            ("unsupported_build", false, false, false)
-        } else if !transparent_host_entitlement || !transparent_install_entitlement {
-            ("permission_missing", false, false, false)
-        } else if identity_match == Some(false) && installed_found {
-            ("outdated", true, false, false)
-        } else if transparent_activation == "requesting" {
+    let (
+        transparent_mode_state,
+        transparent_available,
+        transparent_requires_approval,
+        transparent_starting,
+    ) = if !transparent_platform {
+        ("unsupported", false, false, false)
+    } else if !transparent_embedded {
+        ("unsupported_build", false, false, false)
+    } else if !transparent_host_entitlement || !transparent_install_entitlement {
+        ("permission_missing", false, false, false)
+    } else if identity_match == Some(false) && installed_found {
+        ("outdated", true, false, false)
+    } else if transparent_activation == "requesting" {
+        ("starting", false, false, true)
+    } else if needs_approval {
+        ("needs_approval", false, true, false)
+    } else if !transparent_configured
+        && !transparent_enabled_host
+        && !installed_found
+        && identity_match != Some(true)
+        && transparent_activation != "activated"
+    {
+        ("not_installed", true, false, false)
+    } else if transparent_live {
+        ("active", true, false, false)
+    } else if transparent_intent {
+        if transparent_connection == "connecting" || transparent_connection == "reasserting" {
             ("starting", false, false, true)
-        } else if needs_approval {
-            ("needs_approval", false, true, false)
-        } else if !transparent_configured
-            && !transparent_enabled_host
-            && !installed_found
-            && identity_match != Some(true)
-            && transparent_activation != "activated"
-        {
-            ("not_installed", true, false, false)
-        } else if transparent_live {
-            ("active", true, false, false)
-        } else if transparent_intent {
-            if transparent_connection == "connecting" || transparent_connection == "reasserting" {
-                ("starting", false, false, true)
-            } else if !transparent_gateway_ready {
-                ("service_stopped", true, false, false)
-            } else if transparent_bridge
-                && (transparent_connection == "disconnected"
-                    || transparent_connection == "connected")
-            {
-                ("starting", false, false, true)
-            } else if transparent_bridge {
-                ("error", true, false, false)
-            } else {
-                ("ready", true, false, false)
-            }
         } else if !transparent_gateway_ready {
             ("service_stopped", true, false, false)
+        } else if transparent_bridge
+            && (transparent_connection == "disconnected" || transparent_connection == "connected")
+        {
+            ("starting", false, false, true)
+        } else if transparent_bridge {
+            ("error", true, false, false)
         } else {
             ("ready", true, false, false)
-        };
+        }
+    } else if !transparent_gateway_ready {
+        ("service_stopped", true, false, false)
+    } else {
+        ("ready", true, false, false)
+    };
     let transparent_detail = match transparent_mode_state {
         "error" | "needs_approval" => first_text(&[
             transparent_host_error.clone(),
@@ -2498,8 +2480,16 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
         ("conflict", false, false, false)
     } else if tun_live {
         ("active", true, false, false)
-    } else if matches!(tun_mode_state.as_str(), "starting" | "recovering" | "stopping") {
-        (tun_mode_state.as_str(), false, false, tun_mode_state == "starting" || tun_mode_state == "recovering")
+    } else if matches!(
+        tun_mode_state.as_str(),
+        "starting" | "recovering" | "stopping"
+    ) {
+        (
+            tun_mode_state.as_str(),
+            false,
+            false,
+            tun_mode_state == "starting" || tun_mode_state == "recovering",
+        )
     } else if tun_mode_state == "error" {
         ("error", true, false, false)
     } else if !tun_gateway_ready {
@@ -2521,7 +2511,8 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
 
     let starting_mode = if matches!(tun_mode_state.as_str(), "starting" | "recovering") {
         Some("tun")
-    } else if transparent_starting && (transparent_intent || transparent_activation == "requesting") {
+    } else if transparent_starting && (transparent_intent || transparent_activation == "requesting")
+    {
         Some("transparent")
     } else {
         None
@@ -2542,12 +2533,9 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
     let tun_last_recovery = field_trimmed(tun_host, "last_recovery");
     let tun_journal_pending = field_bool(tun_host, "journal_pending");
     let tun_recovery_conflict = tun_health == "recovery_conflict"
-        || tun_last_recovery
-            .as_deref()
-            .is_some_and(|detail| {
-                detail.starts_with("cleanup_conflicts=")
-                    || detail.starts_with("recovery_conflicts=")
-            });
+        || tun_last_recovery.as_deref().is_some_and(|detail| {
+            detail.starts_with("cleanup_conflicts=") || detail.starts_with("recovery_conflicts=")
+        });
     let tun_recovery_completed = tun_health == "recovered"
         || tun_last_recovery.as_deref().is_some_and(|detail| {
             detail.starts_with("cleanup: removed=") || detail.starts_with("recovered: removed=")
@@ -2565,71 +2553,67 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
             || tun_mode_state == "error"
             || (tun_journal_pending && !tun_recovery_completed));
 
-    let (recovery_state, recovery_can_retry, recovery_detail) = if system_recovery_pending
-        && !system_overridden
-    {
-        ("failed", true, system_detail.clone())
-    } else if system_overridden {
-        ("conflict", false, system_detail.clone())
-    } else if system_raw_state == "failed" {
-        ("failed", false, system_detail.clone())
-    } else if tun_recovery_conflict {
-        (
-            "conflict",
-            false,
-            first_text(&[
-                tun_health_detail.clone(),
-                tun_last_recovery.clone(),
-            ]),
-        )
-    } else if tun_health == "recovery_failed" {
-        (
-            "failed",
-            false,
-            first_text(&[
-                tun_health_detail.clone(),
-                tun_last_recovery.clone(),
-                tun_mode_detail.clone(),
-            ]),
-        )
-    } else if tun_recovering {
-        (
-            "recovering",
-            false,
-            first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
-        )
-    } else if tun_recovery_failed {
-        (
-            "failed",
-            false,
-            first_text(&[
-                tun_health_detail.clone(),
-                tun_mode_detail.clone(),
-                tun_last_recovery.clone(),
-            ]),
-        )
-    } else if tun_recovery_completed && tun_health == "recovered" {
-        (
-            "done",
-            false,
-            first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
-        )
-    } else if matches!(
-        tun_health.as_str(),
-        "health_anomaly" | "external_outage" | "third_party_change"
-    ) {
-        ("needs_action", false, tun_health_detail.clone())
-    } else if tun_recovery_completed {
-        (
-            "done",
-            false,
-            first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
-        )
-    } else if system_owned || transparent_live || tun_live {
-        ("ready", false, None)
-    } else {
-        ("idle", false, None)
-    };
+    let (recovery_state, recovery_can_retry, recovery_detail) =
+        if system_recovery_pending && !system_overridden {
+            ("failed", true, system_detail.clone())
+        } else if system_overridden {
+            ("conflict", false, system_detail.clone())
+        } else if system_raw_state == "failed" {
+            ("failed", false, system_detail.clone())
+        } else if tun_recovery_conflict {
+            (
+                "conflict",
+                false,
+                first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
+            )
+        } else if tun_health == "recovery_failed" {
+            (
+                "failed",
+                false,
+                first_text(&[
+                    tun_health_detail.clone(),
+                    tun_last_recovery.clone(),
+                    tun_mode_detail.clone(),
+                ]),
+            )
+        } else if tun_recovering {
+            (
+                "recovering",
+                false,
+                first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
+            )
+        } else if tun_recovery_failed {
+            (
+                "failed",
+                false,
+                first_text(&[
+                    tun_health_detail.clone(),
+                    tun_mode_detail.clone(),
+                    tun_last_recovery.clone(),
+                ]),
+            )
+        } else if tun_recovery_completed && tun_health == "recovered" {
+            (
+                "done",
+                false,
+                first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
+            )
+        } else if matches!(
+            tun_health.as_str(),
+            "health_anomaly" | "external_outage" | "third_party_change"
+        ) {
+            ("needs_action", false, tun_health_detail.clone())
+        } else if tun_recovery_completed {
+            (
+                "done",
+                false,
+                first_text(&[tun_health_detail.clone(), tun_last_recovery.clone()]),
+            )
+        } else if system_owned || transparent_live || tun_live {
+            ("ready", false, None)
+        } else {
+            ("idle", false, None)
+        };
 
     let transparent_installed_version = transparent_host
         .get("installed_version")
@@ -2708,28 +2692,19 @@ pub(crate) fn tun_helper_install_paths(
             .components()
             .all(|component| matches!(component, Component::RootDir | Component::Normal(_)));
     if !clean_absolute {
-        return Err(AppError::new(
-            "tun_helper_bundle_invalid",
-            "应用包结构无效",
-        ));
+        return Err(AppError::new("tun_helper_bundle_invalid", "应用包结构无效"));
     }
-    let macos_dir = executable.parent().ok_or_else(|| {
-        AppError::new("tun_helper_bundle_invalid", "应用包结构无效")
-    })?;
+    let macos_dir = executable
+        .parent()
+        .ok_or_else(|| AppError::new("tun_helper_bundle_invalid", "应用包结构无效"))?;
     if macos_dir.file_name().and_then(|name| name.to_str()) != Some("MacOS") {
-        return Err(AppError::new(
-            "tun_helper_bundle_invalid",
-            "应用包结构无效",
-        ));
+        return Err(AppError::new("tun_helper_bundle_invalid", "应用包结构无效"));
     }
-    let contents_dir = macos_dir.parent().ok_or_else(|| {
-        AppError::new("tun_helper_bundle_invalid", "应用包结构无效")
-    })?;
+    let contents_dir = macos_dir
+        .parent()
+        .ok_or_else(|| AppError::new("tun_helper_bundle_invalid", "应用包结构无效"))?;
     if contents_dir.file_name().and_then(|name| name.to_str()) != Some("Contents") {
-        return Err(AppError::new(
-            "tun_helper_bundle_invalid",
-            "应用包结构无效",
-        ));
+        return Err(AppError::new("tun_helper_bundle_invalid", "应用包结构无效"));
     }
     Ok((
         macos_dir.join("muxlayer-tun-helper"),
@@ -2745,10 +2720,7 @@ fn shell_quote(value: &str) -> String {
 }
 
 fn applescript_string_literal(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value.replace('\\', "\\\\").replace('"', "\\\"")
-    )
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn validate_install_user(user: &str) -> Result<(), AppError> {
@@ -2784,19 +2756,13 @@ pub(crate) fn build_admin_install_applescript(
                 )
             })
         {
-            return Err(AppError::new(
-                "tun_helper_install_invalid",
-                "安装路径无效",
-            ));
+            return Err(AppError::new("tun_helper_install_invalid", "安装路径无效"));
         }
-        let text = path.to_str().ok_or_else(|| {
-            AppError::new("tun_helper_install_invalid", "安装路径无效")
-        })?;
+        let text = path
+            .to_str()
+            .ok_or_else(|| AppError::new("tun_helper_install_invalid", "安装路径无效"))?;
         if text.is_empty() || text.chars().any(char::is_control) {
-            return Err(AppError::new(
-                "tun_helper_install_invalid",
-                "安装路径无效",
-            ));
+            return Err(AppError::new("tun_helper_install_invalid", "安装路径无效"));
         }
         Ok(text.to_owned())
     };
@@ -2818,10 +2784,7 @@ pub(crate) fn install_failure(error: &str, output: &str) -> AppError {
     if output.contains("(-128)") || output.to_ascii_lowercase().contains("user canceled") {
         return AppError::new("tun_helper_install_cancelled", "已取消管理员授权");
     }
-    let normalized: String = output
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized: String = output.split_whitespace().collect::<Vec<_>>().join(" ");
     let detail: String = if normalized.is_empty() {
         error.chars().take(400).collect()
     } else {
@@ -3040,7 +3003,6 @@ mod transparent_error_tests {
     }
 }
 
-
 #[cfg(test)]
 mod takeover_contract_tests {
     use super::*;
@@ -3064,15 +3026,27 @@ mod takeover_contract_tests {
 
     #[test]
     fn rejects_unknown_takeover_modes() {
-        assert_eq!(parse_takeover_mode("local_proxy").unwrap(), TakeoverMode::LocalProxy);
-        assert_eq!(parse_takeover_mode("system_proxy").unwrap(), TakeoverMode::SystemProxy);
-        assert_eq!(parse_takeover_mode("transparent").unwrap(), TakeoverMode::Transparent);
+        assert_eq!(
+            parse_takeover_mode("local_proxy").unwrap(),
+            TakeoverMode::LocalProxy
+        );
+        assert_eq!(
+            parse_takeover_mode("system_proxy").unwrap(),
+            TakeoverMode::SystemProxy
+        );
+        assert_eq!(
+            parse_takeover_mode("transparent").unwrap(),
+            TakeoverMode::Transparent
+        );
         assert_eq!(parse_takeover_mode("tun").unwrap(), TakeoverMode::Tun);
         assert_eq!(
             parse_takeover_mode("transparent;rm").unwrap_err().code,
             "takeover_mode_invalid"
         );
-        assert_eq!(parse_takeover_mode("").unwrap_err().code, "takeover_mode_invalid");
+        assert_eq!(
+            parse_takeover_mode("").unwrap_err().code,
+            "takeover_mode_invalid"
+        );
     }
 
     #[test]
@@ -3147,7 +3121,10 @@ mod takeover_contract_tests {
     fn transparent_onboarding_states_are_derived_from_host_and_identity() {
         let mut input = signals();
         input["transparent_host"]["embedded"] = false.into();
-        assert_eq!(mode(&compute_takeover_view(&input), "transparent")["state"], "unsupported_build");
+        assert_eq!(
+            mode(&compute_takeover_view(&input), "transparent")["state"],
+            "unsupported_build"
+        );
 
         let mut input = signals();
         input["transparent_host"]["host_entitlement"] = false.into();
@@ -3253,7 +3230,10 @@ mod takeover_contract_tests {
         let view = compute_takeover_view(&input);
         assert_eq!(view["recovery"]["state"], "failed");
         assert_eq!(view["recovery"]["can_retry"], true);
-        assert!(view["recovery"]["detail"].as_str().unwrap().contains("上次退出未恢复"));
+        assert!(view["recovery"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("上次退出未恢复"));
 
         input["system_proxy"]["state"] = "overridden".into();
         let view = compute_takeover_view(&input);
@@ -3277,7 +3257,10 @@ mod takeover_contract_tests {
         input["tun_host"]["health_detail"] = "route restore failed".into();
         let view = compute_takeover_view(&input);
         assert_eq!(view["recovery"]["state"], "failed");
-        assert!(view["recovery"]["detail"].as_str().unwrap().contains("route restore failed"));
+        assert!(view["recovery"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("route restore failed"));
 
         input["tun_host"]["health_state"] = "recovery_conflict".into();
         let view = compute_takeover_view(&input);
@@ -3295,7 +3278,10 @@ mod takeover_contract_tests {
     fn install_paths_are_derived_strictly_from_the_app_bundle() {
         let exe = std::path::Path::new("/Applications/MuxLayer.app/Contents/MacOS/MuxLayer");
         let (helper, script) = tun_helper_install_paths(exe).unwrap();
-        assert_eq!(helper, std::path::Path::new("/Applications/MuxLayer.app/Contents/MacOS/muxlayer-tun-helper"));
+        assert_eq!(
+            helper,
+            std::path::Path::new("/Applications/MuxLayer.app/Contents/MacOS/muxlayer-tun-helper")
+        );
         assert_eq!(script, std::path::Path::new("/Applications/MuxLayer.app/Contents/Resources/scripts/install-muxlayer-tun-helper.sh"));
         assert!(tun_helper_install_paths(std::path::Path::new("relative/MuxLayer")).is_err());
         assert!(tun_helper_install_paths(std::path::Path::new("/tmp/evil/MuxLayer")).is_err());
@@ -3304,7 +3290,9 @@ mod takeover_contract_tests {
     #[test]
     fn admin_install_command_quotes_every_path_and_rejects_bad_users() {
         let script = std::path::Path::new("/Applications/Mux Layer's.app/Contents/Resources/scripts/install-muxlayer-tun-helper.sh");
-        let helper = std::path::Path::new("/Applications/Mux Layer's.app/Contents/MacOS/muxlayer-tun-helper");
+        let helper = std::path::Path::new(
+            "/Applications/Mux Layer's.app/Contents/MacOS/muxlayer-tun-helper",
+        );
         let command = build_admin_install_applescript(script, helper, "mengmian").unwrap();
         assert!(command.starts_with("do shell script \""));
         assert!(command.ends_with("\" with administrator privileges"));
@@ -3318,10 +3306,14 @@ mod takeover_contract_tests {
 
     #[test]
     fn installer_cancellation_is_not_reported_as_generic_failure() {
-        let cancelled = install_failure("osascript failed", "execution error: User canceled. (-128)");
+        let cancelled =
+            install_failure("osascript failed", "execution error: User canceled. (-128)");
         assert_eq!(cancelled.code, "tun_helper_install_cancelled");
         let failed = install_failure("exit 1", "MuxLayer installer: untrusted helper signature");
         assert_eq!(failed.code, "tun_helper_install_failed");
-        assert!(failed.detail.unwrap_or_default().contains("untrusted helper signature"));
+        assert!(failed
+            .detail
+            .unwrap_or_default()
+            .contains("untrusted helper signature"));
     }
 }
