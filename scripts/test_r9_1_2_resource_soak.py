@@ -51,5 +51,27 @@ class HeapParsingTest(unittest.TestCase):
         self.assertEqual(counts["NETunnelProviderSession"], 439)
 
 
+class WebContentOwnerTest(unittest.TestCase):
+    SAMPLE = """189) "MuxLayer" ASN:0x0-0x10c30c2:
+    bundleID="com.mengmian.agentgate"
+    pid = 95769 token=[sess=100022 pid=95769 uid:501]
+190) "MuxLayer Networking" ASN:0x0-0x10c40c3:
+    bundleID="com.apple.WebKit.Networking"
+    pid = 95795 token=[sess=100022 pid=95795 uid:501]
+192) "MuxLayer Web Content" ASN:0x0-0x10c60c5:
+    bundleID="com.apple.WebKit.WebContent"
+    pid = 95794 token=[sess=100022 pid=95794 uid:501]
+193) "MuxLayer Web Content" ASN:0x0-0x10c70c6:
+    bundleID="com.apple.WebKit.WebContent"
+    pid = 95796 token=[sess=100022 pid=95796 uid:501]
+194) "Other Web Content" ASN:0x0-0x999:
+    bundleID="com.apple.WebKit.WebContent"
+    pid = 888 token=[sess=100022 pid=888 uid:501]
+"""
+    def test_webcontent_pids_are_owned_by_app_display_name_not_other_apps(self):
+        self.assertEqual(soak.parse_webcontent_pids(self.SAMPLE, 95769), {95794, 95796})
+        self.assertEqual(soak.parse_webcontent_pids(self.SAMPLE, 12345), set())
+
+
 if __name__ == "__main__":
     unittest.main()

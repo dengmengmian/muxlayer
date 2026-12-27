@@ -70,6 +70,36 @@ def parse_coalition_pids(text, pid):
     return set()
 
 
+def parse_webcontent_pids(text, app_pid):
+    blocks = re.split(r"(?=^\d+\) )", text, flags=re.M)
+    app_name = None
+    for block in blocks:
+        if not re.search(rf"^\s*pid = {app_pid}\b", block, re.M):
+            continue
+        m = re.match(r'^\d+\) "(.*?)" ASN:', block)
+        if m:
+            app_name = m.group(1)
+            break
+    if not app_name:
+        return set()
+    pids = set()
+    for block in blocks:
+        m = re.match(r'^\d+\) "(.*?)" ASN:', block)
+        if not m or not m.group(1).startswith(app_name + " "):
+            continue
+        if 'bundleID="com.apple.WebKit.WebContent' not in block:
+            continue
+        pm = re.search(r"^\s*pid = (\d+)\b", block, re.M)
+        if pm:
+            pids.add(int(pm.group(1)))
+    return pids
+
+
+def webcontent_pids_for_app(pid):
+    out = run(["/usr/bin/lsappinfo", "list"], timeout=10)
+    return parse_webcontent_pids(out, pid) if out else set()
+
+
 def coalition_pids_for(pid):
     out = run(["/usr/bin/lsappinfo", "list"], timeout=10)
     return parse_coalition_pids(out, pid) if out else set()
@@ -206,6 +236,8 @@ def main():
     parser.add_argument("--webcontent-pid", type=int, help="exact WebContent pid to sample")
     parser.add_argument("--webcontent-app-coalition", action="store_true",
                         help="limit webcontent-regex matches to WebContent in the app process coalition")
+    parser.add_argument("--webcontent-app-owned", action="store_true",
+                        help="limit webcontent-regex matches to WebKit processes named after the sampled app")
     parser.add_argument("--probe-url", action="append", default=[])
     parser.add_argument("--dns-server", help="host:port (e.g. 172.19.0.2:53)")
     parser.add_argument("--dns-name", default="www.baidu.com")
@@ -263,6 +295,9 @@ def main():
             watchdog = match_processes(args.watchdog_regex)
             if args.webcontent_pid:
                 web = match_processes(args.webcontent_regex or ".", {args.webcontent_pid})
+            elif args.webcontent_app_owned and app:
+                owned = webcontent_pids_for_app(app[0]["pid"])
+                web = match_processes(args.webcontent_regex, owned) if owned else []
             elif args.webcontent_app_coalition and app:
                 allowed = coalition_pids_for(app[0]["pid"])
                 web = match_processes(args.webcontent_regex, allowed) if allowed else []
@@ -341,6 +376,7 @@ def main():
             "webcontent_regex": args.webcontent_regex,
             "webcontent_pid": args.webcontent_pid,
             "webcontent_app_coalition": args.webcontent_app_coalition,
+            "webcontent_app_owned": args.webcontent_app_owned,
             "probe_urls": args.probe_url, "dns_server": args.dns_server,
             "dns_name": args.dns_name, "interval": args.interval,
         },
