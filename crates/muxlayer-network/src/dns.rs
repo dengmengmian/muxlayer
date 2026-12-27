@@ -1735,9 +1735,9 @@ fn dot_tls_config() -> Arc<rustls::ClientConfig> {
     #[cfg(not(test))]
     {
         static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-        return CONFIG
+        CONFIG
             .get_or_init(|| build_dot_tls_config(Vec::new()))
-            .clone();
+            .clone()
     }
     #[cfg(test)]
     {
@@ -3949,45 +3949,42 @@ mod tests {
                     let Ok(mut tls) = acceptor.accept(stream).await else {
                         return;
                     };
-                    loop {
-                        let mut head = Vec::new();
-                        let mut byte = [0u8; 1];
-                        while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
-                            if tls.read_exact(&mut byte).await.is_err() {
-                                return;
-                            }
-                            head.push(byte[0]);
-                        }
-                        let text = String::from_utf8_lossy(&head);
-                        let mut content_length = 0usize;
-                        for line in text.lines() {
-                            if let Some(value) = line.strip_prefix("content-length:") {
-                                content_length = value.trim().parse().unwrap_or(0);
-                            }
-                        }
-                        if content_length == 0 || content_length > MAX_DNS_MESSAGE {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                        if tls.read_exact(&mut byte).await.is_err() {
                             return;
                         }
-                        let mut query = vec![0u8; content_length];
-                        if tls.read_exact(&mut query).await.is_err() {
-                            return;
+                        head.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head);
+                    let mut content_length = 0usize;
+                    for line in text.lines() {
+                        if let Some(value) = line.strip_prefix("content-length:") {
+                            content_length = value.trim().parse().unwrap_or(0);
                         }
-                        let Some(response) = build_test_dns_response(&query) else {
-                            return;
-                        };
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            response.len()
-                        );
-                        if tls.write_all(header.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        if tls.write_all(&response).await.is_err() {
-                            return;
-                        }
-                        let _ = tls.shutdown().await;
+                    }
+                    if content_length == 0 || content_length > MAX_DNS_MESSAGE {
                         return;
                     }
+                    let mut query = vec![0u8; content_length];
+                    if tls.read_exact(&mut query).await.is_err() {
+                        return;
+                    }
+                    let Some(response) = build_test_dns_response(&query) else {
+                        return;
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        response.len()
+                    );
+                    if tls.write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if tls.write_all(&response).await.is_err() {
+                        return;
+                    }
+                    let _ = tls.shutdown().await;
                 });
             }
         });
