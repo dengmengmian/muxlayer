@@ -1276,7 +1276,11 @@ impl GatewayRouting {
         target: &ProxyTarget,
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
-        let (process_names, process_paths) = self.process_identity_for(source).await;
+        let (process_names, process_paths) = if self.policy.uses_process_identity() {
+            self.process_identity_for(source).await
+        } else {
+            (Vec::new(), Vec::new())
+        };
         self.route_for_process_names(target, &process_names, &process_paths)
             .await
     }
@@ -1624,12 +1628,30 @@ impl AppGatewayRouting {
 }
 
 impl AppGatewayRouting {
+    fn needs_process_identity(&self) -> bool {
+        match &self.policy {
+            AppRoutingPolicy::Inherit => self.base.policy.uses_process_identity(),
+            AppRoutingPolicy::Fixed(_) => false,
+            AppRoutingPolicy::Custom {
+                policy,
+                has_fallback,
+            } => {
+                policy.uses_process_identity()
+                    || (!*has_fallback && self.base.policy.uses_process_identity())
+            }
+        }
+    }
+
     async fn route_context(
         &self,
         target: &ProxyTarget,
         source: Option<SocketAddr>,
     ) -> Result<RouteDecision, RouteFailure> {
-        let (process_names, process_paths) = self.base.process_identity_for(source).await;
+        let (process_names, process_paths) = if self.needs_process_identity() {
+            self.base.process_identity_for(source).await
+        } else {
+            (Vec::new(), Vec::new())
+        };
         self.route_context_with_names(target, &process_names, &process_paths)
             .await
     }
@@ -4068,6 +4090,80 @@ mod tests {
         runtime.stop().await.unwrap();
         cancel_a.cancel();
         cancel_b.cancel();
+    }
+
+    struct CountingLookup {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ProcessLookup for CountingLookup {
+        async fn lookup(&self, _source: SocketAddr) -> Option<crate::connections::LocalProcess> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    fn routing_with_lookup(
+        policy: CompiledPolicy,
+        lookup: Arc<dyn ProcessLookup>,
+    ) -> GatewayRouting {
+        GatewayRouting {
+            policy,
+            outbounds: BTreeMap::new(),
+            compiled_outbounds: BTreeMap::new(),
+            direct: Arc::new(DirectOutbound::new(OutboundId::parse("direct").unwrap())),
+            dns_timeout: Duration::from_secs(1),
+            registry: Arc::new(StdMutex::new(OutboundRegistry::new())),
+            group_state: Arc::new(StdMutex::new(GroupRuntimeState::default())),
+            resolver: Arc::new(SystemHostResolver),
+            process_lookup: lookup,
+        }
+    }
+
+    #[tokio::test]
+    async fn routing_skips_process_lookup_when_no_process_rule_needs_it() {
+        let lookup = Arc::new(CountingLookup {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let policy =
+            CompiledPolicy::compile(GatewayMode::Rule, &[], &RuleTarget::Direct, None, &[])
+                .unwrap();
+        let routing = routing_with_lookup(policy, lookup.clone());
+        let target = ProxyTarget::new("127.0.0.1", 80).unwrap();
+        routing
+            .route_for_context(&target, Some("127.0.0.1:43123".parse().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn routing_keeps_process_lookup_when_a_process_rule_exists() {
+        let lookup = Arc::new(CountingLookup {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let policy = CompiledPolicy::compile(
+            GatewayMode::Rule,
+            &[GatewayRuleConfig {
+                id: "r-proc".to_owned(),
+                kind: crate::policy::GatewayRuleKind::ProcessName,
+                value: "curl".to_owned(),
+                target: RuleTarget::Direct,
+                no_resolve: false,
+            }],
+            &RuleTarget::Direct,
+            None,
+            &[],
+        )
+        .unwrap();
+        let routing = routing_with_lookup(policy, lookup.clone());
+        let target = ProxyTarget::new("127.0.0.1", 80).unwrap();
+        routing
+            .route_for_context(&target, Some("127.0.0.1:43123".parse().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(lookup.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

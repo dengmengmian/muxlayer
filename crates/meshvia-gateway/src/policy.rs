@@ -869,6 +869,19 @@ impl CompiledPolicy {
         })
     }
 
+    /// True when evaluating this policy can match a PROCESS-NAME/PROCESS-PATH
+    /// rule. Local ingress routing uses this to avoid spawning a process
+    /// lookup for every connection when no rule depends on process identity.
+    pub fn uses_process_identity(&self) -> bool {
+        self.mode == GatewayMode::Rule
+            && self.rules.iter().any(|rule| {
+                matches!(
+                    rule.kind,
+                    Some(GatewayRuleKind::ProcessName | GatewayRuleKind::ProcessPath)
+                )
+            })
+    }
+
     /// Decide one target. `resolved` must contain the local DNS answers when
     /// the caller has already resolved the hostname for CIDR matching.
     pub fn decide(&self, target: &ProxyTarget, resolved: &[IpAddr]) -> PolicyDecision {
