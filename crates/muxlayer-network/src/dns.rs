@@ -3563,7 +3563,7 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn dns_ingress_explicit_direct_rule_with_system_empty_servers_resolves() {
+    async fn dns_ingress_system_empty_servers_route_outcome_matrix() {
         use meshvia_gateway::dns_ingress::{AmbiguousDomainPolicy, GatewayDnsConfig};
         use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
         use meshvia_gateway::policy::{
@@ -3571,8 +3571,10 @@ mod tests {
         };
         use meshvia_gateway::proxy::ProxyTarget;
         use meshvia_gateway::runtime::{
-            GatewayConfig, GatewayOptions, GatewayRuntime, SecretResolver,
+            GatewayConfig, GatewayOptions, GatewayOutboundConfig, GatewayOutboundKind,
+            GatewayRuntime, SecretResolver,
         };
+        use meshvia_gateway::snapshot::ProxyEndpoint;
         use meshvia_gateway::transparent::{
             decode_datagram_frame, encode_datagram_frame, read_json_line, TransparentDecisionKind,
             TransparentFlowReply, TransparentIdentity,
@@ -3662,85 +3664,146 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
             Some((Instant::now(), SystemDnsResolvers::default()));
 
-        let runtime = GatewayRuntime::new(Arc::new(NoSecrets), GatewayOptions::default());
-        runtime.set_host_resolver(Arc::new(Adapter(dns_runtime.clone())));
-        runtime.set_dns_config(GatewayDnsConfig {
-            ingress_enabled: true,
-            fake_ip: false,
-            fake_ip_ttl_seconds: 60,
-            ipv4: true,
-            ipv6: true,
-            ambiguous_policy: AmbiguousDomainPolicy::FailClosed,
-        });
-        runtime
-            .apply(GatewayConfig {
-                enabled: true,
-                mode: GatewayMode::Rule,
-                rules: vec![GatewayRuleConfig {
-                    id: "direct_baidu".to_owned(),
+        let mut outbound = GatewayOutboundConfig {
+            id: String::new(),
+            label: "test proxy".to_owned(),
+            kind: GatewayOutboundKind::HttpConnect,
+            endpoint: ProxyEndpoint {
+                host: "127.0.0.1".to_owned(),
+                port: 9,
+            },
+            method: None,
+            secret_reference: None,
+            server_name: None,
+            tls_insecure: false,
+            enabled: true,
+            subscription_id: None,
+        };
+        outbound.id = outbound.derived_id().unwrap().to_string();
+
+        let cases: Vec<(&str, Option<RuleTarget>, u8, &str, bool)> = vec![
+            ("default_direct", None, 0, "direct_resolve", true),
+            (
+                "explicit_direct",
+                Some(RuleTarget::Direct),
+                0,
+                "direct_resolve",
+                true,
+            ),
+            (
+                "proxy",
+                Some(RuleTarget::Outbound {
+                    id: outbound.id.clone(),
+                }),
+                0,
+                "proxy_local_resolve",
+                true,
+            ),
+            ("reject", Some(RuleTarget::Reject), 5, "rejected", false),
+        ];
+        for (name, rule_target, expected_rcode, expected_path, resolves) in cases {
+            let runtime = GatewayRuntime::new(Arc::new(NoSecrets), GatewayOptions::default());
+            runtime.set_host_resolver(Arc::new(Adapter(dns_runtime.clone())));
+            runtime.set_dns_config(GatewayDnsConfig {
+                ingress_enabled: true,
+                fake_ip: false,
+                fake_ip_ttl_seconds: 60,
+                ipv4: true,
+                ipv6: true,
+                ambiguous_policy: AmbiguousDomainPolicy::FailClosed,
+            });
+            let rules = rule_target
+                .map(|target| GatewayRuleConfig {
+                    id: format!("rule_{name}"),
                     kind: GatewayRuleKind::Domain,
                     value: "baidu.com".to_owned(),
-                    target: RuleTarget::Direct,
+                    target,
                     no_resolve: false,
-                }],
-                default_target: RuleTarget::Direct,
-                ..GatewayConfig::default()
-            })
-            .await
-            .unwrap();
-
-        let identity = TransparentIdentity {
-            app_keys: vec!["bundle:com.example.app".to_owned()],
-            process_names: Vec::new(),
-            app_label: None,
-            process_pid: None,
-            executable_path: None,
-        };
-        let target = ProxyTarget::new("172.19.0.2", 53).unwrap();
-        let (mut client, server_stream) = tokio::io::duplex(64 * 1024);
-        let rt = runtime.clone();
-        let ident = identity.clone();
-        let server_target = target.clone();
-        let task = tokio::spawn(async move {
-            rt.serve_transparent_udp(server_stream, server_target, ident)
+                })
+                .into_iter()
+                .collect();
+            runtime
+                .apply(GatewayConfig {
+                    enabled: true,
+                    mode: GatewayMode::Rule,
+                    rules,
+                    default_target: RuleTarget::Direct,
+                    outbounds: if name == "proxy" {
+                        vec![outbound.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..GatewayConfig::default()
+                })
                 .await
-        });
-        let line = tokio::time::timeout(Duration::from_secs(3), read_json_line(&mut client))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let reply: TransparentFlowReply = serde_json::from_slice(&line).unwrap();
-        assert!(
-            reply.ok && reply.decision == TransparentDecisionKind::Tunnel,
-            "DNS ingress must be tunnelled: {reply:?}"
-        );
-        let query = encode_query(0x1234, "baidu.com", 1).unwrap();
-        let frame = encode_datagram_frame(&target, &query).unwrap();
-        client.write_all(&frame).await.unwrap();
-        client.flush().await.unwrap();
-        let mut length = [0u8; 4];
-        tokio::time::timeout(Duration::from_secs(3), client.read_exact(&mut length))
-            .await
-            .unwrap()
-            .unwrap();
-        let body_len = u32::from_be_bytes(length) as usize;
-        let mut body = vec![0u8; body_len];
-        client.read_exact(&mut body).await.unwrap();
-        let (_endpoint, payload) = decode_datagram_frame(&body).unwrap();
-        drop(client);
-        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+                .unwrap();
 
-        let parsed = parse_response(&payload, 0x1234).unwrap();
-        assert_eq!(
-            parsed.rcode, 0,
-            "explicit DIRECT rule must not trigger dns_no_server"
+            let identity = TransparentIdentity {
+                app_keys: vec!["bundle:com.example.app".to_owned()],
+                process_names: Vec::new(),
+                app_label: None,
+                process_pid: None,
+                executable_path: None,
+            };
+            let target = ProxyTarget::new("172.19.0.2", 53).unwrap();
+            let (mut client, server_stream) = tokio::io::duplex(64 * 1024);
+            let rt = runtime.clone();
+            let ident = identity.clone();
+            let server_target = target.clone();
+            let task = tokio::spawn(async move {
+                rt.serve_transparent_udp(server_stream, server_target, ident)
+                    .await
+            });
+            let line = tokio::time::timeout(Duration::from_secs(3), read_json_line(&mut client))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let reply: TransparentFlowReply = serde_json::from_slice(&line).unwrap();
+            assert!(
+                reply.ok && reply.decision == TransparentDecisionKind::Tunnel,
+                "{name}: DNS ingress must be tunnelled: {reply:?}"
+            );
+            let query = encode_query(0x1234, "baidu.com", 1).unwrap();
+            let frame = encode_datagram_frame(&target, &query).unwrap();
+            client.write_all(&frame).await.unwrap();
+            client.flush().await.unwrap();
+            let mut length = [0u8; 4];
+            tokio::time::timeout(Duration::from_secs(3), client.read_exact(&mut length))
+                .await
+                .unwrap()
+                .unwrap();
+            let body_len = u32::from_be_bytes(length) as usize;
+            let mut body = vec![0u8; body_len];
+            client.read_exact(&mut body).await.unwrap();
+            let (_endpoint, payload) = decode_datagram_frame(&body).unwrap();
+            drop(client);
+            let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+
+            let parsed = parse_response(&payload, 0x1234).unwrap();
+            assert_eq!(
+                parsed.rcode, expected_rcode,
+                "{name}: unexpected DNS rcode for system empty servers"
+            );
+            assert_eq!(
+                runtime.dns_recent_decisions()[0].path,
+                expected_path,
+                "{name}: unexpected DNS route path"
+            );
+            if resolves {
+                assert_eq!(
+                    parsed.addresses,
+                    vec!["10.0.0.7".parse::<IpAddr>().unwrap()],
+                    "{name}: expected captured physical resolver answer"
+                );
+            } else {
+                assert!(parsed.addresses.is_empty());
+            }
+        }
+        assert!(
+            physical.queries.load(Ordering::SeqCst) >= 3,
+            "direct/proxy/default cases must each resolve through captured physical DNS"
         );
-        assert_eq!(
-            parsed.addresses,
-            vec!["10.0.0.7".parse::<IpAddr>().unwrap()]
-        );
-        assert!(physical.queries.load(Ordering::SeqCst) >= 1);
     }
     #[tokio::test]
     async fn network_change_invalidates_resolver_and_answer_cache() {
