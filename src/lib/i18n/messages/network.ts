@@ -1656,8 +1656,8 @@ export const network: MessageTable = {
   ],
   "net.takeover.mode.system_proxy": ["系统代理", "System Proxy"],
   "net.takeover.mode.system_proxy_desc": [
-    "写入 macOS 系统代理设置；不遵循系统代理的应用不会被接管。",
-    "Sets the macOS system proxy; apps that ignore it are not captured.",
+    "写入 macOS 系统代理设置；不遵循系统代理的应用或子进程（如 ChatGPT 的 NodeService）不会被接管，需要改用智能应用代理或全设备接管（TUN）。",
+    "Sets the macOS system proxy; apps or child processes that ignore it (e.g. ChatGPT NodeService) are not captured — use Smart App Proxy or Device Tunnel (TUN) instead.",
   ],
   "net.takeover.mode.tun": ["全设备接管（TUN）", "Device Tunnel (TUN)"],
   "net.takeover.mode.tun_desc": [

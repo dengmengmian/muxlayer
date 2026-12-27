@@ -3999,6 +3999,14 @@ describe("Network interaction safeguards", () => {
     );
     expect(screen.queryByText(/startup_warning/)).toBeNull();
   });
+  it("explains that system proxy cannot capture processes like NodeService", async () => {
+    await open("takeover");
+    const description = await screen.findByText(/不遵循系统代理/);
+    expect(description).toHaveTextContent(/NodeService/);
+    expect(description).toHaveTextContent(/智能应用代理/);
+    expect(description).toHaveTextContent(/全设备接管/);
+  });
+
   it.each([
     ["dns", "默认解析方式"],
     ["startup", "测速目标"],

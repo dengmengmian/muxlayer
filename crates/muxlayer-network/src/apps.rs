@@ -529,6 +529,54 @@ mod tests {
     }
 
     #[test]
+    fn codex_nodeservice_helper_inside_chatgpt_is_attributed_to_the_app_bundle() {
+        // Real ChatGPT tree: the node.mojom.NodeService process runs from the
+        // nested Codex (Aperitif).app inside ChatGPT.app; the outermost bundle
+        // owns the identity even though the helper has its own bundle.
+        let root =
+            std::env::temp_dir().join(format!("muxlayer-apps-nodeservice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("ChatGPT.app");
+        let helper_dir = app.join(
+            "Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Helpers/Codex (Aperitif).app/Contents/MacOS",
+        );
+        std::fs::create_dir_all(&helper_dir).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>com.openai.codex</string></dict></plist>"#,
+        )
+        .unwrap();
+        let helper = helper_dir.join("Codex (Aperitif)");
+        std::fs::write(&helper, b"").unwrap();
+        let cache = BundleIdCache::new();
+        let identity =
+            resolve_process_identity(&cache, helper.to_str().unwrap(), "Codex (Aperitif)");
+        assert_eq!(identity.key, "bundle:com.openai.codex");
+        assert_eq!(identity.label, "ChatGPT");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn standalone_node_process_outside_an_app_is_never_guessed_from_its_name() {
+        // A node/NodeService process living outside any .app (for example a
+        // per-session runtime under Application Support) keeps its own path
+        // identity; process names containing node/helper never imply ChatGPT.
+        let root =
+            std::env::temp_dir().join(format!("muxlayer-apps-node-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("Codex/artifact-sessions/runtime/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let node = bin.join("node");
+        std::fs::write(&node, b"").unwrap();
+        let cache = BundleIdCache::new();
+        let identity = resolve_process_identity(&cache, node.to_str().unwrap(), "NodeService");
+        assert_eq!(identity.key, format!("path:{}", node.to_str().unwrap()));
+        assert_eq!(identity.kind, IdentityKind::Path);
+        assert_ne!(identity.key, "bundle:com.openai.codex");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn xml_bundle_id_parser_reads_cf_bundle_identifier() {
         let plist = r#"<?xml version="1.0"?>
 <plist><dict>
