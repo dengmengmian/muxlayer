@@ -34,6 +34,7 @@ use meshvia_gateway::sgmodule::{
 };
 use meshvia_gateway::snapshot::ProxyEndpoint;
 use meshvia_types::{ErrorCode, MeshError};
+use muxlayer_native_tun::network_monitor::NativeNetworkMonitor;
 use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -892,7 +893,11 @@ impl Drop for ReconcileGuard<'_> {
     }
 }
 
-const TUN_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
+/// Native macOS notifications drive reconciliation immediately; this bounded
+/// fallback only covers changes SystemConfiguration does not publish (sleep/wake,
+/// route-only daemon changes) and never runs while no native TUN is active.
+const TUN_RECONCILE_FALLBACK_INTERVAL: Duration = Duration::from_secs(15);
+const TUN_RECONCILE_DEBOUNCE: Duration = Duration::from_millis(350);
 const HELPER_STATUS_TIMEOUT: Duration = Duration::from_millis(400);
 const CONTROL_STATE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1347,19 +1352,47 @@ impl NetworkService {
                     }
                 }));
             }
-            // Native TUN dynamic reconciliation: only runs work while our tunnel is
-            // active, is skipped on missed ticks, and never fights routes.
+            // Native TUN dynamic reconciliation: SystemConfiguration change
+            // notifications trigger immediately (debounced), with a bounded
+            // fallback tick. Work only runs while our own TUN is active; the
+            // task is cancellable, serialized and never fights routes.
             {
                 let weak: Weak<Self> = Arc::downgrade(self);
                 let token = cancel.clone();
+                let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<()>(16);
+                let monitor = NativeNetworkMonitor::start(move || {
+                    let _ = event_tx.try_send(());
+                });
                 tasks.push(tokio::spawn(async move {
-                    let mut interval = tokio::time::interval(TUN_RECONCILE_INTERVAL);
+                    let _monitor = monitor;
+                    let mut interval = tokio::time::interval(TUN_RECONCILE_FALLBACK_INTERVAL);
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
                         tokio::select! {
                             _ = token.cancelled() => break,
                             _ = interval.tick() => {}
+                            event = event_rx.recv() => {
+                                if event.is_none() {
+                                    if token.is_cancelled() { break; }
+                                    // Monitor stopped unexpectedly: keep the
+                                    // bounded fallback rather than busy-looping.
+                                    tokio::time::sleep(TUN_RECONCILE_FALLBACK_INTERVAL).await;
+                                    continue;
+                                }
+                            }
                         }
+                        let Some(service) = weak.upgrade() else { break };
+                        if !service.native_tun_owned() {
+                            continue;
+                        }
+                        // Coalesce bursts (Wi-Fi switch or VPN start emits many
+                        // interface, DNS and global notifications) and cancel
+                        // promptly on shutdown.
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = tokio::time::sleep(TUN_RECONCILE_DEBOUNCE) => {}
+                        }
+                        while event_rx.try_recv().is_ok() {}
                         let Some(service) = weak.upgrade() else { break };
                         service.reconcile_native_tun().await;
                     }
