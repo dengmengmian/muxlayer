@@ -615,7 +615,7 @@ async fn preflight_system_proxy(
     force: bool,
 ) -> Result<(), AppError> {
     let status = service.system_proxy_status().await.map_err(to_app)?;
-    let raw_state = serde_json::to_value(&status.state)
+    let raw_state = serde_json::to_value(status.state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
@@ -746,7 +746,7 @@ async fn release_active_runtime(service: &NetworkService) -> Result<(), AppError
     // Stop native TUN first: its helper restores routes/DNS before other
     // takeover state changes.
     let tun = service.tun_status().await.map_err(to_app)?;
-    let tun_mode = serde_json::to_value(&tun.mode_state)
+    let tun_mode = serde_json::to_value(tun.mode_state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
@@ -771,7 +771,7 @@ async fn release_active_runtime(service: &NetworkService) -> Result<(), AppError
             .map_err(to_app)?;
     }
     let system = service.system_proxy_status().await.map_err(to_app)?;
-    let system_state = serde_json::to_value(&system.state)
+    let system_state = serde_json::to_value(system.state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
@@ -892,7 +892,7 @@ async fn verify_target_active(
         TakeoverMode::Tun => {
             let tun = service.tun_status().await.map_err(to_app)?;
             let host = tun_host_status().await;
-            let tun_mode = serde_json::to_value(&tun.mode_state)
+            let tun_mode = serde_json::to_value(tun.mode_state)
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .unwrap_or_default();
@@ -1008,9 +1008,7 @@ async fn apply_takeover_mode_locked(
     );
 
     if target == TakeoverMode::LocalProxy {
-        if let Err(error) = release_active_runtime(service).await {
-            return Err(error);
-        }
+        release_active_runtime(service).await?;
         if let Err(error) = service.set_inbound_takeover_intents(false, false, false) {
             return Err(rollback_and_merge(
                 service,
@@ -1055,9 +1053,7 @@ async fn apply_takeover_mode_locked(
         TakeoverMode::Tun => preflight_tun(service).await,
         TakeoverMode::LocalProxy => Ok(()),
     };
-    if let Err(error) = preflight {
-        return Err(error);
-    }
+    preflight?;
 
     if let Err(error) = release_active_runtime(service).await {
         let still_active = collect_takeover_view(service)
@@ -1172,7 +1168,7 @@ pub async fn network_retry_recovery(
         .system_proxy_status()
         .await
         .map_err(to_app)?;
-    let raw_state = serde_json::to_value(&system.state)
+    let raw_state = serde_json::to_value(system.state)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
@@ -2461,9 +2457,7 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
     let tun_mode_detail = field_trimmed(tun_service, "mode_detail");
     let mut helper_state = field_str(tun_host, "helper_state");
     if helper_state.is_empty() {
-        helper_state = if tun_simulated {
-            "ready".to_owned()
-        } else if field_bool(tun_host, "embedded") {
+        helper_state = if tun_simulated || field_bool(tun_host, "embedded") {
             "ready".to_owned()
         } else {
             "unavailable".to_owned()
