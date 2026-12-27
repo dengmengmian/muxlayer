@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useLayoutEffect } from "react";
+import { useEffect, useMemo, useState, useRef, useLayoutEffect } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   Button,
@@ -153,6 +153,11 @@ export function Connections({
   const [selectedKey, setSelectedKey] = useState<string | null>(() =>
     saved ? saved.selectedKey : connection ? `g:${connection}` : null
   );
+  const CONNECTION_WINDOW_STEP = 200;
+  const [visibleLimit, setVisibleLimit] = useState(CONNECTION_WINDOW_STEP);
+  useEffect(() => {
+    setVisibleLimit(CONNECTION_WINDOW_STEP);
+  }, [view, sourceFilter, query, linked]);
 
   const data = res.data;
   const loaded = Boolean(data);
@@ -323,6 +328,11 @@ export function Connections({
   const systemInView =
     view === "all" ? allObserved : view === "observed" ? observed : [];
   const failuresInView = view === "all" || view === "history" ? failures : [];
+  const gatewaySlice = gatewayInView.slice(0, visibleLimit);
+  const remainingWindow = Math.max(0, visibleLimit - gatewaySlice.length);
+  const systemSlice = systemInView.slice(0, remainingWindow);
+  const visibleConnections = gatewaySlice.length + systemSlice.length;
+  const totalConnections = gatewayInView.length + systemInView.length;
 
   const selectedGateway = selectedKey?.startsWith("g:")
     ? (gatewayRows.find((conn) => `g:${conn.id}` === selectedKey) ?? null)
@@ -628,10 +638,10 @@ export function Connections({
                             </tr>
                           </thead>
                           <tbody>
-                            {gatewayInView.map((conn) =>
+                            {gatewaySlice.map((conn) =>
                               renderGatewayRow(conn, !isOpenGateway(conn))
                             )}
-                            {systemInView.map(renderObservedRow)}
+                            {systemSlice.map(renderObservedRow)}
                           </tbody>
                         </table>
                       </div>
@@ -671,7 +681,7 @@ export function Connections({
                       </tr>
                     </thead>
                     <tbody>
-                      {gatewayInView.map((conn) =>
+                      {gatewaySlice.map((conn) =>
                         renderGatewayRow(conn, false)
                       )}
                     </tbody>
@@ -708,7 +718,7 @@ export function Connections({
                         <th className="px-3 py-2" />
                       </tr>
                     </thead>
-                    <tbody>{systemInView.map(renderObservedRow)}</tbody>
+                    <tbody>{systemSlice.map(renderObservedRow)}</tbody>
                   </table>
                 )}
               </div>
@@ -745,7 +755,7 @@ export function Connections({
                           </tr>
                         </thead>
                         <tbody>
-                          {gatewayInView.map((conn) =>
+                          {gatewaySlice.map((conn) =>
                             renderGatewayRow(conn, true)
                           )}
                         </tbody>
@@ -757,6 +767,20 @@ export function Connections({
               </div>
             )}
           </div>
+          {totalConnections > visibleConnections && (
+            <div className="flex justify-center">
+              <Button
+                onClick={() =>
+                  setVisibleLimit((limit) => limit + CONNECTION_WINDOW_STEP)
+                }
+              >
+                {t("net.list.show_more", {
+                  shown: visibleConnections,
+                  total: totalConnections,
+                })}
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-text-muted">
             <span>
               {t("net.connections.sample", {

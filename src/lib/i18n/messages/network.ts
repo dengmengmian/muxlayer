@@ -54,6 +54,10 @@ export const network: MessageTable = {
   "net.disconnect": ["停止代理服务", "Stop Proxy Service"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
   "net.empty": ["暂无数据", "No data yet"],
+  "net.list.show_more": [
+    "显示更多（{shown}/{total}）",
+    "Show more ({shown}/{total})",
+  ],
   "net.copy": ["复制", "Copy"],
   "net.cancel": ["取消", "Cancel"],
   "net.save": ["保存", "Save"],

@@ -553,6 +553,17 @@ export function RuleEditor({
   hits?: Record<string, number>;
 }) {
   const { t } = useI18n();
+  const RULE_WINDOW_STEP = 100;
+  const [visibleLimit, setVisibleLimit] = useState(RULE_WINDOW_STEP);
+  const focusIndex = focusId
+    ? rules.findIndex((rule) => rule.id === focusId)
+    : -1;
+  useEffect(() => {
+    if (focusIndex >= 0 && focusIndex >= visibleLimit) {
+      setVisibleLimit(focusIndex + 1);
+    }
+  }, [focusIndex, visibleLimit]);
+  const visibleRules = rules.slice(0, visibleLimit);
   // rule_set 必须有可选规则集，否则先隐藏该选项，避免产生必然阻断的规则。
   const availableKinds = RULE_KINDS.filter((kind) => {
     if (kind === "process_name" || kind === "process_path") {
@@ -575,7 +586,7 @@ export function RuleEditor({
   return (
     <div className="flex flex-col gap-2">
       {rules.length === 0 && <Empty>{t("net.rules.no_rules")}</Empty>}
-      {rules.map((rule, index) => (
+      {visibleRules.map((rule, index) => (
         <div
           key={rule.id}
           aria-current={rule.id === focusId ? "true" : undefined}
@@ -694,6 +705,18 @@ export function RuleEditor({
           </div>
         </div>
       ))}
+      {rules.length > visibleRules.length && (
+        <div className="flex justify-center">
+          <Button
+            onClick={() => setVisibleLimit((limit) => limit + RULE_WINDOW_STEP)}
+          >
+            {t("net.list.show_more", {
+              shown: visibleRules.length,
+              total: rules.length,
+            })}
+          </Button>
+        </div>
+      )}
       <div>
         <Button
           onClick={() =>

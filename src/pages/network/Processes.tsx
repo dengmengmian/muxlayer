@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import {
@@ -102,6 +102,12 @@ export function Processes() {
   });
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [selectedAppKey, setSelectedAppKey] = useState<string | null>(null);
+  const PROCESS_WINDOW_STEP = 200;
+  const [visibleProcessLimit, setVisibleProcessLimit] =
+    useState(PROCESS_WINDOW_STEP);
+  useEffect(() => {
+    setVisibleProcessLimit(PROCESS_WINDOW_STEP);
+  }, [tab, query, networkOnly]);
   const [target, setTarget] = useState<ProcessView | null>(null);
   const [signal, setSignal] = useState<"term" | "kill">("term");
   const [result, setResult] = useState<TerminateResult | null>(null);
@@ -335,114 +341,135 @@ export function Processes() {
     );
   };
 
-  const processTable = (rows: ProcessRow[], tree = false) => (
-    <table className="w-full min-w-[780px] border-collapse text-left text-xs">
-      <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
-        <tr className="text-text-secondary">
-          <th className="px-2.5 py-1.5">
-            {sortHeader("name", t("net.processes.name"))}
-          </th>
-          <th className="px-2 py-1.5">
-            {sortHeader("pid", t("net.processes.pid"))}
-          </th>
-          <th className="px-2 py-1.5">
-            {sortHeader("user", t("net.processes.user"))}
-          </th>
-          <th className="px-2 py-1.5 text-right">
-            {sortHeader("cpu", t("net.processes.cpu"))}
-          </th>
-          <th className="px-2 py-1.5 text-right">
-            {sortHeader("memory", t("net.processes.memory"))}
-          </th>
-          <th className="px-2 py-1.5 text-right">
-            {sortHeader("network", t("net.processes.network"))}
-          </th>
-          <th className="px-2 py-1.5 text-right">
-            {sortHeader("connections", t("net.processes.connections"))}
-          </th>
-          <th className="px-2 py-1.5 text-right" />
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => {
-          const proc = row.proc;
-          return (
-            <tr
-              key={proc.pid}
-              className={`cursor-pointer border-t border-border hover:bg-hover ${
-                selectedPid === proc.pid ? "bg-selected" : ""
-              }`}
-              onClick={() => {
-                setSelectedPid(proc.pid);
-                setSelectedAppKey(null);
-              }}
-            >
-              <td className="max-w-[250px] px-2.5 py-1">
-                <div
-                  className="flex items-center gap-1.5"
-                  style={
-                    tree ? { paddingLeft: (row.depth ?? 0) * 14 } : undefined
-                  }
-                >
-                  {row.appKey && (
-                    <AppIcon
-                      identityKey={row.appKey}
-                      label={row.appLabel ?? proc.name}
-                      size={16}
-                    />
-                  )}
-                  <span
-                    className="truncate font-medium"
-                    title={proc.executable}
-                  >
-                    {proc.name}
-                  </span>
-                  {!proc.killable && (
-                    <Tag>{t("net.processes.protected_short")}</Tag>
-                  )}
-                  {proc.is_self && <Tag>{t("net.processes.self")}</Tag>}
-                  {!row.appKey && row.conns > 0 && (
-                    <Tag>{t("net.processes.unattributed")}</Tag>
-                  )}
-                </div>
-              </td>
-              <td className="px-2 py-1 font-mono text-[11px] text-text-secondary">
-                {proc.pid}
-              </td>
-              <td className="max-w-[90px] truncate px-2 py-1 text-text-secondary">
-                {proc.user}
-              </td>
-              <td className="px-2 py-1 text-right tabular-nums">
-                {proc.cpu_percent.toFixed(1)}%
-              </td>
-              <td className="px-2 py-1 text-right tabular-nums text-text-secondary">
-                {formatBytes(proc.memory_bytes)}
-              </td>
-              <td className="px-2 py-1 text-right whitespace-nowrap tabular-nums text-text-secondary">
-                {row.rateUp || row.rateDown
-                  ? `↑ ${formatRate(row.rateUp)} ↓ ${formatRate(row.rateDown)}`
-                  : "—"}
-              </td>
-              <td className="px-2 py-1 text-right tabular-nums">
-                {row.conns > 0 ? row.conns : "—"}
-              </td>
-              <td
-                className="px-2 py-1 text-right whitespace-nowrap"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <Button
-                  kind="ghost"
-                  onClick={() => openTerminate(proc, "term")}
-                >
-                  {t("net.processes.terminate")}
-                </Button>
-              </td>
+  const processTable = (rows: ProcessRow[], tree = false) => {
+    const visibleRows = rows.slice(0, visibleProcessLimit);
+    return (
+      <>
+        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
+            <tr className="text-text-secondary">
+              <th className="px-2.5 py-1.5">
+                {sortHeader("name", t("net.processes.name"))}
+              </th>
+              <th className="px-2 py-1.5">
+                {sortHeader("pid", t("net.processes.pid"))}
+              </th>
+              <th className="px-2 py-1.5">
+                {sortHeader("user", t("net.processes.user"))}
+              </th>
+              <th className="px-2 py-1.5 text-right">
+                {sortHeader("cpu", t("net.processes.cpu"))}
+              </th>
+              <th className="px-2 py-1.5 text-right">
+                {sortHeader("memory", t("net.processes.memory"))}
+              </th>
+              <th className="px-2 py-1.5 text-right">
+                {sortHeader("network", t("net.processes.network"))}
+              </th>
+              <th className="px-2 py-1.5 text-right">
+                {sortHeader("connections", t("net.processes.connections"))}
+              </th>
+              <th className="px-2 py-1.5 text-right" />
             </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
+          </thead>
+          <tbody>
+            {visibleRows.map((row) => {
+              const proc = row.proc;
+              return (
+                <tr
+                  key={proc.pid}
+                  className={`cursor-pointer border-t border-border hover:bg-hover ${
+                    selectedPid === proc.pid ? "bg-selected" : ""
+                  }`}
+                  onClick={() => {
+                    setSelectedPid(proc.pid);
+                    setSelectedAppKey(null);
+                  }}
+                >
+                  <td className="max-w-[250px] px-2.5 py-1">
+                    <div
+                      className="flex items-center gap-1.5"
+                      style={
+                        tree
+                          ? { paddingLeft: (row.depth ?? 0) * 14 }
+                          : undefined
+                      }
+                    >
+                      {row.appKey && (
+                        <AppIcon
+                          identityKey={row.appKey}
+                          label={row.appLabel ?? proc.name}
+                          size={16}
+                        />
+                      )}
+                      <span
+                        className="truncate font-medium"
+                        title={proc.executable}
+                      >
+                        {proc.name}
+                      </span>
+                      {!proc.killable && (
+                        <Tag>{t("net.processes.protected_short")}</Tag>
+                      )}
+                      {proc.is_self && <Tag>{t("net.processes.self")}</Tag>}
+                      {!row.appKey && row.conns > 0 && (
+                        <Tag>{t("net.processes.unattributed")}</Tag>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-2 py-1 font-mono text-[11px] text-text-secondary">
+                    {proc.pid}
+                  </td>
+                  <td className="max-w-[90px] truncate px-2 py-1 text-text-secondary">
+                    {proc.user}
+                  </td>
+                  <td className="px-2 py-1 text-right tabular-nums">
+                    {proc.cpu_percent.toFixed(1)}%
+                  </td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text-secondary">
+                    {formatBytes(proc.memory_bytes)}
+                  </td>
+                  <td className="px-2 py-1 text-right whitespace-nowrap tabular-nums text-text-secondary">
+                    {row.rateUp || row.rateDown
+                      ? `↑ ${formatRate(row.rateUp)} ↓ ${formatRate(row.rateDown)}`
+                      : "—"}
+                  </td>
+                  <td className="px-2 py-1 text-right tabular-nums">
+                    {row.conns > 0 ? row.conns : "—"}
+                  </td>
+                  <td
+                    className="px-2 py-1 text-right whitespace-nowrap"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Button
+                      kind="ghost"
+                      onClick={() => openTerminate(proc, "term")}
+                    >
+                      {t("net.processes.terminate")}
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {rows.length > visibleRows.length && (
+          <div className="flex justify-center py-2">
+            <Button
+              onClick={() =>
+                setVisibleProcessLimit((limit) => limit + PROCESS_WINDOW_STEP)
+              }
+            >
+              {t("net.list.show_more", {
+                shown: visibleRows.length,
+                total: rows.length,
+              })}
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 gap-0">

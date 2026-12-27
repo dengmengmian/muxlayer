@@ -329,6 +329,11 @@ export function Proxy({ section }: { section: string }) {
   const lastConfigured = useRef<TakeoverModeValue | null>(null);
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
+  const NODE_WINDOW_STEP = 100;
+  const [visibleNodeLimit, setVisibleNodeLimit] = useState(NODE_WINDOW_STEP);
+  useEffect(() => {
+    setVisibleNodeLimit(NODE_WINDOW_STEP);
+  }, [search]);
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
   const [nodeError, setNodeError] = useState<string | null>(null);
   const [groupForm, setGroupForm] = useState<ProxyGroup | null>(null);
@@ -1072,6 +1077,7 @@ export function Proxy({ section }: { section: string }) {
     if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
     return left.label.localeCompare(right.label);
   });
+  const visibleNodes = sortedNodes.slice(0, visibleNodeLimit);
 
   const startModes = takeoverModes(profile.inbound, t);
   const recoveryStatus = (
@@ -1186,7 +1192,7 @@ export function Proxy({ section }: { section: string }) {
                 </tr>
               </thead>
               <tbody>
-                {sortedNodes.map((node) => {
+                {visibleNodes.map((node) => {
                   const full = profile.nodes.find((n) => n.id === node.id);
                   const inUse =
                     profile.runtime.default_target.kind === "outbound" &&
@@ -1309,6 +1315,20 @@ export function Proxy({ section }: { section: string }) {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {sortedNodes.length > visibleNodes.length && (
+          <div className="flex justify-center">
+            <Button
+              onClick={() =>
+                setVisibleNodeLimit((limit) => limit + NODE_WINDOW_STEP)
+              }
+            >
+              {t("net.list.show_more", {
+                shown: visibleNodes.length,
+                total: sortedNodes.length,
+              })}
+            </Button>
           </div>
         )}
         {center.last_probe_at_ms && (
