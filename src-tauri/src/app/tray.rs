@@ -211,9 +211,9 @@ fn tray_mode_label(mode: &str, zh: bool) -> &'static str {
     match mode {
         "transparent" => {
             if zh {
-                "智能应用代理"
+                "智能代理"
             } else {
-                "Smart App Proxy"
+                "Smart Proxy"
             }
         }
         "system_proxy" => {
@@ -225,7 +225,7 @@ fn tray_mode_label(mode: &str, zh: bool) -> &'static str {
         }
         "tun" => {
             if zh {
-                "全设备接管（TUN）"
+                "全设备代理（TUN）"
             } else {
                 "Device Tunnel (TUN)"
             }
@@ -556,8 +556,8 @@ fn build_menu(
     )
     .enabled(net.available && !net.transitional)
     .build(app)?;
-    let mut mode_builder = SubmenuBuilder::new(app, if zh { "接管方式" } else { "Takeover mode" });
-    for mode in ["transparent", "system_proxy", "tun", "local_proxy"] {
+    let mut mode_builder = SubmenuBuilder::new(app, if zh { "代理方式" } else { "Proxy method" });
+    for mode in ["transparent", "tun"] {
         let item = CheckMenuItemBuilder::with_id(
             format!("network_mode:{mode}"),
             tray_mode_label(mode, zh),
@@ -571,9 +571,9 @@ fn build_menu(
     let stop_takeover_item = MenuItemBuilder::with_id(
         "network_stop_takeover",
         if zh {
-            "停止接管（保留代理服务）"
+            "关闭自动代理（保留本地代理）"
         } else {
-            "Stop takeover (keep Proxy Service)"
+            "Turn off auto proxy (keep local listener)"
         },
     )
     .enabled(net.available && !net.transitional)
@@ -987,7 +987,7 @@ pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
                 Ok(None)
             } else if let Some(mode) = menu_id.strip_prefix("network_mode:") {
                 if !matches!(mode, "local_proxy" | "system_proxy" | "transparent" | "tun") {
-                    return Err("未知的网络接管方式".to_owned());
+                    return Err("未知的网络代理方式".to_owned());
                 }
                 crate::app::commands::network::apply_takeover_mode_for_service(&service, mode)
                     .await
@@ -1002,6 +1002,9 @@ pub fn handle_network_action(app: &AppHandle, menu_id: &str) {
             Ok(Some(warning)) => notify_network(&app, &warning),
             Ok(None) => {}
             Err(message) => notify_network(&app, &message),
+        }
+        if let Err(error) = tauri::Emitter::emit(&app, "network://changed", ()) {
+            eprintln!("[network] tray update failed: {error}");
         }
         refresh_tray_blocking(&app).await;
     });
@@ -1040,6 +1043,9 @@ pub fn handle_network_target(app: &AppHandle, selection: &str) {
         if let Err(error) = result {
             notify_network(&app, &format!("切换网络出口失败：{}", error.message));
         }
+        if let Err(error) = tauri::Emitter::emit(&app, "network://changed", ()) {
+            eprintln!("[network] tray update failed: {error}");
+        }
         refresh_tray_blocking(&app).await;
     });
 }
@@ -1059,17 +1065,17 @@ mod tests {
         };
         assert_eq!(
             tray_network_summary(&net, true),
-            "代理服务运行中 · 智能应用代理"
+            "代理服务运行中 · 智能代理"
         );
         assert_eq!(
             tray_network_summary(&net, false),
-            "Proxy Service Running · Smart App Proxy"
+            "Proxy Service Running · Smart Proxy"
         );
         net.connected = false;
         net.active_mode = "none".to_owned();
         assert_eq!(
             tray_network_summary(&net, true),
-            "代理服务已停止 · 已选 智能应用代理"
+            "代理服务已停止 · 已选 智能代理"
         );
         net.configured_mode = "local_proxy".to_owned();
         assert_eq!(tray_network_summary(&net, true), "代理服务已停止");
@@ -1087,11 +1093,11 @@ mod tests {
 
     #[test]
     fn tray_mode_labels_match_the_unified_mode_names() {
-        assert_eq!(tray_mode_label("transparent", true), "智能应用代理");
+        assert_eq!(tray_mode_label("transparent", true), "智能代理");
         assert_eq!(tray_mode_label("system_proxy", true), "系统代理");
-        assert_eq!(tray_mode_label("tun", true), "全设备接管（TUN）");
+        assert_eq!(tray_mode_label("tun", true), "全设备代理（TUN）");
         assert_eq!(tray_mode_label("local_proxy", true), "仅本地代理");
-        assert_eq!(tray_mode_label("transparent", false), "Smart App Proxy");
+        assert_eq!(tray_mode_label("transparent", false), "Smart Proxy");
         assert_eq!(tray_mode_label("system_proxy", false), "System Proxy");
         assert_eq!(tray_mode_label("tun", false), "Device Tunnel (TUN)");
         assert_eq!(tray_mode_label("local_proxy", false), "Local Proxy Only");

@@ -255,6 +255,11 @@ func testNestedHelperAggregatesToOutermostBundle() throws {
 
 
 func testFlowAdmissionFailsClosedForManagedDnsWhenGatewayDown() throws {
+    let strict = PlacementSnapshot.decode(from: ["revision": 1, "managed": [], "blocked": [], "strict_proxy": true])
+    try check(strict != nil, "strict policy did not decode")
+    for port: UInt16 in [53, 443] {
+        try check(FlowAdmission.decide(keys: ["bundle:com.example.other"], port: port, snapshot: strict, healthy: false) == .reject, "strict default escaped while gateway unavailable")
+    }
     let snapshot = PlacementSnapshot(revision: 1, managed: ["bundle:com.example.proxied"], blocked: ["bundle:com.example.blocked"])
     try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: true) == .passThrough, "healthy gateway keeps ordinary DNS on the system resolver")
     try check(FlowAdmission.decide(keys: ["bundle:com.example.proxied"], port: 53, snapshot: snapshot, healthy: false) == .reject, "managed app DNS must fail closed when the gateway is down")

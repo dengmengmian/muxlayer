@@ -4,45 +4,27 @@ export const network: MessageTable = {
   "shell.network": ["网络", "Network"],
 
   "net.title": ["网络中心", "Network Center"],
-  "net.connect": ["启动代理服务", "Start Proxy Service"],
-  "net.group.proxy": ["代理", "Proxy"],
   "net.group.activity": ["活动", "Activity"],
-  "net.group.routing": ["分流", "Routing"],
-  "net.group.debug": ["调试", "Debug"],
-  "net.group.settings": ["设置", "Settings"],
-  "net.tab.groups": ["策略组", "Groups"],
+  "net.tab.groups": ["节点组", "Groups"],
   "net.tab.subscriptions": ["订阅", "Subscriptions"],
-  "net.tab.takeover": ["接管方式", "Traffic capture"],
+  "net.tab.takeover": ["代理方式", "Proxy method"],
   "net.tab.lookup": ["DNS 查询", "DNS lookup"],
   "net.tab.diagnostics": ["网络诊断", "Diagnostics"],
-  "net.tab.startup": ["启动与端口", "Startup & ports"],
+  "net.tab.startup": ["通用设置", "Startup & ports"],
   "net.tab.terminal": ["终端代理", "Terminal proxy"],
   "net.tab.extensions": ["系统扩展", "System extensions"],
-  "net.proxy.scope": ["接管范围", "Traffic capture"],
-  "net.proxy.manage": ["管理", "Manage"],
-  "net.default_profile": ["默认配置", "Default profile"],
   "net.proxy.simulation": ["模拟运行", "Simulation"],
   "net.proxy.force_confirm": ["确认接管", "Confirm takeover"],
   "net.proxy.force_description": [
-    "MuxLayer 将暂时覆盖其他应用的系统代理设置，停止接管时尝试恢复原设置。",
+    "MuxLayer 将暂时覆盖其他应用的系统代理设置，关闭自动代理时尝试恢复原设置。",
     "MuxLayer will replace the other app’s system proxy settings and attempt to restore them when takeover ends.",
-  ],
-  "net.proxy.observation_hint": [
-    "系统观测包含未经过本地代理的流量。",
-    "System activity includes traffic outside the local proxy.",
-  ],
-  "net.proxy.view_connections": ["查看连接", "View connections"],
-  "net.proxy.local_only": [
-    "启动后仅监听本地端口",
-    "Starts a local listener only",
   ],
   "net.proxy.local_state": ["代理服务{state}", "Proxy Service · {state}"],
   "net.proxy.direct_mode": [
-    "直连模式下，默认出口选择暂不生效。",
+    "直连模式下，默认线路选择暂不生效。",
     "The default exit is inactive in direct mode.",
   ],
   "net.filter.clear": ["清除关联筛选", "Clear linked filter"],
-  "net.ai.evidence": ["关联依据", "Evidence"],
   "net.connections.path": ["连接路径", "Connection path"],
   "net.apps.disconnect_all": ["断开全部连接", "Disconnect all"],
   "net.apps.disconnect_all_done": [
@@ -51,7 +33,6 @@ export const network: MessageTable = {
   ],
   "net.apps.actual": ["已有连接出口", "Existing connection exit"],
   "net.apps.no_evidence": ["暂无可验证的连接", "No verified connection yet"],
-  "net.disconnect": ["停止代理服务", "Stop Proxy Service"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
   "net.empty": ["暂无数据", "No data yet"],
   "net.list.show_more": [
@@ -85,20 +66,18 @@ export const network: MessageTable = {
   "net.state.failed": ["失败", "Failed"],
 
   "net.tab.overview": ["概览", "Overview"],
-  "net.tab.proxy": ["默认出口", "Default exit"],
-  "net.tab.apps": ["应用策略", "App policies"],
+  "net.tab.proxy": ["默认线路", "Default route"],
+  "net.tab.apps": ["应用网络设置", "App network settings"],
   "net.tab.connections": ["连接", "Connections"],
   "net.tab.processes": ["进程", "Processes"],
-  "net.tab.rules": ["规则与规则集", "Rules & sets"],
+  "net.tab.rules": ["规则", "Rules"],
   "net.tab.http": ["HTTP 请求", "HTTP"],
   "net.tab.dns": ["DNS 策略", "DNS policy"],
-  "net.tab.mitm": ["HTTPS 授权", "HTTPS authorization"],
+  "net.tab.mitm": ["HTTPS 解密设置", "HTTPS decryption"],
   "net.tab.modules": ["Surge 模块", "Surge modules"],
-  "net.tab.ai": ["AI 链路", "AI paths"],
   "net.tab.settings": ["配置管理", "Profiles"],
 
-  "net.overview.probe": ["测速目标", "Probe target"],
-  "net.proxy.group_name": ["策略组名称", "Group name"],
+  "net.proxy.group_name": ["节点组名称", "Group name"],
   "net.apps.label": ["显示名称", "Display name"],
   "net.apps.identity_value": ["身份值", "Identity value"],
   "net.processes.self": ["当前应用", "This app"],
@@ -115,7 +94,7 @@ export const network: MessageTable = {
   "net.mode.direct": ["全部直连", "Direct"],
 
   "net.proxy.nodes": ["节点", "Nodes"],
-  "net.proxy.groups": ["策略组", "Policy groups"],
+  "net.proxy.groups": ["节点组", "Policy groups"],
   "net.proxy.subscriptions": ["订阅", "Subscriptions"],
   "net.proxy.probe": ["测速", "Probe"],
   "net.proxy.probe_all": ["全部测速", "Probe all"],
@@ -124,8 +103,8 @@ export const network: MessageTable = {
   "net.proxy.add_subscription": ["添加订阅", "Add subscription"],
   "net.proxy.update_subscription": ["更新订阅", "Update"],
   "net.proxy.no_nodes": [
-    "还没有节点，可导入配置或手动添加。",
-    "No nodes yet. Import a configuration or add a node manually.",
+    "当前没有外部代理节点。",
+    "No external proxy node is configured.",
   ],
   "net.proxy.no_nodes_direct": [
     "启动后默认直连。导入配置无需启动代理服务。",
@@ -187,7 +166,7 @@ export const network: MessageTable = {
   "net.proxy.import_confirm": ["确认导入", "Confirm import"],
   "net.proxy.import_unsupported": ["未支持的节点", "Unsupported nodes"],
   "net.proxy.import_converted": [
-    "已转换：{nodes} 节点 / {groups} 策略组 / {rules} 规则",
+    "已转换：{nodes} 节点 / {groups} 节点组 / {rules} 规则",
     "Converted: {nodes} nodes / {groups} groups / {rules} rules",
   ],
   "net.proxy.import_cannot": [
@@ -210,27 +189,26 @@ export const network: MessageTable = {
     "Apply subscription update?",
   ],
 
-  "net.apps.policies": ["应用网络策略", "App network policies"],
-  "net.apps.add_policy": ["添加应用策略", "Add app policy"],
-  "net.apps.no_policies": [
-    "还没有应用策略。选择下方观测到的应用，或手动添加。",
-    "No app policies yet. Pick an observed app below or add one manually.",
-  ],
+  "net.apps.policies": ["应用网络设置", "App network policies"],
+  "net.apps.add_policy": ["添加应用", "Add app"],
   "net.apps.identity": ["应用身份", "App identity"],
   "net.apps.identity_hint": [
     "Bundle ID、可执行路径或受控启动上下文（不使用 PID）",
     "Bundle ID, executable path or launch context (never a PID)",
   ],
   "net.apps.mode": ["网络策略", "Policy"],
-  "net.apps.mode.default": ["默认线路", "Default"],
-  "net.apps.mode.smart": ["智能分流", "Smart routing"],
-  "net.apps.mode.direct": ["直连", "Direct"],
-  "net.apps.mode.fixed": ["固定出口", "Fixed exit"],
+  "net.apps.mode.default": ["跟随默认", "Use default"],
+  "net.apps.mode.smart": [
+    "国内直连，其他跟随全局规则",
+    "Direct in China, global rules elsewhere",
+  ],
+  "net.apps.mode.direct": ["直接连接", "Connect directly"],
+  "net.apps.mode.fixed": ["指定节点或节点组", "Choose a node or group"],
   "net.apps.mode.custom": ["自定义规则", "Custom rules"],
-  "net.apps.mode.block": ["阻止", "Block"],
-  "net.apps.target": ["出口", "Exit"],
+  "net.apps.mode.block": ["阻止联网", "Block access"],
+  "net.apps.target": ["使用线路", "Route"],
   "net.apps.target_placeholder": [
-    "选择节点或策略组…",
+    "选择节点或节点组…",
     "Choose a node or policy group…",
   ],
   "net.apps.status.disabled": ["已停用", "Disabled"],
@@ -256,7 +234,7 @@ export const network: MessageTable = {
   "net.connections.executable": ["可执行路径", "Executable path"],
   "net.connections.ingress": ["接入方式", "Ingress"],
   "net.connections.rule": ["命中规则", "Rule"],
-  "net.connections.outbound": ["实际出口", "Outbound"],
+  "net.connections.outbound": ["当前线路", "Outbound"],
   "net.connections.bytes": ["流量", "Traffic"],
   "net.connections.state": ["状态", "State"],
   "net.connections.duration": ["时长", "Duration"],
@@ -266,7 +244,7 @@ export const network: MessageTable = {
   "net.connections.pid": ["PID", "PID"],
   "net.connections.disconnect": ["断开", "Disconnect"],
   "net.connections.empty_gateway": [
-    "当前没有网关接管连接。",
+    "当前没有通过 MuxLayer 的连接。",
     "No gateway-controlled connections.",
   ],
   "net.connections.empty_system": [
@@ -302,44 +280,25 @@ export const network: MessageTable = {
 
   "net.rules.global": ["全局规则", "Global rules"],
   "net.rules.sets": ["规则集", "Rule sets"],
-  "net.rules.groups": ["策略组", "Policy groups"],
+  "net.rules.groups": ["节点组", "Policy groups"],
   "net.rules.add_rule": ["添加规则", "Add rule"],
   "net.rules.kind": ["类型", "Type"],
   "net.rules.value": ["匹配值", "Value"],
   "net.rules.target": ["目标", "Target"],
   "net.rules.enabled": ["启用", "Enabled"],
   "net.rules.priority_hint": [
-    "优先级：安全/防环 → 应用阻止 → 应用专属规则 → 应用默认策略 → 全局规则 → 默认出口（自上而下，命中即止）",
-    "Priority: safety/loop guard → app block → app rules → app default → global rules → default exit (first match wins)",
+    "优先级：安全/防环 → 应用阻止 → 应用专属规则 → 应用默认策略 → 全局规则 → 默认分流 → 默认线路（自上而下，命中即止）",
+    "Priority: safety/loop guard → app block → app rules → app default → global rules → default routing → default exit (first match wins)",
   ],
   "net.rules.move_up": ["上移", "Move up"],
   "net.rules.move_down": ["下移", "Move down"],
-  "net.rules.no_rules": [
-    "还没有全局规则，所有流量走默认出口。",
-    "No global rules yet; all traffic uses the default exit.",
-  ],
+  "net.rules.no_rules": ["暂无自定义规则。", "No custom rules yet."],
   "net.rules.rule_set_entries": ["条目（每行一条）", "Entries (one per line)"],
   "net.rules.add_set": ["添加规则集", "Add rule set"],
-  "net.rules.group_edit": ["编辑策略组", "Edit group"],
+  "net.rules.group_edit": ["编辑节点组", "Edit group"],
   "net.rules.target_direct": ["DIRECT（直连）", "DIRECT"],
   "net.rules.target_reject": ["REJECT（拒绝）", "REJECT"],
-  "net.rules.ai_enable": [
-    "让 Model Gateway 上游请求经网络中心 AI 入口",
-    "Route Model Gateway upstream requests through the Network Center AI ingress",
-  ],
-  "net.rules.ai_enable_hint": [
-    "只使用本机回环转发与网关出口，不开启 TUN/系统代理/MITM；本地 Provider 始终走本机网络",
-    "Uses loopback forwarding + gateway outbounds only; no TUN/system proxy/MITM. Local providers always stay local.",
-  ],
-  "net.rules.ai_provider": ["供应商 ID", "Provider ID"],
-  "net.rules.ai_host": ["上游域名", "Upstream host"],
-  "net.rules.ai_add": ["添加供应商路由", "Add provider route"],
-
   "net.http.detail": ["请求详情", "Request details"],
-  "net.ai.routing_scope": [
-    "按供应商上游域名和全局规则选择出口。暂不支持为每个 Agent 单独指定出口。",
-    "Routes use the provider’s upstream domain and global rules. Per-agent exits are unavailable.",
-  ],
   "net.http.no_match": ["没有匹配的请求", "No matching requests"],
   "net.mitm.clear_warning": [
     "将删除全部抓包记录，包括未显示的记录。此操作无法撤销。",
@@ -518,25 +477,49 @@ export const network: MessageTable = {
   "net.modules.rule_status": ["规则能力", "Rule support"],
   "net.modules.header_status": ["Header 改写能力", "Header rewrite support"],
 
-  "net.ai.help": ["关联说明", "How matching works"],
-  "net.ai.connections": ["{n} 条连接", "{n} connections"],
-  "net.ai.enabled": ["AI 网络路由已启用", "AI network routing enabled"],
-  "net.ai.disabled": ["AI 网络路由未启用", "AI network routing disabled"],
-  "net.ai.ingress": ["AI 入口", "AI ingress"],
+  "net.ai.path": ["网络路径", "Network path"],
+  "net.ai.missing": [
+    "暂无此请求的网络记录",
+    "No network records for this request",
+  ],
+  "net.ai.no_requests": ["暂无关联请求", "No associated requests"],
+  "net.ai.exit": ["网络出口", "Network exit"],
+  "net.ai.configure": ["设置网络出口", "Configure network exit"],
+  "net.ai.enable": [
+    "启用 AI 网络路由（所有供应商）",
+    "Enable AI network routing for all providers",
+  ],
+  "net.ai.scope": [
+    "同一网络配置中，相同域名共用出口。未指定出口的域名使用全局规则。",
+    "Providers sharing a host use the same exit in this network profile. Other hosts follow global rules.",
+  ],
+  "net.ai.inherit": ["跟随全局规则", "Use global rules"],
+  "net.ai.disabled": [
+    "当前仅保存设置，启用 AI 网络路由后使用指定出口。",
+    "Exits are saved but only used when AI network routing is enabled.",
+  ],
+  "net.ai.requires_proxy": [
+    "指定出口仅在代理服务运行时生效。",
+    "Selected exits apply while the proxy service is running.",
+  ],
+  "net.ai.legacy": [
+    "模型网关已设置出站代理，会优先使用该代理。",
+    "The model gateway’s outbound proxy takes precedence.",
+  ],
+  "net.ai.unsupported": [
+    "本机地址和 IP 地址不支持按域名指定出口。",
+    "Local addresses and IP literals cannot use host-based routing.",
+  ],
+  "net.ai.stale": [
+    "已不在当前供应商地址中，可选择跟随全局规则移除。",
+    "No longer in this provider’s addresses. Choose global rules to remove the override.",
+  ],
   "net.ai.in_flight": ["正在执行", "In flight"],
-  "net.ai.history": ["最近请求", "Recent requests"],
-  "net.ai.controlled": ["经网关接管", "Gateway-controlled"],
   "net.ai.local": ["本机直连", "Local"],
-  "net.ai.uncontrolled": ["未接管", "Not controlled"],
   "net.ai.no_connections": [
     "没有匹配的连接记录",
     "No matching connection records",
   ],
-  "net.ai.empty": [
-    "还没有 AI 请求记录。使用 Model Gateway 发起请求后在此查看路径。",
-    "No AI requests yet. Send requests through Model Gateway to see their paths here.",
-  ],
-
   "net.settings.profile": ["配置管理", "Profiles"],
   "net.settings.active_profile": ["当前配置", "Active profile"],
   "net.settings.new_profile": ["新建配置", "New profile"],
@@ -548,11 +531,18 @@ export const network: MessageTable = {
   ],
   "net.settings.import_profile": ["导入原生配置", "Import native config"],
   "net.settings.export_profile": ["导出原生配置", "Export native config"],
-  "net.settings.port": ["混合端口（0 为自动）", "Mixed port (0 = auto)"],
-  "net.settings.auto_connect": [
-    "启动网络中心时自动连接",
-    "Auto-connect when Network Center starts",
+  "net.settings.port": ["本地代理端口", "Local proxy port"],
+  "net.settings.port_number": ["端口号", "Port number"],
+  "net.settings.port_conflict": [
+    "端口 {port} 已被占用，当前临时使用 {address}。重启代理服务后会重试设置的端口。",
+    "Port {port} is in use. Using {address} temporarily. The proxy will retry the configured port on restart.",
   ],
+  "net.settings.port_edit": ["修改端口", "Edit port"],
+  "net.settings.port_hint": [
+    "HTTP 和 SOCKS5 共用此端口。端口被占用时会临时使用空闲端口。",
+    "HTTP and SOCKS5 share this port. If it is in use, the proxy temporarily uses an available port.",
+  ],
+  "net.settings.auto_connect": ["启动时自动开启代理", "Start proxy on launch"],
   "net.settings.lan": ["LAN 代理", "LAN proxy"],
   "net.settings.lan_disabled": [
     "暂不支持带认证的局域网代理。",
@@ -563,18 +553,12 @@ export const network: MessageTable = {
   "net.settings.terminal_env": ["终端代理命令", "Terminal proxy commands"],
   "net.settings.copy_env": ["复制环境变量", "Copy env vars"],
   "net.settings.save_basic": ["保存基本设置", "Save basic settings"],
-  "net.settings.diagnostics": ["网络诊断", "Diagnostics"],
 
   // ── M1-R2 product UI ───────────────────────────────────────
   "net.refresh": ["刷新", "Refresh"],
-  "net.proxy.live_traffic": ["网关流量", "Gateway traffic"],
-  "net.proxy.smart_apply": ["启用智能分流", "Enable smart routing"],
-  "net.proxy.smart_need_exit": [
-    "请选择代理节点或策略组（不能是 DIRECT）",
-    "Choose a proxy node or group (not DIRECT)",
-  ],
-  "net.proxy.use_node": ["设为默认出口", "Set as default exit"],
-  "net.proxy.in_use": ["默认出口", "Default exit"],
+  "net.proxy.live_traffic": ["代理流量", "Gateway traffic"],
+  "net.proxy.use_node": ["设为默认线路", "Set as default exit"],
+  "net.proxy.in_use": ["默认线路", "Default route"],
   "net.proxy.search_node": [
     "搜索节点名称、协议或地址…",
     "Search nodes, protocol or address…",
@@ -615,21 +599,19 @@ export const network: MessageTable = {
     "跳过 TLS 证书校验（仅导入配置明确要求时）",
     "Skip TLS certificate verification (only for imported configs that require it)",
   ],
-  "net.proxy.manage_profiles": ["管理配置", "Manage profiles"],
   "net.proxy.app_ingress_link": ["应用代理入口 {n} 个", "{n} app ingress(es)"],
   "net.proxy.subscriptions_hint": [
     "更新订阅只替换节点，保留收藏、规则和应用策略。",
     "Updating a subscription replaces only nodes and keeps favorites, rules and app policies.",
   ],
-  "net.proxy.no_groups": ["还没有策略组", "No policy groups yet"],
+  "net.proxy.no_groups": ["还没有节点组", "No policy groups yet"],
   "net.proxy.system_proxy_col": ["系统代理", "System proxy"],
   "net.proxy.mode_col": ["分流模式", "Routing mode"],
-  "net.proxy.default_exit_col": ["默认出口", "Default exit"],
+  "net.proxy.default_exit_col": ["默认线路", "Default route"],
   "net.proxy.recovery_protection": [
     "网络恢复保护",
     "Network recovery protection",
   ],
-  "net.proxy.recovery_protection_state.idle": ["未接管", "Not active"],
   "net.proxy.recovery_retry": ["重试恢复", "Retry restore"],
   "net.proxy.recovery_retry_done": [
     "已执行恢复检查",
@@ -640,14 +622,9 @@ export const network: MessageTable = {
     "仅接入专用代理入口的应用受策略控制",
     "Policies apply only to apps using their dedicated proxy",
   ],
-  "net.apps.why_not_all": ["为什么不是所有流量？", "Why not all traffic?"],
-  "net.apps.why_detail": [
-    "在应用内设置代理或复制启动环境即可接入。忽略代理设置的应用需要在「代理 → 接管方式」开启透明应用代理并完成 macOS 授权。",
-    "Set the app proxy or copy the launch environment. For apps that ignore proxy settings, enable the transparent app proxy under Proxy → Traffic capture and approve it in macOS.",
-  ],
-  "net.apps.filter_active": ["已观测与策略", "Active & policies"],
+  "net.apps.filter_active": ["正在联网", "Online"],
   "net.apps.filter_running": ["运行中", "Running"],
-  "net.apps.filter_policies": ["已配置策略", "With policy"],
+  "net.apps.filter_policies": ["已设置", "With policy"],
   "net.apps.filter_all": ["全部应用", "All apps"],
   "net.apps.search_app": [
     "搜索应用名称或标识…",
@@ -662,11 +639,7 @@ export const network: MessageTable = {
   "net.apps.tag_installed": ["已安装", "Installed"],
   "net.apps.tag_observed": ["观测到", "Observed"],
   "net.apps.select_policy": ["网络策略", "Policy"],
-  "net.apps.mode_help": [
-    "选择后自动保存，固定出口和自定义规则需另行设置。",
-    "Selections save automatically. Fixed exits and custom rules need setup.",
-  ],
-  "net.apps.exit_label": ["实际出口", "Actual exit"],
+  "net.apps.exit_label": ["当前线路", "Actual exit"],
   "net.apps.guide_title": ["让应用使用该入口", "Point the app at this ingress"],
   "net.apps.guide_step1": [
     "复制环境变量后从终端启动应用，或在应用自身的代理设置中填入 HTTP/SOCKS5 代理 127.0.0.1:{port}。",
@@ -692,7 +665,7 @@ export const network: MessageTable = {
   ],
   "net.apps.desc.direct": ["无论规则如何都直连", "Always connect directly"],
   "net.apps.desc.fixed": [
-    "始终使用指定节点或策略组，失败不回退直连",
+    "始终使用指定节点或节点组，失败不回退直连",
     "Always use a node/group; failures never fall back to DIRECT",
   ],
   "net.apps.desc.custom": [
@@ -727,7 +700,7 @@ export const network: MessageTable = {
   "net.connections.source_col": ["来源", "Source"],
   "net.connections.exit_unknown": ["未知", "Unknown"],
   "net.connections.observed_exit_note": [
-    "仅观测：无法确认实际出口",
+    "仅观测：无法确认当前线路",
     "Observed only: the actual exit cannot be confirmed",
   ],
   "net.connections.domain_shared": [
@@ -748,11 +721,11 @@ export const network: MessageTable = {
     "Shared IP (ambiguous)",
   ],
   "net.connections.dns_path": ["DNS 处理路径", "DNS path"],
-  "net.connections.jump_app": ["应用策略", "App policy"],
+  "net.connections.jump_app": ["应用网络设置", "App network settings"],
   "net.connections.jump_process": ["进程", "Process"],
   "net.connections.jump_rule": ["规则", "Rules"],
   "net.connections.empty_all": [
-    "当前没有活跃连接。发起访问后会在这里显示网关接管与系统观测到的连接。",
+    "暂无活跃连接。这里会显示代理连接和仅在本机观察到的连接。",
     "No active connections. Controlled and observed connections appear here once traffic starts.",
   ],
   "net.connections.empty_history": [
@@ -816,18 +789,33 @@ export const network: MessageTable = {
   ],
   "net.processes.sort_hint": ["点击列头排序", "Click headers to sort"],
 
-  "net.rules.smart_title": ["智能分流", "Smart routing"],
-  "net.rules.smart_desc": [
-    "国内域名与局域网直连，其他流量走所选出口；规则仍可继续自定义。",
-    "CN domains and LAN connect directly; other traffic uses the selected exit. Rules stay editable.",
+  "net.rules.proxy_split": [
+    "国内直连，其他代理",
+    "Direct in China, proxy elsewhere",
   ],
-  "net.rules.smart_dialog_title": ["启用智能分流", "Enable smart routing"],
-  "net.rules.smart_choose_exit": ["其他流量出口", "Exit for other traffic"],
-  "net.rules.smart_apply": ["应用预设", "Apply preset"],
-  "net.rules.smart_active": ["已启用智能分流", "Smart routing active"],
-  "net.rules.smart_replace_rules": [
-    "应用预设会替换当前全局规则，并将默认出口设为所选节点/策略组。",
-    "Applying the preset replaces the global rules and sets the default exit to the chosen node/group.",
+  "net.rules.smart_title": [
+    "国内直连，其他走默认线路",
+    "Direct in China, default exit elsewhere",
+  ],
+  "net.rules.smart_desc": [
+    "优先匹配上方规则。其余流量中，局域网、国内域名和国内 IP 直连。",
+    "Rules above take priority. Remaining LAN, China domains and China IPs connect directly.",
+  ],
+  "net.rules.custom_only": [
+    "只使用上方规则和默认线路。",
+    "Use only the rules above and the default exit.",
+  ],
+  "net.rules.no_nodes": [
+    "暂无代理节点，默认直连。",
+    "No proxy nodes. The default is direct.",
+  ],
+  "net.rules.reject_default": [
+    "未命中上方规则的流量均拒绝连接。",
+    "Unmatched traffic is rejected.",
+  ],
+  "net.rules.direct_default": [
+    "默认线路为直连，未命中上方规则的流量均直连。",
+    "The default exit is direct. Unmatched traffic connects directly.",
   ],
   "net.rules.hits": ["命中", "Hits"],
   "net.rules.hits_hint": [
@@ -847,16 +835,8 @@ export const network: MessageTable = {
   "net.rules.builtin_cn_domains": ["国内域名", "CN domains"],
   "net.rules.builtin_cn_cidr": ["国内 IP", "CN IPs"],
   "net.rules.builtin_private_cidr": ["局域网 / 本机", "LAN / local"],
-  "net.rules.ai_collapse": [
-    "AI 网络路由（高级）",
-    "AI network routing (advanced)",
-  ],
-  "net.rules.ai_agent_note": [
-    "Provider 级路由通过本机 AI 入口生效；Agent 级路由当前仅保存，不参与转发。",
-    "Provider routes work through the local AI ingress; agent-level routes are saved only and not applied.",
-  ],
   "net.rules.default_rule": [
-    "未命中任何规则时使用默认出口",
+    "未命中任何规则时使用默认线路",
     "Fallback to the default exit when no rule matches",
   ],
 
@@ -875,8 +855,7 @@ export const network: MessageTable = {
     "名称与服务器不能为空",
     "Name and server are required",
   ],
-  "net.validation.group_name": ["策略组名称不能为空", "Group name is required"],
-  "net.proxy.subscription_tag": ["来自订阅", "From subscription"],
+  "net.validation.group_name": ["节点组名称不能为空", "Group name is required"],
 
   "net.validation.app_identity": [
     "应用身份值不能为空",
@@ -904,15 +883,15 @@ export const network: MessageTable = {
     "Probe interval must be 5..=86400 seconds",
   ],
   "net.validation.port_range": [
-    "端口需为 0..=65535（0 表示自动分配）",
-    "Port must be 0..=65535 (0 = auto)",
+    "请输入 1 到 65535 之间的整数。",
+    "Enter an integer from 1 to 65535.",
   ],
 
   "net.actions": ["操作", "Actions"],
   "net.processes.proc_count": ["进程数", "Procs"],
 
   "net.settings.profile_counts": [
-    "{nodes} 节点 · {groups} 策略组 · {rules} 规则",
+    "{nodes} 节点 · {groups} 节点组 · {rules} 规则",
     "{nodes} nodes · {groups} groups · {rules} rules",
   ],
   "net.sysproxy.state.disabled": ["未接管", "Not taken over"],
@@ -958,7 +937,6 @@ export const network: MessageTable = {
     "Record and body limits must be positive integers",
   ],
 
-  "net.proxy.system_traffic": ["系统观测流量", "Observed system traffic"],
   "net.rules.builtin_tag": ["内置", "Built-in"],
 
   "net.apps.smart_exit": [
@@ -966,19 +944,14 @@ export const network: MessageTable = {
     "CN direct · others → {exit}",
   ],
 
-  "net.apps.col.state": ["实际状态", "Actual state"],
-  "net.apps.col.next": ["下一步", "Next step"],
   "net.apps.status.not_included": ["未纳入代理", "Not proxied"],
-  "net.apps.status.system_route": [
-    "已观测 · 出口未知",
-    "Observed · exit unknown",
-  ],
+  "net.apps.status.system_route": ["仅本机观测", "Observed on device"],
   "net.apps.status.system_route_hint": [
-    "查看连接以核对实际路径。",
-    "Inspect connections to verify the path.",
+    "系统记录到联网活动，尚无网关记录可确认直连或代理。",
+    "The device recorded activity. No gateway session confirms a direct or proxied route.",
   ],
   "net.apps.system_route_note": [
-    "该应用当前没有独立应用策略。系统观测记录无法确认是否经过网关或使用了哪个出口。",
+    "此应用还未单独设置线路。仅凭本机记录无法确认它是否使用代理。",
     "No app policy is configured. System observations alone cannot verify gateway handling or the actual exit.",
   ],
   "net.apps.status.saved": ["已保存策略", "Policy saved"],
@@ -1012,10 +985,6 @@ export const network: MessageTable = {
   "net.apps.status.old_connection": [
     "旧连接仍走 {exit}",
     "Earlier connection still via {exit}",
-  ],
-  "net.apps.status.old_connection_hint": [
-    "切换策略前建立，不验证当前策略",
-    "Opened before the policy change; does not verify the current policy",
   ],
   "net.apps.next.view_settings": ["查看代理设置", "View proxy settings"],
   "net.apps.next.done": [
@@ -1062,7 +1031,7 @@ export const network: MessageTable = {
   "net.apps.planned_title": ["配置策略", "Configured policy"],
   "net.apps.no_policy_title": ["尚未纳入代理", "Not proxied yet"],
   "net.apps.no_policy_body": [
-    "此应用还没有应用策略。在列表的“线路策略”中选择直连、固定出口、智能分流或阻止；或先让应用显式使用顶部全局代理入口 127.0.0.1:{port}（仅对遵循代理设置的应用有效）。",
+    "此应用尚未单独设置线路。可在应用列表选择线路，或在应用自身的代理设置中填写 127.0.0.1:{port}。",
     "This app has no app policy yet. Choose Direct, Fixed exit, Smart routing or Block in the Route policy column; or point the app at the global ingress 127.0.0.1:{port} explicitly (only works for apps that honour proxy settings).",
   ],
   "net.apps.connection_before_policy": [
@@ -1075,7 +1044,7 @@ export const network: MessageTable = {
     "Nodes taking effect ({n})",
   ],
   "net.proxy.import_effective_groups": [
-    "可生效的策略组（{n}）",
+    "可生效的节点组（{n}）",
     "Policy groups taking effect ({n})",
   ],
   "net.proxy.import_effective_rules": [
@@ -1083,12 +1052,12 @@ export const network: MessageTable = {
     "Rules taking effect ({n})",
   ],
   "net.proxy.import_default_exit": [
-    "默认出口（MATCH）→ {exit}",
+    "默认线路（MATCH）→ {exit}",
     "Default exit (MATCH) → {exit}",
   ],
   "net.proxy.import_no_rules": [
-    "没有规则；未匹配流量走默认出口 {exit}",
-    "No rules; unmatched traffic uses the default exit {exit}",
+    "没有自定义规则，默认线路为 {exit}。",
+    "No custom rules. The default exit is {exit}.",
   ],
   "net.proxy.import_warn_count": [
     "需先处理的警告（{n}）",
@@ -1142,7 +1111,7 @@ export const network: MessageTable = {
     "Installed · enabled",
   ],
   "net.transparent.extension_not_embedded": [
-    "当前构建未内置系统扩展",
+    "此版本不支持应用代理",
     "Extension not embedded in this build",
   ],
   "net.transparent.extension_permission_missing": [
@@ -1235,8 +1204,8 @@ export const network: MessageTable = {
     "A third-party utun has specific routes; coexistence with full TUN takeover is not proven. Inspect those routes or release the conflict before starting.",
   ],
   "net.tun.conflict.unconfirmed": [
-    "检测到 VPN 进程正在运行，但无法确认其路由所有权。请在系统网络设置中检查后再启动 TUN。",
-    "A VPN process is running but its route ownership could not be confirmed. Inspect System Network settings before starting TUN.",
+    "暂时无法确认网络状态。请检查系统网络设置和冲突详情后再启动 TUN。",
+    "Network status is unclear. Check system network settings and conflict details before starting TUN.",
   ],
   "net.tun.recovery.recovering": [
     "检测到未完成的 TUN 网络事务，正在等待独立恢复完成；恢复前不会启动新的接管。",
@@ -1335,18 +1304,6 @@ export const network: MessageTable = {
   ],
   "net.connections.ingress.system_proxy": ["系统代理", "System proxy"],
   "net.connections.ingress.explicit": ["显式代理", "Explicit proxy"],
-  "net.apps.scope_short_transparent": [
-    "透明应用代理已启用，已授权应用自动分流",
-    "Transparent proxy active for authorized apps",
-  ],
-  "net.apps.why_transparent_title": [
-    "为什么需要系统扩展？",
-    "Why does this need a system extension?",
-  ],
-  "net.apps.why_detail_transparent": [
-    "透明接管由已签名的 macOS 系统扩展在内核层交付每个应用的真实连接与进程身份，统一网关据此按应用策略选择出口；不再需要专用入口。",
-    "Transparent routing uses a signed macOS system extension to deliver each real app flow and process identity to the unified gateway, which selects the exit by app policy; dedicated ingress ports are no longer required.",
-  ],
   "net.apps.guide_title_transparent": [
     "无需为应用配置代理",
     "No proxy configuration needed",
@@ -1361,10 +1318,10 @@ export const network: MessageTable = {
   ],
 
   "net.tun.conflict.reconcile": [
-    "网络变化导致本机 TUN 与其他网络冲突，MuxLayer 已安全停止自己的接管并保留第三方网络；请重新检查网络共存状态后再开启。",
+    "网络变化导致本机 TUN 与其他网络冲突，MuxLayer 已安全停止自己的接管并保留第三方网络；请重新检查网络兼容性状态后再开启。",
     "A network change caused a conflict with another network; MuxLayer safely stopped its own takeover and preserved third-party networks. Re-check coexistence before enabling TUN again.",
   ],
-  "net.coexistence.title": ["网络共存", "Network coexistence"],
+  "net.coexistence.title": ["网络兼容性", "Network coexistence"],
   "net.coexistence.strategy": ["共存策略", "Coexistence strategy"],
   "net.coexistence.strategy.auto": [
     "自动共存（推荐）",
@@ -1372,8 +1329,8 @@ export const network: MessageTable = {
   ],
   "net.coexistence.strategy.exclusive": ["独占接管", "Exclusive capture"],
   "net.coexistence.strategy_hint.auto": [
-    "保留 Tailscale、MeshVia、局域网、第三方分流路由与私有 DNS，只接管未冲突的公网流量；发现全局 TUN 冲突会明确拒绝。",
-    "Preserves Tailscale, MeshVia, LAN, third-party split routes and private DNS, and captures only non-conflicting internet traffic; real global-TUN conflicts are refused.",
+    "保留局域网、隧道分流路由和私有 DNS。全局路由冲突时无法启动 TUN。",
+    "Keeps LAN routes, split tunnel routes and private DNS. A global route conflict blocks TUN startup.",
   ],
   "net.coexistence.strategy_hint.exclusive": [
     "由 MuxLayer 独占默认互联网路径；存在第三方隧道分流路由或全局接管时拒绝启动，不会自动停止其他软件。",
@@ -1397,72 +1354,28 @@ export const network: MessageTable = {
     "Ownership unconfirmed",
   ],
   "net.coexistence.summary.safe": [
-    "已基于实时路由与 DNS 证据验证：计划接管 {capture}；保留 {routes} 条第三方/局域网路由与 {dns} 个 DNS 后缀。",
-    "Verified from live route and DNS evidence: will capture {capture}; preserving {routes} third-party/LAN routes and {dns} DNS suffixes.",
+    "计划接管 {capture}，保留 {routes} 条路由和 {dns} 个 DNS 后缀。",
+    "Plans to capture {capture} and preserve {routes} routes and {dns} DNS suffixes.",
   ],
   "net.coexistence.summary.clean": [
-    "未检测到第三方隧道或冲突路由；MuxLayer 可接管默认流量。",
-    "No third-party tunnels or conflicting routes detected; MuxLayer can capture default traffic.",
+    "未发现路由冲突，可接管默认流量。",
+    "No route conflicts detected. Default traffic can be captured.",
   ],
   "net.coexistence.capture": ["接管范围", "Capture ranges"],
   "net.coexistence.egress": ["物理出口", "Physical egress"],
   "net.coexistence.none": ["无", "None"],
-  "net.coexistence.preserved_title": ["保留网络", "Preserved networks"],
-  "net.coexistence.preserved.lan": [
-    "局域网 / 物理直连",
-    "LAN / direct physical",
-  ],
-  "net.coexistence.preserved.lan_hint": [
-    "更具体的物理路由继续走原接口，不经 TUN。",
-    "More specific physical routes keep their original interface and bypass the TUN.",
-  ],
-  "net.coexistence.preserved.tunnel_hint": [
-    "更具体的第三方路由优先于 MuxLayer 分裂默认路由，流量继续走原隧道；MuxLayer 不删除这些路由。",
-    "More specific third-party routes win over MuxLayer split-default routes and stay on their original tunnel; MuxLayer never deletes them.",
-  ],
-  "net.coexistence.preserved.split_vpn": [
-    "第三方分流 VPN",
-    "Third-party split VPN",
-  ],
-  "net.coexistence.preserved.routes_count": [
-    "{count} 条路由：{examples}",
-    "{count} route(s): {examples}",
-  ],
-  "net.coexistence.preserved.none": [
-    "未检测到需要保留的第三方网络",
-    "No third-party networks to preserve detected",
-  ],
   "net.coexistence.owner.third_party": ["第三方", "Third-party"],
   "net.coexistence.owner.unknown": ["Unknown（未确认归属）", "Unknown"],
   "net.coexistence.owner.system": ["系统", "System"],
   "net.coexistence.owner.mux_layer": ["MuxLayer", "MuxLayer"],
-  "net.coexistence.vpn_title": ["检测到的 VPN 进程", "Detected VPN processes"],
-  "net.coexistence.vpn_detect_only": [
-    "仅进程提示，不等同于路由归属证明",
-    "Process hint only; does not prove route ownership",
-  ],
-  "net.coexistence.vpn_none": [
-    "未检测到运行中的 VPN 进程",
-    "No running VPN processes detected",
-  ],
-  "net.coexistence.local_proxies": ["本地代理服务", "Local proxy services"],
-  "net.coexistence.local_proxies_hint": [
-    "回环地址 {list} 经系统回环直连，不受 TUN 影响，保持运行。",
-    "Loopback listeners {list} stay on the system loopback path and are unaffected by the TUN.",
-  ],
   "net.coexistence.dns_title": ["保留的 DNS 解析器", "Preserved DNS resolvers"],
-  "net.coexistence.dns_hint": [
-    "第三方/局域网后缀继续由原解析器解析，不进入 Fake-IP；停止 TUN 只移除 MuxLayer 自己的临时解析器。",
-    "Third-party/LAN suffixes keep their original resolvers and never enter Fake-IP; stopping the TUN removes only MuxLayer's own temporary resolver.",
+  "net.coexistence.idle_title": [
+    "无全局流量路由的隧道",
+    "Tunnels without global traffic routes",
   ],
-  "net.coexistence.dns_none": [
-    "未检测到需要保留的第三方 DNS 后缀",
-    "No third-party DNS suffixes to preserve detected",
-  ],
-  "net.coexistence.idle_title": ["空闲 / 系统 utun", "Idle / system utuns"],
   "net.coexistence.idle_hint": [
-    "{names} 不承载用户流量（无全局默认或流量路由），保持原状、不删除。",
-    "{names} carry no user traffic (no global default or traffic routes) and are left untouched.",
+    "{names} 保持原状。",
+    "{names} remain unchanged.",
   ],
   "net.coexistence.conflicts_title": ["冲突证据", "Conflict evidence"],
   "net.coexistence.reconcile": ["动态协调：{state}", "Reconciliation: {state}"],
@@ -1515,10 +1428,6 @@ export const network: MessageTable = {
     "现有默认路由与 MuxLayer 原生 TUN 冲突。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
     "The existing default route conflicts with MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
   ],
-  "net.coexistence.scenario.tailscale_exit_node": [
-    "Tailscale Exit Node 的路由与 MuxLayer 原生 TUN 冲突。可保留 Exit Node，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
-    "The Tailscale Exit Node route conflicts with MuxLayer’s native TUN. You can keep the exit node active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
-  ],
   "net.coexistence.scenario.split_default_takeover": [
     "第三方分流默认路由与 MuxLayer 原生 TUN 的接管范围重叠。可保留第三方 TUN，手动为应用指定 MuxLayer 本地代理端口。启用 MuxLayer 全局 TUN 前，请先解除路由冲突。",
     "Third-party split default routes overlap the range used by MuxLayer’s native TUN. You can keep the other TUN active and manually set your app to use MuxLayer’s local proxy port. Resolve the route conflict before enabling global TUN in MuxLayer.",
@@ -1560,7 +1469,7 @@ export const network: MessageTable = {
     "The system DNS configuration could not be read; start was refused. Check scutil --dns and retry.",
   ],
   "net.coexistence.scenario.no_physical_default_for_family": [
-    "缺少对应地址族的物理默认出口，无法建立旁路或接管。请先连接可用网络。",
+    "缺少对应地址族的物理默认线路，无法建立旁路或接管。请先连接可用网络。",
     "No physical default route for the required address family is available for bypass/capture. Connect a usable network first.",
   ],
   "net.coexistence.scenario.physical_default_unknown": [
@@ -1587,17 +1496,9 @@ export const network: MessageTable = {
     "局域网/物理直连路由保留原路径。",
     "LAN/physical direct routes keep their original path.",
   ],
-  "net.coexistence.scenario.mesh_routes_preserved": [
-    "Tailscale Mesh 路由保留原隧道。",
-    "Tailscale Mesh routes stay on their original tunnel.",
-  ],
-  "net.coexistence.scenario.meshvia_routes_preserved": [
-    "MeshVia 路由保留原隧道。",
-    "MeshVia routes stay on their original tunnel.",
-  ],
   "net.coexistence.scenario.enterprise_split_vpn_preserved": [
-    "第三方分流 VPN 路由保留原出口。",
-    "Third-party split VPN routes keep their original exit.",
+    "分流路由继续走原隧道。",
+    "Split routes stay on their original tunnel.",
   ],
   "net.coexistence.scenario.dns_resolver_overlap": [
     "MuxLayer 分流规则与第三方后缀重叠；共存期间第三方解析器优先。",
@@ -1626,13 +1527,13 @@ export const network: MessageTable = {
     "代理服务已停止，相关接管已安全释放",
     "Proxy service stopped and dependent takeovers were released safely",
   ],
-  "net.takeover.service_listen": ["本地监听地址", "Local listen address"],
+  "net.takeover.service_listen": ["本地代理地址", "Local proxy address"],
   "net.takeover.service_scope_local": [
-    "代理服务只提供统一网关与本地监听；是否接管系统流量由下方接管方式决定。",
-    "The proxy service only runs the shared gateway and local listener; the takeover mode below decides system traffic capture.",
+    "应用可以直接使用本地代理地址。开启自动代理后，更多连接会按下方设置进入 MuxLayer。",
+    "Apps can use the local proxy address directly. Auto proxy routes more traffic through MuxLayer.",
   ],
   "net.takeover.auto_connect_on": [
-    "已开启自动连接：启动网络中心时按已保存的接管方式恢复。",
+    "已开启自动连接：启动网络中心时按已保存的代理方式恢复。",
     "Auto-connect is on: the saved takeover mode resumes when Network Center starts.",
   ],
   "net.takeover.auto_connect_off": [
@@ -1640,10 +1541,10 @@ export const network: MessageTable = {
     "Auto-connect is off: starting Network Center will not automatically start the proxy service or takeover.",
   ],
   "net.takeover.auto_connect_manage": ["管理自动连接", "Manage auto-connect"],
-  "net.takeover.selection_title": ["接管方式", "Takeover mode"],
+  "net.takeover.selection_title": ["代理方式", "Proxy method"],
   "net.takeover.selection_hint": [
-    "选择只是确定目标；点击主操作后才会生效，切换时会先安全停止当前接管。",
-    "Selecting only chooses a target; it takes effect through the main action, and switching safely stops the current takeover first.",
+    "选择后点击启用。切换时会先关闭当前方式，连接可能短暂中断。",
+    "Choose a method and enable it. Switching methods can briefly interrupt connections.",
   ],
   "net.takeover.recommended": ["推荐", "Recommended"],
   "net.takeover.selected": ["已选择", "Selected"],
@@ -1653,36 +1554,32 @@ export const network: MessageTable = {
     "已保存选择，尚未启用",
     "Saved selection, not active",
   ],
-  "net.takeover.mode.transparent": ["智能应用代理", "Smart App Proxy"],
+  "net.takeover.mode.transparent": ["智能代理", "Smart proxy"],
   "net.takeover.mode.transparent_desc": [
-    "按应用接管系统流量，可识别应用并执行应用策略，适合日常使用。",
-    "Captures system traffic and identifies apps for per-app policies; recommended for daily use.",
+    "适合日常上网。授权系统扩展后，可为识别到的应用分别设置线路。",
+    "For everyday browsing. Approve the system extension to route recognized apps individually.",
   ],
   "net.takeover.mode.system_proxy": ["系统代理", "System Proxy"],
   "net.takeover.mode.system_proxy_desc": [
-    "写入 macOS 系统代理设置；不遵循系统代理的应用或子进程（如 ChatGPT 的 NodeService）不会被接管，需要改用智能应用代理或全设备接管（TUN）。",
-    "Sets the macOS system proxy; apps or child processes that ignore it (e.g. ChatGPT NodeService) are not captured — use Smart App Proxy or Device Tunnel (TUN) instead.",
+    "写入 macOS 系统代理设置；不遵循系统代理的应用或子进程（如 ChatGPT 的 NodeService）不会被接管，需要改用智能代理或全设备代理（TUN）。",
+    "Sets the macOS system proxy; apps or child processes that ignore it (e.g. ChatGPT NodeService) are not captured — use Smart proxy or Device tunnel (TUN) instead.",
   ],
-  "net.takeover.mode.tun": ["全设备接管（TUN）", "Device Tunnel (TUN)"],
+  "net.takeover.mode.tun": ["全设备代理（TUN）", "Device tunnel (TUN)"],
   "net.takeover.mode.tun_desc": [
-    "通过原生虚拟网卡接管全部设备流量；无法可靠识别应用。",
-    "Captures all device traffic through a native tunnel interface; app identity is not reliable.",
+    "通过虚拟网卡代理更多连接。部分连接无法识别应用，局域网和保留路由按兼容性设置处理。",
+    "Routes more traffic through a virtual interface. App identity can be unavailable. LAN and preserved routes follow compatibility settings.",
   ],
   "net.takeover.mode.local_proxy": ["仅本地代理", "Local Proxy Only"],
   "net.takeover.mode.local_proxy_desc": [
     "只开启统一代理服务的本地监听，不修改系统网络。",
     "Only opens the shared gateway local listener; no system network changes.",
   ],
-  "net.takeover.action.enable": ["启用接管", "Enable takeover"],
-  "net.takeover.action.switch": ["切换接管方式", "Switch takeover mode"],
-  "net.takeover.action.stop_takeover": ["停止接管", "Stop takeover"],
-  "net.takeover.action.start_local": [
-    "启用仅本地代理",
-    "Enable Local Proxy Only",
-  ],
+  "net.takeover.action.enable": ["启用此方式", "Enable this method"],
+  "net.takeover.action.switch": ["切换代理方式", "Switch proxy method"],
+  "net.takeover.action.stop_takeover": ["关闭自动代理", "Turn off auto proxy"],
   "net.takeover.action.stop_takeover_local": [
-    "停止接管并保留代理服务",
-    "Stop takeover, keep proxy service",
+    "关闭自动代理并保留代理服务",
+    "Turn off auto proxy, keep proxy service",
   ],
   "net.takeover.action.install_extension": [
     "安装系统扩展",
@@ -1709,25 +1606,21 @@ export const network: MessageTable = {
   ],
   "net.takeover.action.force_system": ["强制接管", "Force takeover"],
   "net.takeover.switch_hint": [
-    "将先安全停止当前 {from} 接管，再启用 {to} 接管。",
+    "将先关闭{from}，再启用{to}。",
     "This safely stops {from} and then enables {to}.",
   ],
   "net.takeover.stop_switch_hint": [
-    "将停止当前 {from} 接管，代理服务保持运行。",
+    "将关闭{from}，本地代理仍会运行。",
     "{from} will stop; the proxy service stays running.",
   ],
-  "net.takeover.applied_toast": ["已启用{mod}接管", "{mod} takeover enabled"],
+  "net.takeover.applied_toast": ["已启用{mod}", "{mod} enabled"],
   "net.takeover.starting_toast": [
-    "已请求启用{mod}，正在确认实际接管状态",
+    "已请求启用{mod}，正在确认是否生效",
     "{mod} requested; verifying the actual takeover state",
   ],
   "net.takeover.takeover_stopped_toast": [
-    "已停止自动接管，代理服务保持运行",
-    "Takeover stopped; the proxy service keeps running",
-  ],
-  "net.takeover.local_started_toast": [
-    "已启用仅本地代理",
-    "Local proxy only enabled",
+    "已关闭自动代理，本地代理仍在运行",
+    "Auto proxy is off. The local proxy is still running.",
   ],
   "net.takeover.state.service_stopped": [
     "代理服务已停止",
@@ -1740,7 +1633,7 @@ export const network: MessageTable = {
   "net.takeover.state.conflict": ["存在冲突", "Conflict"],
   "net.takeover.state.unsupported": ["当前平台不支持", "Unsupported"],
   "net.takeover.state.unsupported_build": [
-    "当前构建未内置系统扩展",
+    "此版本不支持应用代理",
     "Extension not included in this build",
   ],
   "net.takeover.state.permission_missing": [
@@ -1770,8 +1663,8 @@ export const network: MessageTable = {
     "This app signature lacks the Network Extension entitlement; use a fully signed build.",
   ],
   "net.takeover.transparent.unsupported_build_hint": [
-    "当前构建没有内置透明代理系统扩展，无法启用智能应用代理。",
-    "This build does not embed the transparent proxy system extension, so Smart App Proxy cannot be enabled.",
+    "此版本不支持应用代理。可选择系统代理，但部分应用不会遵循系统设置。",
+    "This build does not embed the transparent proxy system extension, so Smart proxy cannot be enabled.",
   ],
   "net.takeover.transparent.error_hint": [
     "系统扩展未能完成接管，请查看详情并重试；必要时打开高级管理检查。",
@@ -1810,11 +1703,11 @@ export const network: MessageTable = {
     "Starting the proxy service only opens the local listener and never silently switches to global, transparent or TUN takeover.",
   ],
   "net.takeover.service_note_stop": [
-    "停止代理服务会先安全停止 TUN、透明代理或系统代理，再关闭统一网关。",
+    "将先恢复由 MuxLayer 管理的网络设置，再关闭本地代理。使用代理的连接会中断。",
     "Stopping the proxy service safely stops TUN, transparent or system proxy takeover before closing the shared gateway.",
   ],
   "net.takeover.transitional": [
-    "正在切换或确认接管状态…",
+    "正在确认代理状态…",
     "Applying or verifying takeover state…",
   ],
   "net.takeover.advanced_title": [
@@ -1902,4 +1795,457 @@ export const network: MessageTable = {
     "There is no system network transaction to restore.",
   ],
   "net.takeover.recovery_check": ["检查恢复状态", "Check recovery"],
+  "net.home.apps": ["应用", "Apps"],
+  "net.home.rules": ["规则", "Rules"],
+  "net.home.check": ["一键诊断", "Diagnose"],
+  "net.home.settings": ["网络设置", "Network settings"],
+  "net.home.back": ["返回{page}", "Back to {page}"],
+  "net.home.profiles": ["配置与订阅", "Profiles & subscriptions"],
+  "net.home.processes": ["高级进程管理", "Advanced process manager"],
+  "net.home.advancedProxy": [
+    "代理与网络兼容性",
+    "Proxy & network compatibility",
+  ],
+  "net.home.connections": ["网络连接", "Connections"],
+  "net.home.ai": ["AI 请求", "AI requests"],
+  "net.home.http": ["请求抓包", "Capture"],
+  "net.home.lookup": ["DNS 记录", "DNS records"],
+  "net.home.capture": ["抓包设置", "Capture settings"],
+  "net.home.local": ["仅本地代理已开启", "Local proxy only"],
+  "net.home.smart": ["智能代理", "Smart proxy"],
+  "net.home.smartLive": ["智能代理已开启", "Smart proxy is on"],
+  "net.home.tun": ["全设备代理（TUN）", "Device tunnel (TUN)"],
+  "net.home.tunLive": ["全设备代理已开启", "Device tunnel is on"],
+  "net.home.system": ["系统代理已开启", "System proxy is on"],
+  "net.home.unsupported": [
+    "当前版本不支持按应用接管。本地代理可独立使用。",
+    "Per-app routing is unavailable in this build. You can still use the local proxy.",
+  ],
+  "net.home.startingLocal": ["正在启动本地代理", "Starting local proxy"],
+  "net.home.credentialHint": [
+    "正在准备代理节点。如果 macOS 提示访问钥匙串，请在系统弹窗中确认。",
+    "Preparing proxy nodes. If macOS requests Keychain access, review the system prompt.",
+  ],
+  "net.home.startLocal": ["启动本地代理", "Start local proxy"],
+  "net.home.noSmart": ["智能代理不可用", "Smart proxy unavailable"],
+  "net.home.systemConsent": [
+    "将修改 macOS 系统代理设置，仅接管遵循系统代理的应用。",
+    "This changes macOS system proxy settings. Only apps that honor them are covered.",
+  ],
+  "net.home.noTraffic": ["暂无代理流量", "No proxy traffic yet"],
+  "net.home.total": ["累计", "Total"],
+  "net.home.on": ["开启自动代理", "Turn on auto proxy"],
+  "net.home.off": ["关闭自动代理", "Turn off auto proxy"],
+  "net.home.method": ["代理方式", "Proxy method"],
+  "net.home.confirm": ["确认切换", "Confirm switch"],
+  "net.home.switch": [
+    "切换时可能短暂断网。系统可能要求授权。",
+    "Switching can briefly interrupt connections and may require permission.",
+  ],
+  "net.home.smartHint": [
+    "适合日常上网和按应用分流，需要允许系统扩展。",
+    "For browsing and app rules. Requires extension approval.",
+  ],
+  "net.home.tunHint": [
+    "使用虚拟网卡，覆盖更多程序。部分连接无法识别应用。",
+    "Uses a virtual interface for wider coverage. Some apps cannot be identified.",
+  ],
+  "net.home.compat": [
+    "仅支持遵循系统代理的应用，无法保证按应用分流。",
+    "Only covers apps using system proxy settings. Per-app routing is not guaranteed.",
+  ],
+  "net.home.copy": ["复制地址", "Copy address"],
+  "net.home.terminal": ["终端命令", "Terminal command"],
+  "net.home.listener": ["本地代理", "Local proxy"],
+  "net.home.all": ["全部", "All"],
+  "net.home.groups": ["节点组", "Groups"],
+  "net.home.source": ["来源", "Source"],
+  "net.home.custom": ["本地配置", "Local profile"],
+  "net.home.manual": ["手动添加节点", "Add manually"],
+  "net.home.first": ["添加你的第一个代理节点", "Add your first proxy"],
+  "net.home.paste": [
+    "粘贴订阅链接，或导入已有配置。",
+    "Paste a subscription link or import a profile.",
+  ],
+  "net.home.selected": ["已选", "Selected"],
+  "net.home.more": ["更多操作", "More actions"],
+  "net.home.subs": ["管理订阅", "Manage subscriptions"],
+  "net.home.traffic": ["代理流量", "Proxy traffic"],
+  "net.home.minute": ["最近 60 秒", "Last 60 seconds"],
+  "net.home.down": ["下载", "Download"],
+  "net.home.up": ["上传", "Upload"],
+  "net.home.sampling": ["正在采样", "Sampling"],
+  "net.home.delete": [
+    "删除节点「{name}」？引用此节点的规则和节点组需要先调整。",
+    "Delete “{name}”? Update any rules and groups referencing it first.",
+  ],
+  "net.home.busy": ["正在切换代理方式…", "Changing proxy method…"],
+  "net.home.wait": ["等待系统授权", "Waiting for approval"],
+  "net.home.disabled": ["尚未生效", "Not active yet"],
+  "net.recovery.appHint": [
+    "可在「应用」中为不同应用指定线路。",
+    "Set a different route for each app in Apps.",
+  ],
+  "net.recovery.title": ["启动与连接", "Startup and connection"],
+  "net.recovery.select": [
+    "自动选择可用节点",
+    "Automatically select a healthy node",
+  ],
+  "net.recovery.policy": ["代理不可用时", "If proxy is unavailable"],
+  "net.recovery.direct": ["自动直连", "Connect directly"],
+  "net.recovery.block": ["阻止代理流量", "Block proxy traffic"],
+  "net.recovery.warn": [
+    "所有候选节点都不可用时，临时使用本机网络，恢复后自动切回。直连期间可能暴露真实出口 IP。",
+    "Use this device’s network until a candidate recovers. Direct connections may expose your real IP.",
+  ],
+  "net.recovery.strict": [
+    "仅阻止已由 MuxLayer 接管且需要代理的连接。直连规则不受影响，未接管的流量不在保护范围内。",
+    "Only captured connections requiring a proxy are blocked. Direct rules and uncaptured traffic are unaffected.",
+  ],
+  "net.recovery.fallback": [
+    "当前直连 · 代理节点暂不可用",
+    "Direct · proxy nodes unavailable",
+  ],
+  "net.recovery.blocked": [
+    "代理节点不可用，已阻止需要代理的连接。",
+    "Proxy unavailable. Connections requiring a proxy are blocked.",
+  ],
+  "net.recovery.switched": ["已自动切换节点", "Switched automatically"],
+  "net.recovery.restore": [
+    "节点恢复后将自动切回代理。直连期间可能暴露真实出口 IP。",
+    "Proxy routing resumes automatically on recovery. Your real IP may be exposed.",
+  ],
+  "net.recovery.empty": ["当前直连 · 暂无代理节点", "Direct · no proxy nodes"],
+  "net.recovery.local": [
+    "仅手动设置代理的应用会使用它。",
+    "Only apps configured to use this proxy will use it.",
+  ],
+  "net.recovery.allow": ["前往授权", "Review permissions"],
+  "net.extension.skip": ["暂时跳过", "Skip for now"],
+  "net.extension.install": [
+    "智能代理需要安装 MuxLayer 网络扩展，才能按应用分流。请在 macOS 提示时允许安装，授权后将自动开启智能代理。跳过不影响本地代理。",
+    "Smart proxy needs the MuxLayer network extension to route traffic by app. Allow installation when macOS asks. Smart proxy will start after approval. Skipping leaves the local proxy unchanged.",
+  ],
+  "net.extension.update": [
+    "已安装的扩展与当前版本不匹配。更新并授权后将开启智能代理，切换时连接可能短暂中断。",
+    "The installed extension differs from this build. Updating and approving it will start Smart proxy and may briefly interrupt connections.",
+  ],
+  "net.extension.approve": [
+    "在「系统设置 → 通用 → 登录项与扩展 → 网络扩展」中允许 MuxLayer。授权后将自动继续开启智能代理。",
+    "Allow MuxLayer in System Settings → General → Login Items & Extensions → Network Extensions. Smart proxy setup will continue automatically.",
+  ],
+  "net.extension.changed": [
+    "代理设置已更改，请关闭引导后重新开启。",
+    "Proxy settings changed. Close this guide and turn on Smart proxy again.",
+  ],
+  "net.takeover.state.reboot_required": ["需要重启 Mac", "Restart your Mac"],
+  "net.extension.restart": [
+    "系统扩展将在重启 Mac 后生效。",
+    "The system extension will take effect after you restart your Mac.",
+  ],
+  "net.recovery.pending": [
+    "需要允许网络扩展",
+    "Network extension approval required",
+  ],
+  "net.recovery.checking": ["正在检测节点", "Checking proxy nodes"],
+  "net.recovery.unverified": ["节点状态待确认", "Node health unverified"],
+  "net.recovery.partial": ["部分节点不可用", "Some nodes unavailable"],
+  "net.apps.path": ["当前线路", "Current path"],
+  "net.apps.rates": ["本机流量", "Device traffic"],
+  "net.apps.identity_more": ["高级身份设置", "Advanced identity"],
+  "net.apps.inactive": [
+    "设置已保存。当前方式无法自动识别所有应用，已有专用代理入口仍可使用。",
+    "Settings saved. This method can’t identify every app automatically. Dedicated listeners still work.",
+  ],
+  "net.apps.toSmart": ["切换到智能代理", "Switch to smart proxy"],
+  "net.apps.noConnection": ["暂无连接", "No connections"],
+  "net.apps.speed": ["上传 / 下载", "Upload / download"],
+  "net.apps.pickError": [
+    "无法读取已安装应用。仍可选择正在联网的应用。",
+    "Installed apps couldn’t be read. You can still select active apps.",
+  ],
+  "net.apps.more": ["更多设置", "More settings"],
+  "net.rules.website": ["添加网站规则", "Add website rule"],
+  "net.rules.domainName": ["网站域名", "Website domain"],
+  "net.rules.subdomains": ["包含子域名", "Include subdomains"],
+  "net.rules.line": ["使用线路", "Use route"],
+  "net.rules.domainError": [
+    "请输入有效域名，或在高级规则中配置 IP 地址。",
+    "Enter a valid domain, or use advanced rules for IP addresses.",
+  ],
+  "net.rules.first": [
+    "新规则排在首位，优先于已有规则。",
+    "This rule will be checked before existing rules.",
+  ],
+  "net.rules.advanced": ["高级匹配与排序", "Advanced matching & priority"],
+  "net.rules.paused": [
+    "当前模式暂不使用自定义规则。",
+    "The current mode bypasses custom rules.",
+  ],
+  "net.http.start": ["开始抓包", "Start capture"],
+  "net.http.stop": ["停止抓包", "Stop capture"],
+  "net.http.scope": [
+    "仅解密已明确授权的域名",
+    "Decryption is limited to authorized hosts",
+  ],
+  "net.connections.trafficTime": ["流量 / 连接时间", "Traffic / started"],
+  "net.ai.system": ["跟随系统", "System"],
+  "net.ai.candidate": ["候选连接", "Possible link"],
+  "net.ai.uncertain": ["路径未知", "Unknown path"],
+  "net.ai.caution": [
+    "域名和时间相符的连接仅供排查，无法确认本次请求使用了其中哪条线路。",
+    "Matching host and time identify candidates only. The request path is unverified.",
+  ],
+  "net.check.running": ["正在检查网络…", "Checking your network…"],
+  "net.check.retry": ["重新诊断", "Run again"],
+  "net.check.all": ["展开全部详情", "Expand all"],
+  "net.check.fold": ["收起全部详情", "Collapse all"],
+  "net.check.done": ["检查完成", "Completed"],
+  "net.check.good": ["本次检查全部通过", "All checks passed"],
+  "net.check.mixed": ["部分检查已跳过", "Some checks were skipped"],
+  "net.check.incomplete": ["部分结果无法确认", "Some checks are inconclusive"],
+  "net.check.failed": [
+    "未能完成诊断，请重试",
+    "Couldn’t finish the checks. Please try again.",
+  ],
+  "net.check.stale": [
+    "检查期间网络设置已变化，请重新诊断",
+    "Network settings changed. Run again.",
+  ],
+  "net.check.summary": ["{n} 项{state}", "{n} {state}"],
+  "net.check.normal": ["正常", "passed"],
+  "net.check.skipped": ["跳过", "skipped"],
+  "net.check.error": ["异常", "failed"],
+  "net.check.warning": ["警告", "warnings"],
+  "net.check.unknown": ["无法确认", "inconclusive"],
+  "net.check.internet": ["本机联网", "Internet"],
+  "net.check.dns": ["域名解析", "DNS"],
+  "net.check.automatic": ["自动代理", "Auto proxy"],
+  "net.check.local": ["本地代理", "Local proxy"],
+  "net.check.compatibility": ["网络兼容性", "Network compatibility"],
+  "net.check.node": ["当前节点", "Default node"],
+  "net.check.access": ["代理访问", "Proxied access"],
+  "net.check.rules": ["分流与规则", "Routing & rules"],
+  "net.check.online": ["本机可以连接两个测试网站", "Both TCP tests succeeded"],
+  "net.check.offline": [
+    "本机未能连接测试网站",
+    "Couldn’t reach the test sites",
+  ],
+  "net.check.someDirect": [
+    "本机只能连接部分测试网站",
+    "Only some test sites were reachable",
+  ],
+  "net.check.dnsRequired": [
+    "无法解析测试网站地址，未能验证联网",
+    "Couldn’t verify connectivity without DNS",
+  ],
+  "net.check.resolved": ["测试域名可以正常解析", "Both test names resolved"],
+  "net.check.resolution": ["域名解析失败", "DNS resolution failed"],
+  "net.check.someDns": ["部分域名解析异常", "Some names failed to resolve"],
+  "net.check.listening": [
+    "HTTP 和 SOCKS5 握手通过",
+    "HTTP and SOCKS5 handshakes succeeded",
+  ],
+  "net.check.connectUnverified": [
+    "SOCKS5 有响应，HTTP 隧道未能建立",
+    "SOCKS5 responded. HTTP tunnel unverified.",
+  ],
+  "net.check.protocol": ["本地代理握手失败", "Local proxy handshake failed"],
+  "net.check.localFailed": [
+    "本地服务启动失败，请检查端口",
+    "Local service failed. Check the port.",
+  ],
+  "net.check.stopped": ["本地代理未启动", "Local proxy is stopped"],
+  "net.check.changing": [
+    "代理方式正在变化，请稍后复查",
+    "Proxy changes in progress. Check again shortly.",
+  ],
+  "net.check.smart": ["智能代理已生效", "Smart proxy is active"],
+  "net.check.system": [
+    "系统代理已生效，仅覆盖遵循系统设置的应用",
+    "System proxy is active for apps that follow it",
+  ],
+  "net.check.tun": ["全设备代理已生效", "Device tunnel is active"],
+  "net.check.off": ["自动代理已关闭", "Auto proxy is off"],
+  "net.check.mismatch": [
+    "保存的代理方式尚未生效",
+    "Saved proxy settings aren’t active",
+  ],
+  "net.check.restore": [
+    "系统网络设置尚未恢复",
+    "Network restoration needs attention",
+  ],
+  "net.check.approval": ["等待系统扩展授权", "Waiting for extension approval"],
+  "net.check.compatible": ["未发现路由冲突", "No routing conflicts found"],
+  "net.check.conflict": [
+    "网络路由可能冲突，请查看保留线路",
+    "Possible route conflict. Review preserved routes.",
+  ],
+  "net.check.nodeVerified": [
+    "通过此节点完成了网站 TLS 握手",
+    "Site TLS handshake succeeded through the node",
+  ],
+  "net.check.tunnelOnly": [
+    "节点返回隧道，尚未验证转发",
+    "Tunnel opened. Forwarding is unverified.",
+  ],
+  "net.check.nodeTimeout": ["节点连接超时", "Node connection timed out"],
+  "net.check.nodeFailed": [
+    "节点未能建立测试隧道",
+    "Couldn’t open test tunnels through this node",
+  ],
+  "net.check.accessible": [
+    "两个测试网站均可通过节点访问",
+    "Both sites responded through the node",
+  ],
+  "net.check.partial": [
+    "通过节点只能访问部分测试网站",
+    "Only some sites responded through the node",
+  ],
+  "net.check.restricted": [
+    "网站返回访问限制或错误状态",
+    "Sites returned restrictions or errors",
+  ],
+  "net.check.accessTimeout": [
+    "通过节点访问测试网站超时",
+    "Proxied website tests timed out",
+  ],
+  "net.check.forward": [
+    "隧道已建立，但未能验证网站响应",
+    "Tunnel opened, but site responses could not be verified",
+  ],
+  "net.check.direct": [
+    "全部直连，无需检查代理节点",
+    "Direct mode skips proxy tests",
+  ],
+  "net.check.noNodes": [
+    "暂无代理节点，当前直连，已跳过节点检查",
+    "No proxy nodes. Using direct access. Proxy checks skipped.",
+  ],
+  "net.check.fallback": [
+    "代理节点不可用，已临时直连，正在等待恢复",
+    "All candidate nodes are unavailable. Using direct access until recovery.",
+  ],
+  "net.check.blocked": [
+    "需要代理的连接已阻止，正在等待节点恢复",
+    "Proxy connections are blocked pending recovery.",
+  ],
+  "net.check.switched": [
+    "原节点不可用，已自动切换并验证备用节点",
+    "Switched to a verified backup node",
+  ],
+  "net.check.authentication": [
+    "代理认证失败，请检查节点凭据",
+    "Proxy authentication failed. Check credentials.",
+  ],
+  "net.check.cached": [
+    "订阅更新失败，缓存节点仍可用",
+    "Subscription update failed. Cached node verified.",
+  ],
+  "net.check.expired": [
+    "订阅已过期，缓存节点仍可用",
+    "Subscription expired. Cached node verified.",
+  ],
+  "net.check.unreachable": [
+    "订阅地址不可访问，缓存节点仍可用",
+    "Subscription unreachable. Cached node verified.",
+  ],
+  "net.check.subscriptions": ["查看订阅", "View subscriptions"],
+  "net.check.noProxy": [
+    "默认线路为直连，未发送节点测试",
+    "The default path is direct. No proxy test sent.",
+  ],
+  "net.check.noRoute": [
+    "默认线路未选出可用节点",
+    "No usable node selected by the default route",
+  ],
+  "net.check.inactive": [
+    "服务未运行，无法检查当前线路",
+    "Service inactive. No live route to test.",
+  ],
+  "net.check.dependency": [
+    "未建立节点隧道，无法检查代理访问",
+    "No tunnel available for the access check",
+  ],
+  "net.check.preview": [
+    "已推演测试域名的规则，实际访问结果单独显示",
+    "Rule preview only. Access is tested separately.",
+  ],
+  "net.check.rejected": [
+    "当前规则阻止了测试域名",
+    "A rule blocks the test domain",
+  ],
+  "net.check.ruleUnknown": [
+    "未能推演测试域名的线路",
+    "Couldn’t predict the route for the test domain",
+  ],
+  "net.check.timeout": ["检查超时，结果未知", "Check timed out"],
+  "net.check.permission": ["权限不足，无法检查", "Permission needed to verify"],
+  "net.check.uncertain": ["现有信息不足以确认", "Insufficient evidence"],
+  "net.check.unavailable": ["当前无法完成此项检查", "Check unavailable"],
+  "net.check.go.dns": ["查看 DNS 设置", "DNS settings"],
+  "net.check.go.start": ["启动本地代理并复查", "Start local proxy and recheck"],
+  "net.check.go.startup": ["查看端口设置", "Port settings"],
+  "net.check.go.takeover": ["查看代理设置", "Proxy settings"],
+  "net.check.go.extensions": ["前往授权", "Review permissions"],
+  "net.check.go.connections": ["查看连接", "View connections"],
+  "net.check.go.proxy": ["更换节点", "Change node"],
+  "net.check.go.rules": ["查看匹配规则", "View rules"],
+  "net.check.change": [
+    "切换默认线路并复查",
+    "Change default route and recheck",
+  ],
+  "net.check.untested": [
+    "其他节点尚未验证。仅修改默认线路，保留单独指定的应用和网站规则。",
+    "Other nodes haven’t been tested. Only the default route changes. App and site rules are preserved.",
+  ],
+  "net.check.helpDns": [
+    "检查 DNS 服务器和分流设置后重试。",
+    "Check DNS servers and split rules, then retry.",
+  ],
+  "net.check.helpNode": [
+    "检查节点和网站限制，或选择其他节点复查。",
+    "Check the node and site restrictions, or retry with another node.",
+  ],
+  "net.check.helpInternet": [
+    "检查 Wi-Fi、网线和网络登录状态。单个网站失败不代表已断网。",
+    "Check Wi-Fi, cables and sign-in. A single failed site doesn’t mean you’re offline.",
+  ],
+  "net.check.helpNormal": [
+    "结果仅反映本次检查。",
+    "Results reflect this check only.",
+  ],
+  "net.check.helpOther": [
+    "展开下方检查项，查看具体原因和处理方法。",
+    "Expand the checks below for details and next steps.",
+  ],
+  "net.check.more": ["启动与恢复记录", "Startup and recovery details"],
+  "net.home.releaseFailed": [
+    "自动代理仍在运行，请检查恢复状态",
+    "Auto proxy is still running. Check network recovery.",
+  ],
+  "net.apps.reset": ["恢复默认线路", "Follow the default route"],
+  "net.apps.resetHint": [
+    "将移除此应用的单独设置，包括自定义规则、限速和配额。",
+    "This removes the app’s custom rules, speed limits and quotas.",
+  ],
+  "net.apps.changeHint": [
+    "更换线路将替换此应用的自定义规则。限速和配额保持不变。",
+    "Changing the route replaces custom rules for this app. Limits and quotas stay in place.",
+  ],
+  "net.check.noOther": [
+    "没有其他可选节点，请先添加或启用节点。",
+    "Add or enable another node first.",
+  ],
+  "net.home.localOnlyHint": [
+    "启动时只提供本地代理，不更改系统网络。",
+    "Only start the local proxy at launch. Leave system networking unchanged.",
+  ],
+  "net.home.savedMethod": ["已保存的代理方式", "Saved proxy method"],
+  "net.home.inUse": ["正在使用", "In use"],
+  "net.check.noEvidence": [
+    "本项没有更多技术信息。",
+    "No additional evidence is available for this check.",
+  ],
+  "net.apps.targetUnavailable": ["指定线路不可用", "Chosen route unavailable"],
 };

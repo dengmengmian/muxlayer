@@ -172,6 +172,7 @@ fn options_for(target: SocketAddr) -> GatewayOptions {
         .unwrap(),
         probe_timeout: Duration::from_secs(3),
         stop_timeout: Duration::from_secs(3),
+        ..GatewayOptions::default()
     }
 }
 

@@ -331,6 +331,20 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
     // persisted profile; user-defined ids cannot collide (validation blocks
     // the reserved `builtin_` prefix). Only referenced sets are compiled.
     let mut needed_builtin: BTreeSet<String> = BTreeSet::new();
+    let smart = profile.runtime.smart_defaults
+        && matches!(
+            profile.runtime.default_target,
+            Target::Outbound { .. } | Target::Group { .. }
+        )
+        && !node_ids.is_empty()
+        && profile.runtime.mode == RuntimeMode::Rule;
+    if smart {
+        needed_builtin.extend(
+            builtin::smart_direct_rules()
+                .into_iter()
+                .map(|rule| rule.value),
+        );
+    }
     for rule in profile.rules.iter().filter(|rule| rule.enabled) {
         if rule.kind == RuleKind::RuleSet && builtin::is_builtin_rule_set(rule.value.trim()) {
             needed_builtin.insert(rule.value.trim().to_owned());
@@ -368,13 +382,16 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         })
         .collect();
 
-    let gateway_rules = map_rules(
+    let mut gateway_rules = map_rules(
         &profile.rules,
         &node_ids,
         &enabled_groups,
         &mut issues,
         "rules",
     );
+    if smart {
+        gateway_rules.extend(builtin::smart_direct_rules());
+    }
     let default_target = map_target(
         &profile.runtime.default_target,
         &node_ids,
@@ -478,7 +495,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
                 .to_ascii_lowercase();
             rules.push(GatewayRuleConfig {
                 id: format!("ai_host_{index}"),
-                kind: GatewayRuleKind::DomainSuffix,
+                kind: GatewayRuleKind::Domain,
                 value: host,
                 target: mapped,
                 no_resolve: false,
@@ -831,6 +848,57 @@ mod tests {
     }
 
     #[test]
+    fn default_split_preserves_custom_priority_and_can_be_disabled() {
+        let empty = compile_profile(&Profile::default()).unwrap();
+        assert!(empty.config.rules.is_empty());
+        assert!(matches!(empty.config.default_target, RuleTarget::Direct));
+        let mut profile = sample_profile();
+        let compiled = compile_profile(&profile).unwrap();
+        assert_eq!(
+            compiled
+                .config
+                .rules
+                .iter()
+                .map(|rule| rule.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "r1",
+                "r2",
+                "smart_private",
+                "smart_cn_domains",
+                "smart_cn_cidr"
+            ]
+        );
+        profile.runtime.smart_defaults = false;
+        assert_eq!(compile_profile(&profile).unwrap().config.rules.len(), 2);
+    }
+
+    #[test]
+    fn provider_exit_uses_exact_host_not_other_providers_subdomains() {
+        let mut profile = sample_profile();
+        profile.ai_routing.enabled = true;
+        profile
+            .ai_routing
+            .providers
+            .push(crate::config::AiProviderRoute {
+                provider_id: "p1".into(),
+                host: "example.org".into(),
+                target: Target::Direct,
+            });
+        let compiled = compile_profile(&profile).unwrap();
+        let ingress = compiled
+            .config
+            .app_ingresses
+            .iter()
+            .find(|i| i.id == "ai_gateway")
+            .unwrap();
+        let AppIngressPolicy::Custom { rules, .. } = &ingress.policy else {
+            panic!("expected provider routing")
+        };
+        assert_eq!(rules[0].kind, GatewayRuleKind::Domain);
+    }
+
+    #[test]
     fn compiles_nodes_rules_groups_and_app_ingresses() {
         let profile = sample_profile();
         let compiled = compile_profile(&profile).unwrap();
@@ -853,7 +921,11 @@ mod tests {
             &compiled.config.rules[0].target,
             RuleTarget::Outbound { id } if Some(id) == compiled.node_outbound_ids.get("node_a")
         ));
-        assert_eq!(compiled.config.rule_sets.len(), 1);
+        assert!(compiled
+            .config
+            .rule_sets
+            .iter()
+            .any(|set| set.id == "rs_ads"));
         // App ingress carries stable app identity and limits in bytes/s.
         let ingress = &compiled.config.app_ingresses[0];
         assert_eq!(ingress.id, "app_a");
@@ -876,7 +948,8 @@ mod tests {
         let mut profile = sample_profile();
         profile.rules[0].enabled = false;
         let compiled = compile_profile(&profile).unwrap();
-        assert_eq!(compiled.config.rules.len(), 1);
+        assert!(!compiled.config.rules.iter().any(|rule| rule.id == "r1"));
+        assert_eq!(compiled.config.rules[0].id, "r2");
         profile.inbound.allow_lan = true;
         profile.inbound.lan_auth_ref = Some("secret:lan".to_owned());
         let issues = compile_profile(&profile).unwrap_err();

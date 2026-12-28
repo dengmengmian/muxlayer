@@ -34,6 +34,7 @@ import { AttemptList, InternalCalls } from "./AttemptList";
 import { ContentDialog } from "./ContentDialog";
 import { ConversationDialog } from "./ConversationDialog";
 import { CostSection } from "./CostSection";
+import { NetworkPath } from "./NetworkPath";
 import { RoutingSection } from "./RoutingSection";
 import {
   buildCurl,
@@ -326,6 +327,7 @@ function TraceTab({
         isFailed={summary.failure_kind !== null}
         onRetry={onRetryDetail}
       />
+      <NetworkPath requestId={summary.request_id} />
       <Verdict trace={trace} />
       {attempts.length > 0 && (
         <AttemptList attempts={attempts} onOpen={onOpenContent} />

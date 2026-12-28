@@ -13,13 +13,7 @@ import {
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
-import type {
-  AiRoutingConfig,
-  Profile,
-  Rule,
-  RuleSet,
-  Target,
-} from "@/types/network";
+import type { Profile, Rule, RuleSet } from "@/types/network";
 import {
   focusMatchedRule,
   configGroups,
@@ -29,6 +23,7 @@ import {
   Panel,
   RuleEditor,
   TargetSelect,
+  targetLabel,
   useResource,
   useSubmit,
 } from "./shared";
@@ -57,32 +52,6 @@ const loadRules = () =>
     networkApi.connectionsView(),
   ]).then(([profile, connections]) => ({ profile, connections }));
 
-function smartRules(): Rule[] {
-  return [
-    {
-      id: "smart_private",
-      kind: "rule_set",
-      value: "builtin_private_cidr",
-      target: { kind: "direct" },
-      enabled: true,
-    },
-    {
-      id: "smart_cn_domains",
-      kind: "rule_set",
-      value: "builtin_cn_domains",
-      target: { kind: "direct" },
-      enabled: true,
-    },
-    {
-      id: "smart_cn_cidr",
-      kind: "rule_set",
-      value: "builtin_cn_cidr",
-      target: { kind: "direct" },
-      enabled: true,
-    },
-  ];
-}
-
 interface RuleSetForm {
   id: string;
   name: string;
@@ -97,9 +66,9 @@ export function Rules() {
   const submit = useSubmit();
   const [rulesDraft, setRulesDraft] = useState<Rule[] | null>(null);
   const [setForm, setSetForm] = useState<RuleSetForm | null>(null);
-  const [aiDraft, setAiDraft] = useState<AiRoutingConfig | null>(null);
-  const [smartOpen, setSmartOpen] = useState(false);
-  const [smartExit, setSmartExit] = useState<Target>({ kind: "direct" });
+  const [website, setWebsite] = useState<Rule | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const focusId = searchParams.get("focus");
 
   const hits = useMemo(() => {
@@ -127,17 +96,19 @@ export function Rules() {
   const nodes = configNodes(profile.nodes);
   const groups = configGroups(profile.groups);
   const rules = rulesDraft ?? profile.rules;
-  const ai = aiDraft ?? profile.ai_routing;
-  const smartActive =
-    profile.runtime.mode === "rule" &&
-    profile.runtime.default_target.kind !== "direct" &&
-    profile.rules.some(
-      (rule) =>
-        rule.kind === "rule_set" &&
-        rule.value === "builtin_cn_domains" &&
-        rule.target.kind === "direct" &&
-        rule.enabled
-    );
+  const smart = profile.runtime.smart_defaults ?? true;
+  const rejectDefault = profile.runtime.default_target.kind === "reject";
+  const splitLabel = t(
+    profile.runtime.default_target.kind === "group" ||
+      profile.runtime.default_target.kind === "outbound"
+      ? "net.rules.proxy_split"
+      : "net.rules.smart_title"
+  );
+  const defaultFocus =
+    !!focusId &&
+    ["smart_private", "smart_cn_domains", "smart_cn_cidr"].includes(focusId) &&
+    !rules.some((rule) => rule.id === focusId);
+  const detailed = advanced || !!focusId || !!rulesDraft;
   const ruleSetOptions: RuleSet[] = [
     ...BUILTIN_SETS.map((set) => ({
       id: set.id,
@@ -192,78 +163,48 @@ export function Rules() {
       t("net.delete")
     );
 
-  const saveAi = async () => {
-    if (await persist({ ai_routing: ai }, t("net.save"))) setAiDraft(null);
-  };
-
-  const updateAi = (patch: Partial<AiRoutingConfig>) =>
-    setAiDraft({ ...ai, ...patch });
-
-  const openSmart = () => {
-    const current = profile.runtime.default_target;
-    setSmartExit(
-      current.kind === "outbound" || current.kind === "group"
-        ? current
-        : nodes[0]
-          ? { kind: "outbound", id: nodes[0].id }
-          : groups[0]
-            ? { kind: "group", id: groups[0].id }
-            : { kind: "direct" }
-    );
-    setSmartOpen(true);
-  };
-
-  const applySmart = async () => {
-    if (smartExit.kind !== "outbound" && smartExit.kind !== "group") {
-      void submit.run(() =>
-        Promise.reject(new Error(t("net.proxy.smart_need_exit")))
-      );
-      return;
-    }
-    const ok = await persist(
-      {
-        rules: smartRules(),
-        runtime: {
-          ...profile.runtime,
-          mode: "rule",
-          default_target: smartExit,
-        },
-      },
-      t("net.save")
-    );
-    if (ok) {
-      setRulesDraft(null);
-      setSmartOpen(false);
-    }
-  };
-
   return (
     <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
-      <UnsavedGuard dirty={rulesDraft !== null || aiDraft !== null} />
+      <UnsavedGuard dirty={rulesDraft !== null} />
       {res.error && <Notice tone="warn">{res.error}</Notice>}
 
-      <section className="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">
-              {t("net.rules.smart_title")}
-            </h2>
-            {smartActive && (
-              <Tag tone="live">{t("net.rules.smart_active")}</Tag>
-            )}
-          </div>
-          <p className="text-xs text-text-secondary">
-            {t("net.rules.smart_desc")}
-          </p>
-        </div>
-        <Button onClick={openSmart}>{t("net.proxy.smart_apply")}</Button>
-      </section>
-
+      {profile.runtime.mode !== "rule" && (
+        <Notice
+          tone="warn"
+          action={
+            <Button
+              busy={submit.busy}
+              onClick={() =>
+                void persist({ runtime: { ...profile.runtime, mode: "rule" } })
+              }
+            >
+              {t("net.mode.rule")}
+            </Button>
+          }
+        >
+          {t("net.rules.paused")}
+        </Notice>
+      )}
       <Panel
         title={t("net.rules.global")}
-        hint={t("net.rules.priority_hint")}
         actions={
           <>
+            <Button
+              kind="primary"
+              disabled={!!rulesDraft || submit.busy}
+              onClick={() => {
+                setInvalid(false);
+                setWebsite({
+                  id: newId("rule"),
+                  kind: "domain_suffix",
+                  value: "",
+                  target: profile.runtime.default_target,
+                  enabled: true,
+                });
+              }}
+            >
+              {t("net.rules.website")}
+            </Button>
             {rulesDraft && (
               <Button kind="ghost" onClick={() => setRulesDraft(null)}>
                 {t("net.cancel")}
@@ -282,21 +223,102 @@ export function Rules() {
       >
         {focusId &&
           focusId !== "__default__" &&
+          !defaultFocus &&
           !rules.some((rule) => rule.id === focusId) && (
             <Notice tone="warn">
               {t("net.rules.missing", { id: focusId })}
             </Notice>
           )}
-        <RuleEditor
-          focusId={focusId}
-          rules={rules}
-          onChange={setRulesDraft}
-          nodes={nodes}
-          groups={groups}
-          ruleSets={ruleSetOptions}
-          allowReorder
-          hits={hits}
-        />
+        {!focusId && (
+          <button
+            className="link self-start text-xs"
+            disabled={!!rulesDraft}
+            onClick={() => setAdvanced(!advanced)}
+          >
+            {t("net.rules.advanced")} {detailed ? "▾" : "▸"}
+          </button>
+        )}
+        {!detailed ? (
+          <div className="divide-y divide-border text-[13px]">
+            {rules.slice(0, 100).map((rule) => (
+              <button
+                key={rule.id}
+                className="grid w-full grid-cols-[1fr_1fr_auto] gap-2 py-3 text-left hover:bg-hover"
+                onClick={() => setAdvanced(true)}
+              >
+                <span className="truncate">
+                  {rule.kind === "rule_set"
+                    ? (ruleSetOptions.find((set) => set.id === rule.value)
+                        ?.name ?? rule.value)
+                    : rule.value}
+                </span>
+                <span className="truncate">
+                  {targetLabel(rule.target, profile)}
+                </span>
+                <span className="text-xs text-text-muted">
+                  {rule.enabled
+                    ? t("net.rules.hits") + " " + (hits[rule.id] ?? 0)
+                    : t("net.disabled")}{" "}
+                  ›
+                </span>
+              </button>
+            ))}
+            {rules.length > 100 && (
+              <Button onClick={() => setAdvanced(true)}>
+                {t("net.list.show_more", { shown: 100, total: rules.length })}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-text-secondary">
+              {t("net.rules.priority_hint")}
+            </p>
+            <RuleEditor
+              focusId={focusId}
+              rules={rules}
+              onChange={setRulesDraft}
+              nodes={nodes}
+              groups={groups}
+              ruleSets={ruleSetOptions}
+              allowReorder
+              hits={hits}
+            />
+          </>
+        )}
+        <div
+          aria-current={defaultFocus ? "true" : undefined}
+          ref={defaultFocus ? focusMatchedRule : undefined}
+          tabIndex={defaultFocus ? -1 : undefined}
+          className="flex items-center gap-3 rounded-md border-t border-border pt-3 aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium">{splitLabel}</div>
+            <p className="mt-1 text-xs text-text-secondary">
+              {rejectDefault
+                ? t("net.rules.reject_default")
+                : nodes.length === 0
+                  ? t("net.rules.no_nodes")
+                  : profile.runtime.default_target.kind === "direct"
+                    ? t("net.rules.direct_default")
+                    : smart
+                      ? t("net.rules.smart_desc")
+                      : t("net.rules.custom_only")}
+            </p>
+          </div>
+          <Switch
+            label={splitLabel}
+            checked={smart}
+            disabled={
+              submit.busy || profile.runtime.mode !== "rule" || rejectDefault
+            }
+            onChange={(checked) =>
+              void persist({
+                runtime: { ...profile.runtime, smart_defaults: checked },
+              })
+            }
+          />
+        </div>
         <div
           aria-current={focusId === "__default__" ? "true" : undefined}
           ref={focusId === "__default__" ? focusMatchedRule : undefined}
@@ -312,7 +334,7 @@ export function Rules() {
               value={profile.runtime.default_target}
               nodes={nodes}
               groups={groups}
-              allowReject={false}
+              allowReject={rejectDefault}
               onChange={(target) =>
                 void persist(
                   {
@@ -333,260 +355,199 @@ export function Rules() {
         </div>
       </Panel>
 
-      <Panel
-        title={t("net.rules.builtin_sets")}
-        hint={t("net.rules.builtin_note")}
-      >
-        <div className="flex flex-col gap-1.5">
-          {BUILTIN_SETS.map((set) => (
-            <div
-              key={set.id}
-              className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-[13px]"
-            >
-              <span className="font-medium">{t(set.nameKey)}</span>
-              <Tag>{set.kind === "domain" ? "DOMAIN" : "IP-CIDR"}</Tag>
-              <Tag tone="live">{t("net.rules.builtin_tag")}</Tag>
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-muted">
-                {set.id}
-              </span>
-            </div>
-          ))}
-        </div>
-      </Panel>
-
-      <Panel
-        title={t("net.rules.sets")}
-        actions={
+      <Dialog
+        title={t("net.rules.website")}
+        open={!!website}
+        onClose={() => setWebsite(null)}
+        locked={submit.busy}
+        footer={
           <Button
-            onClick={() =>
-              setSetForm({
-                id: newId("rs"),
-                name: "",
-                kind: "domain",
-                entries: "",
-              })
-            }
+            kind="primary"
+            busy={submit.busy}
+            onClick={async () => {
+              if (!website) return;
+              const value = website.value.trim().toLowerCase();
+              if (
+                value.length > 253 ||
+                !value.includes(".") ||
+                /^[0-9.]+$/.test(value) ||
+                value
+                  .split(".")
+                  .some(
+                    (part) =>
+                      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)
+                  )
+              ) {
+                setInvalid(true);
+                return;
+              }
+              if (
+                await persist({
+                  rules: [{ ...website, value }, ...profile.rules],
+                })
+              )
+                setWebsite(null);
+            }}
           >
-            {t("net.rules.add_set")}
+            {t("net.save")}
           </Button>
         }
       >
-        {profile.rule_sets.length === 0 ? (
-          <Empty>{t("net.empty")}</Empty>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {profile.rule_sets.map((set) => (
-              <div
-                key={set.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
-              >
-                <span className="font-medium">{set.name}</span>
-                <Tag>{set.kind === "domain" ? "DOMAIN" : "IP-CIDR"}</Tag>
-                <Tag>{set.origin}</Tag>
-                <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
-                  {set.entries.slice(0, 6).join(", ")}
-                  {set.entries.length > 6
-                    ? ` … (${t("net.rules.entries", { n: set.entries.length })})`
-                    : ""}
-                </span>
-                <Button
-                  kind="ghost"
-                  onClick={() =>
-                    setSetForm({
-                      id: set.id,
-                      name: set.name,
-                      kind: set.kind,
-                      entries: set.entries.join("\n"),
-                    })
-                  }
-                >
-                  {t("net.edit")}
-                </Button>
-                <Button kind="ghost" onClick={() => removeRuleSet(set.id)}>
-                  {t("net.delete")}
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
-
-      <Panel title={t("net.rules.groups")}>
-        {profile.groups.length === 0 ? (
-          <Empty>{t("net.empty")}</Empty>
-        ) : (
-          <div className="flex flex-col gap-1.5 text-[13px]">
-            {profile.groups.map((group) => (
-              <div key={group.id} className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{group.name}</span>
-                <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
-                <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
-                  {group.members.length} · {group.selected ?? "—"}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-        <div>
-          <Link to="/network/groups" className="link text-[13px]">
-            {t("net.proxy.groups")} →
-          </Link>
-        </div>
-      </Panel>
-
-      <details className="rounded-[12px] border border-border bg-card px-4 py-3">
-        <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-semibold">
-          {t("net.rules.ai_collapse")}
-          <span className="text-xs font-normal text-text-secondary">
-            {ai.enabled ? t("net.ai.enabled") : t("net.ai.disabled")}
-          </span>
-        </summary>
-        <div className="mt-3 flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Switch
-              label={t("net.rules.ai_enable")}
-              checked={ai.enabled}
-              onChange={(checked) => updateAi({ enabled: checked })}
-            />
-            <span className="text-[13px]">{t("net.rules.ai_enable")}</span>
-            <span className="flex-1" />
-            {aiDraft && (
-              <Button kind="ghost" onClick={() => setAiDraft(null)}>
-                {t("net.cancel")}
-              </Button>
+        {website && (
+          <>
+            <label className="space-y-2 text-[13px]">
+              {t("net.rules.domainName")}
+              <input
+                className="form-input"
+                maxLength={253}
+                value={website.value}
+                placeholder="github.com"
+                onChange={(e) => {
+                  setInvalid(false);
+                  setWebsite({ ...website, value: e.target.value });
+                }}
+              />
+            </label>
+            {invalid && (
+              <Notice tone="bad">{t("net.rules.domainError")}</Notice>
             )}
-            <Button
-              busy={submit.busy}
-              disabled={aiDraft === null}
-              onClick={() => void saveAi()}
-            >
-              {t("net.save")}
-            </Button>
-          </div>
-          <p className="text-xs text-text-secondary">
-            {t("net.rules.ai_enable_hint")}
-          </p>
-          <Notice tone="warn">{t("net.rules.ai_agent_note")}</Notice>
-          <div className="flex flex-col gap-2">
-            {ai.providers.map((route, index) => (
-              <div
-                key={index}
-                className="grid grid-cols-[minmax(100px,150px)_minmax(140px,1fr)_minmax(130px,180px)_auto] items-center gap-2"
-              >
-                <input
-                  aria-label={t("net.rules.ai_provider")}
-                  className="form-input h-8 py-1 font-mono text-xs"
-                  placeholder="provider_id"
-                  value={route.provider_id}
-                  onChange={(e) =>
-                    updateAi({
-                      providers: ai.providers.map((item, i) =>
-                        i === index
-                          ? { ...item, provider_id: e.target.value }
-                          : item
-                      ),
-                    })
-                  }
-                />
-                <input
-                  aria-label={t("net.rules.ai_host")}
-                  className="form-input h-8 py-1 font-mono text-xs"
-                  placeholder="api.example.com"
-                  value={route.host}
-                  onChange={(e) =>
-                    updateAi({
-                      providers: ai.providers.map((item, i) =>
-                        i === index ? { ...item, host: e.target.value } : item
-                      ),
-                    })
-                  }
-                />
-                <TargetSelect
-                  label={t("net.rules.target")}
-                  value={route.target}
-                  nodes={nodes}
-                  groups={groups}
-                  onChange={(target: Target) =>
-                    updateAi({
-                      providers: ai.providers.map((item, i) =>
-                        i === index ? { ...item, target } : item
-                      ),
-                    })
-                  }
-                />
-                <Button
-                  kind="ghost"
-                  onClick={() =>
-                    updateAi({
-                      providers: ai.providers.filter((_, i) => i !== index),
-                    })
-                  }
-                >
-                  {t("net.delete")}
-                </Button>
-              </div>
-            ))}
-            <div>
-              <Button
-                onClick={() =>
-                  updateAi({
-                    providers: [
-                      ...ai.providers,
-                      { provider_id: "", host: "", target: { kind: "direct" } },
-                    ],
+            <label className="flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={website.kind === "domain_suffix"}
+                onChange={(e) =>
+                  setWebsite({
+                    ...website,
+                    kind: e.target.checked ? "domain_suffix" : "domain",
                   })
                 }
-              >
-                {t("net.rules.ai_add")}
-              </Button>
-            </div>
-          </div>
-        </div>
-      </details>
-
-      <Dialog
-        open={smartOpen}
-        title={t("net.rules.smart_dialog_title")}
-        onClose={() => setSmartOpen(false)}
-        locked={submit.busy}
-        footer={
-          <>
-            <Button onClick={() => setSmartOpen(false)}>
-              {t("net.cancel")}
-            </Button>
-            <Button
-              kind="primary"
-              busy={submit.busy}
-              disabled={
-                smartExit.kind !== "outbound" && smartExit.kind !== "group"
-              }
-              onClick={() => void applySmart()}
-            >
-              {t("net.rules.smart_apply")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs text-text-secondary">
-          {t("net.rules.smart_replace_rules")}
-        </p>
-        <Field label={t("net.rules.smart_choose_exit")}>
-          {() => (
-            <div className="min-w-0 flex-1">
+              />
+              {t("net.rules.subdomains")}
+            </label>
+            <label className="space-y-2 text-[13px]">
+              {t("net.rules.line")}
               <TargetSelect
-                label={t("net.rules.smart_choose_exit")}
-                value={smartExit}
+                label={t("net.rules.line")}
+                value={website.target}
                 nodes={nodes}
                 groups={groups}
-                onChange={setSmartExit}
+                onChange={(target) => setWebsite({ ...website, target })}
               />
-            </div>
-          )}
-        </Field>
-        {smartExit.kind === "direct" && (
-          <Notice tone="warn">{t("net.proxy.smart_need_exit")}</Notice>
+            </label>
+            <p className="text-xs text-text-secondary">
+              {t("net.rules.first")}
+            </p>
+          </>
         )}
       </Dialog>
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-[13px] font-medium">
+          {t("net.rules.builtin_sets")} · {t("net.home.groups")}
+        </summary>
+        <Panel
+          title={t("net.rules.builtin_sets")}
+          hint={t("net.rules.builtin_note")}
+        >
+          <div className="flex flex-col gap-1.5">
+            {BUILTIN_SETS.map((set) => (
+              <div
+                key={set.id}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-[13px]"
+              >
+                <span className="font-medium">{t(set.nameKey)}</span>
+                <Tag>{set.kind === "domain" ? "DOMAIN" : "IP-CIDR"}</Tag>
+                <Tag tone="live">{t("net.rules.builtin_tag")}</Tag>
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-muted">
+                  {set.id}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Panel>
+
+        <Panel
+          title={t("net.rules.sets")}
+          actions={
+            <Button
+              onClick={() =>
+                setSetForm({
+                  id: newId("rs"),
+                  name: "",
+                  kind: "domain",
+                  entries: "",
+                })
+              }
+            >
+              {t("net.rules.add_set")}
+            </Button>
+          }
+        >
+          {profile.rule_sets.length === 0 ? (
+            <Empty>{t("net.empty")}</Empty>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {profile.rule_sets.map((set) => (
+                <div
+                  key={set.id}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
+                >
+                  <span className="font-medium">{set.name}</span>
+                  <Tag>{set.kind === "domain" ? "DOMAIN" : "IP-CIDR"}</Tag>
+                  <Tag>{set.origin}</Tag>
+                  <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
+                    {set.entries.slice(0, 6).join(", ")}
+                    {set.entries.length > 6
+                      ? ` … (${t("net.rules.entries", { n: set.entries.length })})`
+                      : ""}
+                  </span>
+                  <Button
+                    kind="ghost"
+                    onClick={() =>
+                      setSetForm({
+                        id: set.id,
+                        name: set.name,
+                        kind: set.kind,
+                        entries: set.entries.join("\n"),
+                      })
+                    }
+                  >
+                    {t("net.edit")}
+                  </Button>
+                  <Button kind="ghost" onClick={() => removeRuleSet(set.id)}>
+                    {t("net.delete")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel title={t("net.rules.groups")}>
+          {profile.groups.length === 0 ? (
+            <Empty>{t("net.empty")}</Empty>
+          ) : (
+            <div className="flex flex-col gap-1.5 text-[13px]">
+              {profile.groups.map((group) => (
+                <div
+                  key={group.id}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <span className="font-medium">{group.name}</span>
+                  <Tag>{t(`net.proxy.group.${group.group_type}`)}</Tag>
+                  <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
+                    {group.members.length} · {group.selected ?? "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div>
+            <Link to="/network/groups" className="link text-[13px]">
+              {t("net.proxy.groups")} →
+            </Link>
+          </div>
+        </Panel>
+      </details>
 
       <Dialog
         open={setForm !== null}

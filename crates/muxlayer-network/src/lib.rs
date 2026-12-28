@@ -13,6 +13,7 @@ pub mod clash;
 pub mod coexistence;
 pub mod compile;
 pub mod config;
+pub mod diagnosis;
 pub mod dns;
 pub mod error;
 pub mod import;

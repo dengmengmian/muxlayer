@@ -735,12 +735,14 @@ struct PlacementSnapshot: Codable {
     var managed: [String]
     var blocked: [String]
     var dnsIntercept: Bool? = nil
+    var strictProxy: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case revision
         case managed
         case blocked
         case dnsIntercept = "dns_intercept"
+        case strictProxy = "strict_proxy"
     }
 
     var interceptsDns: Bool { dnsIntercept ?? false }
@@ -838,6 +840,9 @@ enum FlowAdmission {
             // proxied application can never leak while the gateway is down.
             return .reject
         }
+        // Without the gateway the extension cannot evaluate destination
+        // rules. A strict default must never fall through to the system.
+        if !healthy && snapshot.strictProxy == true { return .reject }
         let managed = snapshot.intersects(keys: keys, with: snapshot.managed)
         if port == 53 {
             // With DNS interception enabled the gateway answers every DNS

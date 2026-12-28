@@ -104,13 +104,6 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
     <div className="flex flex-col gap-4">
       <UnsavedGuard dirty={draft !== null} />
       {res.error && <Notice tone="warn">{res.error}</Notice>}
-      <Link
-        className="link w-fit text-xs"
-        to={lookupOnly ? "/network/dns" : "/network/lookup"}
-      >
-        {t(lookupOnly ? "net.tab.dns" : "net.tab.lookup")}{" "}
-        <span aria-hidden>→</span>
-      </Link>
       {lookupOnly ? (
         <>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4">
@@ -122,20 +115,25 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
                 entries: state.cache_entries,
               })}
               actions={
-                <Button
-                  kind="ghost"
-                  busy={submit.busy}
-                  onClick={() =>
-                    void submit
-                      .run(
-                        () => networkApi.clearDnsCache(),
-                        t("net.dns.clear_cache")
-                      )
-                      .then(() => res.refreshSilent())
-                  }
-                >
-                  {t("net.dns.clear_cache")}
-                </Button>
+                <>
+                  <Link className="link text-xs" to="/network/dns">
+                    {t("net.tab.dns")} <span aria-hidden>→</span>
+                  </Link>
+                  <Button
+                    kind="ghost"
+                    busy={submit.busy}
+                    onClick={() =>
+                      void submit
+                        .run(
+                          () => networkApi.clearDnsCache(),
+                          t("net.dns.clear_cache")
+                        )
+                        .then(() => res.refreshSilent())
+                    }
+                  >
+                    {t("net.dns.clear_cache")}
+                  </Button>
+                </>
               }
             >
               <div className="flex flex-col gap-1 text-xs text-text-secondary">
@@ -244,6 +242,9 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
           hint={t("net.dns.outbound_unsupported")}
           actions={
             <>
+              <Link className="link text-xs" to="/network/lookup">
+                {t("net.tab.lookup")} <span aria-hidden>→</span>
+              </Link>
               {draft && (
                 <Button kind="ghost" onClick={() => setDraft(null)}>
                   {t("net.cancel")}

@@ -789,6 +789,9 @@ impl CompiledPolicy {
         for rule in rules {
             rule.validate(&ids)?;
             validate_target_with_groups(&rule.target, &ids, &group_ids)?;
+            if matches!(rule.id.as_str(), DEFAULT_RULE_ID | MODE_RULE_ID) {
+                return Err(invalid("规则 id 使用了保留名称"));
+            }
             if !seen.insert(rule.id.clone()) {
                 return Err(invalid("规则 id 重复"));
             }
@@ -933,25 +936,12 @@ impl CompiledPolicy {
         process_paths: &[String],
         allow_dns: bool,
     ) -> PolicyDecision {
-        if self.mode == GatewayMode::Direct {
-            return PolicyDecision::Matched {
-                rule_id: MODE_RULE_ID.to_owned(),
-                rule_label: "直连模式".to_owned(),
-                target: CompiledTarget::direct(),
-                resolved_ips: resolved.to_vec(),
-            };
-        }
-        if self.mode == GatewayMode::Global {
-            return PolicyDecision::Matched {
-                rule_id: MODE_RULE_ID.to_owned(),
-                rule_label: "全局模式".to_owned(),
-                target: self.global.clone(),
-                resolved_ips: resolved.to_vec(),
-            };
-        }
         let host = normalize_host(&target.host);
         let literal = host.parse::<IpAddr>().ok();
         for rule in &self.rules {
+            if self.mode != GatewayMode::Rule && !rule.target.is_reject() {
+                continue;
+            }
             let matched = match rule.kind {
                 Some(GatewayRuleKind::Domain) => {
                     literal.is_none() && rule.domain.as_deref() == Some(host.as_str())
@@ -1053,6 +1043,22 @@ impl CompiledPolicy {
                     resolved_ips: resolved.to_vec(),
                 };
             }
+        }
+        if self.mode == GatewayMode::Direct {
+            return PolicyDecision::Matched {
+                rule_id: MODE_RULE_ID.to_owned(),
+                rule_label: "直连模式".to_owned(),
+                target: CompiledTarget::direct(),
+                resolved_ips: resolved.to_vec(),
+            };
+        }
+        if self.mode == GatewayMode::Global {
+            return PolicyDecision::Matched {
+                rule_id: MODE_RULE_ID.to_owned(),
+                rule_label: "全局模式".to_owned(),
+                target: self.global.clone(),
+                resolved_ips: resolved.to_vec(),
+            };
         }
         PolicyDecision::Matched {
             rule_id: self.default.id.clone(),
@@ -1323,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn global_and_direct_modes_ignore_rules_but_not_each_other() {
+    fn global_and_direct_modes_honor_explicit_reject() {
         let rules = [rule(
             "r1",
             GatewayRuleKind::DomainSuffix,
@@ -1341,7 +1347,7 @@ mod tests {
         assert!(matches!(
             global.decide(&target("example.com"), &[]),
             PolicyDecision::Matched { ref target, .. }
-                if target.outbound_id.as_deref() == Some("ob_b")
+                if target.is_reject()
         ));
         let direct = CompiledPolicy::compile(
             GatewayMode::Direct,
@@ -1353,7 +1359,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             direct.decide(&target("example.com"), &[]),
-            PolicyDecision::Matched { ref target, .. } if target.is_direct()
+            PolicyDecision::Matched { ref target, .. } if target.is_reject()
         ));
     }
 

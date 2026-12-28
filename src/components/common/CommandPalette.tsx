@@ -112,6 +112,36 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         (item) =>
           go(t("cmd.go"), t(item.labelKey), item.to, NAV_KEYWORDS[item.to])
       ),
+      go(
+        t("shell.network"),
+        t("net.home.apps"),
+        "/network/apps",
+        "app policy 应用代理"
+      ),
+      go(
+        t("shell.network"),
+        t("net.home.rules"),
+        "/network/rules",
+        "routing 分流"
+      ),
+      go(
+        t("shell.network"),
+        t("net.group.activity"),
+        "/network/connections",
+        "connections 连接"
+      ),
+      go(
+        t("shell.network"),
+        t("net.home.check"),
+        "/network/diagnostics",
+        "network diagnostics 网络诊断"
+      ),
+      go(
+        t("shell.network"),
+        t("net.home.settings"),
+        "/network/startup",
+        "dns proxy settings 代理设置"
+      ),
       ...EXTENSION_SECTIONS.map((key) =>
         go(
           t("cmd.extension"),

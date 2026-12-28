@@ -8,6 +8,7 @@ import { useGatewaySettings, useGatewayStatus } from "@/store/global";
 import { useClients } from "@/store/clients";
 import { useLines } from "@/store/lines";
 import { useSessionAttention } from "@/store/sessionAttention";
+import { StartupExtensionSetup } from "@/pages/network/ExtensionSetup";
 import { QuitDialog } from "./QuitDialog";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
@@ -85,6 +86,8 @@ export function AppShell() {
         </div>
       </main>
       <QuitDialog />
+      {"__TAURI_INTERNALS__" in window &&
+        navigator.platform.startsWith("Mac") && <StartupExtensionSetup />}
       {searchOpen && (
         <Suspense fallback={null}>
           <CommandPalette onClose={() => setSearchOpen(false)} />

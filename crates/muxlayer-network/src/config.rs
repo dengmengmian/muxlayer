@@ -1225,7 +1225,6 @@ pub fn ensure_default_groups(profile: &mut Profile) {
         cooldown_seconds: 30,
         enabled: true,
     });
-    profile.runtime.mode = RuntimeMode::Rule;
     profile.runtime.default_target = Target::Group {
         id: select_group_id,
     };
@@ -2096,10 +2095,10 @@ impl DnsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InboundConfig {
-    /// 0 asks the OS for a free loopback port; any other value is used as-is.
-    #[serde(default)]
+    /// Preferred local proxy port. The desktop uses a temporary port only on conflict.
+    #[serde(default = "default_mixed_port")]
     pub mixed_port: u16,
     /// LAN proxy is off by default and requires explicit authentication when
     /// enabled. External configuration import never turns this on.
@@ -2113,6 +2112,10 @@ pub struct InboundConfig {
     /// Whether this profile should be started when the network center opens.
     #[serde(default)]
     pub auto_connect: bool,
+    /// Profiles predating this setting start only the loopback listener.
+    /// An explicit false stays off. Only auto_connect restores takeover.
+    #[serde(default = "default_enabled")]
+    pub local_on_launch: bool,
     #[serde(default)]
     pub tun_enabled: bool,
     /// User intent to run the macOS transparent application proxy. Takes
@@ -2120,6 +2123,25 @@ pub struct InboundConfig {
     /// extension has been approved by the user.
     #[serde(default)]
     pub transparent_enabled: bool,
+}
+
+pub(crate) fn default_mixed_port() -> u16 {
+    7890
+}
+
+impl Default for InboundConfig {
+    fn default() -> Self {
+        Self {
+            mixed_port: default_mixed_port(),
+            allow_lan: false,
+            lan_auth_ref: None,
+            system_proxy: false,
+            auto_connect: false,
+            local_on_launch: true,
+            tun_enabled: false,
+            transparent_enabled: false,
+        }
+    }
 }
 
 impl InboundConfig {
@@ -2356,6 +2378,13 @@ impl RuntimeMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeConfig {
+    /// Missing in older profiles. Never relax their routing restrictions.
+    #[serde(default)]
+    pub fallback_direct: bool,
+    #[serde(default = "default_enabled")]
+    pub auto_select: bool,
+    #[serde(default = "default_enabled")]
+    pub smart_defaults: bool,
     #[serde(default)]
     pub mode: RuntimeMode,
     #[serde(default)]
@@ -2377,6 +2406,9 @@ fn default_probe_interval() -> u32 {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            fallback_direct: false,
+            auto_select: true,
+            smart_defaults: true,
             mode: RuntimeMode::Rule,
             default_target: Target::Direct,
             probe_target: default_probe_target(),
@@ -2508,6 +2540,21 @@ mod tests {
             source: "manual".to_owned(),
             created_at_ms: 0,
             updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn mixed_port_defaults_to_7890_and_respects_explicit_values() {
+        assert_eq!(
+            NativeConfig::default().active().unwrap().inbound.mixed_port,
+            7890
+        );
+        let omitted: InboundConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.mixed_port, 7890);
+        for port in [0, 8080] {
+            let saved = serde_json::json!({ "mixed_port": port });
+            let inbound: InboundConfig = serde_json::from_value(saved).unwrap();
+            assert_eq!(inbound.mixed_port, port);
         }
     }
 

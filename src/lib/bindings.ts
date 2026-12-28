@@ -2523,6 +2523,22 @@ async networkOverview() : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async networkDiagnose(runId: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_diagnose", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async networkCancelDiagnosis(runId: string) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_cancel_diagnosis", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkProxyCenter() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_proxy_center") };

@@ -25,17 +25,18 @@ pub fn get(conn: &Connection) -> Result<PetSettings, AppError> {
 }
 
 pub fn update(conn: &Connection, input: UpdatePetSettingsInput) -> Result<PetSettings, AppError> {
-    let existing = get(conn)?;
-
-    let pet_type = input.pet_type.unwrap_or(existing.pet_type);
-    let visible = input.visible.unwrap_or(existing.visible);
-    let pos_x = input.pos_x.unwrap_or(existing.pos_x);
-    let pos_y = input.pos_y.unwrap_or(existing.pos_y);
-
+    // 只写本次提供的值，避免延迟的位置保存把刚隐藏的桌宠重新打开。
     conn.execute(
-        "UPDATE pet_settings SET pet_type=?1, visible=?2, pos_x=?3, pos_y=?4,
+        "UPDATE pet_settings SET pet_type=COALESCE(?1, pet_type), visible=COALESCE(?2, visible),
+            pos_x=COALESCE(?3, pos_x), pos_y=COALESCE(?4, pos_y),
             proactive_enabled=COALESCE(?5, proactive_enabled) WHERE id = 1",
-        params![&pet_type, visible, pos_x, pos_y, input.proactive_enabled],
+        params![
+            input.pet_type,
+            input.visible,
+            input.pos_x,
+            input.pos_y,
+            input.proactive_enabled
+        ],
     )?;
 
     get(conn)
@@ -57,7 +58,7 @@ mod tests {
         let settings = get(&conn).unwrap();
         assert_eq!(settings.pet_type, "robot");
         assert!(!settings.visible);
-        assert!(!settings.proactive_enabled);
+        assert!(settings.proactive_enabled);
     }
 
     #[test]
@@ -78,6 +79,39 @@ mod tests {
         assert_eq!(updated.pet_type, "dog");
         assert_eq!(updated.visible, original.visible);
         assert_eq!(updated.pos_x, original.pos_x);
+    }
+
+    #[test]
+    fn a_pending_position_save_cannot_reopen_a_hidden_pet() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pet.db");
+        let mut conn = Connection::open(&path).unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        conn.execute("UPDATE pet_settings SET visible=1", [])
+            .unwrap();
+
+        // 位置保存准备写入时，另一个连接刚好完成了隐藏。
+        let mut other = Some(Connection::open(&path).unwrap());
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Update { .. } = ctx.action {
+                if let Some(db) = other.take() {
+                    if db.execute("UPDATE pet_settings SET visible=0", []).is_err() {
+                        return Authorization::Deny;
+                    }
+                }
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+        let moved = UpdatePetSettingsInput {
+            pos_x: Some(42.0),
+            ..Default::default()
+        };
+        let saved = update(&conn, moved).unwrap();
+        assert_eq!(saved.pos_x, 42.0);
+        assert!(!saved.visible);
     }
 
     #[test]

@@ -212,11 +212,18 @@ fn summarize(node: &ProxyNode) -> SubscriptionNodeSummary {
 
 /// Identify the auto-generated default routing groups created by
 /// `ensure_default_groups` for a node-only subscription profile. They are
-/// rebuilt on refresh instead of being treated as user bindings that block
+/// updated in place on refresh instead of being treated as user bindings that block
 /// node removal.
 pub(crate) fn managed_default_groups(
     profile: &Profile,
     subscription_id: &str,
+) -> Option<(String, String)> {
+    generated_groups(profile, Some(subscription_id))
+}
+
+pub(crate) fn generated_groups(
+    profile: &Profile,
+    source: Option<&str>,
 ) -> Option<(String, String)> {
     if profile.groups.len() != 2 {
         return None;
@@ -224,7 +231,7 @@ pub(crate) fn managed_default_groups(
     let node_ids: BTreeSet<&str> = profile
         .nodes
         .iter()
-        .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
+        .filter(|node| source.is_none() || node.subscription_id.as_deref() == source)
         .map(|node| node.id.as_str())
         .collect();
     if node_ids.is_empty() {
@@ -249,7 +256,9 @@ pub(crate) fn managed_default_groups(
                 .iter()
                 .all(|member| node_ids.contains(member.as_str()))
     })?;
-    if !matches!(&profile.runtime.default_target, Target::Group { id } if *id == select.id) {
+    if source.is_none()
+        && !matches!(&profile.runtime.default_target, Target::Group { id } if *id == select.id)
+    {
         return None;
     }
     Some((auto.id.clone(), select.id.clone()))
@@ -550,49 +559,27 @@ pub fn plan_subscription_update(
 
     // Build the candidate profile.
     let mut candidate = profile.clone();
-    if let Some((auto_id, select_id)) = &managed_default {
-        candidate
-            .groups
-            .retain(|group| group.id != *auto_id && group.id != *select_id);
-        if matches!(&candidate.runtime.default_target, Target::Group { id } if id == select_id) {
-            candidate.runtime.default_target = Target::Direct;
-        }
-    }
     candidate
         .nodes
         .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
     candidate.nodes.extend(bundle.profile.nodes.iter().cloned());
-    if matches!(candidate.runtime.default_target, Target::Direct) {
-        crate::config::ensure_default_groups(&mut candidate);
-    }
-    if let Some((old_auto, old_select)) = &managed_default {
-        // The managed groups were rebuilt with new ids; keep the imported
-        // rules pointing at the replacement groups.
-        let new_auto = candidate
-            .groups
-            .iter()
-            .find(|group| group.group_type == crate::config::GroupType::UrlTest)
-            .map(|group| group.id.clone());
-        let new_select = candidate
-            .groups
-            .iter()
-            .find(|group| group.group_type == crate::config::GroupType::Select)
-            .map(|group| group.id.clone());
-        for rule in &mut candidate.rules {
-            if let Target::Group { id } = &mut rule.target {
-                if id == old_auto {
-                    if let Some(mapped) = &new_auto {
-                        *id = mapped.clone();
-                    }
-                } else if id == old_select {
-                    if let Some(mapped) = &new_select {
-                        *id = mapped.clone();
-                    }
+    if let Some((auto_id, select_id)) = &managed_default {
+        // Keep all rule, app and provider bindings, including an explicit MATCH,DIRECT.
+        for group in &mut candidate.groups {
+            if group.id == *auto_id || group.id == *select_id {
+                group.members.clear();
+                if group.id == *select_id {
+                    group.members.push(auto_id.clone());
                 }
+                group
+                    .members
+                    .extend(bundle.profile.nodes.iter().map(|node| node.id.clone()));
             }
         }
+    } else if matches!(candidate.runtime.default_target, Target::Direct) {
+        crate::config::ensure_default_groups(&mut candidate);
     }
-    if adopt_bundle_config && !bundle.profile.rules.is_empty() {
+    if adopt_bundle_config && !bundle.profile.runtime.smart_defaults {
         let auto_id = candidate
             .groups
             .iter()
@@ -643,6 +630,16 @@ pub fn plan_subscription_update(
             }
             mapped_rules.push(rule);
         }
+        candidate.runtime.smart_defaults = false;
+        candidate.runtime.default_target = match &bundle.profile.runtime.default_target {
+            Target::Group { id } => {
+                let Some(mapped) = group_map.get(id) else {
+                    return Err(NetworkError::invalid("订阅默认出口无法映射到可用节点组"));
+                };
+                Target::Group { id: mapped.clone() }
+            }
+            target => target.clone(),
+        };
         candidate.rules = mapped_rules;
         candidate.rule_sets = bundle.profile.rule_sets.clone();
         candidate.dns = bundle.profile.dns.clone();
@@ -1118,6 +1115,55 @@ mod tests {
     }
 
     #[test]
+    fn default_split_only_applies_to_node_sources_without_imported_rules() {
+        let yaml = payload(&[("A", 1081)]);
+        let plan = |text: &str| {
+            plan_subscription_update(
+                &Profile::default(),
+                None,
+                "订阅",
+                "sub/url",
+                "https://example.com",
+                text,
+                None,
+            )
+            .unwrap()
+            .profile
+        };
+        let direct = plan(&yaml);
+        assert_eq!(direct.runtime.default_target, Target::Direct);
+        assert!(!direct.runtime.smart_defaults);
+        let refreshed = plan_subscription_update(
+            &direct,
+            Some(&direct.subscriptions[0].id),
+            "订阅",
+            "sub/url",
+            "https://example.com",
+            &payload(&[("A", 1081), ("B", 1082)]),
+            None,
+        )
+        .unwrap()
+        .profile;
+        assert_eq!(refreshed.runtime.default_target, Target::Direct);
+        assert!(refreshed
+            .groups
+            .iter()
+            .all(|group| group.members.contains(&refreshed.nodes[1].id)));
+        let nodes = plan(yaml.split("rules:").next().unwrap());
+        assert!(nodes.runtime.smart_defaults);
+        assert!(matches!(nodes.runtime.default_target, Target::Group { .. }));
+        let explicit =
+            plan(&yaml.replace("MATCH,DIRECT", "DOMAIN,example.org,DIRECT\n  - MATCH,A"));
+        assert!(!explicit.runtime.smart_defaults);
+        assert_eq!(
+            explicit.runtime.default_target,
+            Target::Outbound {
+                id: explicit.nodes[0].id.clone()
+            }
+        );
+    }
+
+    #[test]
     fn first_subscription_import_adopts_rules_dns_and_refresh_keeps_them() {
         let yaml = r#"
 proxies:
@@ -1177,9 +1223,19 @@ rules:
             Some(&vec!["10.5.6.7".to_owned()])
         );
         let sub_id = plan.summary.subscription_id.clone().unwrap();
-        let profile = plan.profile;
+        let mut profile = plan.profile;
+        profile
+            .ai_routing
+            .providers
+            .push(crate::config::AiProviderRoute {
+                provider_id: "p".into(),
+                host: "api.example.com".into(),
+                target: Target::Group {
+                    id: select_id.clone(),
+                },
+            });
 
-        // Refresh adds C; existing groups are rebuilt without blocking and
+        // Refresh adds C; existing groups keep their ids and
         // the imported rules/DNS stay in place.
         let yaml2 = yaml
             .replace(
@@ -1212,6 +1268,12 @@ rules:
         assert_eq!(refresh.summary.added, 1);
         assert_eq!(refresh.profile.nodes.len(), 3);
         assert_eq!(refresh.profile.rules.len(), 3);
+        assert!(refresh
+            .profile
+            .groups
+            .iter()
+            .any(|group| group.id == select_id));
+        assert_eq!(refresh.profile.ai_routing, profile.ai_routing);
         assert!(refresh.profile.dns.hosts.contains_key("cdn.example.test"));
         let issue_count = refresh.profile.import_issues.len();
         let repeated = plan_subscription_update(

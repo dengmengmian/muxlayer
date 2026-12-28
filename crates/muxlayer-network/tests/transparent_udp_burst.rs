@@ -123,6 +123,7 @@ fn build_profile(dns_port: u16) -> Profile {
             lan_auth_ref: None,
             system_proxy: false,
             auto_connect: false,
+            local_on_launch: false,
             tun_enabled: false,
             transparent_enabled: true,
         },
@@ -149,6 +150,7 @@ fn build_profile(dns_port: u16) -> Profile {
             default_target: Default::default(),
             probe_target: "127.0.0.1:9".to_owned(),
             probe_interval_seconds: 3600,
+            ..RuntimeConfig::default()
         },
         ..Profile::default()
     }

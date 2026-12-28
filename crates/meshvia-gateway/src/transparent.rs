@@ -611,7 +611,11 @@ pub(crate) async fn evaluate(
         );
     };
     if !selection.managed && is_private_destination(target) && target.port != 53 {
-        if let Some(direct) = selection.router.private_direct_route() {
+        if let Some(direct) = selection.router.private_direct_route(
+            target,
+            &identity.process_names,
+            &identity.executable_path.iter().cloned().collect::<Vec<_>>(),
+        ) {
             let mut result =
                 decision_from_route(&selection, TransparentDecisionKind::PassThrough, direct);
             result.detail = Some("private_direct".to_owned());
@@ -1032,7 +1036,7 @@ where
         _ = cancel.cancelled() => None,
         routed = async {
             if !selection.managed && is_private_destination(&target) {
-                if let Some(direct) = selection.router.private_direct_route() {
+                if let Some(direct) = selection.router.private_direct_route(&target,&identity.process_names,&process_paths) {
                     return Ok(direct);
                 }
             }
@@ -1834,7 +1838,7 @@ where
         _ = routed_cancel.cancelled() => None,
         routed = async {
             if !selection.managed && is_private_destination(&target) {
-                if let Some(direct) = selection.router.private_direct_route() {
+                if let Some(direct) = selection.router.private_direct_route(&target,&identity.process_names,&process_paths) {
                     return Ok(direct);
                 }
             }

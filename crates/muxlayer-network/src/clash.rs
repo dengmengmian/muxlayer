@@ -863,6 +863,8 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
             }
         }
     }
+    // A MATCH-only file also defines its own routing policy.
+    profile.runtime.smart_defaults = !default_set && profile.rules.is_empty();
     if !default_set {
         ctx.warning(
             "default_match_missing",

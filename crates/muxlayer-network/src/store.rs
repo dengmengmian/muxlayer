@@ -274,6 +274,13 @@ pub fn migrate_config(config: &mut NativeConfig) {
     if config.version == 0 {
         config.version = CONFIG_VERSION;
     }
+    if config.version == CONFIG_VERSION {
+        for profile in &mut config.profiles {
+            if profile.inbound.mixed_port == 0 {
+                profile.inbound.mixed_port = crate::config::default_mixed_port();
+            }
+        }
+    }
 }
 
 /// Serialize a configuration as the export format (same as on-disk JSON).
@@ -454,6 +461,14 @@ mod tests {
         );
         assert_eq!(stored.name, "改名");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zero_port_uses_the_default_local_proxy_port() {
+        let mut config = NativeConfig::default();
+        config.active_mut().unwrap().inbound.mixed_port = 0;
+        let loaded = import_config(&export_config(&config).unwrap()).unwrap();
+        assert_eq!(loaded.active().unwrap().inbound.mixed_port, 7890);
     }
 
     #[test]

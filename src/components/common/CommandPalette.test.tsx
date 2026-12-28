@@ -51,6 +51,14 @@ describe("CommandPalette gateway actions", () => {
     useLines.setState({ value: withActive(0), error: null });
   });
 
+  it("finds network diagnosis and settings separately from gateway diagnostics", () => {
+    renderPalette();
+    expect(screen.getByRole("option", { name: /Diagnose/ })).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /Network settings/ })
+    ).toBeVisible();
+  });
+
   it("shows an error toast when starting the gateway fails", async () => {
     vi.mocked(api.startGateway).mockRejectedValue({
       code: "gateway",

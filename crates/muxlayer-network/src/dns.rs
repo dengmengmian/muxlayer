@@ -1731,7 +1731,7 @@ async fn query_tcp_at(
     })
 }
 
-fn dot_tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn dot_tls_config() -> Arc<rustls::ClientConfig> {
     #[cfg(not(test))]
     {
         static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();

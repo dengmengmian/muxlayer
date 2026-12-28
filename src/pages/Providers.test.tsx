@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
+import { networkApi } from "@/lib/networkApi";
 import { I18nProvider } from "@/lib/i18n";
 import { __resetGlobalStoresForTest } from "@/store/global";
 import { useLines } from "@/store/lines";
@@ -16,7 +17,15 @@ import type { ProviderView, RoutePrimaryChange } from "@/lib/bindings";
 import { Providers } from "./Providers";
 import { line, member } from "./lines/fixtures";
 import { provider } from "./providers/fixtures";
+import { profile, config } from "./network/testFixtures";
+import { gatewaySettings } from "./settings/testFixtures";
 
+vi.mock("@/lib/networkApi", () => ({
+  networkApi: {
+    getActiveProfile: vi.fn(),
+    saveProfile: vi.fn(),
+  },
+}));
 vi.mock("@/lib/api");
 
 const first = provider("a");
@@ -104,6 +113,83 @@ describe("供应商页", () => {
     vi.resetAllMocks();
     __resetGlobalStoresForTest();
     useLines.setState({ value: null, error: null });
+  });
+
+  it("网络出口按当前供应商域名保存并保留其他供应商和全局规则", async () => {
+    setup([provider("a", { responses_base_url: "https://other.test/v1" })]);
+    const current = profile();
+    const other = {
+      provider_id: "b",
+      host: "other.example",
+      target: { kind: "direct" as const },
+    };
+    current.ai_routing = { enabled: false, providers: [other], agents: [] };
+    vi.mocked(api.getGatewaySettings).mockResolvedValue(gatewaySettings());
+    vi.mocked(networkApi.getActiveProfile).mockResolvedValue(current);
+    vi.mocked(networkApi.saveProfile).mockResolvedValue(config(current));
+    await open();
+    await click("设置网络出口");
+    const dialog = screen.getByRole("dialog", { name: "网络出口" });
+    expect(within(dialog).getByText(/当前仅保存设置/)).toBeVisible();
+    fireEvent.click(
+      within(dialog).getByRole("switch", {
+        name: "启用 AI 网络路由（所有供应商）",
+      })
+    );
+    expect(within(dialog).getAllByLabelText("api.example.com")).toHaveLength(1);
+    fireEvent.change(within(dialog).getByLabelText("api.example.com"), {
+      target: { value: "outbound:node_tokyo" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("other.test"), {
+      target: { value: "group:group_auto" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(networkApi.saveProfile).toHaveBeenCalledWith({
+        ...current,
+        ai_routing: {
+          enabled: true,
+          agents: [],
+          providers: [
+            other,
+            {
+              provider_id: "a",
+              host: "api.example.com",
+              target: { kind: "outbound", id: "node_tokyo" },
+            },
+            {
+              provider_id: "a",
+              host: "other.test",
+              target: { kind: "group", id: "group_auto" },
+            },
+          ],
+        },
+      })
+    );
+  });
+
+  it("网络出口允许移除指定线路并恢复全局规则", async () => {
+    setup([first]);
+    const current = profile();
+    current.ai_routing.providers = [
+      { provider_id: "a", host: "api.example.com", target: { kind: "direct" } },
+    ];
+    vi.mocked(api.getGatewaySettings).mockResolvedValue(gatewaySettings());
+    vi.mocked(networkApi.getActiveProfile).mockResolvedValue(current);
+    vi.mocked(networkApi.saveProfile).mockResolvedValue(config(current));
+    await open();
+    await click("设置网络出口");
+    const dialog = screen.getByRole("dialog", { name: "网络出口" });
+    const select = within(dialog).getByLabelText("api.example.com");
+    expect(select).toHaveValue("direct");
+    fireEvent.change(select, { target: { value: "inherit" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(networkApi.saveProfile).toHaveBeenCalledWith({
+        ...current,
+        ai_routing: { enabled: true, agents: [], providers: [] },
+      })
+    );
   });
 
   it("没有供应商时引导添加；读取失败时说失败，不当成没有", async () => {
