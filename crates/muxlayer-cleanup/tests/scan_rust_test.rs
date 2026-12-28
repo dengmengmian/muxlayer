@@ -72,6 +72,7 @@ fn opts(roots: Vec<PathBuf>, rules: Vec<ProtectionRule>, keep_days: u32) -> Scan
         scan_id: "scan-test".into(),
         generation: 1,
         roots,
+        authorized_roots: None,
         user_rules: rules,
         extra_protected: Vec::new(),
         keep_days,

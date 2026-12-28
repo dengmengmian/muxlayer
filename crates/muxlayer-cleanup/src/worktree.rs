@@ -847,6 +847,68 @@ pub fn discover_worktrees(
     out
 }
 
+/// Parallel worktree discovery: repositories are split round-robin across a
+/// bounded worker pool. Results are sorted and deduplicated by main root so
+/// the output is deterministic regardless of completion order.
+#[allow(clippy::too_many_arguments)]
+pub fn discover_worktrees_parallel(
+    repo_dirs: &[PathBuf],
+    roots: &[PathBuf],
+    policy: &ProtectionPolicy,
+    active_tasks: &[(PathBuf, String)],
+    cancel: &(dyn Fn() -> bool + Sync),
+    errors: &mut Vec<String>,
+    workers: usize,
+) -> Vec<RawRepo> {
+    if workers <= 1 || repo_dirs.len() <= 1 {
+        return discover_worktrees(repo_dirs, roots, policy, active_tasks, cancel, errors);
+    }
+    let chunks: Vec<Vec<PathBuf>> = (0..workers)
+        .map(|w| {
+            repo_dirs
+                .iter()
+                .skip(w)
+                .step_by(workers)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|c| !c.is_empty())
+        .collect();
+    let results: Vec<(Vec<RawRepo>, Vec<String>)> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in &chunks {
+            let chunk_ref = chunk;
+            handles.push(scope.spawn(move || {
+                let mut local_errors = Vec::new();
+                let repos = discover_worktrees(
+                    chunk_ref,
+                    roots,
+                    policy,
+                    active_tasks,
+                    cancel,
+                    &mut local_errors,
+                );
+                (repos, local_errors)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| (Vec::new(), vec!["worktree 分析线程异常".to_string()]))
+            })
+            .collect()
+    });
+    let mut repos: Vec<RawRepo> = Vec::new();
+    for (mut rs, errs) in results {
+        errors.extend(errs);
+        repos.append(&mut rs);
+    }
+    repos.sort_by(|a, b| a.root.cmp(&b.root));
+    repos.dedup_by(|a, b| a.root == b.root);
+    repos
+}
+
 /// Classification of one raw ignored entry against verified regenerable roots.
 pub struct ClassifiedIgnored {
     pub entries: Vec<IgnoredEntry>,
@@ -971,6 +1033,7 @@ pub fn regen_roots_for_worktree(
                     now_ms: 0,
                     cargo_version: &cargo_version,
                     cargo_verified: verified,
+                    cancel: Some(cancel),
                 };
                 let (analysis, _c, _a) = crate::rustmod::analyze_rust(&base, &ctx);
                 for dir in &analysis.fully_regenerable_dirs {
@@ -1003,6 +1066,7 @@ pub fn regen_roots_for_worktree(
         roots,
         0,
         0,
+        Some(cancel),
     ) {
         if asset.cleanable && asset.scope == "project" && asset.command_action.is_none() {
             for t in &asset.targets {

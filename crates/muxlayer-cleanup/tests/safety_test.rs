@@ -554,6 +554,7 @@ fn full_scan_leaves_untrusted_projects_and_toolchain_state_unchanged() {
         scan_id: "safety-scan".into(),
         generation: 1,
         roots: vec![scan_root.clone()],
+        authorized_roots: None,
         user_rules: Vec::new(),
         extra_protected: Vec::new(),
         keep_days: 0,

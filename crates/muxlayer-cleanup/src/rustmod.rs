@@ -26,7 +26,7 @@ use crate::fs_safety::{
 use crate::proc::{run_command_cancellable, CmdOutput};
 use crate::protection::lexical_normalize;
 use crate::protection::ProtectionPolicy;
-use crate::tree::{tree_snapshot, TreeSnapshot};
+use crate::tree::{tree_snapshot_cancellable, TreeSnapshot};
 use crate::types::{
     AssetCandidate, BuildState, Candidate, FileIdentity, LockSnapshot, Millis, ProjectKind,
     RowKind, RowStatus, RustAnalysis, RustProfile, RustRow, TreeTarget, UnitSnapshot,
@@ -948,6 +948,8 @@ pub struct AnalyzeContext<'a> {
     pub now_ms: Millis,
     pub cargo_version: &'a str,
     pub cargo_verified: bool,
+    /// Optional cancellation check threaded into tree snapshots.
+    pub cancel: Option<&'a dyn Fn() -> bool>,
 }
 
 fn dir_stats(path: &Path) -> (u64, u64, u64, Option<i64>, Option<String>) {
@@ -1286,6 +1288,9 @@ pub fn analyze_rust(
     let mut any_idle = false;
     let mut any_unknown = false;
     for p in &profiles {
+        if ctx.cancel.map(|f| f()).unwrap_or(false) {
+            break;
+        }
         let build_probe = probe_lock(&p.build_profile);
         let (build_state, build_identity) = match &build_probe {
             LockState::Idle(id) => (BuildState::Idle, Some(id.clone())),
@@ -1389,6 +1394,10 @@ pub fn analyze_rust(
                     }
                     Ok(entries) => {
                         for entry in entries.flatten() {
+                            if ctx.cancel.map(|f| f()).unwrap_or(false) {
+                                incremental_all_cleanable = false;
+                                break;
+                            }
                             let crate_path = entry.path();
                             let crate_name = entry.file_name().to_string_lossy().to_string();
                             let Ok(ft) = entry.file_type() else {
@@ -1802,7 +1811,7 @@ pub fn analyze_rust(
                 }
                 continue;
             }
-            match tree_snapshot(&dir) {
+            match tree_snapshot_cancellable(&dir, ctx.cancel) {
                 Ok(snap) => {
                     let mut r = row(
                         kind,

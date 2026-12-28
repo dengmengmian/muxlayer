@@ -10,7 +10,9 @@ use tauri::{AppHandle, State};
 
 use crate::errors::AppError;
 
-use super::manager::{CleanupManager, CleanupSettingsInput, ExecutionResultView, ScanStatusView};
+use super::manager::{
+    CleanupManager, CleanupSettingsInput, ExecutionResultView, RefreshScope, ScanStatusView,
+};
 
 type Manager<'a> = State<'a, Arc<CleanupManager>>;
 
@@ -158,6 +160,47 @@ pub async fn cleanup_scan_status(manager: Manager<'_>) -> Result<String, AppErro
 pub async fn cleanup_scan_result(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || manager.scan_result_json()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scan_partial(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.scan_partial_json()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_refresh_project(
+    project_id: String,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.refresh_json(RefreshScope::Project(project_id))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_refresh_repo(
+    repo_root: String,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.refresh_json(RefreshScope::Repository(repo_root))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_refresh_root(root: String, manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.refresh_json(RefreshScope::Root(root))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_refresh_global(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.refresh_json(RefreshScope::GlobalCaches)).await
 }
 
 #[tauri::command]

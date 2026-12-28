@@ -1890,6 +1890,30 @@ async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null,
     else return { status: "error", error: e  as any };
 }
 },
+async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_status") };
@@ -1933,30 +1957,6 @@ async clipboardIgnoredAppIcons() : Promise<Result<Partial<{ [key in string]: str
 async clipboardSourceIcons(names: string[]) : Promise<Result<Partial<{ [key in string]: string }>, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_source_icons", { names }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3130,6 +3130,46 @@ async cleanupScanStatus() : Promise<Result<string, AppError>> {
 async cleanupScanResult() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_result") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScanPartial() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_partial") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRefreshProject(projectId: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_refresh_project", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRefreshRepo(repoRoot: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_refresh_repo", { repoRoot }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRefreshRoot(root: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_refresh_root", { root }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRefreshGlobal() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_refresh_global") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

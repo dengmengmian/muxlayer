@@ -3,7 +3,7 @@
 //! persistence and honest result views. All file-system mutations happen in
 //! `muxlayer-cleanup`; this module only adapts Tauri + SQLite.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,16 +13,20 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-use muxlayer_cleanup::ecosystem::{allowlisted_global_tree_paths, resolve_global_cache_env};
+use muxlayer_cleanup::ecosystem::{
+    allowlisted_global_tree_paths, resolve_global_cache_env, scan_global_caches,
+};
 use muxlayer_cleanup::execute::{execute_plan, ExecEvent, ExecuteOptions};
 use muxlayer_cleanup::fs_safety::normalize_absolute;
 use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
-use muxlayer_cleanup::scan::{scan, ScanOptions};
+use muxlayer_cleanup::scan::{
+    recompute_totals, scan, scan_with_observer, ScanOptions, ScanPartialEvent,
+};
 use muxlayer_cleanup::types::{
-    ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState, PlanView,
-    Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
+    AssetView, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState,
+    PlanView, Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
 };
 use muxlayer_cleanup::worktree_remove::MANAGED_QUERY_SENTINEL;
 
@@ -137,16 +141,59 @@ pub struct ExecutionResultView {
     pub error_message: Option<String>,
 }
 
+/// Version of scan semantics; persisted snapshots from other versions are
+/// shown as stale historical data and require a fresh scan.
+pub const CLEANUP_SCANNER_VERSION: &str = "r2.1-1";
+
+fn rules_fingerprint(rules: &[ProtectionRule]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    if let Ok(raw) = serde_json::to_string(rules) {
+        for b in raw.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+#[derive(Default)]
+struct PartialScanState {
+    scan_id: String,
+    generation: u64,
+    phase: String,
+    projects: BTreeMap<String, Project>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanPartialView {
+    pub scan_id: String,
+    pub generation: u64,
+    pub phase: String,
+    pub projects: Vec<Project>,
+}
+
 struct ActiveScan {
     scan_id: String,
     generation: u64,
     cancel: Arc<AtomicBool>,
+    partial: Arc<Mutex<PartialScanState>>,
 }
 
 #[derive(Clone)]
 struct CurrentScan {
     snapshot: Arc<ScanSnapshot>,
     stale: bool,
+}
+
+/// Scope of a local refresh; only the affected projects/repos/caches are
+/// re-analysed and merged into the current snapshot.
+#[derive(Debug, Clone)]
+pub enum RefreshScope {
+    Project(String),
+    Repository(String),
+    Root(String),
+    GlobalCaches,
 }
 
 struct ExecutingState {
@@ -162,6 +209,7 @@ struct ManagerState {
     current: Option<CurrentScan>,
     plans: PlanStore,
     executing: Option<ExecutingState>,
+    refreshing: bool,
     results: HashMap<String, ExecutionResultView>,
 }
 
@@ -181,6 +229,7 @@ impl ManagerState {
             current: None,
             plans: PlanStore::new(),
             executing: None,
+            refreshing: false,
             results: HashMap::new(),
         }
     }
@@ -214,12 +263,128 @@ impl CleanupManager {
             }
             Err(e) => eprintln!("[cleanup] database unavailable for history recovery: {e}"),
         }
-        Ok(Arc::new(Self {
+        let manager = Arc::new(Self {
             app,
             db,
             extra_protected,
             state: Mutex::new(ManagerState::new()),
-        }))
+        });
+        manager.restore_persisted_snapshot();
+        Ok(manager)
+    }
+
+    /// Restore the last completed scan view from SQLite as display-only
+    /// historical data. It is marked stale (and unusable for planning) when
+    /// the app version, dev roots or protection rules changed since saving.
+    fn restore_persisted_snapshot(&self) {
+        let Ok(conn) = self.conn() else {
+            return;
+        };
+        let stored = match store::load_scan_snapshot(&conn) {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!(
+                    "[cleanup] failed to load saved scan snapshot: {}",
+                    e.message
+                );
+                return;
+            }
+        };
+        let settings = store::load_settings(&conn).unwrap_or_default();
+        let rules = store::list_protections(&conn).unwrap_or_default();
+        let mut snapshot: ScanSnapshot = match serde_json::from_str(&stored.snapshot_json) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[cleanup] saved scan snapshot is unreadable: {e}");
+                return;
+            }
+        };
+        let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
+        let valid = stored.scanner_version == CLEANUP_SCANNER_VERSION
+            && stored.rules_fp == rules_fingerprint(&rules)
+            && stored.roots_json == roots_json
+            && snapshot.state == ScanState::Completed
+            && stored.scan_id == snapshot.scan_id;
+        snapshot.authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        snapshot.historical = true;
+        snapshot.stale = !valid;
+        let mut st = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        st.generation = snapshot.generation;
+        st.current = Some(CurrentScan {
+            snapshot: Arc::new(snapshot.clone()),
+            stale: !valid,
+        });
+        st.status = Some(ScanStatusView {
+            scan_id: Some(snapshot.scan_id.clone()),
+            generation: snapshot.generation,
+            state: ScanState::Completed,
+            phase: if valid {
+                "historical".to_string()
+            } else {
+                "historical_stale".to_string()
+            },
+            entries_scanned: snapshot
+                .stats
+                .entries_discovered
+                .saturating_add(snapshot.stats.entries_sized),
+            projects_found: snapshot.projects.len() as u64,
+            candidates_found: snapshot
+                .projects
+                .iter()
+                .map(|p| p.cleanable_count as u64)
+                .sum::<u64>(),
+            permission_denied: snapshot.errors.permission_denied,
+            errors_total: snapshot.errors.permission_denied
+                + snapshot.errors.not_found
+                + snapshot.errors.other
+                + snapshot.errors.metadata_failed,
+            started_at_ms: snapshot.created_at_ms,
+            finished_at_ms: Some(
+                snapshot
+                    .created_at_ms
+                    .saturating_add(snapshot.duration_ms as i64),
+            ),
+            elapsed_ms: snapshot.duration_ms,
+            incomplete: snapshot.incomplete,
+            error_message: None,
+        });
+    }
+
+    fn persist_snapshot(
+        &self,
+        snapshot: &ScanSnapshot,
+        settings: &CleanupSettings,
+        rules: &[ProtectionRule],
+    ) {
+        let Ok(conn) = self.conn() else {
+            return;
+        };
+        let mut view = snapshot.clone();
+        view.historical = false;
+        view.stale = false;
+        let json = match serde_json::to_string(&view) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("[cleanup] failed to serialize scan snapshot: {e}");
+                return;
+            }
+        };
+        let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
+        let fp = rules_fingerprint(rules);
+        if let Err(e) = store::save_scan_snapshot(
+            &conn,
+            &json,
+            &view.scan_id,
+            CLEANUP_SCANNER_VERSION,
+            &fp,
+            &roots_json,
+        ) {
+            eprintln!("[cleanup] failed to persist scan snapshot: {}", e.message);
+        }
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, ManagerState>, AppError> {
@@ -452,6 +617,7 @@ impl CleanupManager {
         input: CleanupSettingsInput,
     ) -> Result<CleanupSettingsView, AppError> {
         let mut settings = self.load_settings_and_rules()?.0;
+        let old_keep_days = settings.keep_days;
         if let Some(v) = input.keep_days {
             if v > 365 {
                 return Err(AppError::new("INVALID_INPUT", "保留天数必须在 0–365 之间"));
@@ -477,6 +643,13 @@ impl CleanupManager {
             let conn = self.conn()?;
             store::save_settings(&conn, &settings)?;
         }
+        if settings.keep_days != old_keep_days {
+            if let Ok(mut st) = self.lock() {
+                if let Some(cur) = st.current.as_mut() {
+                    cur.stale = true;
+                }
+            }
+        }
         self.settings_view(settings)
     }
 
@@ -500,7 +673,7 @@ impl CleanupManager {
         value: &str,
         note: Option<&str>,
     ) -> Result<ProtectionRule, AppError> {
-        let st = self.lock()?;
+        let mut st = self.lock()?;
         if st.executing.is_some() {
             return Err(AppError::new(
                 "CLEANUP_PLAN_ALREADY_STARTED",
@@ -508,11 +681,15 @@ impl CleanupManager {
             ));
         }
         let conn = self.conn()?;
-        store::add_protection(&conn, kind, value, note)
+        let rule = store::add_protection(&conn, kind, value, note)?;
+        if let Some(cur) = st.current.as_mut() {
+            cur.stale = true;
+        }
+        Ok(rule)
     }
 
     pub fn protections_remove(&self, id: &str) -> Result<(), AppError> {
-        let st = self.lock()?;
+        let mut st = self.lock()?;
         if st.executing.is_some() {
             return Err(AppError::new(
                 "CLEANUP_PLAN_ALREADY_STARTED",
@@ -520,7 +697,11 @@ impl CleanupManager {
             ));
         }
         let conn = self.conn()?;
-        store::remove_protection(&conn, id)
+        store::remove_protection(&conn, id)?;
+        if let Some(cur) = st.current.as_mut() {
+            cur.stale = true;
+        }
+        Ok(())
     }
 
     // -------- scanning --------
@@ -561,16 +742,30 @@ impl CleanupManager {
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
+        let partial = Arc::new(Mutex::new(PartialScanState {
+            scan_id: scan_id.clone(),
+            generation,
+            phase: "starting".to_string(),
+            projects: BTreeMap::new(),
+        }));
         st.active_scan = Some(ActiveScan {
             scan_id: scan_id.clone(),
             generation,
             cancel: cancel.clone(),
+            partial: partial.clone(),
         });
         drop(st);
         let manager = self.clone();
         let scan_id_for_task = scan_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            manager.run_scan(scan_id_for_task, generation, settings, rules, cancel);
+            manager.run_scan(
+                scan_id_for_task,
+                generation,
+                settings,
+                rules,
+                cancel,
+                partial,
+            );
         });
         Ok(scan_id)
     }
@@ -602,6 +797,13 @@ impl CleanupManager {
                     status.elapsed_ms = elapsed_ms;
                 }
             }
+            let partial = st.active_scan.as_ref().map(|a| a.partial.clone());
+            drop(st);
+            if let Some(partial) = partial {
+                if let Ok(mut p) = partial.lock() {
+                    p.phase = progress.phase.to_string();
+                }
+            }
         }
     }
 
@@ -612,6 +814,7 @@ impl CleanupManager {
         settings: CleanupSettings,
         rules: Vec<ProtectionRule>,
         cancel: Arc<AtomicBool>,
+        partial: Arc<Mutex<PartialScanState>>,
     ) {
         let started = Instant::now();
         let roots: Vec<PathBuf> = settings.dev_roots.iter().map(PathBuf::from).collect();
@@ -625,7 +828,8 @@ impl CleanupManager {
             scan_id: scan_id.clone(),
             generation,
             roots,
-            user_rules: rules,
+            authorized_roots: None,
+            user_rules: rules.clone(),
             extra_protected: self.extra_protected.clone(),
             keep_days: settings.keep_days,
             now_ms: now_ms(),
@@ -664,11 +868,28 @@ impl CleanupManager {
                 }
             }
         };
+        let partial_for_obs = partial.clone();
+        let mut observer = |event: ScanPartialEvent| {
+            if let Ok(mut p) = partial_for_obs.lock() {
+                match event {
+                    ScanPartialEvent::Skeleton(list) => {
+                        p.projects.clear();
+                        for project in list {
+                            p.projects.insert(project.path.clone(), project);
+                        }
+                    }
+                    ScanPartialEvent::ProjectReady(project) => {
+                        p.projects.insert(project.path.clone(), project);
+                    }
+                }
+            }
+        };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan(
+            scan_with_observer(
                 &options,
                 &move || cancel_for_scan.load(Ordering::Relaxed),
                 &mut progress,
+                &mut observer,
             )
         }));
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -744,6 +965,7 @@ impl CleanupManager {
                 });
                 if state == ScanState::Completed {
                     if let Some(snapshot) = snapshot {
+                        self.persist_snapshot(&snapshot, &settings, &rules);
                         st.current = Some(CurrentScan {
                             snapshot: Arc::new(snapshot),
                             stale: false,
@@ -800,9 +1022,6 @@ impl CleanupManager {
                     "扫描尚未完成，请等待完成",
                 ));
             }
-            if st.current.as_ref().map(|c| c.stale).unwrap_or(false) {
-                return Err(AppError::new("PLAN_EXPIRED", "扫描结果已过期，请重新扫描"));
-            }
             st.current.clone()
         };
         let Some(current) = current else {
@@ -817,7 +1036,33 @@ impl CleanupManager {
             }
             return Err(AppError::new("NOT_FOUND", "尚无扫描结果，请先扫描开发项目"));
         };
-        to_json(&*current.snapshot)
+        // Historical / stale snapshots are returned for display with explicit
+        // flags; planning and execution reject them.
+        let mut view = (*current.snapshot).clone();
+        view.stale = current.stale || view.stale;
+        to_json(&view)
+    }
+
+    /// Streaming view of the in-progress scan: discovered skeletons plus every
+    /// project that finished analysis so far.
+    pub fn scan_partial_json(&self) -> Result<String, AppError> {
+        let partial = {
+            let st = self.lock()?;
+            st.active_scan.as_ref().map(|a| a.partial.clone())
+        };
+        let Some(partial) = partial else {
+            return Err(AppError::new("NOT_FOUND", "没有正在运行的扫描"));
+        };
+        let p = partial
+            .lock()
+            .map_err(|_| AppError::internal("扫描进度状态不可用"))?;
+        let view = ScanPartialView {
+            scan_id: p.scan_id.clone(),
+            generation: p.generation,
+            phase: p.phase.clone(),
+            projects: p.projects.values().cloned().collect(),
+        };
+        to_json(&view)
     }
 
     pub fn rust_probe_json(&self, project_id: &str) -> Result<String, AppError> {
@@ -825,7 +1070,7 @@ impl CleanupManager {
         let Some(current) = current else {
             return Err(AppError::new("NOT_FOUND", "尚无扫描结果"));
         };
-        if current.stale {
+        if current.stale && !current.snapshot.historical {
             return Err(AppError::new("PLAN_EXPIRED", "扫描结果已过期，请重新扫描"));
         }
         let project: Option<&Project> = current
@@ -843,18 +1088,19 @@ impl CleanupManager {
 
     pub fn create_plan(&self, selected_ids: Vec<String>) -> Result<PlanView, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
-        let (current, active, executing) = {
+        let (current, active, executing, refreshing) = {
             let st = self.lock()?;
             (
                 st.current.clone(),
                 st.active_scan.is_some(),
                 st.executing.is_some(),
+                st.refreshing,
             )
         };
-        if active {
+        if active || refreshing {
             return Err(AppError::new(
                 "CLEANUP_SCAN_IN_PROGRESS",
-                "扫描进行中，请等待完成后再生成清理计划",
+                "扫描或局部刷新进行中，请等待完成后再生成清理计划",
             ));
         }
         if executing {
@@ -866,6 +1112,12 @@ impl CleanupManager {
         let Some(current) = current else {
             return Err(AppError::new("NOT_FOUND", "尚无扫描结果，请先扫描开发项目"));
         };
+        if current.snapshot.historical {
+            return Err(AppError::new(
+                "PLAN_EXPIRED",
+                "历史快照仅用于查看，请重新扫描或局部刷新后再生成计划",
+            ));
+        }
         if current.stale {
             return Err(AppError::new(
                 "PLAN_EXPIRED",
@@ -954,6 +1206,12 @@ impl CleanupManager {
                 "已有清理任务正在执行，请等待完成",
             ));
         }
+        if st.refreshing {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "局部刷新进行中，请等待完成后再执行清理",
+            ));
+        }
         // Load live settings/protection rules while holding the same lock that
         // serializes protection/root mutations, so the execution policy cannot
         // miss a rule added just before confirmation.
@@ -973,6 +1231,7 @@ impl CleanupManager {
             ));
         };
         if current.stale
+            || current.snapshot.historical
             || current.snapshot.scan_id != snapshot_plan.scan_id
             || current.snapshot.generation != snapshot_plan.generation
         {
@@ -1445,6 +1704,326 @@ impl CleanupManager {
         }
         super::platform::reveal_in_finder(&canon)?;
         Ok(true)
+    }
+
+    // -------- local refresh --------
+
+    fn rebuild_asset_views(snapshot: &mut ScanSnapshot) {
+        let mut assets: Vec<AssetView> = snapshot
+            .asset_candidates
+            .values()
+            .map(|a| a.to_view())
+            .collect();
+        assets.sort_by(|a, b| {
+            b.scope
+                .cmp(&a.scope)
+                .then_with(|| a.project_name.cmp(&b.project_name))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        snapshot.assets = assets;
+    }
+
+    fn finalize_refresh(
+        &self,
+        merged: &mut ScanSnapshot,
+        generation: u64,
+        now: i64,
+        scope_label: &str,
+        policy: &ProtectionPolicy,
+        authorized: &[PathBuf],
+    ) {
+        merged.scan_id = uuid::Uuid::new_v4().to_string();
+        merged.generation = generation;
+        merged.refreshed_at_ms = Some(now);
+        merged.refresh_scope = Some(scope_label.to_string());
+        merged.historical = false;
+        merged.stale = false;
+        merged.authorized_roots = authorized.to_vec();
+        recompute_totals(merged, policy, authorized);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn do_refresh(
+        &self,
+        scope: &RefreshScope,
+        settings: &CleanupSettings,
+        rules: &[ProtectionRule],
+        policy: &ProtectionPolicy,
+        authorized: &[PathBuf],
+        current: &CurrentScan,
+        generation: u64,
+    ) -> Result<ScanSnapshot, AppError> {
+        let now = now_ms();
+        if matches!(scope, RefreshScope::GlobalCaches) {
+            let raw_env = self.raw_env();
+            let cancel = || false;
+            let live_env = resolve_global_cache_env(&raw_env, &cancel);
+            let (infos, global_assets) =
+                scan_global_caches(&live_env, policy, settings.keep_days, now);
+            let mut merged = (*current.snapshot).clone();
+            merged.asset_candidates.retain(|_, a| a.scope != "global");
+            for a in global_assets {
+                merged.asset_candidates.insert(a.id.clone(), a);
+            }
+            merged.global_caches = infos;
+            Self::rebuild_asset_views(&mut merged);
+            self.finalize_refresh(
+                &mut merged,
+                generation,
+                now,
+                "global-caches",
+                policy,
+                authorized,
+            );
+            return Ok(merged);
+        }
+        let (scope_path, label) = match scope {
+            RefreshScope::Project(id) => {
+                let p = current
+                    .snapshot
+                    .projects
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .ok_or_else(|| AppError::new("NOT_FOUND", "项目不存在或已被移除"))?;
+                (PathBuf::from(&p.path), format!("project:{}", p.name))
+            }
+            RefreshScope::Repository(root) => {
+                let norm = normalize_absolute(Path::new(root))
+                    .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+                let canon = std::fs::canonicalize(&norm)
+                    .map_err(|_| AppError::new("INVALID_INPUT", "目录不存在或不可访问"))?;
+                if !authorized.iter().any(|r| canon.starts_with(r)) {
+                    return Err(AppError::new("PATH_NOT_ALLOWED", "刷新目录不在已授权范围"));
+                }
+                (canon, "repository".to_string())
+            }
+            RefreshScope::Root(root) => {
+                let norm = normalize_absolute(Path::new(root))
+                    .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+                let canon = std::fs::canonicalize(&norm)
+                    .map_err(|_| AppError::new("INVALID_INPUT", "目录不存在或不可访问"))?;
+                if !authorized.iter().any(|r| canon.starts_with(r)) {
+                    return Err(AppError::new("PATH_NOT_ALLOWED", "刷新目录不在已授权范围"));
+                }
+                (canon, "root".to_string())
+            }
+            RefreshScope::GlobalCaches => unreachable!(),
+        };
+        if !scope_path.is_dir() {
+            return Err(AppError::new("NOT_FOUND", "刷新目标目录不存在或不可访问"));
+        }
+        let mut walk_roots: Vec<PathBuf> = vec![scope_path.clone()];
+        let scope_str = scope_path.to_string_lossy().to_string();
+        if matches!(scope, RefreshScope::Repository(_)) {
+            // Refresh every existing linked worktree of this repository too.
+            for w in &current.snapshot.worktrees {
+                let wp = Path::new(&w.path);
+                if w.repo_root == scope_str
+                    && wp != scope_path.as_path()
+                    && wp.is_dir()
+                    && authorized.iter().any(|r| wp.starts_with(r))
+                    && !walk_roots.iter().any(|r| r.as_path() == wp)
+                {
+                    walk_roots.push(wp.to_path_buf());
+                }
+            }
+        }
+        let cancel = || false;
+        let options = ScanOptions {
+            scan_id: uuid::Uuid::new_v4().to_string(),
+            generation,
+            roots: walk_roots.clone(),
+            authorized_roots: Some(authorized.to_vec()),
+            user_rules: rules.to_vec(),
+            extra_protected: self.extra_protected.clone(),
+            keep_days: settings.keep_days,
+            now_ms: now,
+            scan_concurrency: settings.scan_concurrency as usize,
+            active_tasks: self.active_agent_tasks(),
+            global_cache_env: None,
+        };
+        let scoped = scan(&options, &cancel, &mut |_| {});
+        if scoped.state != ScanState::Completed {
+            return Err(AppError::new(
+                if scoped.state == ScanState::Cancelled {
+                    "SCAN_CANCELLED"
+                } else {
+                    "FAILED"
+                },
+                "局部刷新未完成，请重试",
+            ));
+        }
+        let in_walk = |p: &str| -> bool {
+            let pb = Path::new(p);
+            walk_roots
+                .iter()
+                .any(|r| pb == r.as_path() || pb.starts_with(r))
+        };
+        let mut merged = (*current.snapshot).clone();
+        let removed_ids: HashSet<String> = merged
+            .projects
+            .iter()
+            .filter(|p| in_walk(&p.path))
+            .map(|p| p.id.clone())
+            .collect();
+        merged.projects.retain(|p| !in_walk(&p.path));
+        merged.projects.extend(scoped.projects.iter().cloned());
+        merged.projects.sort_by(|a, b| a.path.cmp(&b.path));
+        merged.candidates.retain(|_, c| {
+            !in_walk(&c.unit_path)
+                && !in_walk(&c.profile_dir)
+                && !removed_ids.contains(&c.project_id)
+        });
+        for (k, c) in &scoped.candidates {
+            merged.candidates.insert(k.clone(), c.clone());
+        }
+        merged.asset_candidates.retain(|_, a| {
+            if a.scope == "global" {
+                return true;
+            }
+            if a.project_id
+                .as_ref()
+                .map(|id| removed_ids.contains(id))
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            if in_walk(&a.path) {
+                return false;
+            }
+            !(!a.targets.is_empty() && a.targets.iter().all(|t| in_walk(&t.path)))
+        });
+        for (k, a) in &scoped.asset_candidates {
+            merged.asset_candidates.insert(k.clone(), a.clone());
+        }
+        let repo_scope = matches!(scope, RefreshScope::Repository(_));
+        merged.worktrees.retain(|w| {
+            if in_walk(&w.path) {
+                return false;
+            }
+            if repo_scope && w.repo_root == scope_str {
+                return false;
+            }
+            true
+        });
+        merged.worktrees.extend(
+            scoped
+                .worktrees
+                .iter()
+                .filter(|w| in_walk(&w.path) || (repo_scope && w.repo_root == scope_str))
+                .cloned(),
+        );
+        merged.worktrees.sort_by(|a, b| {
+            a.repo_name
+                .cmp(&b.repo_name)
+                .then_with(|| b.is_main.cmp(&a.is_main))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Self::rebuild_asset_views(&mut merged);
+        merged.duration_ms = scoped.duration_ms;
+        merged.stats = scoped.stats.clone();
+        self.finalize_refresh(&mut merged, generation, now, &label, policy, authorized);
+        Ok(merged)
+    }
+
+    /// Locally re-analyse one project / repository / dev root / global caches
+    /// and merge the result into the current snapshot. Returns the merged
+    /// snapshot JSON. Old plans become invalid because scan_id/generation change.
+    pub fn refresh_json(&self, scope: RefreshScope) -> Result<String, AppError> {
+        let (settings, rules) = self.load_settings_and_rules()?;
+        let policy = self.build_policy(&rules);
+        let authorized = Self::authorized_roots(&settings.dev_roots);
+        if authorized.is_empty() {
+            return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
+        }
+        let (current, next_generation) = {
+            let mut st = self.lock()?;
+            if st.active_scan.is_some() || st.refreshing {
+                return Err(AppError::new(
+                    "CLEANUP_SCAN_IN_PROGRESS",
+                    "扫描或局部刷新进行中，请等待完成",
+                ));
+            }
+            if st.executing.is_some() {
+                return Err(AppError::new(
+                    "CLEANUP_PLAN_ALREADY_STARTED",
+                    "清理执行中，请等待完成后再刷新",
+                ));
+            }
+            let Some(cur) = st.current.clone() else {
+                return Err(AppError::new("NOT_FOUND", "尚无扫描结果，请先扫描开发项目"));
+            };
+            if cur.stale || cur.snapshot.historical {
+                return Err(AppError::new(
+                    "PLAN_EXPIRED",
+                    "历史或已过期的快照请先重新扫描完整刷新",
+                ));
+            }
+            st.refreshing = true;
+            (cur, st.generation.wrapping_add(1).max(1))
+        };
+        let result = self.do_refresh(
+            &scope,
+            &settings,
+            &rules,
+            &policy,
+            &authorized,
+            &current,
+            next_generation,
+        );
+        if let Ok(mut st) = self.lock() {
+            st.refreshing = false;
+        }
+        let merged = result?;
+        {
+            let mut st = self.lock()?;
+            let same = st.active_scan.is_none()
+                && st.executing.is_none()
+                && st
+                    .current
+                    .as_ref()
+                    .map(|c| {
+                        c.snapshot.scan_id == current.snapshot.scan_id
+                            && c.snapshot.generation == current.snapshot.generation
+                    })
+                    .unwrap_or(false);
+            if !same {
+                return Err(AppError::new(
+                    "PLAN_EXPIRED",
+                    "扫描状态已变化，请重试局部刷新",
+                ));
+            }
+            st.generation = merged.generation;
+            st.current = Some(CurrentScan {
+                snapshot: Arc::new(merged.clone()),
+                stale: false,
+            });
+            let now = now_ms();
+            st.status = Some(ScanStatusView {
+                scan_id: Some(merged.scan_id.clone()),
+                generation: merged.generation,
+                state: ScanState::Completed,
+                phase: "refreshed".to_string(),
+                entries_scanned: merged
+                    .stats
+                    .entries_discovered
+                    .saturating_add(merged.stats.entries_sized),
+                projects_found: merged.projects.len() as u64,
+                candidates_found: merged.candidates.len() as u64,
+                permission_denied: merged.errors.permission_denied,
+                errors_total: merged.errors.permission_denied
+                    + merged.errors.not_found
+                    + merged.errors.other
+                    + merged.errors.metadata_failed,
+                started_at_ms: merged.created_at_ms,
+                finished_at_ms: Some(now),
+                elapsed_ms: merged.duration_ms,
+                incomplete: merged.incomplete,
+                error_message: None,
+            });
+        }
+        self.persist_snapshot(&merged, &settings, &rules);
+        to_json(&merged)
     }
 }
 

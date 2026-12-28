@@ -7,9 +7,18 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static COMMANDS_EXECUTED: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic count of external commands spawned by this process (all cleanup
+/// probes and official commands go through `run_command_cancellable`).
+pub fn commands_executed() -> u64 {
+    COMMANDS_EXECUTED.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct CmdOutput {
@@ -145,6 +154,7 @@ pub fn run_command_cancellable(
     for (key, value) in env {
         cmd.env(key, value);
     }
+    COMMANDS_EXECUTED.fetch_add(1, Ordering::Relaxed);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {

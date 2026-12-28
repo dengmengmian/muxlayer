@@ -765,6 +765,70 @@ pub fn history_detail(conn: &Connection, id: &str) -> Result<Option<HistoryDetai
     Ok(Some(HistoryDetail { summary, items }))
 }
 
+#[derive(Debug, Clone)]
+pub struct StoredScanSnapshot {
+    pub saved_at: String,
+    pub scanner_version: String,
+    pub rules_fp: String,
+    pub roots_json: String,
+    pub scan_id: String,
+    pub snapshot_json: String,
+}
+
+/// Persist the latest completed scan view (display-only; never used to
+/// authorize cleanup without a fresh scan or local refresh).
+pub fn save_scan_snapshot(
+    conn: &Connection,
+    snapshot_json: &str,
+    scan_id: &str,
+    scanner_version: &str,
+    rules_fp: &str,
+    roots_json: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO cleanup_scan_snapshots
+            (id, saved_at, scanner_version, rules_fp, roots_json, scan_id, snapshot_json)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+            saved_at = excluded.saved_at,
+            scanner_version = excluded.scanner_version,
+            rules_fp = excluded.rules_fp,
+            roots_json = excluded.roots_json,
+            scan_id = excluded.scan_id,
+            snapshot_json = excluded.snapshot_json",
+        params![
+            now_rfc3339(),
+            scanner_version,
+            rules_fp,
+            roots_json,
+            scan_id,
+            snapshot_json
+        ],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn load_scan_snapshot(conn: &Connection) -> Result<Option<StoredScanSnapshot>, AppError> {
+    conn.query_row(
+        "SELECT saved_at, scanner_version, rules_fp, roots_json, scan_id, snapshot_json
+         FROM cleanup_scan_snapshots WHERE id = 1",
+        [],
+        |row| {
+            Ok(StoredScanSnapshot {
+                saved_at: row.get(0)?,
+                scanner_version: row.get(1)?,
+                rules_fp: row.get(2)?,
+                roots_json: row.get(3)?,
+                scan_id: row.get(4)?,
+                snapshot_json: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(AppError::database)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,6 +899,7 @@ mod tests {
             default_selected: true,
             evidence_level: "RUNTIME_VERIFIED".into(),
             cargo_version: "1.95.0".into(),
+            toolchain_pin: None,
         }
     }
 
@@ -1126,5 +1191,24 @@ mod tests {
         let detail = history_detail(&conn, "plan-2").unwrap().unwrap();
         assert_eq!(detail.items[0].status, "Interrupted");
         assert_eq!(detail.items[0].reason_code.as_deref(), Some("INTERRUPTED"));
+    }
+
+    #[test]
+    fn scan_snapshot_table_roundtrip_and_overwrite() {
+        let conn = temp_db();
+        assert!(load_scan_snapshot(&conn).unwrap().is_none());
+        save_scan_snapshot(&conn, "{\"a\":1}", "s1", "r2.1-1", "fp1", "[\"/tmp\"]").unwrap();
+        let got = load_scan_snapshot(&conn).unwrap().unwrap();
+        assert_eq!(got.snapshot_json, "{\"a\":1}");
+        assert_eq!(got.scan_id, "s1");
+        assert_eq!(got.scanner_version, "r2.1-1");
+        assert_eq!(got.rules_fp, "fp1");
+        assert_eq!(got.roots_json, "[\"/tmp\"]");
+        assert!(!got.saved_at.is_empty());
+        save_scan_snapshot(&conn, "{\"a\":2}", "s2", "r2.1-1", "fp2", "[\"/tmp\"]").unwrap();
+        let got = load_scan_snapshot(&conn).unwrap().unwrap();
+        assert_eq!(got.snapshot_json, "{\"a\":2}");
+        assert_eq!(got.scan_id, "s2");
+        assert_eq!(got.rules_fp, "fp2");
     }
 }

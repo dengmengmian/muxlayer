@@ -129,10 +129,21 @@ fn snapshot_walk(
     prefix: &str,
     root_dev: u64,
     out: &mut Vec<TreeEntry>,
+    cancel: Option<&dyn Fn() -> bool>,
 ) -> Result<(), FsError> {
+    if let Some(c) = cancel {
+        if c() {
+            return Err(FsError::new("cancelled", "已取消"));
+        }
+    }
     let mut dir = Dir::read_from(dir_fd).map_err(map_errno)?;
     let mut entries: Vec<(String, Stat)> = Vec::new();
     loop {
+        if let Some(c) = cancel {
+            if c() {
+                return Err(FsError::new("cancelled", "已取消"));
+            }
+        }
         match dir.next() {
             None => break,
             Some(Err(e)) => return Err(map_errno(e)),
@@ -174,7 +185,7 @@ fn snapshot_walk(
             {
                 return Err(FsError::new("invalid_unit", "目录身份在读取时变化"));
             }
-            snapshot_walk(&child, &rel, root_dev, out)?;
+            snapshot_walk(&child, &rel, root_dev, out, cancel)?;
         } else if is_regular(&st) {
             out.push(stat_fields(&rel, "file", &st));
         } else if is_symlink(&st) {
@@ -189,14 +200,17 @@ fn snapshot_walk(
     Ok(())
 }
 
-fn snapshot_from_fd(leaf_fd: &OwnedFd) -> Result<TreeSnapshot, FsError> {
+fn snapshot_from_fd(
+    leaf_fd: &OwnedFd,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<TreeSnapshot, FsError> {
     let root_stat = fs::fstat(leaf_fd).map_err(map_errno)?;
     if !is_dir(&root_stat) {
         return Err(FsError::new("not_directory", "目标不是目录"));
     }
     let root_dev = dev_of(&root_stat);
     let mut entries = Vec::new();
-    snapshot_walk(leaf_fd, "", root_dev, &mut entries)?;
+    snapshot_walk(leaf_fd, "", root_dev, &mut entries, cancel)?;
     entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     let mut allocated = 0u64;
     let mut reclaimable = 0u64;
@@ -258,10 +272,19 @@ fn split_absolute(path: &Path) -> Result<(PathBuf, OsString), FsError> {
 
 /// Exact snapshot of an arbitrary directory tree (no symlink following).
 pub fn tree_snapshot(path: &Path) -> Result<TreeSnapshot, FsError> {
+    tree_snapshot_cancellable(path, None)
+}
+
+/// Exact snapshot with an optional cancellation check (checked per directory
+/// and per entry so long traversals abort promptly).
+pub fn tree_snapshot_cancellable(
+    path: &Path,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<TreeSnapshot, FsError> {
     let (parent_path, leaf) = split_absolute(path)?;
     let parent_fd = crate::fs_safety::open_dir_chain(&parent_path)?;
     let leaf_fd = open_child(&parent_fd, &leaf, true)?;
-    snapshot_from_fd(&leaf_fd)
+    snapshot_from_fd(&leaf_fd, cancel)
 }
 
 fn count_entries(fd: &OwnedFd) -> Result<usize, FsError> {
@@ -687,7 +710,7 @@ pub fn delete_tree(
             };
         }
     };
-    let current = match snapshot_from_fd(&leaf_fd) {
+    let current = match snapshot_from_fd(&leaf_fd, None) {
         Ok(s) => s,
         Err(e) => {
             return DeleteOutcome {

@@ -247,6 +247,7 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
         scan_id: "wt-scan".into(),
         generation: 1,
         roots: vec![root.clone()],
+        authorized_roots: None,
         user_rules: Vec::new(),
         extra_protected: Vec::new(),
         keep_days: 0,

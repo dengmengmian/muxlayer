@@ -82,6 +82,8 @@ pub enum ProjectStatus {
     Protected,
     Unknown,
     Idle,
+    /// Streaming placeholder while a scan is still analysing the project.
+    Analyzing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,6 +710,25 @@ pub struct ScanTotals {
     pub linked_removable: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStats {
+    pub discovery_ms: u64,
+    pub metadata_ms: u64,
+    pub sizing_ms: u64,
+    pub worktrees_ms: u64,
+    pub analysis_ms: u64,
+    pub global_ms: u64,
+    pub finalize_ms: u64,
+    pub total_ms: u64,
+    pub entries_discovered: u64,
+    pub entries_sized: u64,
+    pub metadata_probes: u64,
+    pub metadata_failures: u64,
+    pub rust_projects: u64,
+    pub subprocess_commands: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanSnapshot {
@@ -715,6 +736,20 @@ pub struct ScanSnapshot {
     pub generation: u64,
     pub created_at_ms: Millis,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub refreshed_at_ms: Option<Millis>,
+    #[serde(default)]
+    pub refresh_scope: Option<String>,
+    /// True when restored from the local SQLite snapshot after an app restart
+    /// (display-only; planning requires a fresh scan or local refresh).
+    #[serde(default)]
+    pub historical: bool,
+    /// True when the snapshot no longer matches current roots/rules/settings
+    /// or the app version; viewable but never usable for planning.
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub stats: ScanStats,
     pub state: ScanState,
     pub roots: Vec<String>,
     pub projects: Vec<Project>,

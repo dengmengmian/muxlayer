@@ -4,10 +4,9 @@
 //! One traversal pass discovers projects and Git repositories; a second pass
 //! (bounded by `scan_concurrency`) aggregates allocated bytes per project with
 //! hardlink dedupe and component classification (`source` / `build` / `deps` /
-//! `other`). Nested child projects are excluded from parent totals so project
-//! sums never double count. Cargo workspace members merge into the workspace
-//! root. Scan never follows symlinks, never crosses filesystems, never runs
-//! project scripts or hooks, and never writes to the scanned tree.
+//! `other`). Cargo metadata probes and per-project analysis run with bounded
+//! worker pools. Scan never follows symlinks, never crosses filesystems, never
+//! runs project scripts or hooks, and never writes to the scanned tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -27,15 +26,18 @@ use crate::rustmod::{
 use crate::types::{
     AssetCandidate, AssetView, BuildState, Candidate, GlobalCacheInfo, Millis, Project,
     ProjectKind, ProjectStatus, ProtectionRule, ScanErrorSample, ScanErrors, ScanProgress,
-    ScanSnapshot, ScanState, ScanTotals,
+    ScanSnapshot, ScanState, ScanStats, ScanTotals,
 };
-use crate::worktree::{attach_worktrees, discover_worktrees, RawRepo};
+use crate::worktree::{attach_worktrees, discover_worktrees_parallel, RawRepo};
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     pub scan_id: String,
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    /// Authorized roots for protection/cleanup decisions. Defaults to `roots`;
+    /// scoped local refreshes walk `roots` while authorizing the full dev roots.
+    pub authorized_roots: Option<Vec<PathBuf>>,
     pub user_rules: Vec<ProtectionRule>,
     pub extra_protected: Vec<PathBuf>,
     pub keep_days: u32,
@@ -46,6 +48,15 @@ pub struct ScanOptions {
     /// Resolved global cache environment; `None` skips global cache probing
     /// (unit tests / minimal scans).
     pub global_cache_env: Option<GlobalCacheEnv>,
+}
+
+/// Incremental results emitted while a scan is still running.
+#[derive(Debug, Clone)]
+pub enum ScanPartialEvent {
+    /// Project skeletons discovered by Phase 1 (status `analyzing`).
+    Skeleton(Vec<Project>),
+    /// A project finished analysis (may be emitted in any order).
+    ProjectReady(Project),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,6 +217,8 @@ fn discover_root(
     };
     let projects = &mut out.projects;
     let repo_dirs = &mut out.repo_dirs;
+    // `root` is already canonical (effective_roots) and symlinks are never
+    // followed, so walked paths stay canonical without per-entry canonicalize.
     let walker = WalkDir::new(root)
         .follow_links(false)
         .same_file_system(true)
@@ -225,7 +238,7 @@ fn discover_root(
             let name = entry.file_name().to_string_lossy();
             if name == ".git" {
                 if let Some(parent) = path.parent() {
-                    let parent_key = canon_path(parent);
+                    let parent_key = parent.to_path_buf();
                     let mark = projects.entry(parent_key).or_default();
                     mark.is_git = true;
                     repo_dirs.push(parent.to_path_buf());
@@ -244,9 +257,8 @@ fn discover_root(
             if file_type.is_file() {
                 if let Some(kind) = marker_kind(name.as_ref()) {
                     if let Some(parent) = path.parent() {
-                        let parent_key = canon_path(parent);
                         projects
-                            .entry(parent_key)
+                            .entry(parent.to_path_buf())
                             .or_default()
                             .kinds
                             .insert(kind.to_string());
@@ -265,7 +277,7 @@ fn discover_root(
                 out.errors.record(kind, path, format!("{err}"));
             }
         }
-        if out.entries.is_multiple_of(128) && cancel() {
+        if out.entries.is_multiple_of(256) && cancel() {
             out.cancelled = true;
             break;
         }
@@ -393,7 +405,6 @@ fn size_project(
             continue;
         }
         let allocated = meta.blocks().saturating_mul(512);
-        let logical = meta.len();
         let rel = match entry.path().strip_prefix(&seed.dir) {
             Ok(rel) => rel,
             Err(_) => continue,
@@ -423,7 +434,6 @@ fn size_project(
                 .saturating_add(meta.mtime_nsec() / 1_000_000);
             out.activity_ms = Some(out.activity_ms.map_or(ms, |cur| cur.max(ms)));
         }
-        let _ = logical;
     }
     entries.fetch_add(count % 256, Ordering::Relaxed);
     out.total = out
@@ -463,6 +473,319 @@ fn effective_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     kept
 }
 
+fn root_for_path(path: &Path, roots: &[PathBuf]) -> PathBuf {
+    roots
+        .iter()
+        .filter(|r| path_within_roots(path, std::slice::from_ref(*r)))
+        .max_by_key(|r| r.components().count())
+        .cloned()
+        .unwrap_or_else(|| roots.first().cloned().unwrap_or_default())
+}
+
+fn skeleton_project(path: &Path, mark: &FoundMark, authorized: &[PathBuf]) -> Project {
+    let kinds = ordered_kinds(&mark.kinds, mark.is_git);
+    let primary = kinds.first().copied().unwrap_or(ProjectKind::Other);
+    Project {
+        id: stable_id("d", path.as_os_str().as_encoded_bytes()),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| display_path(path)),
+        path: display_path(path),
+        root: display_path(&root_for_path(path, authorized)),
+        kind: primary,
+        kinds,
+        is_workspace: false,
+        is_git: mark.is_git,
+        is_worktree: false,
+        main_worktree: false,
+        repo: None,
+        branch: None,
+        head: None,
+        total_bytes: 0,
+        build_bytes: 0,
+        source_bytes: 0,
+        deps_bytes: 0,
+        other_bytes: 0,
+        cleanable_bytes: 0,
+        cleanable_count: 0,
+        protected_bytes: 0,
+        activity_ms: None,
+        status: ProjectStatus::Analyzing,
+        status_reasons: vec!["正在分析项目…".to_string()],
+        protected_reasons: Vec::new(),
+        rust: None,
+    }
+}
+
+struct AnalyzeRefs<'a> {
+    seeds: &'a [SizeSeed],
+    sizes: &'a [ProjectSize],
+    bases: &'a BTreeMap<PathBuf, RustBase>,
+    target_counts: &'a HashMap<String, usize>,
+    build_counts: &'a HashMap<String, usize>,
+    policy: &'a ProtectionPolicy,
+    authorized: &'a [PathBuf],
+    options: &'a ScanOptions,
+    cargo_ver: &'a str,
+    cargo_verified: bool,
+}
+
+struct AnalyzedProject {
+    idx: usize,
+    project: Project,
+    candidates: Vec<Candidate>,
+    assets: Vec<AssetCandidate>,
+    errors: ErrorCollector,
+}
+
+fn analyze_one(
+    idx: usize,
+    r: &AnalyzeRefs<'_>,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> AnalyzedProject {
+    let seed = &r.seeds[idx];
+    let size = r.sizes[idx].clone();
+    let kinds = seed.kinds.clone();
+    let primary = kinds.first().copied().unwrap_or(ProjectKind::Other);
+    let base = r.bases.get(&seed.dir);
+    let root_for_project = root_for_path(&seed.dir, r.authorized);
+    let mut project = Project {
+        id: stable_id("d", seed.dir.as_os_str().as_encoded_bytes()),
+        name: seed
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| display_path(&seed.dir)),
+        path: display_path(&seed.dir),
+        root: display_path(&root_for_project),
+        kind: primary,
+        kinds,
+        is_workspace: seed.is_workspace,
+        is_git: seed.is_git,
+        is_worktree: false,
+        main_worktree: false,
+        repo: None,
+        branch: None,
+        head: None,
+        total_bytes: size.total,
+        build_bytes: size.build,
+        source_bytes: size.source,
+        deps_bytes: size.deps,
+        other_bytes: size.other,
+        cleanable_bytes: 0,
+        cleanable_count: 0,
+        protected_bytes: 0,
+        activity_ms: size.activity_ms,
+        status: ProjectStatus::Idle,
+        status_reasons: Vec::new(),
+        protected_reasons: Vec::new(),
+        rust: None,
+    };
+    let errors = ErrorCollector::default();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut assets: Vec<AssetCandidate> = Vec::new();
+    let mut status_reasons: Vec<String> = Vec::new();
+    if size.errors.total() > 0 {
+        status_reasons.push("部分目录无法访问，占用统计可能不完整".to_string());
+    }
+    if let Some(base) = base {
+        let shared = base
+            .target_dir
+            .as_ref()
+            .map(|t| r.target_counts.get(&display_path(t)).copied().unwrap_or(0) > 1)
+            .unwrap_or(false)
+            || base
+                .build_dir
+                .as_ref()
+                .map(|b| r.build_counts.get(&display_path(b)).copied().unwrap_or(0) > 1)
+                .unwrap_or(false);
+        let ctx = AnalyzeContext {
+            project_id: &project.id,
+            project_name: &project.name,
+            root: &root_for_project,
+            policy: r.policy,
+            authorized_roots: r.authorized,
+            shared,
+            keep_days: r.options.keep_days,
+            now_ms: r.options.now_ms,
+            cargo_version: r.cargo_ver,
+            cargo_verified: r.cargo_verified,
+            cancel: Some(cancel),
+        };
+        let (analysis, cands, profile_assets) = analyze_rust(base, &ctx);
+        project.cleanable_bytes = analysis
+            .cleanable_bytes
+            .saturating_add(analysis.profile_cleanable_bytes);
+        project.cleanable_count = analysis.cleanable_count + analysis.profile_cleanable_count;
+        candidates.extend(cands);
+        assets.extend(profile_assets);
+        if let Some(reason) = r.policy.is_protected(&seed.dir) {
+            project
+                .protected_reasons
+                .push(format!("项目命中保护规则：{reason}"));
+        }
+        if analysis.shared {
+            project
+                .protected_reasons
+                .push("共享构建目录（多个项目共用），默认保护".to_string());
+        }
+        if analysis.outside_authorized {
+            project
+                .protected_reasons
+                .push("构建目录位于授权扫描范围之外，不自动扩大扫描范围".to_string());
+        }
+        if let Some(prof) = analysis
+            .profiles
+            .iter()
+            .find(|pr| r.policy.is_protected(Path::new(&pr.dir)).is_some())
+        {
+            let reason = r
+                .policy
+                .is_protected(Path::new(&prof.dir))
+                .unwrap_or_default();
+            project
+                .protected_reasons
+                .push(format!("构建目录命中保护规则：{reason}"));
+        } else if let Some(prof) = analysis
+            .profiles
+            .iter()
+            .find(|pr| r.policy.is_excluded(Path::new(&pr.dir)))
+        {
+            let _ = prof;
+            project
+                .protected_reasons
+                .push("构建目录已被排除，不纳入清理范围".to_string());
+        }
+        let mut status = ProjectStatus::Idle;
+        if analysis.build_state == BuildState::Building {
+            status_reasons.push("正在编译（Cargo 构建锁被占用）".to_string());
+            status = ProjectStatus::Building;
+        } else if !project.protected_reasons.is_empty() {
+            status = ProjectStatus::Protected;
+        } else if let Some(err) = &analysis.error {
+            status_reasons.push(err.clone());
+            status = ProjectStatus::Unknown;
+        } else if !analysis.cargo_version_verified {
+            for reason in &analysis.build_state_reasons {
+                if reason.contains("Cargo 版本") {
+                    status_reasons.push(reason.clone());
+                }
+            }
+            status = ProjectStatus::Unknown;
+        } else if analysis.build_state == BuildState::Unknown {
+            for reason in &analysis.build_state_reasons {
+                if reason.contains("构建锁") {
+                    status_reasons.push(reason.clone());
+                }
+            }
+            status = ProjectStatus::Unknown;
+        } else if analysis.cleanable_count + analysis.profile_cleanable_count > 0 {
+            status = ProjectStatus::Cleanable;
+        }
+        project.rust = Some(analysis);
+        project.status = status;
+    } else if let Some(reason) = r.policy.is_protected(&seed.dir) {
+        project
+            .protected_reasons
+            .push(format!("项目命中保护规则：{reason}"));
+        project.status = ProjectStatus::Protected;
+    }
+    // Ecosystem assets are discovered for every project (Node / Python /
+    // Swift / Electron). Rust profile assets were already added above.
+    let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
+    let eco_assets = analyze_project_assets(
+        &project.id,
+        &project.name,
+        &seed.dir,
+        &root_for_project,
+        &project.kinds,
+        &nested_list,
+        r.policy,
+        r.authorized,
+        r.options.keep_days,
+        r.options.now_ms,
+        Some(cancel),
+    );
+    let mut any_eco_cleanable = false;
+    for a in eco_assets {
+        if a.cleanable {
+            any_eco_cleanable = true;
+            project.cleanable_bytes = project.cleanable_bytes.saturating_add(a.reclaimable_bytes);
+            project.cleanable_count += 1;
+        } else if let Some(first) = a.reasons.first() {
+            if !project.protected_reasons.iter().any(|r| r == first) {
+                project
+                    .protected_reasons
+                    .push(format!("{}：{}", a.display_name, first));
+            }
+        }
+        assets.push(a);
+    }
+    if base.is_none() && project.status != ProjectStatus::Protected {
+        if any_eco_cleanable {
+            project.status = ProjectStatus::Cleanable;
+        } else {
+            status_reasons.push("未发现可自动清理的项目级产物（或归属/状态未确认）".to_string());
+            project.status = ProjectStatus::Idle;
+        }
+    } else if base.is_some() && any_eco_cleanable && project.status == ProjectStatus::Idle {
+        project.status = ProjectStatus::Cleanable;
+    }
+    project.status_reasons = status_reasons;
+    project.protected_bytes = project.build_bytes.saturating_sub(project.cleanable_bytes);
+    AnalyzedProject {
+        idx,
+        project,
+        candidates,
+        assets,
+        errors,
+    }
+}
+
+/// Recompute snapshot totals from projects and worktrees (used after a local
+/// refresh merges a scoped scan into an existing snapshot).
+pub fn recompute_totals(
+    snapshot: &mut ScanSnapshot,
+    policy: &ProtectionPolicy,
+    authorized_roots: &[PathBuf],
+) {
+    let mut totals = ScanTotals::default();
+    for p in &snapshot.projects {
+        totals.projects += 1;
+        totals.total_bytes = totals.total_bytes.saturating_add(p.total_bytes);
+        totals.build_bytes = totals.build_bytes.saturating_add(p.build_bytes);
+        totals.cleanable_bytes = totals.cleanable_bytes.saturating_add(p.cleanable_bytes);
+        totals.cleanable_candidates += p.cleanable_count;
+        if p.status == ProjectStatus::Building {
+            totals.building_projects += 1;
+        }
+        if p.status == ProjectStatus::Protected {
+            totals.protected_projects += 1;
+        }
+    }
+    totals.worktrees = snapshot.worktrees.len();
+    let mut repos: HashSet<&str> = HashSet::new();
+    for w in &snapshot.worktrees {
+        if !w.repository_id.is_empty() {
+            repos.insert(w.repository_id.as_str());
+        }
+        if w.is_main {
+            totals.main_worktrees += 1;
+        } else {
+            totals.linked_worktrees += 1;
+            if matches!(w.integration, crate::types::IntegrationLevel::Integrated) {
+                totals.linked_integrated += 1;
+            }
+            if crate::worktree_remove::removal_item_from_info(w, authorized_roots, policy).is_ok() {
+                totals.linked_removable += 1;
+            }
+        }
+    }
+    totals.repositories = repos.len();
+    snapshot.totals = totals;
+}
+
 /// Run a full scan. The caller owns progress throttling (this function calls
 /// `progress` on phase transitions and roughly every 100ms during sizing).
 pub fn scan(
@@ -470,69 +793,70 @@ pub fn scan(
     cancel: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(ScanProgress),
 ) -> ScanSnapshot {
+    scan_with_observer(options, cancel, progress, &mut |_| {})
+}
+
+/// Full scan with incremental observer events: project skeletons after
+/// discovery, then each analysed project as it completes.
+pub fn scan_with_observer(
+    options: &ScanOptions,
+    cancel: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(ScanProgress),
+    observer: &mut dyn FnMut(ScanPartialEvent),
+) -> ScanSnapshot {
     let started = Instant::now();
+    let commands_start = crate::proc::commands_executed();
+    let mut stats = ScanStats::default();
     let mut errors = ErrorCollector::default();
     let roots = effective_roots(&options.roots);
+    let authorized = match &options.authorized_roots {
+        Some(r) => effective_roots(r),
+        None => roots.clone(),
+    };
     let policy = ProtectionPolicy::new(&options.user_rules, &options.extra_protected);
-    let build_snapshot = |state: ScanState,
-                          projects: Vec<Project>,
-                          worktrees: Vec<crate::types::WorktreeInfo>,
-                          candidates: HashMap<String, Candidate>,
-                          errors: ErrorCollector| {
-        let mut totals = ScanTotals::default();
-        for p in &projects {
-            totals.projects += 1;
-            totals.total_bytes = totals.total_bytes.saturating_add(p.total_bytes);
-            totals.build_bytes = totals.build_bytes.saturating_add(p.build_bytes);
-            totals.cleanable_bytes = totals.cleanable_bytes.saturating_add(p.cleanable_bytes);
-            totals.cleanable_candidates += p.cleanable_count;
-            if p.status == ProjectStatus::Building {
-                totals.building_projects += 1;
-            }
-            if p.status == ProjectStatus::Protected {
-                totals.protected_projects += 1;
-            }
-        }
-        totals.worktrees = worktrees.len();
-        {
-            let mut repos: HashSet<&str> = HashSet::new();
-            for w in &worktrees {
-                if !w.repository_id.is_empty() {
-                    repos.insert(w.repository_id.as_str());
-                }
-                if w.is_main {
-                    totals.main_worktrees += 1;
-                } else {
-                    totals.linked_worktrees += 1;
-                    if matches!(w.integration, crate::types::IntegrationLevel::Integrated) {
-                        totals.linked_integrated += 1;
-                    }
-                    if crate::worktree_remove::removal_item_from_info(w, &roots, &policy).is_ok() {
-                        totals.linked_removable += 1;
-                    }
-                }
-            }
-            totals.repositories = repos.len();
-        }
-        let incomplete = errors.total() > 0;
-        ScanSnapshot {
+
+    let finish = |state: ScanState,
+                  projects: Vec<Project>,
+                  worktrees: Vec<crate::types::WorktreeInfo>,
+                  candidates: HashMap<String, Candidate>,
+                  errors: ErrorCollector,
+                  stats: &ScanStats|
+     -> ScanSnapshot {
+        let mut snap = ScanSnapshot {
             scan_id: options.scan_id.clone(),
             generation: options.generation,
             created_at_ms: options.now_ms,
             duration_ms: started.elapsed().as_millis() as u64,
+            refreshed_at_ms: None,
+            refresh_scope: None,
+            historical: false,
+            stale: false,
+            stats: stats.clone(),
             state,
             roots: roots.iter().map(|r| display_path(r)).collect(),
             projects,
             worktrees,
             errors: errors.clone().into_scan_errors(),
-            incomplete,
-            totals,
+            incomplete: errors.total() > 0,
+            totals: ScanTotals::default(),
             assets: Vec::new(),
             global_caches: Vec::new(),
             candidates,
             asset_candidates: HashMap::new(),
-            authorized_roots: roots.clone(),
-        }
+            authorized_roots: authorized.clone(),
+        };
+        recompute_totals(&mut snap, &policy, &authorized);
+        snap
+    };
+    let empty_cancelled = |errors: ErrorCollector, stats: &ScanStats| -> ScanSnapshot {
+        finish(
+            ScanState::Cancelled,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            errors,
+            stats,
+        )
     };
 
     let mut discovery_entries = 0u64;
@@ -541,6 +865,7 @@ pub fn scan(
     let mut cancelled = false;
 
     // ---- Phase 1: discovery ----
+    let phase_start = Instant::now();
     for root in &roots {
         if cancel() {
             cancelled = true;
@@ -574,17 +899,22 @@ pub fn scan(
             break;
         }
     }
+    stats.discovery_ms = phase_start.elapsed().as_millis() as u64;
+    stats.entries_discovered = discovery_entries;
     if cancelled {
-        return build_snapshot(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-        );
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
     }
+    // Emit project skeletons immediately so the UI can render progress before
+    // heavy sizing/analysis completes.
+    let skeletons: Vec<Project> = marks
+        .iter()
+        .map(|(path, mark)| skeleton_project(path, mark, &authorized))
+        .collect();
+    observer(ScanPartialEvent::Skeleton(skeletons));
 
-    // ---- Phase 2: Rust metadata probes ----
+    // ---- Phase 2: Rust metadata probes (bounded worker pool) ----
     progress(ScanProgress {
         phase: "inspecting",
         entries_scanned: discovery_entries,
@@ -593,29 +923,69 @@ pub fn scan(
         permission_denied: errors.permission_denied,
         errors_total: errors.total(),
     });
+    let phase_start = Instant::now();
+    let rust_targets: Vec<(PathBuf, PathBuf)> = marks
+        .iter()
+        .filter(|(_, mark)| mark.kinds.contains("rust"))
+        .map(|(path, _)| (path.clone(), path.join("Cargo.toml")))
+        .collect();
+    stats.rust_projects = rust_targets.len() as u64;
     let mut bases: BTreeMap<PathBuf, RustBase> = BTreeMap::new();
-    for (path, mark) in &marks {
-        if cancel() {
-            cancelled = true;
-            break;
-        }
-        if mark.kinds.contains("rust") {
-            let manifest = path.join("Cargo.toml");
-            let base = probe_project_cancellable(path, &manifest, Some(cancel));
-            if let Some(err) = &base.error {
-                errors.record("metadata_failed", Some(path), err.clone());
+    if !rust_targets.is_empty() {
+        let workers = options.scan_concurrency.clamp(1, 4).min(rust_targets.len());
+        let next_index = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let targets_ref = &rust_targets;
+                let next_ref = &next_index;
+                scope.spawn(move || loop {
+                    if cancel() {
+                        break;
+                    }
+                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= targets_ref.len() {
+                        break;
+                    }
+                    let (dir, manifest) = &targets_ref[i];
+                    let base = probe_project_cancellable(dir, manifest, Some(cancel));
+                    if tx.send((i, base)).is_err() {
+                        break;
+                    }
+                });
             }
-            bases.insert(path.clone(), base);
+            drop(tx);
+            for _ in 0..rust_targets.len() {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok((i, base)) => {
+                        bases.insert(rust_targets[i].0.clone(), base);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel() {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+    }
+    if cancel() {
+        cancelled = true;
+    }
+    for (path, base) in &bases {
+        if let Some(err) = &base.error {
+            errors.record("metadata_failed", Some(path), err.clone());
+            stats.metadata_failures += 1;
         }
     }
+    stats.metadata_probes = rust_targets.len() as u64;
+    stats.metadata_ms = phase_start.elapsed().as_millis() as u64;
     if cancelled {
-        return build_snapshot(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-        );
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
     }
 
     // Workspace members merge into their root project (if the root is in scope).
@@ -638,7 +1008,6 @@ pub fn scan(
 
     // ---- Phase 3: build size seeds ----
     let mut seeds: Vec<SizeSeed> = Vec::new();
-    let mut seed_roots: Vec<PathBuf> = Vec::new();
     for path in &kept_paths {
         let mark = &marks[path];
         let kinds = ordered_kinds(&mark.kinds, mark.is_git);
@@ -661,13 +1030,6 @@ pub fn scan(
             .filter(|other| *other != path && other.starts_with(path))
             .cloned()
             .collect();
-        let root = roots
-            .iter()
-            .filter(|r| path_within_roots(path, std::slice::from_ref(*r)))
-            .max_by_key(|r| r.components().count())
-            .cloned()
-            .unwrap_or_else(|| roots.first().cloned().unwrap_or_default());
-        seed_roots.push(root);
         seeds.push(SizeSeed {
             dir: path.clone(),
             kinds,
@@ -686,6 +1048,7 @@ pub fn scan(
     }
 
     // ---- Phase 4: parallel sizing (bounded by scan_concurrency) ----
+    let phase_start = Instant::now();
     let workers = options.scan_concurrency.clamp(1, 4).min(seeds.len().max(1));
     let size_entries = AtomicU64::new(0);
     let next_index = AtomicUsize::new(0);
@@ -756,23 +1119,21 @@ pub fn scan(
     if cancel() {
         cancelled = true;
     }
+    stats.sizing_ms = phase_start.elapsed().as_millis() as u64;
+    stats.entries_sized = size_entries.load(Ordering::Relaxed);
     if cancelled {
-        return build_snapshot(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-        );
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
     }
-    // In case a worker was cancelled mid-way, any missing sizes become empty.
     for slot in sizes.iter_mut() {
         if slot.is_none() {
             *slot = Some(ProjectSize::default());
         }
     }
+    let sizes: Vec<ProjectSize> = sizes.into_iter().flatten().collect();
 
-    // ---- Phase 5: read-only worktree discovery ----
+    // ---- Phase 5: read-only worktree discovery (parallel over repositories) ----
     progress(ScanProgress {
         phase: "worktrees",
         entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
@@ -781,35 +1142,45 @@ pub fn scan(
         permission_denied: errors.permission_denied,
         errors_total: errors.total(),
     });
+    let phase_start = Instant::now();
     let mut wt_errors: Vec<String> = Vec::new();
-    let raw_repos: Vec<RawRepo> = discover_worktrees(
+    let raw_repos: Vec<RawRepo> = discover_worktrees_parallel(
         &repo_dirs,
-        &roots,
+        &authorized,
         &policy,
         &options.active_tasks,
         cancel,
         &mut wt_errors,
+        3,
     );
     for msg in wt_errors {
         errors.record("other", None, msg);
     }
+    stats.worktrees_ms = phase_start.elapsed().as_millis() as u64;
     if cancel() {
-        return build_snapshot(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-        );
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
     }
 
-    // ---- Phase 6: Rust analysis + project models ----
+    // ---- Phase 6: parallel Rust/ecosystem analysis + project models ----
+    progress(ScanProgress {
+        phase: "analyzing",
+        entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
+        projects_found: seeds.len() as u64,
+        candidates_found: 0,
+        permission_denied: errors.permission_denied,
+        errors_total: errors.total(),
+    });
+    let phase_start = Instant::now();
     let has_rust = !bases.is_empty();
     let cargo_ver = if has_rust {
         cargo_version_cancellable(Some(cancel)).unwrap_or_default()
     } else {
         String::new()
     };
+    stats.metadata_probes += u64::from(has_rust);
+
     let cargo_verified = !cargo_ver.is_empty() && is_verified_cargo_version(&cargo_ver);
     let mut target_counts: HashMap<String, usize> = HashMap::new();
     let mut build_counts: HashMap<String, usize> = HashMap::new();
@@ -824,235 +1195,123 @@ pub fn scan(
             *build_counts.entry(display_path(b)).or_default() += 1;
         }
     }
+    let refs = AnalyzeRefs {
+        seeds: &seeds,
+        sizes: &sizes,
+        bases: &bases,
+        target_counts: &target_counts,
+        build_counts: &build_counts,
+        policy: &policy,
+        authorized: &authorized,
+        options,
+        cargo_ver: &cargo_ver,
+        cargo_verified,
+    };
+    let mut analyzed: Vec<Option<AnalyzedProject>> = (0..seeds.len()).map(|_| None).collect();
+    if !seeds.is_empty() {
+        let workers = options.scan_concurrency.clamp(1, 4).min(seeds.len());
+        let next_index = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel::<AnalyzedProject>();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let refs_ref = &refs;
+                let next_ref = &next_index;
+                scope.spawn(move || loop {
+                    if cancel() {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= refs_ref.seeds.len() {
+                        break;
+                    }
+                    let result = analyze_one(idx, refs_ref, cancel);
+                    if tx.send(result).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            let mut last_progress = Instant::now();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(done) => {
+                        observer(ScanPartialEvent::ProjectReady(done.project.clone()));
+                        let idx = done.idx;
+                        analyzed[idx] = Some(done);
+                        if last_progress.elapsed() >= Duration::from_millis(100) {
+                            last_progress = Instant::now();
+                            let ready = analyzed.iter().filter(|a| a.is_some()).count() as u64;
+                            progress(ScanProgress {
+                                phase: "analyzing",
+                                entries_scanned: discovery_entries
+                                    + size_entries.load(Ordering::Relaxed),
+                                projects_found: ready,
+                                candidates_found: 0,
+                                permission_denied: errors.permission_denied,
+                                errors_total: errors.total(),
+                            });
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        progress(ScanProgress {
+                            phase: "analyzing",
+                            entries_scanned: discovery_entries
+                                + size_entries.load(Ordering::Relaxed),
+                            projects_found: analyzed.iter().filter(|a| a.is_some()).count() as u64,
+                            candidates_found: 0,
+                            permission_denied: errors.permission_denied,
+                            errors_total: errors.total(),
+                        });
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+    }
+    if cancel() {
+        cancelled = true;
+    }
+    stats.analysis_ms = phase_start.elapsed().as_millis() as u64;
+    if cancelled {
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
+    }
 
     let mut projects: Vec<Project> = Vec::new();
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
     let mut asset_candidates: HashMap<String, AssetCandidate> = HashMap::new();
-    let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
-    for (idx, seed) in seeds.iter().enumerate() {
-        if cancel() {
-            cancelled = true;
-            break;
-        }
-        let size = sizes[idx].take().unwrap_or_default();
-        let kinds = seed.kinds.clone();
-        let primary = kinds.first().copied().unwrap_or(ProjectKind::Other);
-        let base = bases.get(&seed.dir);
-        let mut project = Project {
-            id: stable_id("d", seed.dir.as_os_str().as_encoded_bytes()),
-            name: seed
-                .dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| display_path(&seed.dir)),
-            path: display_path(&seed.dir),
-            root: display_path(&seed_roots[idx]),
-            kind: primary,
-            kinds,
-            is_workspace: seed.is_workspace,
-            is_git: seed.is_git,
-            is_worktree: false,
-            main_worktree: false,
-            repo: None,
-            branch: None,
-            head: None,
-            total_bytes: size.total,
-            build_bytes: size.build,
-            source_bytes: size.source,
-            deps_bytes: size.deps,
-            other_bytes: size.other,
-            cleanable_bytes: 0,
-            cleanable_count: 0,
-            protected_bytes: 0,
-            activity_ms: size.activity_ms,
-            status: ProjectStatus::Idle,
-            status_reasons: Vec::new(),
-            protected_reasons: Vec::new(),
-            rust: None,
-        };
-        let mut status_reasons: Vec<String> = Vec::new();
-        if size.errors.total() > 0 {
-            status_reasons.push("部分目录无法访问，占用统计可能不完整".to_string());
-        }
-        if let Some(base) = base {
-            let shared = base
-                .target_dir
-                .as_ref()
-                .map(|t| target_counts.get(&display_path(t)).copied().unwrap_or(0) > 1)
-                .unwrap_or(false)
-                || base
-                    .build_dir
-                    .as_ref()
-                    .map(|b| build_counts.get(&display_path(b)).copied().unwrap_or(0) > 1)
-                    .unwrap_or(false);
-            let ctx = AnalyzeContext {
-                project_id: &project.id,
-                project_name: &project.name,
-                root: &seed_roots[idx],
-                policy: &policy,
-                authorized_roots: &roots,
-                shared,
-                keep_days: options.keep_days,
-                now_ms: options.now_ms,
-                cargo_version: &cargo_ver,
-                cargo_verified,
-            };
-            let (analysis, cands, profile_assets) = analyze_rust(base, &ctx);
-            project.cleanable_bytes = analysis
-                .cleanable_bytes
-                .saturating_add(analysis.profile_cleanable_bytes);
-            project.cleanable_count = analysis.cleanable_count + analysis.profile_cleanable_count;
-            for c in cands {
-                if candidates.contains_key(&c.id) {
-                    errors.record(
-                        "other",
-                        Some(Path::new(&c.unit_path)),
-                        "重复的候选 ID，已跳过".to_string(),
-                    );
-                } else {
-                    candidates.insert(c.id.clone(), c);
-                }
-            }
-            for a in profile_assets {
-                if asset_candidates.contains_key(&a.id) {
-                    errors.record(
-                        "other",
-                        Some(Path::new(&a.path)),
-                        "重复的资产候选 ID，已跳过".to_string(),
-                    );
-                } else {
-                    asset_candidates.insert(a.id.clone(), a);
-                }
-            }
-            if let Some(reason) = policy.is_protected(&seed.dir) {
-                project
-                    .protected_reasons
-                    .push(format!("项目命中保护规则：{reason}"));
-            }
-            if analysis.shared {
-                project
-                    .protected_reasons
-                    .push("共享构建目录（多个项目共用），默认保护".to_string());
-            }
-            if analysis.outside_authorized {
-                project
-                    .protected_reasons
-                    .push("构建目录位于授权扫描范围之外，不自动扩大扫描范围".to_string());
-            }
-            if let Some(prof) = analysis
-                .profiles
-                .iter()
-                .find(|pr| policy.is_protected(Path::new(&pr.dir)).is_some())
-            {
-                let reason = policy
-                    .is_protected(Path::new(&prof.dir))
-                    .unwrap_or_default();
-                project
-                    .protected_reasons
-                    .push(format!("构建目录命中保护规则：{reason}"));
-            } else if let Some(prof) = analysis
-                .profiles
-                .iter()
-                .find(|pr| policy.is_excluded(Path::new(&pr.dir)))
-            {
-                let _ = prof;
-                project
-                    .protected_reasons
-                    .push("构建目录已被排除，不纳入清理范围".to_string());
-            }
-            let mut status = ProjectStatus::Idle;
-            if analysis.build_state == BuildState::Building {
-                status_reasons.push("正在编译（Cargo 构建锁被占用）".to_string());
-                status = ProjectStatus::Building;
-            } else if !project.protected_reasons.is_empty() {
-                status = ProjectStatus::Protected;
-            } else if let Some(err) = &analysis.error {
-                status_reasons.push(err.clone());
-                status = ProjectStatus::Unknown;
-            } else if !analysis.cargo_version_verified {
-                for r in &analysis.build_state_reasons {
-                    if r.contains("Cargo 版本") {
-                        status_reasons.push(r.clone());
-                    }
-                }
-                status = ProjectStatus::Unknown;
-            } else if analysis.build_state == BuildState::Unknown {
-                for r in &analysis.build_state_reasons {
-                    if r.contains("构建锁") {
-                        status_reasons.push(r.clone());
-                    }
-                }
-                status = ProjectStatus::Unknown;
-            } else if analysis.cleanable_count + analysis.profile_cleanable_count > 0 {
-                status = ProjectStatus::Cleanable;
-            }
-            project.rust = Some(analysis);
-            project.status = status;
-        } else {
-            if let Some(reason) = policy.is_protected(&seed.dir) {
-                project
-                    .protected_reasons
-                    .push(format!("项目命中保护规则：{reason}"));
-                project.status = ProjectStatus::Protected;
-            }
-        }
-        // Ecosystem assets are discovered for every project (Node / Python /
-        // Swift / Electron). Rust profile assets were already added above.
-        let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
-        let eco_assets = analyze_project_assets(
-            &project.id,
-            &project.name,
-            &seed.dir,
-            &seed_roots[idx],
-            &project.kinds,
-            &nested_list,
-            &policy,
-            &roots,
-            options.keep_days,
-            options.now_ms,
-        );
-        let mut any_eco_cleanable = false;
-        for a in eco_assets {
-            if a.cleanable {
-                any_eco_cleanable = true;
-                project.cleanable_bytes =
-                    project.cleanable_bytes.saturating_add(a.reclaimable_bytes);
-                project.cleanable_count += 1;
-            } else if let Some(first) = a.reasons.first() {
-                if !project.protected_reasons.iter().any(|r| r == first) {
-                    project
-                        .protected_reasons
-                        .push(format!("{}：{}", a.display_name, first));
-                }
-            }
-            asset_candidates.entry(a.id.clone()).or_insert(a);
-        }
-        if base.is_none() && project.status != ProjectStatus::Protected {
-            if any_eco_cleanable {
-                project.status = ProjectStatus::Cleanable;
+    for done in analyzed.into_iter().flatten() {
+        errors.merge(&done.errors);
+        for c in done.candidates {
+            if candidates.contains_key(&c.id) {
+                errors.record(
+                    "other",
+                    Some(Path::new(&c.unit_path)),
+                    "重复的候选 ID，已跳过".to_string(),
+                );
             } else {
-                status_reasons
-                    .push("未发现可自动清理的项目级产物（或归属/状态未确认）".to_string());
-                project.status = ProjectStatus::Idle;
+                candidates.insert(c.id.clone(), c);
             }
-        } else if base.is_some() && any_eco_cleanable && project.status == ProjectStatus::Idle {
-            project.status = ProjectStatus::Cleanable;
         }
-        project.status_reasons = status_reasons;
-        project.protected_bytes = project.build_bytes.saturating_sub(project.cleanable_bytes);
-        projects.push(project);
-    }
-    if cancelled {
-        return build_snapshot(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-        );
+        for a in done.assets {
+            if asset_candidates.contains_key(&a.id) {
+                errors.record(
+                    "other",
+                    Some(Path::new(&a.path)),
+                    "重复的资产候选 ID，已跳过".to_string(),
+                );
+            } else {
+                asset_candidates.insert(a.id.clone(), a);
+            }
+        }
+        projects.push(done.project);
     }
 
     // ---- Phase 6b: global development cache probing (read-only stats + allow-listed actions) ----
+    let phase_start = Instant::now();
+    let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     if let Some(env) = &options.global_cache_env {
         let (infos, global_assets) =
             scan_global_caches(env, &policy, options.keep_days, options.now_ms);
@@ -1061,8 +1320,10 @@ pub fn scan(
         }
         global_caches = infos;
     }
+    stats.global_ms = phase_start.elapsed().as_millis() as u64;
 
     // ---- Phase 7: attach worktree sizes / identity ----
+    let phase_start = Instant::now();
     let mut regen_roots_by_project: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for asset in asset_candidates.values() {
         if asset.cleanable
@@ -1096,10 +1357,11 @@ pub fn scan(
         raw_repos,
         &mut projects,
         &policy,
-        &roots,
+        &authorized,
         &options.active_tasks,
         &regen_roots_by_project,
     );
+    stats.finalize_ms = phase_start.elapsed().as_millis() as u64;
 
     progress(ScanProgress {
         phase: "finalizing",
@@ -1118,12 +1380,15 @@ pub fn scan(
             .then_with(|| a.project_name.cmp(&b.project_name))
             .then_with(|| a.path.cmp(&b.path))
     });
-    let mut snap = build_snapshot(
+    stats.total_ms = started.elapsed().as_millis() as u64;
+    stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+    let mut snap = finish(
         ScanState::Completed,
         projects,
         worktrees,
         candidates,
         errors,
+        &stats,
     );
     snap.asset_candidates = asset_candidates;
     snap.assets = assets;

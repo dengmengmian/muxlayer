@@ -112,6 +112,7 @@ fn scan_root(root: &Path) -> ScanSnapshot {
         scan_id: "r21-rust".into(),
         generation: 1,
         roots: vec![root.to_path_buf()],
+        authorized_roots: None,
         user_rules: Vec::new(),
         extra_protected: Vec::new(),
         keep_days: 0,

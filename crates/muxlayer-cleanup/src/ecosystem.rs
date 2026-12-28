@@ -24,7 +24,7 @@ use crate::accounting::summarize_dir;
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{display_path, path_within_roots};
-use crate::tree::{tree_snapshot, tree_snapshots_match, TreeSnapshot};
+use crate::tree::{tree_snapshot, tree_snapshot_cancellable, tree_snapshots_match, TreeSnapshot};
 use crate::types::{AssetCandidate, GlobalCacheInfo, ProjectKind, TreeTarget};
 
 const PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -502,6 +502,7 @@ fn make_tree_asset(
     now_ms: i64,
     keep_days: u32,
     extra_blockers: Vec<String>,
+    cancel: Option<&dyn Fn() -> bool>,
 ) -> AssetCandidate {
     let primary = targets_path
         .first()
@@ -522,7 +523,7 @@ fn make_tree_asset(
             reasons.push("路径位于已授权范围之外".to_string());
             continue;
         }
-        match tree_snapshot(path) {
+        match tree_snapshot_cancellable(path, cancel) {
             Ok(snapshot) => {
                 let entries = snapshot.entries.len();
                 if let Some(hit) =
@@ -716,6 +717,7 @@ pub fn analyze_project_assets(
     authorized_roots: &[PathBuf],
     keep_days: u32,
     now_ms: i64,
+    cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<AssetCandidate> {
     let mut out = Vec::new();
     let root_str = display_path(project_root);
@@ -811,6 +813,7 @@ pub fn analyze_project_assets(
                 now_ms,
                 keep_days,
                 extra,
+                cancel,
             ));
         }
 
@@ -844,6 +847,7 @@ pub fn analyze_project_assets(
                     now_ms,
                     keep_days,
                     Vec::new(),
+                    cancel,
                 ));
             }
         }
@@ -895,6 +899,7 @@ pub fn analyze_project_assets(
                     now_ms,
                     keep_days,
                     vec!["缺少 pyvenv.cfg，不能确认是 Python 虚拟环境".to_string()],
+                    cancel,
                 ));
                 continue;
             };
@@ -956,6 +961,7 @@ pub fn analyze_project_assets(
                 now_ms,
                 keep_days,
                 extra,
+                cancel,
             ));
         }
 
@@ -1002,6 +1008,9 @@ pub fn analyze_project_assets(
                 true
             });
         for entry in walker.flatten() {
+            if cancel.map(|f| f()).unwrap_or(false) {
+                break;
+            }
             if entry.depth() == 0 || !entry.file_type().is_dir() {
                 continue;
             }
@@ -1060,6 +1069,7 @@ pub fn analyze_project_assets(
                 now_ms,
                 keep_days,
                 extra,
+                cancel,
             ));
         }
     }
@@ -1097,6 +1107,7 @@ pub fn analyze_project_assets(
                 now_ms,
                 keep_days,
                 extra,
+                cancel,
             ));
         }
     }

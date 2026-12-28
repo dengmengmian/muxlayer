@@ -89,6 +89,7 @@ fn scan_root(root: &Path, active: &Path) -> ScanSnapshot {
         scan_id: "wt-scan".into(),
         generation: 1,
         roots: vec![root.to_path_buf()],
+        authorized_roots: None,
         user_rules: Vec::new(),
         extra_protected: Vec::new(),
         keep_days: 0,

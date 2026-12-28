@@ -292,6 +292,15 @@ CREATE TABLE IF NOT EXISTS cleanup_history (
     summary TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_cleanup_history_time ON cleanup_history(started_at DESC);
+CREATE TABLE IF NOT EXISTS cleanup_scan_snapshots (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    saved_at TEXT NOT NULL,
+    scanner_version TEXT NOT NULL,
+    rules_fp TEXT NOT NULL,
+    roots_json TEXT NOT NULL,
+    scan_id TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cleanup_history_items (
     history_id TEXT NOT NULL REFERENCES cleanup_history(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,

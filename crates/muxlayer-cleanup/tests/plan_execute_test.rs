@@ -106,6 +106,7 @@ fn scan_root(root: &Path, rules: Vec<ProtectionRule>) -> ScanSnapshot {
         scan_id: "scan-1".into(),
         generation: 1,
         roots: vec![root.to_path_buf()],
+        authorized_roots: None,
         user_rules: rules,
         extra_protected: Vec::new(),
         keep_days: 0,
