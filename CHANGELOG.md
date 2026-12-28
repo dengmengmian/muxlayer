@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## [2.0.22] - 2026-12-28
+
+### Added / 新增
+
+- **网络中心 / Network Center** —— Added a Network Center for proxy and network control: import subscription links, node links, Outline keys, Clash YAML and MuxLayer links; manage nodes, policy groups, rules, DNS policy and profiles; set per-app policies such as smart routing, direct, fixed exit, custom rules, block, and rate, connection or traffic limits; view observed and controlled connections, processes, HTTP requests and AI paths; choose local proxy entry points, system proxy, the macOS transparent app proxy or native TUN; and use network recovery protection and tray controls. 新增网络中心：支持导入订阅链接、节点链接、Outline 密钥、Clash YAML 和 MuxLayer 链接，管理节点、策略组、规则、DNS 策略与配置；可为应用设置智能分流、直连、固定出口、自定义规则、阻止、限速、并发或流量配额等策略；查看系统观测与已接管的连接、进程、HTTP 请求和 AI 链路；支持本地代理入口、系统代理、macOS 透明应用代理与原生 TUN，并提供网络恢复保护和托盘快捷控制。
+- **桌面快捷截图 / Desktop screenshots** —— Off by default. Enable in **Settings → Screenshot**, then press `⌃⌘A` on macOS or `Ctrl+Alt+A` on Windows to capture a region, annotate, copy, save or pin it to the screen. Includes shortcut conflict detection and alternatives, window detection, magnifier, pointer capture, remembered markup style, save location and format settings. 默认关闭。在「设置 → 截图」启用后按 `⌃⌘A`（macOS）或 `Ctrl+Alt+A`（Windows）框选区域，可标注、复制、另存或固定到屏幕；支持快捷键冲突检测与替代组合、自动识别窗口、放大镜、截入指针、记住标注样式及保存位置与格式设置。
+- **快捷键冲突处理 / Shortcut conflict handling** —— Screenshot and clipboard shortcut recording share one conflict-handling flow, identify the occupying app or system feature, suggest alternatives, and release the shortcut when the feature is turned off or MuxLayer quits. 截图与剪贴板快捷键录入统一冲突处理流程，识别占用组合键的应用或系统功能，提供替代组合，并在关闭功能或退出 MuxLayer 时释放快捷键。
+
 ## [2.0.21] - 2026-12-23
 
 ### Fixed / 修复
