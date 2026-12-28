@@ -197,9 +197,9 @@ pub fn check_removable_info(
             "存在无法确认是否可再生的 Git ignored 内容；请检查这些文件后重新扫描",
         ));
     }
-    // Verified regenerable ignored content (e.g. cleanable build artifacts or a
-    // fully verified Cargo target tree) does not block removal; the UI offers
-    // a separate pre-clean step first.
+    // Verified regenerable ignored content (strictly reproducible caches and a
+    // fully verified Cargo target tree) may be removed with the worktree; the
+    // UI still suggests the explicit pre-clean flow first.
     if building {
         return Err(RemovalCheck::block("BUILD_IN_PROGRESS", "工作树正在构建"));
     }
@@ -541,7 +541,7 @@ fn list_worktree_paths(repo_root: &Path, cancel: &dyn Fn() -> bool) -> Option<Ve
         REMOVE_TIMEOUT_MS,
         Some(cancel),
     );
-    if !out.ok() {
+    if !out.ok() || out.truncated {
         return None;
     }
     Some(

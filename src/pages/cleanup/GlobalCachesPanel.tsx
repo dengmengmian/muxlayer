@@ -136,7 +136,7 @@ export function GlobalCachesPanel() {
               <Button
                 kind="ghost"
                 busy={refreshing === "global"}
-                disabled={!scan || scanning || !!refreshing}
+                disabled={!snapshotUsable}
                 onClick={() => void refreshGlobal()}
               >
                 <RefreshCw className="size-3.5" />

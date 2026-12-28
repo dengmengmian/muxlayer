@@ -145,8 +145,12 @@ pub struct ExecutionResultView {
 /// shown as stale historical data and require a fresh scan.
 pub const CLEANUP_SCANNER_VERSION: &str = "r2.1-1";
 
-fn rules_fingerprint(rules: &[ProtectionRule]) -> String {
+fn rules_fingerprint(rules: &[ProtectionRule], keep_days: u32) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("keep_days={keep_days};").as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
     if let Ok(raw) = serde_json::to_string(rules) {
         for b in raw.as_bytes() {
             h ^= u64::from(*b);
@@ -210,6 +214,10 @@ struct ManagerState {
     plans: PlanStore,
     executing: Option<ExecutingState>,
     refreshing: bool,
+    /// Incremented on every persisted settings / roots / protection change.
+    /// A scan or refresh started before the change must not be committed as
+    /// fresh when its epoch no longer matches.
+    config_epoch: u64,
     results: HashMap<String, ExecutionResultView>,
 }
 
@@ -230,6 +238,7 @@ impl ManagerState {
             plans: PlanStore::new(),
             executing: None,
             refreshing: false,
+            config_epoch: 0,
             results: HashMap::new(),
         }
     }
@@ -302,7 +311,7 @@ impl CleanupManager {
         };
         let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
         let valid = stored.scanner_version == CLEANUP_SCANNER_VERSION
-            && stored.rules_fp == rules_fingerprint(&rules)
+            && stored.rules_fp == rules_fingerprint(&rules, settings.keep_days)
             && stored.roots_json == roots_json
             && snapshot.state == ScanState::Completed
             && stored.scan_id == snapshot.scan_id;
@@ -374,7 +383,7 @@ impl CleanupManager {
             }
         };
         let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
-        let fp = rules_fingerprint(rules);
+        let fp = rules_fingerprint(rules, settings.keep_days);
         if let Err(e) = store::save_scan_snapshot(
             &conn,
             &json,
@@ -514,7 +523,7 @@ impl CleanupManager {
         // Hold the manager lock across validation, persistence and stale-marking
         // so begin_execute cannot start with roots that are being replaced.
         let mut st = self.lock()?;
-        if st.active_scan.is_some() {
+        if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
                 "CLEANUP_SCAN_IN_PROGRESS",
                 "扫描进行中，请等待完成或取消后再修改扫描范围",
@@ -600,6 +609,7 @@ impl CleanupManager {
             .collect();
         if settings.dev_roots != before {
             // Any previously displayed scan no longer matches the configured scope.
+            st.config_epoch = st.config_epoch.wrapping_add(1);
             if let Some(cur) = st.current.as_mut() {
                 cur.stale = true;
             }
@@ -645,6 +655,7 @@ impl CleanupManager {
         }
         if settings.keep_days != old_keep_days {
             if let Ok(mut st) = self.lock() {
+                st.config_epoch = st.config_epoch.wrapping_add(1);
                 if let Some(cur) = st.current.as_mut() {
                     cur.stale = true;
                 }
@@ -682,6 +693,7 @@ impl CleanupManager {
         }
         let conn = self.conn()?;
         let rule = store::add_protection(&conn, kind, value, note)?;
+        st.config_epoch = st.config_epoch.wrapping_add(1);
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
@@ -698,6 +710,7 @@ impl CleanupManager {
         }
         let conn = self.conn()?;
         store::remove_protection(&conn, id)?;
+        st.config_epoch = st.config_epoch.wrapping_add(1);
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
@@ -712,12 +725,13 @@ impl CleanupManager {
             return Err(AppError::new("INVALID_INPUT", "请先添加开发目录"));
         }
         let mut st = self.lock()?;
-        if st.active_scan.is_some() {
+        if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
                 "CLEANUP_SCAN_IN_PROGRESS",
                 "已有扫描正在运行，请先取消或等待完成",
             ));
         }
+        let config_epoch = st.config_epoch;
         st.generation = st.generation.wrapping_add(1).max(1);
         let generation = st.generation;
         let scan_id = uuid::Uuid::new_v4().to_string();
@@ -765,6 +779,7 @@ impl CleanupManager {
                 rules,
                 cancel,
                 partial,
+                config_epoch,
             );
         });
         Ok(scan_id)
@@ -815,6 +830,7 @@ impl CleanupManager {
         rules: Vec<ProtectionRule>,
         cancel: Arc<AtomicBool>,
         partial: Arc<Mutex<PartialScanState>>,
+        config_epoch: u64,
     ) {
         let started = Instant::now();
         let roots: Vec<PathBuf> = settings.dev_roots.iter().map(PathBuf::from).collect();
@@ -927,6 +943,7 @@ impl CleanupManager {
             .unwrap_or(0);
 
         let mut finished_ok = false;
+        let mut pending_persist: Option<Arc<ScanSnapshot>> = None;
         if let Ok(mut st) = self.lock() {
             let matches = st
                 .active_scan
@@ -965,15 +982,25 @@ impl CleanupManager {
                 });
                 if state == ScanState::Completed {
                     if let Some(snapshot) = snapshot {
-                        self.persist_snapshot(&snapshot, &settings, &rules);
+                        // If settings / roots / protections changed while the
+                        // scan was running, the result was produced with the
+                        // old configuration and must not be presented as fresh.
+                        let config_stale = st.config_epoch != config_epoch;
+                        let snapshot = Arc::new(snapshot);
+                        pending_persist = Some(snapshot.clone());
                         st.current = Some(CurrentScan {
-                            snapshot: Arc::new(snapshot),
-                            stale: false,
+                            snapshot,
+                            stale: config_stale,
                         });
                     }
                 }
                 finished_ok = true;
             }
+        }
+        // Serialize and write SQLite OUTSIDE the manager state lock so large
+        // snapshots never block status/plan/refresh commands.
+        if let Some(snapshot) = pending_persist {
+            self.persist_snapshot(&snapshot, &settings, &rules);
         }
         if finished_ok {
             let payload = CleanupScanFinished {
@@ -1920,6 +1947,35 @@ impl CleanupManager {
                 .then_with(|| a.path.cmp(&b.path))
         });
         Self::rebuild_asset_views(&mut merged);
+        // A scoped refresh cannot clear errors observed in untouched parts of
+        // the snapshot; keep the conservative maximum and fold in any new
+        // scoped errors so incomplete data is never presented as complete.
+        merged.errors.permission_denied = merged
+            .errors
+            .permission_denied
+            .max(scoped.errors.permission_denied);
+        merged.errors.not_found = merged.errors.not_found.max(scoped.errors.not_found);
+        merged.errors.other = merged.errors.other.max(scoped.errors.other);
+        merged.errors.metadata_failed = merged
+            .errors
+            .metadata_failed
+            .max(scoped.errors.metadata_failed);
+        for sample in &scoped.errors.samples {
+            if merged.errors.samples.len() < 64
+                && !merged
+                    .errors
+                    .samples
+                    .iter()
+                    .any(|x| x.path == sample.path && x.kind == sample.kind)
+            {
+                merged.errors.samples.push(sample.clone());
+            }
+        }
+        merged.incomplete = merged.incomplete
+            || scoped.incomplete
+            || scoped.errors.metadata_failed > 0
+            || scoped.errors.permission_denied > 0
+            || scoped.errors.other > 0;
         merged.duration_ms = scoped.duration_ms;
         merged.stats = scoped.stats.clone();
         self.finalize_refresh(&mut merged, generation, now, &label, policy, authorized);
@@ -1936,7 +1992,7 @@ impl CleanupManager {
         if authorized.is_empty() {
             return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
         }
-        let (current, next_generation) = {
+        let (current, next_generation, config_epoch) = {
             let mut st = self.lock()?;
             if st.active_scan.is_some() || st.refreshing {
                 return Err(AppError::new(
@@ -1960,7 +2016,7 @@ impl CleanupManager {
                 ));
             }
             st.refreshing = true;
-            (cur, st.generation.wrapping_add(1).max(1))
+            (cur, st.generation.wrapping_add(1).max(1), st.config_epoch)
         };
         let result = self.do_refresh(
             &scope,
@@ -1979,6 +2035,7 @@ impl CleanupManager {
             let mut st = self.lock()?;
             let same = st.active_scan.is_none()
                 && st.executing.is_none()
+                && st.config_epoch == config_epoch
                 && st
                     .current
                     .as_ref()
@@ -1990,7 +2047,7 @@ impl CleanupManager {
             if !same {
                 return Err(AppError::new(
                     "PLAN_EXPIRED",
-                    "扫描状态已变化，请重试局部刷新",
+                    "扫描范围、设置或保护规则已变化，请重新扫描完整刷新",
                 ));
             }
             st.generation = merged.generation;

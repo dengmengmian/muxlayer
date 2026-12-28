@@ -550,9 +550,61 @@ fn regenerable_rust_target_is_removable_and_branch_is_preserved() {
     assert_eq!(info.ignored_unknown_count, 0);
     assert!(info.ignored_protected.is_empty());
 
-    let plan = make_plan(&snap, &[format!("wt:{}", info.id)], &root);
+    // Explicit pre-clean of the verified Cargo target artifact.
+    let project = snap
+        .projects
+        .iter()
+        .find(|p| p.path == wt.to_string_lossy())
+        .unwrap();
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| {
+            a.kind == "rust_profile_artifacts"
+                && a.cleanable
+                && a.project_id.as_deref() == Some(project.id.as_str())
+        })
+        .expect("rust profile asset");
+    // "Clean regenerable artifacts" covers the profile bundle and every
+    // cleanable incremental unit of this worktree's project, as one plan.
+    let mut clean_ids = vec![asset.id.clone()];
+    for c in snap.candidates.values() {
+        if c.project_id == project.id {
+            clean_ids.push(c.id.clone());
+        }
+    }
+    let clean_plan = make_plan(&snap, &clean_ids, &root);
+    assert_eq!(clean_plan.worktree_items.len(), 0);
+    let clean_report = execute(&snap, &clean_plan, &root, &repo);
+    assert_eq!(
+        clean_report.status,
+        PlanState::Completed,
+        "{clean_report:?}"
+    );
+
+    // Re-scan: ignored content gone, removal now allowed and branch preserved.
+    let snap2 = scan_root(&root, &repo);
+    let info2 = snap2
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    // After cleaning the profile bundle only recognized Cargo root outputs
+    // (final binary / metadata) remain; they are still verified regenerable
+    // build outputs and do not become unknown.
+    assert_eq!(
+        info2.ignored_regen_count, 1,
+        "{:?}",
+        info2.ignored_protected
+    );
+    assert_eq!(
+        info2.ignored_unknown_count, 0,
+        "{:?}",
+        info2.ignored_protected
+    );
+    let plan = make_plan(&snap2, &[format!("wt:{}", info2.id)], &root);
     assert_eq!(plan.worktree_items.len(), 1);
-    let report = execute(&snap, &plan, &root, &repo);
+    let report = execute(&snap2, &plan, &root, &repo);
     assert_eq!(report.status, PlanState::Completed, "{report:?}");
     assert_eq!(
         report.outcomes[0].reason_code.as_deref(),
@@ -600,15 +652,15 @@ fn proven_regenerable_ignored_artifacts_allow_clean_then_remove_flow() {
         .find(|w| w.path == wt.to_string_lossy())
         .unwrap();
     assert_eq!(info.ignored_total, 1);
-    assert_eq!(info.ignored_regen_count, 1);
-    assert_eq!(info.ignored_unknown_count, 0);
-    assert!(
-        info.ignored_protected
-            .iter()
-            .all(|e| e.class != "protected"),
-        "{:?}",
-        info.ignored_protected
-    );
+    // node_modules requires reinstall/network, so it is never treated as a
+    // strictly regenerable artifact of the worktree itself; it blocks removal
+    // until explicitly cleaned through its own cleanup plan.
+    assert_eq!(info.ignored_regen_count, 0, "{:?}", info.ignored_protected);
+    assert_eq!(info.ignored_unknown_count, 1);
+    assert!(info
+        .ignored_protected
+        .iter()
+        .all(|e| e.class != "protected"));
 
     // Step 1: clean the verified regenerable build artifact via its own plan.
     let project = snap

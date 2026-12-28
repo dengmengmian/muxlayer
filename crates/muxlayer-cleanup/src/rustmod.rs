@@ -26,7 +26,7 @@ use crate::fs_safety::{
 use crate::proc::{run_command_cancellable, CmdOutput};
 use crate::protection::lexical_normalize;
 use crate::protection::ProtectionPolicy;
-use crate::tree::{tree_snapshot_cancellable, TreeSnapshot};
+use crate::tree::{tree_snapshot_cancellable, TreeEntry, TreeSnapshot};
 use crate::types::{
     AssetCandidate, BuildState, Candidate, FileIdentity, LockSnapshot, Millis, ProjectKind,
     RowKind, RowStatus, RustAnalysis, RustProfile, RustRow, TreeTarget, UnitSnapshot,
@@ -393,6 +393,8 @@ pub fn is_verified_cargo_version(version: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedToolchain {
     pub file: String,
+    /// Directory containing the toolchain file (project dir or an ancestor).
+    pub source_dir: PathBuf,
     /// Raw channel string (e.g. `1.90.0`, `stable`) or custom path.
     pub channel: Option<String>,
     pub custom_path: Option<String>,
@@ -409,8 +411,9 @@ impl PinnedToolchain {
     /// Canonical descriptor for change detection during plan revalidation.
     pub fn pin_key(&self) -> String {
         format!(
-            "file={};channel={};path={};resolved={};version={}",
+            "file={};source={};channel={};path={};resolved={};version={}",
             self.file,
+            self.source_dir.display(),
             self.channel.as_deref().unwrap_or(""),
             self.custom_path.as_deref().unwrap_or(""),
             self.resolved_name.as_deref().unwrap_or(""),
@@ -443,6 +446,9 @@ pub struct RustBase {
     pub toolchain_pinned: bool,
     pub pinned: Option<PinnedToolchain>,
     pub pin_key: Option<String>,
+    /// Actual `cargo --version` of the pinned toolchain binary that produced
+    /// the metadata probe (None when no usable pin or the probe was skipped).
+    pub pinned_probe_version: Option<String>,
     pub error: Option<String>,
 }
 
@@ -622,16 +628,33 @@ pub fn resolve_pinned_toolchain(
     project_dir: &Path,
     rustup_home: Option<&Path>,
 ) -> Option<PinnedToolchain> {
-    let mut file_name: Option<&'static str> = None;
-    for candidate in ["rust-toolchain.toml", "rust-toolchain"] {
-        if fs::symlink_metadata(project_dir.join(candidate)).is_ok() {
-            file_name = Some(candidate);
+    // Match rustup lookup: walk from the project dir upwards; within a
+    // directory `rust-toolchain` is the legacy format. If both files coexist
+    // in the same directory we conservatively refuse to guess.
+    let mut found: Option<(PathBuf, &'static str, bool)> = None;
+    let mut dir_opt = Some(project_dir.to_path_buf());
+    for _ in 0..64 {
+        let Some(dir) = dir_opt else { break };
+        let has_legacy = fs::symlink_metadata(dir.join("rust-toolchain")).is_ok();
+        let has_toml = fs::symlink_metadata(dir.join("rust-toolchain.toml")).is_ok();
+        if has_legacy && has_toml {
+            found = Some((dir, "", true));
             break;
         }
+        if has_legacy {
+            found = Some((dir, "rust-toolchain", false));
+            break;
+        }
+        if has_toml {
+            found = Some((dir, "rust-toolchain.toml", false));
+            break;
+        }
+        dir_opt = dir.parent().map(|p| p.to_path_buf());
     }
-    let file = file_name?;
+    let (source_dir, file, ambiguous) = found?;
     let mut pin = PinnedToolchain {
         file: file.to_string(),
+        source_dir: source_dir.clone(),
         channel: None,
         custom_path: None,
         resolved_name: None,
@@ -639,7 +662,15 @@ pub fn resolve_pinned_toolchain(
         installed: false,
         error: None,
     };
-    let path = project_dir.join(file);
+    if ambiguous {
+        pin.file = "rust-toolchain(+rust-toolchain.toml)".to_string();
+        pin.error = Some(
+            "同一目录同时存在 rust-toolchain 与 rust-toolchain.toml，无法安全判定实际生效工具链，仅只读"
+                .to_string(),
+        );
+        return Some(pin);
+    }
+    let path = source_dir.join(file);
     let Ok(meta) = fs::symlink_metadata(&path) else {
         pin.error = Some("无法读取工具链配置文件".to_string());
         return Some(pin);
@@ -728,8 +759,17 @@ pub fn resolve_pinned_toolchain(
     Some(pin)
 }
 
-fn resolve_pin_for_base(base: &mut RustBase) {
-    let pin = resolve_pinned_toolchain(&base.project_dir, None);
+fn resolve_pin_for_base(base: &mut RustBase, env: &[(OsString, OsString)]) {
+    let rustup_home = env
+        .iter()
+        .find(|(k, _)| k == std::ffi::OsStr::new("RUSTUP_HOME"))
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| {
+            env.iter()
+                .find(|(k, _)| k == std::ffi::OsStr::new("HOME"))
+                .map(|(_, v)| PathBuf::from(v).join(".rustup"))
+        });
+    let pin = resolve_pinned_toolchain(&base.project_dir, rustup_home.as_deref());
     match pin {
         Some(p) => {
             base.toolchain_pinned = true;
@@ -796,9 +836,10 @@ pub fn probe_project_cancellable(
         error: None,
         pinned: None,
         pin_key: None,
+        pinned_probe_version: None,
     };
-    resolve_pin_for_base(&mut base);
     let env = sanitized_env();
+    resolve_pin_for_base(&mut base, &env);
     probe_project_into(&mut base, project_dir, manifest_path, &env, cancel);
     base
 }
@@ -826,8 +867,9 @@ pub fn probe_project_with_env(
         error: None,
         pinned: None,
         pin_key: None,
+        pinned_probe_version: None,
     };
-    resolve_pin_for_base(&mut base);
+    resolve_pin_for_base(&mut base, env);
     probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
     base
 }
@@ -839,6 +881,24 @@ fn probe_project_into(
     env: &[(OsString, OsString)],
     cancel: Option<&dyn Fn() -> bool>,
 ) {
+    let mut owned_env: Option<Vec<(OsString, OsString)>> = None;
+    if let Some(pin) = &base.pinned {
+        if pin.is_usable().is_some() {
+            if let Some(name) = pin.resolved_name.clone() {
+                let mut env_override: Vec<(OsString, OsString)> = env
+                    .iter()
+                    .filter(|(k, _)| k != std::ffi::OsStr::new("RUSTUP_TOOLCHAIN"))
+                    .cloned()
+                    .collect();
+                env_override.push((OsString::from("RUSTUP_TOOLCHAIN"), OsString::from(name)));
+                owned_env = Some(env_override);
+            }
+        }
+    }
+    let env: &[(OsString, OsString)] = match &owned_env {
+        Some(e) => e,
+        None => env,
+    };
     if base.toolchain_pinned
         && !env
             .iter()
@@ -849,6 +909,11 @@ fn probe_project_into(
                 .to_string(),
         );
         return;
+    }
+    if let Some(pin) = &base.pinned {
+        if pin.is_usable().is_some() {
+            base.pinned_probe_version = cargo_version_with_env(env, cancel);
+        }
     }
     let args = vec![
         OsString::from("metadata"),
@@ -1217,16 +1282,13 @@ pub fn analyze_rust(
                 effective_version = version.to_string();
                 let cap = cargo_capability(version);
                 capability_profile = cap.profile;
-                if !ctx.cargo_verified {
+                let actual_ok = base.pinned_probe_version.as_deref() == Some(version);
+                if !actual_ok {
                     capability_ok = false;
                     analysis.build_state_reasons.push(format!(
-                        "Cargo 版本可用性：当前扫描工具链 {} 未验证，无法确认项目固定工具链 {} 的探测结果",
-                        if ctx.cargo_version.is_empty() {
-                            "未知"
-                        } else {
-                            ctx.cargo_version
-                        },
-                        version
+                        "Cargo 版本可用性：项目固定工具链 {} 的实际 cargo --version 为 {}，无法确认构建布局与清理能力，仅只读分析",
+                        version,
+                        base.pinned_probe_version.as_deref().unwrap_or("未知")
                     ));
                 } else if !cap.cleanup_enabled {
                     capability_ok = false;
@@ -1829,7 +1891,6 @@ pub fn analyze_rust(
                         (snap.newest_mtime_ms > 0).then_some(snap.newest_mtime_ms),
                         vec!["仅统计，当前版本不清理".to_string()],
                     );
-                    let _ = &mut r;
                     match kind {
                         RowKind::Fingerprint => prof.fingerprint_bytes = snap.allocated_bytes,
                         RowKind::Deps => prof.deps_bytes = snap.allocated_bytes,
@@ -1878,7 +1939,7 @@ pub fn analyze_rust(
             .collect();
         for (kind, dir, snap) in &bundle_snapshots {
             if let Err(reason) =
-                validate_profile_artifact_snapshot(kind, snap, &fp_hashes, &inc_inodes)
+                validate_profile_artifact_snapshot(kind, dir, snap, &fp_hashes, &inc_inodes)
             {
                 bundle_blockers.push(format!("{} 结构无法确认：{}", dir_name_of(dir), reason));
                 continue;
@@ -2229,11 +2290,25 @@ pub fn analyze_rust(
                     r.kind != RowKind::IncrementalUnit || r.status == RowStatus::Cleanable
                 });
             let doc_examples_empty = prof.doc_bytes == 0 && prof.examples_bytes == 0;
-            if bundle_cleanable
+            // After a pre-clean the bundle dirs are gone; only recognized Cargo
+            // root outputs (final binary, dep-info / metadata) may remain. They
+            // are verified generated outputs, never unknown user files.
+            let known_root_output = |r: &RustRow| {
+                (r.kind == RowKind::Binary && r.status == RowStatus::Protected)
+                    || (matches!(r.kind, RowKind::Build | RowKind::Examples | RowKind::Doc)
+                        && r.status == RowStatus::Stat)
+            };
+            let only_known_root_outputs = !prof.rows.is_empty()
+                && !prof
+                    .rows
+                    .iter()
+                    .any(|r| r.kind == RowKind::Unknown || r.status == RowStatus::Unknown)
+                && prof.rows.iter().all(known_root_output);
+            let fully_cleanable_now = bundle_cleanable
                 && incremental_cleanable
                 && doc_examples_empty
-                && root_unknown_count == 0
-            {
+                && root_unknown_count == 0;
+            if fully_cleanable_now || (only_known_root_outputs && root_unknown_count == 0) {
                 analysis
                     .fully_regenerable_dirs
                     .push(display_path(&p.build_profile));
@@ -2406,6 +2481,26 @@ fn dot_rcgu_hash(name: &str) -> Option<(String, String)> {
     Some((crate_name.to_string(), hash16.to_string()))
 }
 
+/// Current Cargo incremental CGU objects emitted into `deps`:
+/// `<crate>.<cgu-hash>.<tag>.rcgu.o` (no hyphen/SVH). These are only owned
+/// when the file is hardlinked to a verified incremental session object.
+fn active_rcgu_hash(name: &str) -> Option<(String, String)> {
+    let rest = name.strip_suffix(".rcgu.o")?;
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let valid = |s: &str, min: usize, max: usize| {
+        (min..=max).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if !valid(parts[0], 1, 128) || !valid(parts[1], 8, 64) || !valid(parts[2], 4, 16) {
+        return None;
+    }
+    Some((parts[0].to_string(), parts[1].to_string()))
+}
+
 /// Legacy Cargo incremental CGU objects found in real build trees:
 /// `<crate>-<16hex>.<crate>.<opaque>-cgu.<n>.rcgu.o`. Ownership requires the
 /// 16-hex hash to match a `.fingerprint` unit and the internal crate name to
@@ -2481,6 +2576,61 @@ fn is_cargo_root_output(name: &str) -> bool {
     false
 }
 
+/// Read-only object file header check used as ownership evidence for stale
+/// Cargo CGU objects that are no longer hardlinked into an incremental
+/// session. Requires file identity to still match the snapshot entry and a
+/// recognized Mach-O / ELF / COFF / wasm object header.
+fn is_valid_object_file(path: &Path, entry: &TreeEntry) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file()
+        || meta.dev() != entry.dev
+        || meta.ino() != entry.ino
+        || meta.len() != entry.size
+    {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 8];
+    use std::io::Read;
+    let mut read = 0usize;
+    while read < head.len() {
+        match file.read(&mut head[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    let h = &head[..read];
+    if h.len() >= 4 {
+        let magic = [h[0], h[1], h[2], h[3]];
+        // Mach-O 64/32 little/big, fat universal, ELF, wasm.
+        if matches!(
+            magic,
+            [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xfe, 0xed, 0xfa, 0xce]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0x7f, 0x45, 0x4c, 0x46]
+                | [0x00, 0x61, 0x73, 0x6d]
+        ) {
+            return true;
+        }
+    }
+    if h.len() >= 2 {
+        // COFF object machine types (x86_64 / arm64 / i386).
+        let machine = [h[0], h[1]];
+        if matches!(machine, [0x64, 0x86] | [0x64, 0xaa] | [0x4c, 0x01]) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Validate a profile artifact directory from its exact snapshot.
 ///
 /// `deps` artifacts must carry a 16-hex hash that exists in the profile's
@@ -2489,6 +2639,7 @@ fn is_cargo_root_output(name: &str) -> bool {
 /// replaces the R2 name-only whitelist with cross-unit ownership evidence.
 fn validate_profile_artifact_snapshot(
     kind: &str,
+    dir: &Path,
     snap: &TreeSnapshot,
     fp_hashes: &HashSet<String>,
     inc_inodes: &HashSet<(u64, u64)>,
@@ -2532,9 +2683,10 @@ fn validate_profile_artifact_snapshot(
                                 name
                             ));
                         }
-                        if !inc_inodes.contains(&(e.dev, e.ino)) {
+                        let linked = inc_inodes.contains(&(e.dev, e.ino));
+                        if !linked && !is_valid_object_file(&dir.join(name), e) {
                             return Err(format!(
-                                "deps 对象 {} 未与已验证增量会话硬链接，无法确认归属",
+                                "deps 对象 {} 未与已验证增量会话硬链接且不是有效目标文件，无法确认归属",
                                 name
                             ));
                         }
@@ -2543,6 +2695,20 @@ fn validate_profile_artifact_snapshot(
                         if !fp_hashes.contains(&hash) {
                             return Err(format!(
                                 "deps 对象 {} 的哈希无法与 .fingerprint 对应",
+                                name
+                            ));
+                        }
+                        if !is_valid_object_file(&dir.join(name), e) {
+                            return Err(format!(
+                                "deps 对象 {} 不是有效目标文件，无法确认归属",
+                                name
+                            ));
+                        }
+                        saw_owned = true;
+                    } else if active_rcgu_hash(name).is_some() {
+                        if !inc_inodes.contains(&(e.dev, e.ino)) {
+                            return Err(format!(
+                                "deps 对象 {} 未与已验证增量会话硬链接，无法确认归属",
                                 name
                             ));
                         }
@@ -2805,6 +2971,15 @@ mod capability_tests {
             dot_rcgu_hash("hello-a32a19c94229ec1d.336ezshhbyscrz4s9jrvygcqv.1jam0uk.rcgu.o")
                 .unwrap();
         assert_eq!(crate_name, "hello");
+        assert_eq!(
+            active_rcgu_hash("agentgate_lib.00mfbn7jke8epu6ru0fdey7p6.06nz61v.rcgu.o")
+                .unwrap()
+                .0,
+            "agentgate_lib"
+        );
+        assert!(active_rcgu_hash("evil.00mfbn7jke8epu6ru0fdey7p6.06nz61v.rcgu.o").is_some());
+        assert!(active_rcgu_hash("foo.bar.06nz61v.rcgu.o").is_none());
+        assert!(active_rcgu_hash("libfoo.rlib").is_none());
         assert_eq!(hash, "a32a19c94229ec1d");
         assert!(dot_rcgu_hash("hello-a32a19c94229ec1d.336ezshhbyscrz4s9jrvygcqv.rcgu.o").is_none());
         assert!(dot_rcgu_hash("random.rcgu.o").is_none());

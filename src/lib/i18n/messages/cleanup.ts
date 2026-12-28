@@ -1359,6 +1359,14 @@ export const cleanup: MessageTable = {
     "存在 ignored 内容，已阻止",
     "Ignored content present; blocked",
   ],
+  "cleanup.error.IGNORED_PROTECTED": [
+    "存在受保护的 Git ignored 内容（.env、密钥或个人文件）；永久阻止移除，不会自动备份或移动",
+    "Protected Git ignored content (.env, keys or personal files) present; removal permanently blocked",
+  ],
+  "cleanup.error.IGNORED_UNKNOWN": [
+    "存在无法确认是否可再生的 Git ignored 内容；请检查这些文件后重新扫描",
+    "Git ignored content that cannot be proven regenerable; inspect the files and rescan",
+  ],
   "cleanup.error.ACTIVE_TASK": [
     "存在活跃任务，已阻止",
     "Active task present; blocked",
@@ -1462,16 +1470,16 @@ export const cleanup: MessageTable = {
     "This scan result is stale (roots, protection rules or settings changed) and is display-only; rescan before cleaning.",
   ],
   "cleanup.snapshot.historical": [
-    "显示的是上次扫描保存的结果（{time}），仅用于查看；请重新扫描或局部刷新后再清理。",
-    "Showing the last saved scan ({time}); display-only. Rescan or refresh locally before cleaning.",
+    "显示的是上次扫描保存的结果（{time}），仅用于查看；请重新扫描后再清理。",
+    "Showing the last saved scan ({time}); display-only. Rescan before cleaning.",
   ],
   "cleanup.snapshot.refreshed": [
     "已于 {time} 局部刷新",
     "Locally refreshed at {time}",
   ],
   "cleanup.snapshot.readonly_tip": [
-    "当前为历史/过期快照，仅可查看；请先重新扫描或刷新",
-    "Historical/stale snapshot is view-only; rescan or refresh first",
+    "当前为历史/过期快照，仅可查看；请先重新扫描",
+    "Historical/stale snapshot is view-only; rescan first",
   ],
   "cleanup.dev.status.analyzing": ["正在分析…", "Analyzing…"],
   "cleanup.dev.refresh_project": ["刷新项目 {name}", "Refresh project {name}"],

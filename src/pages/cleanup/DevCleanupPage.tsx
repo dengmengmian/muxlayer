@@ -405,7 +405,14 @@ export function DevCleanupPage() {
                 ? t("cleanup.dev.refresh_root_disabled")
                 : t("cleanup.dev.refresh_root", { path: root })
             }
-            disabled={scanning || rootBusy || !!refreshing || !scan}
+            disabled={
+              scanning ||
+              rootBusy ||
+              !!refreshing ||
+              !scan ||
+              scan.historical ||
+              scan.stale
+            }
             onClick={() => void refreshRoot(root)}
             className="flex-none rounded p-0.5 text-text-muted hover:bg-hover hover:text-text-primary disabled:opacity-40"
           >

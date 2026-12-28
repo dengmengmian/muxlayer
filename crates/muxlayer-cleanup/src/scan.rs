@@ -1326,7 +1326,13 @@ pub fn scan_with_observer(
     let phase_start = Instant::now();
     let mut regen_roots_by_project: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for asset in asset_candidates.values() {
+        // Only strictly reproducible artifacts (no reinstall/network step)
+        // qualify as regenerable for worktree-removal classification. Assets
+        // such as node_modules / venv still use their own explicit cleanup
+        // plan first, then the worktree is re-scanned.
         if asset.cleanable
+            && !asset.requires_reinstall
+            && !asset.requires_network
             && asset.scope == "project"
             && asset.command_action.is_none()
             && !asset.targets.is_empty()
@@ -1356,8 +1362,6 @@ pub fn scan_with_observer(
     let worktrees = attach_worktrees(
         raw_repos,
         &mut projects,
-        &policy,
-        &authorized,
         &options.active_tasks,
         &regen_roots_by_project,
     );

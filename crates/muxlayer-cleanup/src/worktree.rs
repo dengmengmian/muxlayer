@@ -614,6 +614,12 @@ pub fn discover_worktrees(
         );
         let records = if z_out.ok() {
             parse_worktree_records(&z_out.stdout)
+        } else if z_out.truncated {
+            errors.push(format!(
+                "git worktree list 输出超过上限被截断（{}），无法确认完整工作树列表",
+                cwd.display()
+            ));
+            continue;
         } else if z_out.timed_out || z_out.spawn_error.is_some() {
             errors.push(format!(
                 "git worktree list 失败（{}）：{:.200}",
@@ -630,6 +636,12 @@ pub fn discover_worktrees(
             );
             if plain.ok() {
                 parse_worktree_records_plain(&plain.stdout_lossy())
+            } else if plain.truncated {
+                errors.push(format!(
+                    "git worktree list 输出超过上限被截断（{}），无法确认完整工作树列表",
+                    cwd.display()
+                ));
+                continue;
             } else {
                 errors.push(format!(
                     "git worktree list 失败（{}）：{:.200}",
@@ -759,6 +771,10 @@ pub fn discover_worktrees(
                 } else {
                     status_unknown = true;
                     protected_reasons.push("Git 状态无法确认".to_string());
+                    if st_out.truncated {
+                        protected_reasons
+                            .push("Git 状态输出超过上限被截断，无法确认完整内容".to_string());
+                    }
                 }
                 determine_integration(&path, &branch_full, base_choice.clone(), cancel)
             } else if is_main {
@@ -851,6 +867,39 @@ pub fn discover_worktrees(
 /// bounded worker pool. Results are sorted and deduplicated by main root so
 /// the output is deterministic regardless of completion order.
 #[allow(clippy::too_many_arguments)]
+/// Statically resolve the common git dir key for a repository or linked
+/// worktree directory without spawning git. Used only for deduplicating
+/// parallel discovery work; actual probing still asks git read-only.
+fn static_repo_common_key(dir: &Path) -> String {
+    let dot = dir.join(".git");
+    if let Ok(meta) = fs::symlink_metadata(&dot) {
+        if meta.file_type().is_file() && meta.len() <= 4096 {
+            if let Ok(text) = fs::read_to_string(&dot) {
+                if let Some(rest) = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+                    let git_dir = resolve_path(dir, rest.trim());
+                    if git_dir
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n == "worktrees")
+                        .unwrap_or(false)
+                    {
+                        if let Some(common) = git_dir.parent().and_then(|p| p.parent()) {
+                            return crate::rustmod::display_path(&crate::rustmod::canon_path(
+                                common,
+                            ));
+                        }
+                    }
+                    return crate::rustmod::display_path(&crate::rustmod::canon_path(&git_dir));
+                }
+            }
+        }
+        if meta.file_type().is_dir() || meta.file_type().is_symlink() {
+            return crate::rustmod::display_path(&crate::rustmod::canon_path(&dot));
+        }
+    }
+    crate::rustmod::display_path(&crate::rustmod::canon_path(dir))
+}
+
 pub fn discover_worktrees_parallel(
     repo_dirs: &[PathBuf],
     roots: &[PathBuf],
@@ -863,9 +912,21 @@ pub fn discover_worktrees_parallel(
     if workers <= 1 || repo_dirs.len() <= 1 {
         return discover_worktrees(repo_dirs, roots, policy, active_tasks, cancel, errors);
     }
+    // `repo_dirs` contains main worktrees and every linked worktree directory
+    // (which also has a `.git`). Deduplicate to one directory per repository
+    // BEFORE splitting across workers; otherwise the same repository would be
+    // probed once per worker chunk (serial mode dedups via `seen_repos`).
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut unique_dirs: Vec<PathBuf> = Vec::with_capacity(repo_dirs.len());
+    for dir in repo_dirs {
+        let key = static_repo_common_key(dir);
+        if seen_keys.insert(key) {
+            unique_dirs.push(dir.clone());
+        }
+    }
     let chunks: Vec<Vec<PathBuf>> = (0..workers)
         .map(|w| {
-            repo_dirs
+            unique_dirs
                 .iter()
                 .skip(w)
                 .step_by(workers)
@@ -1068,7 +1129,12 @@ pub fn regen_roots_for_worktree(
         0,
         Some(cancel),
     ) {
-        if asset.cleanable && asset.scope == "project" && asset.command_action.is_none() {
+        if asset.cleanable
+            && !asset.requires_reinstall
+            && !asset.requires_network
+            && asset.scope == "project"
+            && asset.command_action.is_none()
+        {
             for t in &asset.targets {
                 out.push(PathBuf::from(&t.path));
             }
@@ -1089,16 +1155,12 @@ fn root_or<'a>(roots: &'a [PathBuf], fallback: &'a Path) -> &'a Path {
 /// Attach project sizes/cleanable data to raw worktrees and annotate projects
 /// with repo/branch/worktree identity. Paths outside authorized roots never get
 /// sizes or cleanable candidates.
-#[allow(clippy::too_many_arguments)]
 pub fn attach_worktrees(
     raw_repos: Vec<RawRepo>,
     projects: &mut [Project],
-    policy: &ProtectionPolicy,
-    roots: &[PathBuf],
     active_tasks: &[(PathBuf, String)],
     regen_roots_by_project: &std::collections::HashMap<String, Vec<PathBuf>>,
 ) -> Vec<WorktreeInfo> {
-    let _ = (policy, roots);
     let mut out = Vec::new();
     for repo in raw_repos {
         for raw in repo.worktrees {

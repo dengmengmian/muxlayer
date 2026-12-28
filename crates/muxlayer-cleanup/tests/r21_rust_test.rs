@@ -470,9 +470,6 @@ fn legacy_190_probe_reports_default_build_dir_without_writes() {
 fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
     let tmp = TempDir::new().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
-    // 1) Legacy Cargo CGU naming (crate-hash.crate.<hex>-cgu.N.rcgu.o) is
-    // owned only when its 16-hex hash matches a fingerprint unit AND the
-    // internal crate name matches; mismatched variants stay blocked.
     let proj = root.join("legacy");
     make_project(&proj, "asn1_rs_derive");
     let out = Command::new("cargo")
@@ -488,55 +485,68 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
         String::from_utf8_lossy(&out.stderr)
     );
     let deps = proj.join("target/debug/deps");
-    fs::write(
-        deps.join("asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
-        b"obj",
-    )
-    .unwrap();
+    let macho_magic: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01, 0, 0, 0, 0];
+    let cleanable = |snap: &muxlayer_cleanup::types::ScanSnapshot| {
+        snap.asset_candidates
+            .values()
+            .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable)
+    };
+    let legacy_name =
+        "asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o";
+    fs::write(deps.join(legacy_name), macho_magic).unwrap();
     // Without a matching fingerprint unit this must be blocked.
-    let snap = scan_root(&root);
-    assert!(!snap
-        .asset_candidates
-        .values()
-        .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable));
+    assert!(!cleanable(&scan_root(&root)));
     let fp = proj.join("target/debug/.fingerprint/asn1_rs_derive-cd75144258b3cf23");
     fs::create_dir_all(&fp).unwrap();
     fs::write(fp.join("lib-asn1_rs_derive"), b"x").unwrap();
-    let snap = scan_root(&root);
-    assert!(
-        snap.asset_candidates
-            .values()
-            .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable),
-        "legacy rcgu with matching fingerprint+crate name should be owned: {:?}",
-        snap.projects
-            .iter()
-            .find(|p| p.name == "legacy")
-            .and_then(|p| p.rust.as_ref())
-            .map(|r| r
-                .profiles
-                .iter()
-                .flat_map(|pr| pr.rows.clone())
-                .flat_map(|row| row.reasons)
-                .collect::<Vec<_>>())
-    );
+    // Correct legacy name + fingerprint + object header => owned.
+    assert!(cleanable(&scan_root(&root)));
     // Internal crate name mismatch is rejected.
-    fs::remove_file(
-        deps.join("asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
-    )
-    .unwrap();
+    fs::remove_file(deps.join(legacy_name)).unwrap();
     fs::write(
         deps.join("asn1_rs_derive-cd75144258b3cf23.evil_crate.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
-        b"obj",
+        macho_magic,
     )
     .unwrap();
-    let snap = scan_root(&root);
-    assert!(!snap
-        .asset_candidates
-        .values()
-        .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable));
+    assert!(!cleanable(&scan_root(&root)));
+    // Correct legacy name + fingerprint but plain text content is rejected.
+    fs::remove_file(
+        deps.join("asn1_rs_derive-cd75144258b3cf23.evil_crate.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
+    )
+    .unwrap();
+    fs::write(deps.join(legacy_name), b"not an object file").unwrap();
+    assert!(!cleanable(&scan_root(&root)));
 
-    // 2) A Rust project that was never built (target dir absent) is idle, not
-    // an unknown/metadata error.
+    // Stale current-format CGU object (no incremental hardlink): requires a
+    // matching fingerprint hash AND valid object header; text is rejected.
+    fs::remove_file(deps.join(legacy_name)).unwrap();
+    let rcgu_name = "asn1_rs_derive-0000000000000000.0123456789abcdef.abc123.rcgu.o";
+    let rcgu = deps.join(rcgu_name);
+    fs::write(&rcgu, macho_magic).unwrap();
+    assert!(!cleanable(&scan_root(&root)), "hash without fingerprint");
+    let fp2 = proj.join("target/debug/.fingerprint/asn1_rs_derive-0000000000000000");
+    fs::create_dir_all(&fp2).unwrap();
+    fs::write(fp2.join("lib-asn1_rs_derive"), b"x").unwrap();
+    fs::write(&rcgu, b"plain text not object").unwrap();
+    assert!(!cleanable(&scan_root(&root)), "non-object content");
+    fs::write(&rcgu, macho_magic).unwrap();
+    assert!(
+        cleanable(&scan_root(&root)),
+        "stale CGU object with valid object header should be accepted: {:?}",
+        snap_reasons(&scan_root(&root), "legacy")
+    );
+
+    // Active-format CGU name without an incremental hardlink is rejected even
+    // when it has a valid object header.
+    let active_name = "asn1_rs_derive.00mfbn7jke8epu6ru0fdey7p6.06nz61v.rcgu.o";
+    fs::write(deps.join(active_name), macho_magic).unwrap();
+    assert!(
+        !cleanable(&scan_root(&root)),
+        "active-format CGU without hardlink evidence"
+    );
+    fs::remove_file(deps.join(active_name)).unwrap();
+
+    // Never-built Rust project (target dir absent) is idle, not unknown.
     let unbuilt = root.join("unbuilt");
     make_project(&unbuilt, "unbuilt");
     let snap = scan_root(&root);
@@ -551,4 +561,110 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
     );
     assert_eq!(r.build_state, muxlayer_cleanup::types::BuildState::Idle);
     assert_ne!(p.status, muxlayer_cleanup::types::ProjectStatus::Unknown);
+}
+
+fn snap_reasons(snap: &muxlayer_cleanup::types::ScanSnapshot, name: &str) -> Vec<String> {
+    snap.projects
+        .iter()
+        .find(|p| p.name == name)
+        .and_then(|p| p.rust.as_ref())
+        .map(|r| {
+            r.profiles
+                .iter()
+                .flat_map(|pr| pr.rows.clone())
+                .flat_map(|row| row.reasons)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn ancestor_pin_uses_pinned_cargo_and_coexisting_pin_files_are_readonly() {
+    let (Some(tc190), Some(_tc194), Some(tc195)) = (
+        toolchain_dir("1.90.0"),
+        toolchain_dir("1.94.0"),
+        toolchain_dir("1.95.0"),
+    ) else {
+        eprintln!("skip: 1.90/1.94/1.95 toolchains not all installed");
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    // Monorepo root pins 1.90; child crate has no own toolchain file.
+    fs::write(
+        root.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.90.0\"\n",
+    )
+    .unwrap();
+    let nested = root.join("nested");
+    make_project(&nested, "nested");
+    let out = build_with_toolchain(&nested, &root.join("iso-build"), &tc190, &["build"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(nested.join("target/debug/deps").is_dir());
+
+    // Explicit env forces active toolchain to 1.95: the probe must still use
+    // the ancestor-pinned 1.90 toolchain.
+    let mut env = muxlayer_cleanup::rustmod::sanitized_env();
+    let tc195_name = tc195.file_name().unwrap().to_string_lossy().to_string();
+    env.retain(|(k, _)| k != std::ffi::OsStr::new("RUSTUP_TOOLCHAIN"));
+    env.push((
+        std::ffi::OsString::from("RUSTUP_TOOLCHAIN"),
+        std::ffi::OsString::from(tc195_name),
+    ));
+    let base = muxlayer_cleanup::rustmod::probe_project_with_env(
+        &nested,
+        &nested.join("Cargo.toml"),
+        &env,
+        None,
+    );
+    assert!(base.error.is_none(), "{:?}", base.error);
+    let pin = base.pinned.as_ref().expect("ancestor pin must be detected");
+    assert_eq!(pin.resolved_version.as_deref(), Some("1.90.0"));
+    assert_eq!(pin.source_dir, root);
+    assert_eq!(base.pinned_probe_version.as_deref(), Some("1.90.0"));
+    assert!(
+        base.build_dir_from_legacy_default,
+        "metadata must come from pinned 1.90 cargo (no build_directory)"
+    );
+
+    // Scan must treat the child as verified 1.90 and open its built profile.
+    let snap = scan_root(&root);
+    let p = snap
+        .projects
+        .iter()
+        .find(|p| p.path == nested.to_string_lossy())
+        .unwrap();
+    let rust = p.rust.as_ref().unwrap();
+    assert!(
+        rust.cargo_version_verified,
+        "{:?}",
+        rust.build_state_reasons
+    );
+    assert_eq!(rust.effective_cargo_version, "1.90.0");
+    assert!(snap
+        .asset_candidates
+        .values()
+        .any(|a| a.cleanable && a.project_id.as_deref() == Some(p.id.as_str())));
+
+    // Child's own rust-toolchain.toml wins over ancestor.
+    fs::write(
+        nested.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.0\"\n",
+    )
+    .unwrap();
+    let pin =
+        muxlayer_cleanup::rustmod::resolve_pinned_toolchain(&nested, Some(&rustup_home())).unwrap();
+    assert_eq!(pin.resolved_version.as_deref(), Some("1.94.0"));
+    assert_eq!(pin.source_dir, nested);
+
+    // Both files in same directory: ambiguous => read-only, never guess.
+    fs::write(nested.join("rust-toolchain"), "1.95.0\n").unwrap();
+    let pin =
+        muxlayer_cleanup::rustmod::resolve_pinned_toolchain(&nested, Some(&rustup_home())).unwrap();
+    assert!(pin.is_usable().is_none());
+    assert!(pin.error.is_some());
 }

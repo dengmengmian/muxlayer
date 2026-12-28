@@ -650,7 +650,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                         }
                         onRefresh={() => void refreshRepo(group.repoRoot)}
                         refreshBusy={refreshing === "repo"}
-                        refreshDisabled={!scan || scanning || !!refreshing}
+                        refreshDisabled={!snapshotUsable}
                       >
                         {group.items.map((w) => {
                           const ids = selectableIdsFor(w);

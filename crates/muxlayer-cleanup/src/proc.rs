@@ -7,8 +7,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,11 +29,18 @@ pub struct CmdOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub spawn_error: Option<String>,
+    /// True when stdout or stderr exceeded the capture cap and bytes were
+    /// dropped. Truncated output is never considered a successful probe.
+    pub truncated: bool,
 }
 
 impl CmdOutput {
     pub fn ok(&self) -> bool {
-        !self.timed_out && !self.cancelled && self.spawn_error.is_none() && self.status == Some(0)
+        !self.timed_out
+            && !self.cancelled
+            && !self.truncated
+            && self.spawn_error.is_none()
+            && self.status == Some(0)
     }
 
     pub fn stdout_lossy(&self) -> String {
@@ -44,8 +52,13 @@ impl CmdOutput {
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R, cap: usize) -> Receiver<Vec<u8>> {
+fn spawn_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    cap: usize,
+) -> (Receiver<Vec<u8>>, Arc<AtomicBool>) {
     let (tx, rx) = mpsc::channel();
+    let truncated = Arc::new(AtomicBool::new(false));
+    let truncated_flag = truncated.clone();
     thread::spawn(move || {
         let mut sent = 0usize;
         let mut buf = [0u8; 8192];
@@ -55,17 +68,23 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R, cap: usize) -> Receiver
                 Ok(n) => {
                     if sent < cap {
                         let take = (cap - sent).min(n);
+                        if take < n {
+                            truncated_flag.store(true, Ordering::Relaxed);
+                        }
                         if tx.send(buf[..take].to_vec()).is_err() {
                             break;
                         }
                         sent += take;
+                    } else {
+                        // Keep draining so the child never blocks on a full pipe.
+                        truncated_flag.store(true, Ordering::Relaxed);
                     }
                 }
                 Err(_) => break,
             }
         }
     });
-    rx
+    (rx, truncated)
 }
 
 /// Collect already-captured chunks without waiting forever for a pipe that
@@ -165,8 +184,20 @@ pub fn run_command_cancellable(
         }
     };
     place_in_own_process_group(&child);
-    let stdout_reader = child.stdout.take().map(|p| spawn_reader(p, max_output));
-    let stderr_reader = child.stderr.take().map(|p| spawn_reader(p, max_output));
+    let (stdout_reader, stdout_truncated) = match child.stdout.take() {
+        Some(p) => {
+            let (rx, f) = spawn_reader(p, max_output);
+            (Some(rx), Some(f))
+        }
+        None => (None, None),
+    };
+    let (stderr_reader, stderr_truncated) = match child.stderr.take() {
+        Some(p) => {
+            let (rx, f) = spawn_reader(p, max_output);
+            (Some(rx), Some(f))
+        }
+        None => (None, None),
+    };
     let start = Instant::now();
     let mut timed_out = false;
     let mut cancelled = false;
@@ -204,6 +235,14 @@ pub fn run_command_cancellable(
     let grace = Duration::from_millis(800);
     let stdout = collect_reader(stdout_reader, grace);
     let stderr = collect_reader(stderr_reader, grace);
+    let truncated = stdout_truncated
+        .as_ref()
+        .map(|f| f.load(Ordering::Relaxed))
+        .unwrap_or(false)
+        || stderr_truncated
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false);
     CmdOutput {
         status,
         timed_out,
@@ -211,6 +250,7 @@ pub fn run_command_cancellable(
         stdout,
         stderr,
         spawn_error: None,
+        truncated,
     }
 }
 
@@ -224,6 +264,35 @@ mod tests {
             .iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)))
             .collect()
+    }
+
+    #[test]
+    fn oversized_output_is_flagged_truncated_and_not_ok() {
+        let out = run_command(
+            OsStr::new("/bin/sh"),
+            &[
+                OsString::from("-c"),
+                OsString::from("yes 0123456789 | head -c 5000"),
+            ],
+            None,
+            &env_of(&[("PATH", "/usr/bin:/bin")]),
+            Duration::from_secs(5),
+            100,
+        );
+        assert_eq!(out.status, Some(0));
+        assert!(out.truncated);
+        assert!(!out.ok());
+        assert_eq!(out.stdout.len(), 100);
+        let small = run_command(
+            OsStr::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from("printf ok")],
+            None,
+            &env_of(&[("PATH", "/usr/bin:/bin")]),
+            Duration::from_secs(5),
+            100,
+        );
+        assert!(!small.truncated);
+        assert!(small.ok());
     }
 
     #[test]
@@ -272,7 +341,10 @@ mod tests {
             Duration::from_secs(5),
             1024,
         );
-        assert!(out.ok(), "{out:?}");
+        // Output beyond the cap is drained without deadlocking the child, but
+        // the result is flagged truncated and never treated as a valid probe.
+        assert!(out.truncated, "{out:?}");
+        assert!(!out.ok(), "{out:?}");
         assert_eq!(out.stdout.len(), 1024);
     }
 

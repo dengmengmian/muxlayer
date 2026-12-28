@@ -458,7 +458,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         scanLoading: false,
         selected: new Set<string>(),
         partialScan: null,
+        plan: null,
+        planDialogOpen: false,
+        planError: null,
       });
+      await get().refreshStatus();
     } catch (error) {
       set({ scanError: cleanupErrorText(error) });
     } finally {
@@ -478,7 +482,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         scanLoading: false,
         selected: new Set<string>(),
         partialScan: null,
+        plan: null,
+        planDialogOpen: false,
+        planError: null,
       });
+      await get().refreshStatus();
     } catch (error) {
       set({ scanError: cleanupErrorText(error) });
     } finally {
@@ -498,7 +506,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         scanLoading: false,
         selected: new Set<string>(),
         partialScan: null,
+        plan: null,
+        planDialogOpen: false,
+        planError: null,
       });
+      await get().refreshStatus();
     } catch (error) {
       set({ scanError: cleanupErrorText(error) });
     } finally {
@@ -518,7 +530,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         scanLoading: false,
         selected: new Set<string>(),
         partialScan: null,
+        plan: null,
+        planDialogOpen: false,
+        planError: null,
       });
+      await get().refreshStatus();
     } catch (error) {
       set({ scanError: cleanupErrorText(error) });
     } finally {
