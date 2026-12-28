@@ -157,6 +157,7 @@ export interface Profile {
     lan_auth_ref?: string | null;
     system_proxy: boolean;
     auto_connect: boolean;
+    local_on_launch?: boolean;
     tun_enabled: boolean;
     transparent_enabled?: boolean;
   };
@@ -176,6 +177,9 @@ export interface Profile {
     default_target: Target;
     probe_target: string;
     probe_interval_seconds: number;
+    fallback_direct?: boolean;
+    auto_select?: boolean;
+    smart_defaults?: boolean;
   };
   subscriptions: Subscription[];
   ai_routing: AiRoutingConfig;
@@ -256,6 +260,7 @@ export interface ConnectionStats {
 }
 
 export interface NetworkOverview {
+  proxy_traffic?: { at_ms: number; down: number; up: number }[];
   profile_id: string;
   profile_name: string;
   revision: number;
@@ -290,6 +295,12 @@ export interface GatewayProbe {
 }
 
 export interface ProxyNodeView {
+  health?: {
+    down: boolean;
+    latency_ms: number | null;
+    reason?: string | null;
+    checked_at_ms?: number;
+  } | null;
   id: string;
   label: string;
   protocol: string;
@@ -324,6 +335,22 @@ export interface SubscriptionView {
 }
 
 export interface ProxyCenterView {
+  recovery?: {
+    state:
+      | "checking"
+      | "healthy"
+      | "switched"
+      | "fallback"
+      | "blocked"
+      | "direct"
+      | "partial"
+      | "unverified";
+    node?: string | null;
+    latency_ms?: number | null;
+    candidates: number;
+    unavailable: number;
+    reason?: string | null;
+  } | null;
   profile_id: string;
   profile_name: string;
   revision: number;
@@ -400,6 +427,7 @@ export interface AppPolicyView {
 }
 
 export interface ObservedAppSummary {
+  active_exits?: string[];
   app_key: string;
   label: string;
   active_connections: number;
@@ -808,6 +836,8 @@ export interface AiConnectionLink {
 }
 
 export interface AiCorrelation {
+  routing_enabled?: boolean;
+  model?: string | null;
   request_id: string;
   client: string;
   route: string;
@@ -1182,4 +1212,29 @@ export interface TakeoverView {
     can_retry: boolean;
     detail?: string | null;
   };
+}
+
+export interface DiagnosticCheck {
+  key:
+    | "internet"
+    | "dns"
+    | "local"
+    | "automatic"
+    | "compatibility"
+    | "node"
+    | "access"
+    | "rules";
+  state: "normal" | "warning" | "error" | "skipped" | "unknown";
+  reason: string;
+  action?:
+    | "dns"
+    | "start"
+    | "startup"
+    | "proxy"
+    | "connections"
+    | "takeover"
+    | "extensions"
+    | "rules"
+    | null;
+  evidence: Record<string, unknown>;
 }

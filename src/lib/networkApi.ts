@@ -1,5 +1,7 @@
 // Network Center API client. Rust commands exchange JSON strings so the
 // profile/runtime models stay defined in one place (crates/muxlayer-network).
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { listen } from "@tauri-apps/api/event";
 import { commands } from "./bindings";
 import type { Result } from "./bindings";
 import type { AppError } from "./api";
@@ -8,6 +10,7 @@ import type {
   AppsView,
   ConnectOutcome,
   CoexistenceView,
+  DiagnosticCheck,
   DnsLookupResult,
   DnsStateView,
   ExportView,
@@ -81,6 +84,34 @@ async function unwrapValue<T>(
 }
 
 export const networkApi = {
+  diagnose: async (
+    runId: string,
+    progress: (item: DiagnosticCheck) => void,
+    signal: AbortSignal
+  ) => {
+    const unlisten = await listen<{ id: string; check: DiagnosticCheck }>(
+      "network://diagnosis",
+      ({ payload }) => {
+        if (!signal.aborted && payload.id === runId) progress(payload.check);
+      },
+      {
+        target: {
+          kind: "WebviewWindow",
+          label: getCurrentWebviewWindow().label,
+        },
+      }
+    );
+    try {
+      if (signal.aborted) return [];
+      return await unwrapJson<DiagnosticCheck[]>(
+        commands.networkDiagnose(runId)
+      );
+    } finally {
+      unlisten();
+    }
+  },
+  cancelDiagnosis: (runId: string) =>
+    unwrapValue(commands.networkCancelDiagnosis(runId)),
   overview: () => unwrapJson<NetworkOverview>(commands.networkOverview()),
   proxyCenter: () => unwrapJson<ProxyCenterView>(commands.networkProxyCenter()),
   appsView: () => unwrapJson<AppsView>(commands.networkAppsView()),

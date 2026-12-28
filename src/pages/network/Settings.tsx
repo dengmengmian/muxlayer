@@ -6,6 +6,7 @@ import {
   Dialog,
   Field,
   UnsavedGuard,
+  useConfirm,
   LoadFailed,
   Loading,
   Notice,
@@ -13,6 +14,7 @@ import {
   Tag,
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
+import { LocalProxyPort, parsePort, PortConflict } from "./LocalProxyPort";
 import { useI18n } from "@/lib/i18n";
 import type { NetworkOverview, Profile } from "@/types/network";
 import {
@@ -21,6 +23,7 @@ import {
   Panel,
   useLocalize,
   useNetworkChanged,
+  notifyNetworkChanged,
   useResource,
   useSubmit,
 } from "./shared";
@@ -44,6 +47,9 @@ interface SettingsForm {
   mixed_port: string;
   system_proxy: boolean;
   auto_connect: boolean;
+  local_on_launch: boolean;
+  auto_select: boolean;
+  fallback_direct: boolean;
   probe_target: string;
   probe_interval: string;
 }
@@ -53,11 +59,28 @@ function toForm(profile: Profile): SettingsForm {
     mixed_port: String(profile.inbound.mixed_port),
     system_proxy: profile.inbound.system_proxy,
     auto_connect: profile.inbound.auto_connect,
+    local_on_launch: !!profile.inbound.local_on_launch,
+    auto_select: profile.runtime.auto_select ?? true,
+    fallback_direct: profile.runtime.fallback_direct ?? false,
     probe_target: profile.runtime.probe_target,
     probe_interval: String(profile.runtime.probe_interval_seconds),
   };
 }
 
+export function terminalCommand(listen?: string | null) {
+  return listen && !listen.endsWith(":0")
+    ? [
+        `export HTTP_PROXY=http://${listen}`,
+        `export HTTPS_PROXY=http://${listen}`,
+        `export ALL_PROXY=socks5h://${listen}`,
+        `export NO_PROXY=localhost,127.0.0.1,::1`,
+        `export http_proxy=http://${listen}`,
+        `export https_proxy=http://${listen}`,
+        `export all_proxy=socks5h://${listen}`,
+        `export no_proxy=localhost,127.0.0.1,::1`,
+      ].join("\n")
+    : null;
+}
 export function Settings({
   section,
   overview,
@@ -69,6 +92,8 @@ export function Settings({
   const localize = useLocalize();
   const res = useResource(loadSettings, 0);
   const submit = useSubmit();
+  const [ask, confirmation] = useConfirm();
+  const [serviceWarnings, warn] = useState<string[]>([]);
   const [draft, setDraft] = useState<SettingsForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [newName, setNewName] = useState<string | null>(null);
@@ -106,14 +131,11 @@ export function Settings({
     ? profile.import_issues
     : profile.import_issues.slice(0, 4);
 
+  const port = parsePort(form.mixed_port);
   const save = async () => {
+    if (port === null) return;
     setFormError(null);
-    const port = Number(form.mixed_port);
     const interval = Number(form.probe_interval);
-    if (!Number.isInteger(port) || port < 0 || port > 65535) {
-      setFormError(t("net.validation.port_range"));
-      return;
-    }
     if (!Number.isInteger(interval) || interval < 5 || interval > 86400) {
       setFormError(t("net.validation.probe_interval"));
       return;
@@ -129,9 +151,12 @@ export function Settings({
         mixed_port: port,
         system_proxy: form.system_proxy,
         auto_connect: form.auto_connect,
+        local_on_launch: form.local_on_launch,
       },
       runtime: {
         ...profile.runtime,
+        auto_select: form.auto_select,
+        fallback_direct: form.fallback_direct,
         probe_target: form.probe_target.trim(),
         probe_interval_seconds: interval,
       },
@@ -142,7 +167,7 @@ export function Settings({
     );
     if (ok) {
       setDraft(null);
-      refresh();
+      notifyNetworkChanged();
     }
   };
 
@@ -214,20 +239,15 @@ export function Settings({
 
   const listen =
     overview?.gateway.state === "running" ? overview.gateway.listen : null;
-  const terminalEnv =
-    listen && !listen.endsWith(":0")
-      ? [
-          `export HTTP_PROXY=http://${listen}`,
-          `export HTTPS_PROXY=http://${listen}`,
-          `export ALL_PROXY=socks5h://${listen}`,
-          `export NO_PROXY=localhost,127.0.0.1,::1`,
-          `export http_proxy=http://${listen}`,
-          `export https_proxy=http://${listen}`,
-          `export all_proxy=socks5h://${listen}`,
-          `export no_proxy=localhost,127.0.0.1,::1`,
-        ].join("\n")
-      : null;
-
+  const terminalEnv = terminalCommand(listen);
+  const running = overview?.gateway.state === "running";
+  const toggle = async () => {
+    await submit.run(async () => {
+      const result = await networkApi.setConnected(!running, false);
+      warn(result.warnings);
+      notifyNetworkChanged();
+    });
+  };
   return (
     <div className="flex flex-col gap-4">
       <UnsavedGuard dirty={draft !== null} />
@@ -338,7 +358,7 @@ export function Settings({
               <Button
                 kind="primary"
                 busy={submit.busy}
-                disabled={!draft}
+                disabled={!draft || port === null}
                 onClick={() => void save()}
               >
                 {t("net.settings.save_basic")}
@@ -346,24 +366,105 @@ export function Settings({
             </>
           }
         >
-          <Field label={t("net.settings.port")}>
-            {({ id }) => (
-              <input
-                id={id}
-                className="form-input w-[120px]"
-                inputMode="numeric"
-                value={form.mixed_port}
-                onChange={(e) =>
-                  setDraft({ ...form, mixed_port: e.target.value })
+          <div className="flex flex-col gap-2">
+            <h3 className="font-semibold">{t("net.recovery.title")}</h3>
+            <label className="flex items-center justify-between gap-2 py-2">
+              {t("net.settings.auto_connect")}
+              <Switch
+                label={t("net.settings.auto_connect")}
+                checked={form.auto_connect || form.local_on_launch}
+                onChange={(checked) =>
+                  setDraft({
+                    ...form,
+                    auto_connect: checked,
+                    local_on_launch: false,
+                  })
                 }
               />
+            </label>
+            <label className="flex items-center justify-between gap-2 py-2">
+              {t("net.recovery.select")}
+              <Switch
+                label={t("net.recovery.select")}
+                checked={form.auto_select}
+                onChange={(auto_select) => setDraft({ ...form, auto_select })}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 py-2">
+              {t("net.recovery.policy")}
+              <select
+                aria-label={t("net.recovery.policy")}
+                className="form-input max-w-[156px] text-right"
+                value={form.fallback_direct ? "direct" : "block"}
+                onChange={(e) =>
+                  setDraft({
+                    ...form,
+                    fallback_direct: e.target.value === "direct",
+                  })
+                }
+              >
+                <option value="direct">{t("net.recovery.direct")}</option>
+                <option value="block">{t("net.recovery.block")}</option>
+              </select>
+            </label>
+            <p className="text-xs leading-5 text-text-secondary">
+              {t(
+                form.fallback_direct
+                  ? "net.recovery.warn"
+                  : "net.recovery.strict"
+              )}
+            </p>
+            {res.data?.takeover && (
+              <div className="flex flex-col gap-1 rounded-lg bg-card-secondary p-3 text-xs leading-5 text-text-secondary">
+                <span>
+                  {t("net.home.savedMethod")}{" "}
+                  {t(`net.takeover.mode.${res.data.takeover.configured_mode}`)}
+                  {" · "}
+                  {t("net.home.inUse")}{" "}
+                  {t(
+                    res.data.takeover.active_mode === "none"
+                      ? "net.disabled"
+                      : `net.takeover.mode.${res.data.takeover.active_mode}`
+                  )}
+                </span>
+                <span>
+                  {t(
+                    form.auto_connect &&
+                      res.data.takeover.configured_mode === "local_proxy"
+                      ? "net.home.localOnlyHint"
+                      : form.auto_connect
+                        ? "net.takeover.auto_connect_on"
+                        : form.local_on_launch
+                          ? "net.home.localOnlyHint"
+                          : "net.takeover.auto_connect_off"
+                  )}
+                </span>
+                <Link to="/network/takeover" className="link">
+                  {t("net.tab.takeover")} →
+                </Link>
+              </div>
             )}
-          </Field>
+          </div>
+          <h3 className="border-t border-border pt-4 font-semibold">
+            {t("net.home.listener")}
+          </h3>
+          <LocalProxyPort
+            value={form.mixed_port}
+            onChange={(mixed_port) => setDraft({ ...form, mixed_port })}
+          />
+          <PortConflict
+            port={profile.inbound.mixed_port}
+            address={
+              res.data.takeover.proxy_service.running && !res.error
+                ? res.data.takeover.proxy_service.listen
+                : null
+            }
+          />
           <Field label={t("net.settings.probe")}>
             {({ id }) => (
               <input
                 id={id}
-                className="form-input font-mono text-xs"
+                className="form-input max-w-[240px] text-right font-mono text-xs"
                 value={form.probe_target}
                 onChange={(e) =>
                   setDraft({ ...form, probe_target: e.target.value })
@@ -375,7 +476,7 @@ export function Settings({
             {({ id }) => (
               <input
                 id={id}
-                className="form-input w-[120px]"
+                className="form-input max-w-[156px] text-right"
                 inputMode="numeric"
                 value={form.probe_interval}
                 onChange={(e) =>
@@ -384,72 +485,72 @@ export function Settings({
               />
             )}
           </Field>
-          <div className="flex flex-col gap-2">
-            <label className="flex items-center gap-2">
-              <Switch
-                label={t("net.settings.auto_connect")}
-                checked={form.auto_connect}
-                onChange={(checked) =>
-                  setDraft({ ...form, auto_connect: checked })
-                }
-              />
-              {t("net.settings.auto_connect")}
-            </label>
-            {res.data?.takeover && (
-              <div className="flex flex-col gap-1 rounded-lg bg-card-secondary p-3 text-xs leading-5 text-text-secondary">
-                <span>
-                  {t(`net.takeover.mode.${res.data.takeover.configured_mode}`)}
-                  {" · "}
-                  {t(
-                    res.data.takeover.active_mode === "none"
-                      ? "net.proxy.recovery_protection_state.idle"
-                      : `net.takeover.mode.${res.data.takeover.active_mode}`
-                  )}
-                </span>
-                <span>
-                  {t(
-                    form.auto_connect
-                      ? "net.takeover.auto_connect_on"
-                      : "net.takeover.auto_connect_off"
-                  )}
-                </span>
-                <Link to="/network/takeover" className="link">
-                  {t("net.tab.takeover")} →
-                </Link>
-              </div>
-            )}
-          </div>
           <div className="flex flex-col gap-1.5 rounded-lg bg-card-secondary p-3 text-xs">
             <div>
               <Tag>{t("net.disabled")}</Tag> {t("net.settings.lan")} —{" "}
               {t("net.settings.lan_disabled")}
             </div>
-            <Link to="/network/takeover" className="link">
-              {t("net.tab.takeover")} →
-            </Link>
           </div>
           {formError && <Notice tone="bad">{formError}</Notice>}
         </Panel>
       )}
 
-      {section === "terminal" && overview && (
+      {confirmation}
+      {section === "startup" && overview && (
         <Panel
           title={t("net.settings.terminal_env")}
           actions={
-            terminalEnv && (
-              <CopyAction
-                text={terminalEnv}
-                label={t("net.settings.copy_env")}
-              />
-            )
+            <>
+              <Button
+                busy={submit.busy}
+                disabled={
+                  !!draft ||
+                  !["running", "disabled", "failed"].includes(
+                    overview.gateway.state
+                  )
+                }
+                onClick={() =>
+                  running
+                    ? ask({
+                        title: t("net.takeover.service_stop"),
+                        body: t("net.takeover.service_note_stop"),
+                        confirmLabel: t("net.takeover.service_stop"),
+                        run: toggle,
+                      })
+                    : void toggle()
+                }
+              >
+                {t(
+                  running
+                    ? "net.takeover.service_stop"
+                    : "net.takeover.service_start"
+                )}
+              </Button>
+              {terminalEnv && (
+                <CopyAction
+                  text={terminalEnv}
+                  label={t("net.settings.copy_env")}
+                />
+              )}
+            </>
           }
         >
+          {serviceWarnings.length > 0 && (
+            <Notice tone="warn">
+              {serviceWarnings.map(localize).join(" · ")}
+            </Notice>
+          )}
           {terminalEnv ? (
             <pre className="overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
               {terminalEnv}
             </pre>
           ) : (
             <Notice tone="neutral">
+              <span>
+                {t("net.proxy.local_state", {
+                  state: t(`net.state.${overview.gateway.state}`),
+                })}
+              </span>{" "}
               <Link className="link" to="/network/proxy">
                 {t("net.settings.terminal_hint")}
               </Link>
@@ -459,7 +560,7 @@ export function Settings({
       )}
 
       {section === "diagnostics" && overview && (
-        <Panel title={t("net.settings.diagnostics")}>
+        <Panel title={t("net.check.more")}>
           {startupWarnings.map((message, index) => (
             <Notice key={index} tone="warn">
               {localize(message)}

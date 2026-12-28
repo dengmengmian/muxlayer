@@ -5,7 +5,7 @@
 import type { PetType } from "@/types/pet";
 import { buildSystemPrompt } from "./personas";
 import { buildMemoryString } from "./petMemory";
-import { petProactiveChat } from "@/lib/api";
+import { getPetSettings, petProactiveChat } from "@/lib/api";
 
 type Locale = "en" | "zh";
 
@@ -148,6 +148,12 @@ export async function extractMemoryLLM(
   reply: string,
   memory: Record<string, string>
 ): Promise<Record<string, string> | null> {
+  // 手动聊天不受开关限制，回复回来时重新确认后台提取是否还允许。
+  const settings = await getPetSettings().catch((error) => {
+    console.error("Failed to check pet settings for memory extraction", error);
+    return null;
+  });
+  if (!settings?.visible || !settings.proactive_enabled) return null;
   const raw = await petGenerate(
     petType,
     locale,

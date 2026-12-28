@@ -187,6 +187,7 @@ pub fn attempt_started(request_id: &str, index: i64, candidate: &ProviderCandida
         &candidate.provider_name,
         &[],
     );
+    muxlayer_network::ai::request_model(request_id, &candidate.model);
     update(request_id, |e| {
         e.attempt_started = Instant::now();
         e.request.phase = if e.request.abandoned.is_empty() {

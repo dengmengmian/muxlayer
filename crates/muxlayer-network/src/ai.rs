@@ -19,6 +19,7 @@ pub trait AiHooks: Send + Sync {
         provider_name: &str,
         provider_hosts: &[String],
     );
+    fn ai_model(&self, request_id: &str, model: &str);
     fn ai_finished(&self, request_id: &str);
 }
 
@@ -55,6 +56,10 @@ pub fn request_selection(
     provider_hosts: &[String],
 ) {
     with_hooks(|hooks| hooks.ai_selection(request_id, provider_id, provider_name, provider_hosts));
+}
+
+pub fn request_model(request_id: &str, model: &str) {
+    with_hooks(|hooks| hooks.ai_model(request_id, model));
 }
 
 pub fn request_finished(request_id: &str) {

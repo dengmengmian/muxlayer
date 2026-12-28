@@ -9,6 +9,7 @@
   "packageManager": "pnpm@11.27.1",
   "scripts": {
     "dev": "vite",
+    "dev:macos": "bash scripts/build-macos-dev.sh",
     "build": "pnpm provider:catalog:check && tsc && vite build",
     "preview": "vite preview",
     "provider:catalog:generate": "node scripts/generate-provider-catalog.mjs",

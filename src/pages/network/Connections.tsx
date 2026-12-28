@@ -31,6 +31,7 @@ type Tab = "all" | "controlled" | "observed" | "history";
 
 type SourceFilter =
   | "all"
+  | "ai"
   | "transparent"
   | "tun"
   | "mixed"
@@ -51,7 +52,12 @@ function ingressKey(ingress: string): string {
   return ingress;
 }
 
-function matchesSourceFilter(ingress: string, filter: SourceFilter): boolean {
+function matchesSourceFilter(
+  ingress: string,
+  filter: SourceFilter,
+  policy?: string | null
+): boolean {
+  if (filter === "ai") return policy === "ai_gateway";
   switch (filter) {
     case "all":
       return true;
@@ -204,7 +210,7 @@ export function Connections({
   const sourceGatewayRows = useMemo(
     () =>
       gatewayRows.filter((conn) =>
-        matchesSourceFilter(conn.ingress, sourceFilter)
+        matchesSourceFilter(conn.ingress, sourceFilter, conn.app_policy_id)
       ),
     [gatewayRows, sourceFilter]
   );
@@ -304,7 +310,8 @@ export function Connections({
   const observed = filteredSystem(systemRows);
   const allObserved = sourceFilter === "all" ? observed : [];
   const failures = filteredFailures(gatewayFailures);
-  const allGateway = queryActive ? [...active, ...closed] : active;
+  const allGateway =
+    queryActive || sourceFilter === "ai" ? [...active, ...closed] : active;
   const tabOptions: (readonly [Tab, string])[] = [
     [
       "all",
@@ -347,6 +354,11 @@ export function Connections({
       className={`cursor-pointer border-t border-border hover:bg-hover ${
         selectedKey === `g:${conn.id}` ? "bg-selected" : ""
       }`}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && e.key === "Enter")
+          e.currentTarget.click();
+      }}
       onClick={() => setSelectedKey(`g:${conn.id}`)}
     >
       <td className="max-w-[150px] px-2 py-1.5">
@@ -363,16 +375,18 @@ export function Connections({
         <span className="block truncate">
           {conn.domain ?? conn.target_host}:{conn.target_port}
         </span>
-        {conn.dns_path && (
-          <span className="block truncate text-[11px] text-text-muted">
-            {conn.dns_path}
-          </span>
-        )}
       </td>
       <td className="max-w-[110px] truncate px-2 py-1.5 text-xs">
         {conn.outbound_label ?? t("net.connections.exit_unknown")}
       </td>
       <td className="whitespace-nowrap px-2 py-1.5">
+        <span className="block text-xs tabular-nums">
+          ↑ {formatBytes(conn.upload_bytes)} ↓{" "}
+          {formatBytes(conn.download_bytes)}
+        </span>
+        <span className="mr-2 text-xs text-text-secondary">
+          {formatTime(conn.started_at_ms)}
+        </span>
         <Tag tone={statusTone(conn.status)}>
           {t(`net.connections.status.${statusKey(conn.status)}`, conn.status)}
         </Tag>
@@ -415,14 +429,15 @@ export function Connections({
       className={`cursor-pointer border-t border-border hover:bg-hover ${
         selectedKey === `s:${conn.id}` ? "bg-selected" : ""
       }`}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.click();
+      }}
       onClick={() => setSelectedKey(`s:${conn.id}`)}
     >
       <td className="max-w-[150px] px-2 py-1.5">
         <span className="block truncate">
           {conn.app_label ?? conn.process_name ?? t("net.unknown")}
-        </span>
-        <span className="block text-[11px] text-text-muted">
-          PID {conn.pid ?? "—"}
         </span>
       </td>
       <td className="max-w-[190px] px-2 py-1.5">
@@ -448,7 +463,17 @@ export function Connections({
         </span>
       </td>
       <td className="whitespace-nowrap px-2 py-1.5 text-xs">
-        <span className="block">{conn.transport.toUpperCase()}</span>
+        <span className="block text-xs">
+          {conn.upload_bytes || conn.download_bytes
+            ? "↑ " +
+              formatBytes(conn.upload_bytes) +
+              " ↓ " +
+              formatBytes(conn.download_bytes)
+            : "—"}
+        </span>
+        <span className="text-xs text-text-secondary">
+          {conn.started_at_ms ? formatTime(conn.started_at_ms) : "—"}
+        </span>
         <span className="block text-[11px] text-text-muted">{conn.state}</span>
       </td>
       <td className="whitespace-nowrap px-2 py-1.5 text-xs text-text-secondary">
@@ -524,6 +549,7 @@ export function Connections({
             <option value="all">
               {t("net.connections.source_filter.all")}
             </option>
+            <option value="ai">{t("net.home.ai")}</option>
             <option value="transparent">
               {t("net.connections.source_filter.transparent")}
             </option>
@@ -629,7 +655,7 @@ export function Connections({
                                 {t("net.connections.outbound")}
                               </th>
                               <th className="px-2 py-2 font-medium">
-                                {t("net.connections.state")}
+                                {t("net.connections.trafficTime")}
                               </th>
                               <th className="px-2 py-2 font-medium">
                                 {t("net.connections.source_col")}
@@ -672,7 +698,7 @@ export function Connections({
                           {t("net.connections.outbound")}
                         </th>
                         <th className="px-2 py-2 font-medium">
-                          {t("net.connections.state")}
+                          {t("net.connections.trafficTime")}
                         </th>
                         <th className="px-2 py-2 font-medium">
                           {t("net.connections.source_col")}
@@ -710,7 +736,7 @@ export function Connections({
                           {t("net.connections.outbound")}
                         </th>
                         <th className="px-2 py-2 font-medium">
-                          {t("net.connections.state")}
+                          {t("net.connections.trafficTime")}
                         </th>
                         <th className="px-2 py-2 font-medium">
                           {t("net.connections.source_col")}
@@ -746,7 +772,7 @@ export function Connections({
                               {t("net.connections.outbound")}
                             </th>
                             <th className="px-2 py-2 font-medium">
-                              {t("net.connections.state")}
+                              {t("net.connections.trafficTime")}
                             </th>
                             <th className="px-2 py-2 font-medium">
                               {t("net.connections.source_col")}
@@ -858,15 +884,22 @@ export function Connections({
                   {t("net.connections.jump_process")} →
                 </Link>
               )}
-              {selectedGateway.app_key && (
-                <Link
-                  to={`/network/apps?app=${encodeURIComponent(selectedGateway.app_key)}`}
-                  className="link text-xs"
-                >
-                  {t("net.connections.jump_app")} →
-                </Link>
-              )}
+              {selectedGateway.app_key &&
+                selectedGateway.app_policy_id !== "ai_gateway" && (
+                  <Link
+                    to={`/network/apps?app=${encodeURIComponent(selectedGateway.app_key)}`}
+                    className="link text-xs"
+                  >
+                    {t("net.connections.jump_app")} →
+                  </Link>
+                )}
             </InspectorSection>
+            {selectedGateway.app_policy_id === "ai_gateway" && (
+              <RelatedRequests
+                key={selectedGateway.id}
+                connection={selectedGateway}
+              />
+            )}
             <InspectorSection title={t("net.connections.path")}>
               <KeyValue label={t("net.connections.rule")}>
                 {selectedGateway.rule_label ?? "—"}
@@ -891,7 +924,8 @@ export function Connections({
                 </Link>
               ) : (
                 selectedGateway.rule_id &&
-                !selectedGateway.rule_id.startsWith("app:") && (
+                !selectedGateway.rule_id.startsWith("app:") &&
+                !selectedGateway.rule_id.startsWith("ai_host_") && (
                   <Link
                     to={`/network/rules?focus=${encodeURIComponent(selectedGateway.rule_id)}`}
                     className="link text-xs"
@@ -1083,5 +1117,42 @@ export function Connections({
         )}
       </div>
     </div>
+  );
+}
+
+function RelatedRequests({ connection }: { connection: GatewayConnection }) {
+  const { t } = useI18n();
+  const res = useResource(networkApi.aiView, 3000);
+  const requests = res.data?.correlations.filter((request) =>
+    request.connections.some(
+      (link) =>
+        link.connection_id === connection.id &&
+        link.target_host === connection.target_host &&
+        link.target_port === connection.target_port
+    )
+  );
+  return (
+    <InspectorSection title={t("net.home.ai")}>
+      {res.error ? (
+        <Notice tone="warn">{res.error}</Notice>
+      ) : !requests ? (
+        <Loading />
+      ) : requests.length === 0 ? (
+        <p>{t("net.ai.no_requests")}</p>
+      ) : (
+        <>
+          <p className="text-xs text-text-secondary">{t("net.ai.caution")}</p>
+          {requests.map((request) => (
+            <Link
+              key={request.request_id}
+              className="link block break-all text-xs"
+              to={`/requests?request=${encodeURIComponent(request.request_id)}`}
+            >
+              {request.request_id} · {request.model ?? request.provider_name} →
+            </Link>
+          ))}
+        </>
+      )}
+    </InspectorSection>
   );
 }

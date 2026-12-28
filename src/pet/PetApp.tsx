@@ -5,7 +5,7 @@ import {
   LogicalPosition,
   LogicalSize,
 } from "@tauri-apps/api/window";
-import { events } from "@/lib/bindings";
+import { events, type PetSettings } from "@/lib/bindings";
 import {
   getPetSettings,
   updatePetSettings,
@@ -86,7 +86,13 @@ const compactNumber = (n: number) => {
 };
 
 export function PetApp() {
-  const [petType, setPetType] = useState<PetType>("robot");
+  const [settings, setSettings] = useState<PetSettings | null>(null);
+  const petType = (settings?.pet_type ?? "robot") as PetType;
+  const visible = settings?.visible === true;
+  const proactive = visible && settings.proactive_enabled;
+  const [memoryLoaded, setMemoryLoaded] = useState(false);
+  const settingsLoaded = settings !== null;
+  const startupChecked = useRef(false);
   const [gatewayState, setGatewayState] = useState<
     "running" | "stopped" | "active"
   >("stopped");
@@ -192,10 +198,24 @@ export function PetApp() {
   }, [petType]);
 
   useEffect(() => {
-    getPetSettings()
-      .then((s) => setPetType(s.pet_type as PetType))
-      .catch(() => {});
+    // 先订阅再读快照，避免启动时较晚返回的旧设置覆盖隐藏事件。
+    let disposed = false;
+    const listener = events.petSettingsChanged.listen(({ payload }) => {
+      if (!disposed) setSettings(payload);
+    });
+    void listener
+      .then(() => getPetSettings())
+      .then((initial) => {
+        if (!disposed) setSettings((current) => current ?? initial);
+      })
+      .catch((error) => console.error("Failed to load pet settings", error));
+    return () => {
+      disposed = true;
+      void listener.then((stop) => stop());
+    };
+  }, []);
 
+  useEffect(() => {
     // 载入持久化的聊天历史,重启后气泡聊天仍带上下文,也和主窗口聊天页共享
     getPetChatHistory()
       .then((raw) => {
@@ -210,51 +230,55 @@ export function PetApp() {
         } catch {
           memoryRef.current = {};
         }
-        // Startup greeting (delayed so window renders first)
-        setTimeout(async () => {
-          const name = memoryRef.current.name;
-          const topic = memoryRef.current.topic;
-          const topicAt = Date.parse(memoryRef.current._topic_at ?? "");
-          const topicFresh =
-            !Number.isNaN(topicAt) &&
-            Date.now() - topicAt < 7 * 24 * 60 * 60 * 1000;
-          // 本地兜底问候:LLM 不可用(网关没开等)时用它。
-          const base =
-            topic && topicFresh && Math.random() < 0.6
-              ? topicGreeting(topic, locale)
-              : getGreeting(gatewayStateRef.current, locale);
-          const fallback = name
-            ? locale === "zh"
-              ? `${name}，${base}`
-              : `Hey ${name}! ${base}`
-            : base;
-          // 优先用 LLM 生成结合记忆/时间/状态的问候,失败回落本地文案
-          const llm = await petGenerate(
-            petTypeRef.current,
-            locale,
-            buildGreetingInstruction(
-              locale,
-              new Date().getHours(),
-              gatewayStateRef.current
-            ),
-            memoryRef.current
-          );
-          showBubble(llm ?? fallback, "chat");
-        }, 1500);
+        setMemoryLoaded(true);
       })
       .catch(() => {});
-  }, [locale, showBubble]);
-
-  // ── Event listeners ──
+  }, []);
 
   useEffect(() => {
-    const unlisten = events.petSettingsChanged.listen((e) =>
-      setPetType(e.payload.pet_type as PetType)
-    );
+    // 只在启动时问候一次，隐藏后再显示也不补发。
+    if (!settingsLoaded || !memoryLoaded || startupChecked.current) return;
+    startupChecked.current = true;
+    if (!proactive) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (document.hidden) return;
+      const name = memoryRef.current.name;
+      const topic = memoryRef.current.topic;
+      const topicAt = Date.parse(memoryRef.current._topic_at ?? "");
+      const topicFresh =
+        !Number.isNaN(topicAt) &&
+        Date.now() - topicAt < 7 * 24 * 60 * 60 * 1000;
+      // 本地兜底问候:LLM 不可用(网关没开等)时用它。
+      const base =
+        topic && topicFresh && Math.random() < 0.6
+          ? topicGreeting(topic, locale)
+          : getGreeting(gatewayStateRef.current, locale);
+      const fallback = name
+        ? locale === "zh"
+          ? `${name}，${base}`
+          : `Hey ${name}! ${base}`
+        : base;
+      // 优先用 LLM 生成结合记忆/时间/状态的问候,失败回落本地文案
+      const llm = await petGenerate(
+        petTypeRef.current,
+        locale,
+        buildGreetingInstruction(
+          locale,
+          new Date().getHours(),
+          gatewayStateRef.current
+        ),
+        memoryRef.current
+      );
+      if (!cancelled && !document.hidden) showBubble(llm ?? fallback, "chat");
+    }, 1500);
     return () => {
-      unlisten.then((fn) => fn());
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, []);
+  }, [settingsLoaded, proactive, memoryLoaded, locale, showBubble]);
+
+  // ── Event listeners ──
 
   // CC 状态 → 头顶徽章:working 转齿轮,waiting 跳动,done 庆祝 + 徽章停留几秒。
   const applyCcStatus = useCallback((ccType: string) => {
@@ -288,6 +312,10 @@ export function PetApp() {
   }, []);
 
   useEffect(() => {
+    if (!visible) {
+      setBubble(null);
+      return;
+    }
     const unlisten = events.petBubble.listen((e) => {
       const text =
         locale === "zh" && e.payload.text_zh
@@ -310,15 +338,18 @@ export function PetApp() {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [locale, showBubble, applyCcStatus]);
+  }, [visible, locale, showBubble, applyCcStatus]);
 
   // ── Poll gateway state + errors (10s, lite) ──
   // 只取 state + last_error,不读全表 stats(那个走单独的 30 分钟 timer)。
   useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
     const poll = () => {
-      if (document.hidden) return;
+      if (cancelled || document.hidden) return;
       getPetGatewayStateLite()
         .then((info) => {
+          if (cancelled || document.hidden) return;
           setGatewayState((prev) => {
             if (prev !== info.state) {
               setIsSleeping(false);
@@ -334,6 +365,7 @@ export function PetApp() {
           setActiveTier(activityTier(info.active_count ?? 0));
 
           if (
+            proactive &&
             info.last_error &&
             info.last_error.timestamp !== lastErrorTsRef.current
           ) {
@@ -357,6 +389,8 @@ export function PetApp() {
                 memoryRef.current
               ).then((diag) => {
                 if (
+                  !cancelled &&
+                  !document.hidden &&
                   diag &&
                   lastErrorTsRef.current === info.last_error!.timestamp
                 )
@@ -375,21 +409,25 @@ export function PetApp() {
     document.addEventListener("visibilitychange", onVisible);
     const unEvent = events.petGatewayStateChanged.listen(() => poll());
     return () => {
+      cancelled = true;
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
       unEvent.then((fn) => fn());
     };
-  }, [showBubble, locale]);
+  }, [visible, proactive, showBubble, locale]);
 
   // ── Stats bubble (30 min,跑全表聚合) ──
   // 拆出来后只在真正要弹气泡时调一次 full,平时不烧 DB。
   useEffect(() => {
+    if (!proactive) return;
+    let cancelled = false;
     const tick = () => {
       if (document.hidden) return;
       if (gatewayStateRef.current === "stopped") return;
       if (Date.now() - lastStatsRef.current < STATS_INTERVAL) return;
       getPetGatewayState()
         .then(async (info) => {
+          if (cancelled || document.hidden) return;
           if (!info.today || info.today.requests <= 0) return;
           lastStatsRef.current = Date.now();
           const tokens =
@@ -432,13 +470,17 @@ export function PetApp() {
             }),
             memoryRef.current
           );
+          if (cancelled || document.hidden) return;
           showBubble(llm ? `${burp}${llm}` : fallback, "info");
         })
         .catch(() => {});
     };
     const id = setInterval(tick, STATS_INTERVAL);
-    return () => clearInterval(id);
-  }, [locale, showBubble]);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [proactive, locale, showBubble]);
 
   // ── Sleep timer ──
 
@@ -875,6 +917,8 @@ export function PetApp() {
   // ── 主动搭话:低频 tick,情境合适时用 LLM 冒一句应景评论 ──
   // 条件严格(空闲/无气泡/网关在跑/非穿透/间隔够久),避免打扰 + 控制 token。
   useEffect(() => {
+    if (!proactive) return;
+    let cancelled = false;
     const tick = async () => {
       if (document.hidden) return;
       if (bubbleActiveRef.current || chatModeRef.current) return;
@@ -886,6 +930,7 @@ export function PetApp() {
       if (Date.now() - lastAmbientAtRef.current < AMBIENT_MIN_GAP) return;
       lastAmbientAtRef.current = Date.now();
       const info = await getPetGatewayState().catch(() => null);
+      if (cancelled || document.hidden) return;
       const line = await petGenerate(
         petTypeRef.current,
         locale,
@@ -905,6 +950,8 @@ export function PetApp() {
       );
       // 生成期间用户可能开始交互了,再确认一次条件才弹
       if (
+        !cancelled &&
+        !document.hidden &&
         line &&
         !bubbleActiveRef.current &&
         !chatModeRef.current &&
@@ -914,8 +961,11 @@ export function PetApp() {
       }
     };
     const id = setInterval(tick, AMBIENT_TICK);
-    return () => clearInterval(id);
-  }, [locale, showBubble]);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [proactive, locale, showBubble]);
 
   // 普通气泡可直接放在原窗口内。只有长文临时扩窗，翻页不移动窗口。
   const wide = Array.isArray(bubble?.text);

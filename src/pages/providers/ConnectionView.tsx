@@ -19,6 +19,7 @@ import { AdvancedView } from "./AdvancedSection";
 import { DeleteProviderDialog } from "./DeleteProviderDialog";
 import { ProviderSection, ReadRow } from "./DetailSection";
 import { useProviderHealth } from "./HealthSection";
+import { NetworkExitDialog } from "./NetworkExitDialog";
 import { LinesSection } from "./LinesSection";
 import type { ProviderDraftState } from "./useProviderDraft";
 
@@ -38,6 +39,7 @@ export function ConnectionView({
   const { data, error, reload } = useProviderHealth(provider);
   const [ask, confirmDialog] = useConfirm();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showExit, setShowExit] = useState(false);
   const [isDeleting, setDeleting] = useState(false);
   const [isResetting, setResetting] = useState(false);
 
@@ -136,7 +138,18 @@ export function ConnectionView({
             ? protocols.join(t("prov.list_join"))
             : t("prov.unknown")}
         </ReadRow>
+        <ReadRow label={t("net.ai.exit")}>
+          <Button onClick={() => setShowExit(true)}>
+            {t("net.ai.configure")}
+          </Button>
+        </ReadRow>
       </ProviderSection>
+      {showExit && (
+        <NetworkExitDialog
+          provider={provider}
+          onClose={() => setShowExit(false)}
+        />
+      )}
 
       <AdvancedView provider={provider} />
 

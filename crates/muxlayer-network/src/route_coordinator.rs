@@ -31,13 +31,10 @@ pub enum ConflictScenario {
     NoThirdPartyNetwork,
     IdleSystemUtun,
     Ipv6ScopedDefault,
-    MeshRoutesPreserved,
-    MeshViaRoutesPreserved,
     EnterpriseSplitVpnPreserved,
     LanPrivatePreserved,
     DnsSuffixPreserved,
     ThirdPartyGlobalTun,
-    TailscaleExitNode,
     SplitDefaultTakeover,
     CaptureRangeOverlap,
     AddressRangeOverlap,
@@ -60,13 +57,10 @@ impl ConflictScenario {
             Self::NoThirdPartyNetwork => "no_third_party_network",
             Self::IdleSystemUtun => "idle_system_utun",
             Self::Ipv6ScopedDefault => "ipv6_scoped_default",
-            Self::MeshRoutesPreserved => "mesh_routes_preserved",
-            Self::MeshViaRoutesPreserved => "meshvia_routes_preserved",
             Self::EnterpriseSplitVpnPreserved => "enterprise_split_vpn_preserved",
             Self::LanPrivatePreserved => "lan_private_preserved",
             Self::DnsSuffixPreserved => "dns_suffix_preserved",
             Self::ThirdPartyGlobalTun => "third_party_global_tun",
-            Self::TailscaleExitNode => "tailscale_exit_node",
             Self::SplitDefaultTakeover => "split_default_takeover",
             Self::CaptureRangeOverlap => "capture_range_overlap",
             Self::AddressRangeOverlap => "address_range_overlap",
@@ -478,13 +472,8 @@ impl RouteCoordinator {
             for route in &globals {
                 match route.interface_role {
                     InterfaceRole::TunnelLike => {
-                        let scenario = if route.provider_hint.as_deref() == Some("tailscale") {
-                            ConflictScenario::TailscaleExitNode
-                        } else {
-                            ConflictScenario::ThirdPartyGlobalTun
-                        };
                         findings.push(finding(
-                            scenario,
+                            ConflictScenario::ThirdPartyGlobalTun,
                             TunConflictKind::Explicit(format!(
                                 "third_party_global_default:{}",
                                 route.interface
@@ -503,11 +492,7 @@ impl RouteCoordinator {
                                 route.owner,
                                 route.ownership_confidence,
                                 route.provider_hint.clone(),
-                                if scenario == ConflictScenario::TailscaleExitNode {
-                                    "tailscale_exit_node_global_default".to_owned()
-                                } else {
-                                    "third_party_global_default".to_owned()
-                                },
+                                "third_party_global_default",
                                 None,
                                 "先断开该 VPN 的 Exit Node/全局接管后再启动；MuxLayer 不会自动停止它",
                             )],
@@ -792,7 +777,7 @@ impl RouteCoordinator {
                 .max()
                 .unwrap_or(0);
             // An existing more specific route already keeps this endpoint off
-            // our TUN (LAN route, Tailscale DNS host route, split VPN route).
+            // our TUN (LAN route, DNS host route, split VPN route).
             let already_off_tun = inventory.non_own_routes().any(|route| {
                 route.scope == RouteScope::Global
                     && route.family == family
@@ -887,10 +872,13 @@ impl RouteCoordinator {
             }
         }
         let mut idle_tunnel_interfaces: Vec<String> = Vec::new();
-        let mut traffic_tunnel_interfaces: Vec<String> = Vec::new();
+        let mut traffic_interfaces = std::collections::BTreeSet::new();
         let mut scoped_v6_defaults: Vec<&crate::network_inventory::InventoryDefaultRoute> =
             Vec::new();
         for route in &inventory.default_routes {
+            if route.is_effective_global() {
+                traffic_interfaces.insert(&route.interface);
+            }
             if route.family == IpFamily::V6
                 && matches!(
                     route.scope,
@@ -910,6 +898,11 @@ impl RouteCoordinator {
             if route.scope != RouteScope::Global {
                 continue;
             }
+            if route.self_address_route {
+                continue;
+            }
+            // A conflicting or unparsed route also rules out an idle tunnel.
+            traffic_interfaces.insert(&route.interface);
             let Some(network) = route.network else {
                 // Non-low-signal unparsed destination: overlap is not
                 // provable, so it must not be silently ignored.
@@ -941,9 +934,6 @@ impl RouteCoordinator {
                 continue;
             };
             let prefix_len = route.prefix_len.unwrap_or(0);
-            if route.self_address_route {
-                continue;
-            }
             let role = inventory
                 .interface(&route.interface)
                 .map(|interface| interface.role)
@@ -952,13 +942,8 @@ impl RouteCoordinator {
             // Split-default routes (half-internet /1 or broader) on another
             // interface are a real competing takeover.
             if prefix_len <= 1 {
-                let scenario = if route.provider_hint.as_deref() == Some("tailscale") {
-                    ConflictScenario::TailscaleExitNode
-                } else {
-                    ConflictScenario::SplitDefaultTakeover
-                };
                 findings.push(finding(
-                    scenario,
+                    ConflictScenario::SplitDefaultTakeover,
                     TunConflictKind::Explicit(format!(
                         "third_party_split_default:{}:{}",
                         route.interface, route.destination
@@ -1094,27 +1079,12 @@ impl RouteCoordinator {
                     ConflictScenario::LanPrivatePreserved,
                     "物理接口/局域网路由更具体或位于接管范围之外，继续走原路径".to_owned(),
                 ),
-                InterfaceRole::TunnelLike => match route.provider_hint.as_deref() {
-                    Some("tailscale") => (
-                        ConflictScenario::MeshRoutesPreserved,
-                        "Tailscale Mesh 专用路由更具体，最长前缀匹配继续走原隧道".to_owned(),
-                    ),
-                    Some("meshvia") => (
-                        ConflictScenario::MeshViaRoutesPreserved,
-                        "MeshVia 专用路由更具体，最长前缀匹配继续走原隧道".to_owned(),
-                    ),
-                    _ => (
-                        ConflictScenario::EnterpriseSplitVpnPreserved,
-                        "第三方分流 VPN 的特定路由更具体，最长前缀匹配保留原出口".to_owned(),
-                    ),
-                },
+                InterfaceRole::TunnelLike => (
+                    ConflictScenario::EnterpriseSplitVpnPreserved,
+                    "特定路由继续走原隧道".to_owned(),
+                ),
                 InterfaceRole::Loopback | InterfaceRole::VirtualOther => continue,
             };
-            if role == InterfaceRole::TunnelLike
-                && !traffic_tunnel_interfaces.contains(&route.interface)
-            {
-                traffic_tunnel_interfaces.push(route.interface.clone());
-            }
             let key = (route.interface.clone(), family, route.destination.clone());
             if !preserved_keys.contains(&key) {
                 preserved_keys.push(key);
@@ -1136,7 +1106,7 @@ impl RouteCoordinator {
             if interface.owner == ResourceOwner::MuxLayer || !interface.up {
                 continue;
             }
-            if traffic_tunnel_interfaces.contains(&interface.name) {
+            if traffic_interfaces.contains(&interface.name) {
                 continue;
             }
             let traffic_address = interface.has_traffic_address;
@@ -1148,7 +1118,7 @@ impl RouteCoordinator {
                         interface.name
                     )),
                     format!(
-                        "检测到 {} 运行且接口 {} 已配置地址，但其路由所有权无法确认",
+                        "系统报告 {} 已连接，接口 {} 已配置地址，但未找到对应的流量路由",
                         interface.provider_hint.as_deref().unwrap_or("VPN"),
                         interface.name
                     ),
@@ -1861,7 +1831,31 @@ mod tests {
     }
 
     #[test]
-    fn global_default_on_a_third_party_utun_is_refused_even_with_physical_default() {
+    fn dynamic_detection_never_reports_a_competing_tunnel_as_idle() {
+        for split in [false, true] {
+            let mut inventory = base_inventory();
+            if split {
+                inventory.routes.push(route("utun6", "128.0.0.0", 1, None));
+            } else {
+                inventory.default_routes.push(InventoryDefaultRoute {
+                    interface: "utun6".to_owned(),
+                    interface_role: InterfaceRole::TunnelLike,
+                    owner: ResourceOwner::Unknown,
+                    ownership_confidence: OwnershipConfidence::Unknown,
+                    ..inventory.default_routes[0].clone()
+                });
+            }
+            let plan = RouteCoordinator::plan(&inventory, &auto_request());
+            assert!(plan.is_blocked());
+            assert!(!plan
+                .findings
+                .iter()
+                .any(|finding| finding.scenario == ConflictScenario::IdleSystemUtun));
+        }
+    }
+
+    #[test]
+    fn dynamic_detection_global_default_is_refused_even_with_physical_default() {
         let mut inventory = base_inventory();
         inventory.default_routes.push(InventoryDefaultRoute {
             family: IpFamily::V4,
@@ -1871,7 +1865,7 @@ mod tests {
             scope: RouteScope::Global,
             owner: ResourceOwner::ThirdParty,
             ownership_confidence: OwnershipConfidence::Inferred,
-            provider_hint: Some("clash".to_owned()),
+            provider_hint: Some("tailscale".to_owned()),
             interface_role: InterfaceRole::TunnelLike,
         });
         let plan = RouteCoordinator::plan(&inventory, &auto_request());
@@ -1896,7 +1890,7 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_exit_node_split_default_is_refused_with_hint() {
+    fn dynamic_detection_split_default_is_refused_regardless_of_name() {
         let mut inventory = base_inventory();
         inventory.routes.push(InventoryRoute {
             provider_hint: Some("tailscale".to_owned()),
@@ -1913,7 +1907,7 @@ mod tests {
         let plan = RouteCoordinator::plan(&inventory, &auto_request());
         assert!(plan.is_blocked());
         assert!(plan.findings.iter().any(|finding| {
-            finding.scenario == ConflictScenario::TailscaleExitNode
+            finding.scenario == ConflictScenario::SplitDefaultTakeover
                 && matches!(finding.classification, TunConflictKind::Explicit(_))
         }));
     }
@@ -2500,6 +2494,7 @@ mod tests {
                     running: true,
                     pids: vec![1],
                     ownership: meshvia_gateway::snapshot::ProviderOwnership::Unknown,
+                    interface: None,
                     notes: Vec::new(),
                 },
                 meshvia_gateway::snapshot::VpnProvider {
@@ -2509,6 +2504,7 @@ mod tests {
                     running: true,
                     pids: vec![2],
                     ownership: meshvia_gateway::snapshot::ProviderOwnership::Unknown,
+                    interface: None,
                     notes: Vec::new(),
                 },
             ],
@@ -2518,14 +2514,14 @@ mod tests {
     }
 
     #[test]
-    fn inventory_build_then_plan_for_observed_real_world_shape() {
+    fn dynamic_detection_preserves_routes_without_brand_assumptions() {
         let snapshot = observed_snapshot();
         let inventory = build_inventory(&snapshot, &OwnResources::default());
         let plan = RouteCoordinator::plan(&inventory, &auto_request());
         assert!(!plan.is_blocked(), "{:?}", plan.findings);
         assert!(plan.preserved.iter().any(|item| {
             item.destination == "100.100.100.100/32"
-                && item.scenario == ConflictScenario::MeshRoutesPreserved
+                && item.scenario == ConflictScenario::EnterpriseSplitVpnPreserved
         }));
         assert!(plan.preserved.iter().any(|item| {
             item.destination == "10.9.9.0/24"

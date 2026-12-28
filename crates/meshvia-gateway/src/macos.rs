@@ -30,10 +30,6 @@ const MAX_INTERFACES: usize = 64;
 const MAX_ROUTES: usize = 512;
 const MAX_RESOLVERS: usize = 64;
 const MAX_LISTENERS: usize = 256;
-// A real macOS desktop can run well over 512 processes; truncating early
-// hides later-pid VPN helpers (e.g. Tailscale PID > 512) and breaks provider
-// diagnostics.
-const MAX_PROCESSES: usize = 4096;
 const MAX_LIMITATIONS: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +162,6 @@ async fn collect_inner(
     let lsof = runner
         .run("/usr/sbin/lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
         .await;
-    let ps = runner.run("/bin/ps", &["-axo", "pid=,comm="]).await;
     let hardware = runner
         .run("/usr/sbin/networksetup", &["-listallhardwareports"])
         .await;
@@ -270,35 +265,24 @@ async fn collect_inner(
         }
     };
 
-    let processes = match &ps {
-        Ok(output) if output.status == 0 => parse_ps(&output.stdout),
-        _ => {
-            bounded_push(
-                &mut limitations,
-                "process enumeration failed".to_owned(),
-                MAX_LIMITATIONS,
-            );
-            Vec::new()
-        }
-    };
-
-    let vpn_providers = detect_providers(&processes);
-    bounded_push(
-        &mut limitations,
-        "process presence does not prove route or interface ownership".to_owned(),
-        MAX_LIMITATIONS,
-    );
+    let vpn_providers =
+        match tokio::time::timeout(COMMAND_TIMEOUT, connected_vpns(runner, &mut limitations)).await
+        {
+            Ok(services) => services,
+            Err(_) => {
+                bounded_push(
+                    &mut limitations,
+                    "VPN service lookup timed out".to_owned(),
+                    MAX_LIMITATIONS,
+                );
+                Vec::new()
+            }
+        };
     bounded_push(
         &mut limitations,
         "other processes' proxy environments are not readable and are not guessed".to_owned(),
         MAX_LIMITATIONS,
     );
-    bounded_push(
-        &mut limitations,
-        "interface ownership for third-party VPNs is marked unknown".to_owned(),
-        MAX_LIMITATIONS,
-    );
-
     Ok(NetworkSnapshot {
         generation: SnapshotGeneration(now_ms()),
         observed_at_ms: now_ms(),
@@ -749,26 +733,6 @@ fn parse_lsof_address(raw: &str) -> Option<SocketAddr> {
     Some(SocketAddr::new(host.parse::<IpAddr>().ok()?, port))
 }
 
-pub fn parse_ps(text: &str) -> Vec<(u32, String)> {
-    let mut processes = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Some((pid, command)) = line.split_once(char::is_whitespace) else {
-            continue;
-        };
-        let Ok(pid) = pid.parse::<u32>() else {
-            continue;
-        };
-        if processes.len() < MAX_PROCESSES {
-            processes.push((pid, command.trim().to_owned()));
-        }
-    }
-    processes
-}
-
 pub fn parse_hardware_ports(text: &str) -> HashMap<String, InterfaceKind> {
     let mut map = HashMap::new();
     let mut port: Option<String> = None;
@@ -795,90 +759,138 @@ pub fn parse_hardware_ports(text: &str) -> HashMap<String, InterfaceKind> {
     map
 }
 
-fn detect_providers(processes: &[(u32, String)]) -> Vec<VpnProvider> {
-    const PROVIDERS: &[(&str, &str, &[&str], &[&str])] = &[
-        (
-            "efanapp",
-            "efanapp / 尔凡云",
-            &["/Applications/efanapp.app"],
-            &["efanapp"],
-        ),
-        (
-            "outline",
-            "Outline",
-            &["/Applications/Outline.app"],
-            &["outline"],
-        ),
-        (
-            "tailscale",
-            "Tailscale",
-            &["/Applications/Tailscale.app"],
-            &["tailscale"],
-        ),
-        (
-            "netease-uu",
-            "网易 UU",
-            &[
-                "/Applications/网易UU加速器.app",
-                "/Applications/NetEase UU.app",
-            ],
-            &["uuremote", "uu_accelerator", "neteaseuu"],
-        ),
-        (
-            "clash",
-            "Clash / Mihomo",
-            &["/Applications/Clash Verge.app", "/Applications/Mihomo.app"],
-            &["clash", "mihomo"],
-        ),
-        (
-            "meshvia",
-            "MeshVia",
-            &["/Applications/MeshVia.app"],
-            &["meshvia"],
-        ),
-    ];
-    let mut result = Vec::new();
-    for (id, name, app_paths, process_patterns) in PROVIDERS {
-        let installed = app_paths
-            .iter()
-            .any(|path| std::path::Path::new(path).exists());
-        let pids: Vec<u32> = processes
-            .iter()
-            .filter(|(_, command)| {
-                let command = command.to_ascii_lowercase();
-                process_patterns
-                    .iter()
-                    .any(|pattern| command.contains(pattern))
-            })
-            .map(|(pid, _)| *pid)
-            .collect();
-        let running = !pids.is_empty();
-        let mut notes = Vec::new();
-        if *id == "netease-uu" && running {
-            notes.push(
-                "UURemote is a remote-desktop process; it does not prove the UU game booster is active"
-                    .to_owned(),
+#[cfg(target_os = "macos")]
+async fn connected_vpns(
+    runner: &dyn CommandRunner,
+    limitations: &mut Vec<String>,
+) -> Vec<VpnProvider> {
+    let list = match runner.run("/usr/sbin/scutil", &["--nc", "list"]).await {
+        Ok(output) if output.status == 0 && !output.stdout.trim().is_empty() => output.stdout,
+        _ => {
+            bounded_push(
+                limitations,
+                "VPN services could not be read".to_owned(),
+                MAX_LIMITATIONS,
             );
+            return Vec::new();
         }
-        if *id == "outline" && !installed {
-            let manager = std::path::Path::new("/Applications/Outline Manager.app").exists();
-            if manager {
-                notes.push(
-                    "Outline Manager is installed, but the Outline client proxy is not".to_owned(),
-                );
+    };
+    let mut services = Vec::new();
+    for line in list.lines() {
+        let Some(rest) = line
+            .trim_start_matches([' ', '*', '\t'])
+            .strip_prefix("(Connected)")
+        else {
+            continue;
+        };
+        let Some((prefix, quoted)) = rest.split_once('"') else {
+            bounded_push(
+                limitations,
+                "Unreadable connected service".to_owned(),
+                MAX_LIMITATIONS,
+            );
+            continue;
+        };
+        let mut fields = prefix.split_whitespace();
+        let id = fields.next().unwrap_or_default();
+        if !matches!(fields.next(), Some("VPN" | "IPSec" | "PPP")) {
+            continue;
+        }
+        let name = quoted
+            .rsplit_once('"')
+            .map(|(name, _)| name.trim())
+            .unwrap_or_default();
+        if id.len() != 36
+            || !id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+            || name.is_empty()
+            || name.len() > 512
+            || name.chars().any(char::is_control)
+        {
+            bounded_push(
+                limitations,
+                "Invalid VPN service identifier or name".to_owned(),
+                MAX_LIMITATIONS,
+            );
+            continue;
+        }
+        if services.len() == MAX_INTERFACES {
+            bounded_push(
+                limitations,
+                "VPN service list truncated".to_owned(),
+                MAX_LIMITATIONS,
+            );
+            break;
+        }
+        let interface = match runner
+            .run("/usr/sbin/scutil", &["--nc", "status", id])
+            .await
+        {
+            Ok(output) if output.status == 0 => {
+                let mut lines = output.stdout.lines();
+                match lines.next().map(str::trim) {
+                    Some("Connected") => connected_interface(lines),
+                    Some("Disconnected" | "Disconnecting" | "Connecting") => continue,
+                    _ => None,
+                }
             }
-        }
-        result.push(VpnProvider {
-            id: (*id).to_owned(),
-            name: (*name).to_owned(),
-            installed: installed || running,
-            running,
-            pids,
-            ownership: ProviderOwnership::Unknown,
-            notes,
+            _ => None,
+        };
+        let ownership = if interface.is_some() {
+            ProviderOwnership::Observed
+        } else {
+            bounded_push(
+                limitations,
+                "VPN interface mapping unavailable or ambiguous".to_owned(),
+                MAX_LIMITATIONS,
+            );
+            ProviderOwnership::Unknown
+        };
+        services.push(VpnProvider {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            installed: true,
+            running: true,
+            pids: Vec::new(),
+            ownership,
+            interface,
+            notes: Vec::new(),
         });
     }
-    result
+    services
+}
+
+// Only the address-family dictionaries describe the tunnel. StartMessage
+// and other dictionaries may refer to different interfaces.
+#[cfg(target_os = "macos")]
+fn connected_interface<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut in_ip = false;
+    let mut interface = None;
+    for line in lines {
+        if !line.starts_with("    ") {
+            in_ip = matches!(
+                line.trim(),
+                "IPv4 : <dictionary> {" | "IPv6 : <dictionary> {"
+            );
+        } else if in_ip {
+            if let Some(value) = line.strip_prefix("    InterfaceName : ") {
+                let name = value.trim();
+                if name.is_empty()
+                    || name.len() > 64
+                    || interface.is_some_and(|previous| previous != name)
+                {
+                    return None;
+                }
+                interface = Some(name);
+            }
+        }
+    }
+    interface.map(str::to_owned)
 }
 
 /// Read this process's proxy environment. Credentials are stripped; only the
@@ -1195,30 +1207,73 @@ Ethernet Address: 11:22:33:44:55:66
         assert_eq!(map.get("en5"), Some(&InterfaceKind::Ethernet));
     }
 
-    #[test]
-    fn parses_processes() {
-        let processes = parse_ps(
-            "  269 /Applications/efanapp.app/Contents/MacOS/efanapp\n 42 /usr/sbin/mDNSResponder\n",
-        );
-        assert_eq!(processes.len(), 2);
-        assert_eq!(processes[0].0, 269);
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn dynamic_detection_drops_services_disconnected_during_collection() {
+        struct Race;
+        #[async_trait]
+        impl CommandRunner for Race {
+            async fn run(&self, _: &str, args: &[&str]) -> Result<CommandOutput, MeshError> {
+                let stdout = match args {
+                    ["--nc", "list"] => {
+                        r#"* (Connected) 01234567-89AB-CDEF-0123-456789ABCDEF VPN "Just closed" [VPN]"#
+                    }
+                    ["--nc", "status", _] => "Disconnected",
+                    _ => "",
+                };
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.to_owned(),
+                })
+            }
+        }
+        assert!(collect(&Race, None).await.unwrap().vpn_providers.is_empty());
     }
 
-    #[test]
-    fn provider_detection_sees_processes_past_the_old_512_cap() {
-        let mut text = String::new();
-        for pid in 1..=900u32 {
-            text.push_str(&format!("{pid} /usr/libexec/helper-{pid}\n"));
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn dynamic_detection_uses_only_connected_system_services_and_their_interfaces() {
+        struct Fixture;
+        #[async_trait]
+        impl CommandRunner for Fixture {
+            async fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, MeshError> {
+                let stdout = match (program, args) {
+                    ("/bin/ps", _) => "42 /Applications/Clash.app/Contents/MacOS/Clash",
+                    (_, ["--nc", "list"]) => r#"Available network connection services in the current set (*=enabled):
+* (Connected)      01234567-89AB-CDEF-0123-456789ABCDEF VPN (org.example.custom) "Office Link" [VPN:org.example.custom]
+* (Disconnected)   11234567-89AB-CDEF-0123-456789ABCDEF VPN (org.example.old) "Old Link" [VPN:org.example.old]
+* (Connected)      21234567-89AB-CDEF-0123-456789ABCDEF VPN (org.example.other) "No binding" [VPN:org.example.other]"#,
+                    (_, ["--nc", "status", "01234567-89AB-CDEF-0123-456789ABCDEF"]) =>
+                        "Connected\n  IPv4 : <dictionary> {\n    InterfaceName : utun42\n  }\n  IPv6 : <dictionary> {\n    InterfaceName : utun42\n  }",
+                    (_, ["--nc", "status", "21234567-89AB-CDEF-0123-456789ABCDEF"]) =>
+                        "Connected\n  StartMessage : <dictionary> {\n    InterfaceName : en0\n  }",
+                    _ => "",
+                };
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.to_owned(),
+                })
+            }
         }
-        text.push_str("1677 /Applications/Tailscale.app/Contents/MacOS/Tailscale\n");
-        let processes = parse_ps(&text);
-        assert!(processes.len() > 512);
-        let providers = detect_providers(&processes);
-        let tailscale = providers
+        let snapshot = collect(&Fixture, None).await.unwrap();
+        let services = snapshot.vpn_providers;
+        assert_eq!(
+            services
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Office Link", "No binding"]
+        );
+        assert!(services[0].running && services[0].pids.is_empty());
+        assert_eq!(services[0].ownership, ProviderOwnership::Observed);
+        assert_eq!(
+            serde_json::to_value(&services[0]).unwrap()["interface"],
+            "utun42"
+        );
+        assert_eq!(services[1].ownership, ProviderOwnership::Unknown);
+        assert!(snapshot
+            .limitations
             .iter()
-            .find(|provider| provider.id == "tailscale")
-            .unwrap();
-        assert!(tailscale.running);
-        assert_eq!(tailscale.pids, vec![1677]);
+            .any(|text| text.contains("VPN interface mapping unavailable")));
     }
 }

@@ -4,8 +4,10 @@
 //! configuration file. The desktop persists user intent and calls `apply`;
 //! this module owns the applied generation, the listener, the Outbound
 //! Registry instance and the visible lifecycle. It never installs system
-//! routes, changes DNS or the system proxy, and it never falls back to Direct
-//! after a selected outbound fails verification.
+//! routes or changes DNS or the system proxy. Default-route fallback requires
+//! an explicit policy and confirmed failures of all eligible candidates.
+pub mod recovery;
+use recovery::{Recovery, RecoveryOptions};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -329,8 +331,8 @@ pub struct AppIngressRuntimeView {
 pub struct GatewayConfig {
     #[serde(default)]
     pub enabled: bool,
-    /// 0 chooses an available loopback port; any other value is used as-is and
-    /// a conflict fails the start instead of silently moving the port.
+    /// 0 chooses an available loopback port. Fixed ports are strict unless
+    /// the host explicitly allows a temporary port on conflict.
     #[serde(default)]
     pub listen_port: u16,
     /// `None` means Direct in the legacy sense; in Rule mode it is the target
@@ -768,7 +770,7 @@ pub struct GatewayView {
     pub app_ingresses: Vec<AppIngressRuntimeView>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct GroupRuntimeState {
     sticky: BTreeMap<String, StickySelection>,
     round_robin: BTreeMap<String, usize>,
@@ -796,7 +798,9 @@ struct MemberHealth {
 
 const MAX_GROUP_DEPTH: usize = 8;
 
+#[derive(Clone)]
 struct GatewayRouting {
+    recovery: Option<Arc<Recovery>>,
     policy: CompiledPolicy,
     outbounds: BTreeMap<String, Arc<dyn InboundOutbound>>,
     compiled_outbounds: BTreeMap<String, CompiledOutbound>,
@@ -853,6 +857,9 @@ impl GatewayRouting {
     }
 
     fn member_health(&self, outbound_id: &str) -> MemberHealth {
+        if let Some(recovery) = &self.recovery {
+            return recovery.health(outbound_id);
+        }
         let Ok(id) = OutboundId::parse(outbound_id) else {
             return MemberHealth {
                 known: false,
@@ -906,6 +913,12 @@ impl GatewayRouting {
             "reject" => out.push(ResolvedExit::Reject),
             other => {
                 if let Some(group) = self.policy.groups.get(other) {
+                    if group.kind == GatewayGroupKind::Select {
+                        if let Some(selected) = group.selected.as_ref().or(group.members.first()) {
+                            self.flatten_member(selected, out, depth + 1);
+                        }
+                        return;
+                    }
                     for nested in &group.members {
                         self.flatten_member(nested, out, depth + 1);
                     }
@@ -1042,20 +1055,24 @@ impl GatewayRouting {
                         }
                     }
                 }
-                let member_for_sticky = group
-                    .members
-                    .iter()
-                    .find(|member| {
-                        let mut leaves = Vec::new();
-                        self.flatten_member(member, &mut leaves, depth + 1);
-                        leaves.iter().any(|leaf| match (leaf, &candidate_exit) {
-                            (ResolvedExit::Direct, ResolvedExit::Direct) => true,
-                            (ResolvedExit::Outbound(a), ResolvedExit::Outbound(b)) => a == b,
-                            _ => false,
+                let member_for_sticky = if self.recovery.is_some() {
+                    candidate_id.clone()
+                } else {
+                    group
+                        .members
+                        .iter()
+                        .find(|member| {
+                            let mut leaves = Vec::new();
+                            self.flatten_member(member, &mut leaves, depth + 1);
+                            leaves.iter().any(|leaf| match (leaf, &candidate_exit) {
+                                (ResolvedExit::Direct, ResolvedExit::Direct) => true,
+                                (ResolvedExit::Outbound(a), ResolvedExit::Outbound(b)) => a == b,
+                                _ => false,
+                            })
                         })
-                    })
-                    .cloned()
-                    .unwrap_or(candidate_id);
+                        .cloned()
+                        .unwrap_or(candidate_id)
+                };
                 state.sticky.insert(
                     group_id.to_owned(),
                     StickySelection {
@@ -1118,6 +1135,13 @@ impl GatewayRouting {
         }
     }
 
+    fn allow_fallback(&self, rule: &RuleRef) -> bool {
+        matches!(
+            rule.id.as_str(),
+            DEFAULT_RULE_ID | crate::policy::MODE_RULE_ID
+        ) && self.recovery.as_ref().is_some_and(|r| r.fallback())
+    }
+
     fn group_failure(&self, rule: &RuleRef, label: &str, message: &str) -> RouteFailure {
         RouteFailure {
             kind: RouteFailureKind::OutboundUnavailable,
@@ -1158,7 +1182,11 @@ impl GatewayRouting {
             });
         }
         let resolved_target = if let Some(group_id) = target.group_id.as_deref() {
-            match self.resolve_group(&rule, group_id, 0)? {
+            let chosen = match self.resolve_group(&rule, group_id, 0) {
+                Err(_) if self.allow_fallback(&rule) => ResolvedExit::Direct,
+                other => other?,
+            };
+            match chosen {
                 ResolvedExit::Direct => CompiledTarget::direct(),
                 ResolvedExit::Reject => {
                     return Err(RouteFailure {
@@ -1234,6 +1262,15 @@ impl GatewayRouting {
                     format!("节点 {} 已在代理页禁用", resolved_target.label),
                 ),
             });
+        }
+        if let Some(recovery) = &self.recovery {
+            recovery.watch(id);
+            if !recovery.health(id).available {
+                if self.allow_fallback(&rule) {
+                    return self.route_to_target(rule, &CompiledTarget::direct(), resolved_ips);
+                }
+                return Err(self.group_failure(&rule, id, "节点健康检查连续失败"));
+            }
         }
         let Some(connector) = self.outbounds.get(id).cloned() else {
             return Err(RouteFailure {
@@ -1427,6 +1464,40 @@ impl GatewayRouting {
 
 #[async_trait]
 impl IngressRouter for GatewayRouting {
+    fn recovery(&self) -> Option<Arc<Recovery>> {
+        self.recovery.clone()
+    }
+    fn diagnostic_routes(&self) -> Option<crate::inbound::DiagnosticRoutes> {
+        // A preview must not advance the real round-robin or sticky selection.
+        let snapshot = || {
+            let mut router = self.clone();
+            router.group_state = Arc::new(StdMutex::new(
+                self.group_state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ));
+            router
+        };
+        let rule = RuleRef {
+            id: self.policy.default.id.clone(),
+            label: self.policy.default.label.clone(),
+        };
+        let direct = CompiledTarget::direct();
+        Some(crate::inbound::DiagnosticRoutes {
+            default: snapshot().route_to_target(
+                rule,
+                match self.policy.mode {
+                    GatewayMode::Rule => &self.policy.default.target,
+                    GatewayMode::Global => &self.policy.global,
+                    GatewayMode::Direct => &direct,
+                },
+                Vec::new(),
+            ),
+            rules: Arc::new(snapshot()),
+        })
+    }
+
     async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure> {
         self.route_for_context(target, None).await
     }
@@ -1482,7 +1553,28 @@ impl IngressRouter for GatewayRouting {
         }
     }
 
-    fn private_direct_route(&self) -> Option<RouteDecision> {
+    fn private_direct_route(
+        &self,
+        target: &ProxyTarget,
+        process_names: &[String],
+        process_paths: &[String],
+    ) -> Option<RouteDecision> {
+        // LAN bypass applies to the default exit only. The caller supplies an
+        // IP literal, so classification cannot trigger a DNS request.
+        match self
+            .policy
+            .decide_with_identity_for_dns(target, &[], process_names, process_paths)
+        {
+            PolicyDecision::Matched {
+                rule_id, target, ..
+            } if !target.is_reject()
+                && matches!(
+                    rule_id.as_str(),
+                    DEFAULT_RULE_ID | crate::policy::MODE_RULE_ID
+                ) => {}
+            _ => return None,
+        }
+
         Some(RouteDecision {
             rule: RuleRef {
                 id: "private_direct".to_owned(),
@@ -1878,6 +1970,7 @@ pub struct GatewayProbe {
 
 #[derive(Debug, Clone)]
 pub struct GatewayOptions {
+    pub allow_port_fallback: bool,
     pub probe_target: ProxyTarget,
     pub probe_timeout: Duration,
     pub stop_timeout: Duration,
@@ -1886,6 +1979,7 @@ pub struct GatewayOptions {
 impl Default for GatewayOptions {
     fn default() -> Self {
         Self {
+            allow_port_fallback: false,
             probe_target: ProxyTarget::new("example.com", 80).expect("valid default probe target"),
             probe_timeout: Duration::from_secs(5),
             stop_timeout: Duration::from_secs(5),
@@ -1921,6 +2015,7 @@ struct Inner {
 }
 
 struct ActiveGateway {
+    requested_port: u16,
     generation: u64,
     cancel: CancellationToken,
     cancel_requested: bool,
@@ -2035,6 +2130,49 @@ impl GatewayRuntime {
         self.inner.dns_state.invalidate_for_stop();
     }
 
+    pub fn recovery(&self) -> Option<Arc<Recovery>> {
+        self.inner
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .router
+            .current()
+            .recovery()
+    }
+    pub fn recovery_view(&self) -> Option<recovery::RecoveryView> {
+        let router = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .router
+            .current();
+        let recovery = router.recovery()?;
+        let selected = router.diagnostic_routes()?.default;
+        Some(
+            recovery.view(
+                selected
+                    .as_ref()
+                    .ok()
+                    .map(|route| route.outbound.id.as_str()),
+            ),
+        )
+    }
+
+    pub fn diagnostic_routes(&self) -> Option<crate::inbound::DiagnosticRoutes> {
+        let router = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .router
+            .current();
+        router.diagnostic_routes()
+    }
+
     pub fn connections(&self) -> crate::connections::ConnectionSnapshot {
         self.inner.tracker.snapshot()
     }
@@ -2050,6 +2188,14 @@ impl GatewayRuntime {
     pub async fn apply(
         self: &Arc<Self>,
         config: GatewayConfig,
+    ) -> Result<GatewayStatus, MeshError> {
+        self.apply_with_recovery(config, None).await
+    }
+
+    pub async fn apply_with_recovery(
+        self: &Arc<Self>,
+        config: GatewayConfig,
+        options: Option<RecoveryOptions>,
     ) -> Result<GatewayStatus, MeshError> {
         config.validate()?;
         if config.enabled && config.listen_port != 0 {
@@ -2068,16 +2214,16 @@ impl GatewayRuntime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             active
                 .as_ref()
-                .map(|gateway| (gateway.listen, gateway.router.clone()))
+                .map(|gateway| (gateway.listen, gateway.requested_port))
         };
-        if config.enabled {
-            if let Some((listen, _)) = &active_info {
-                if config.listen_port == 0 || config.listen_port == listen.port() {
-                    // Reject an auto-port self loop before touching the
-                    // running listener, so the old state stays truthful.
-                    ensure_no_self_loop(&config, *listen)?;
-                }
-            }
+        // Keep a temporary port stable across unrelated profile updates.
+        let reusable = active_info.filter(|(listen, requested)| {
+            config.listen_port == 0
+                || config.listen_port == listen.port()
+                || config.listen_port == *requested
+        });
+        if let Some((listen, _)) = reusable.filter(|_| config.enabled) {
+            ensure_no_self_loop(&config, listen)?;
         }
         let registry = {
             let previous = self
@@ -2097,7 +2243,21 @@ impl GatewayRuntime {
             }
         };
         let routing = if config.enabled {
-            match self.build_routing(&config).await {
+            // Resolving credentials may block on an OS prompt. Show startup
+            // immediately, but keep an existing listener live during hot updates.
+            if active_info.is_none() {
+                self.set_status(GatewayStatus {
+                    state: GatewayState::Starting,
+                    detail: "gateway is preparing routes".to_owned(),
+                    listen: None,
+                    generation,
+                    selected: selected_for(&config),
+                    counters: None,
+                    error: None,
+                    updated_at_ms: now_ms(),
+                });
+            }
+            match self.build_routing(&config, options).await {
                 Ok(routing) => Some(routing),
                 Err(error) => {
                     if active_info.is_none() {
@@ -2133,10 +2293,7 @@ impl GatewayRuntime {
                 return Err(error);
             }
         };
-        let can_reuse = active_info.as_ref().is_some_and(|(listen, _)| {
-            config.listen_port == 0 || config.listen_port == listen.port()
-        });
-        if can_reuse {
+        if reusable.is_some() {
             enum ReuseOutcome {
                 Reused(Option<(Vec<ActiveExtra>, watch::Sender<Option<MeshError>>)>),
                 Stop,
@@ -2150,6 +2307,7 @@ impl GatewayRuntime {
                 match active.as_mut() {
                     None => ReuseOutcome::Stop,
                     Some(active) => {
+                        active.requested_port = config.listen_port;
                         let mut current_keys: Vec<String> = active
                             .extras
                             .iter()
@@ -2274,7 +2432,10 @@ impl GatewayRuntime {
         let server = match InboundServer::bind_routed_with_debug(
             bind,
             slot.clone(),
-            InboundLimits::default(),
+            InboundLimits {
+                allow_port_fallback: self.options.allow_port_fallback,
+                ..InboundLimits::default()
+            },
             self.inner.tracker.clone(),
             Some(self.https_debug.clone()),
         )
@@ -2359,6 +2520,7 @@ impl GatewayRuntime {
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ActiveGateway {
+            requested_port: config.listen_port,
             generation,
             cancel,
             cancel_requested: false,
@@ -2687,6 +2849,7 @@ impl GatewayRuntime {
     async fn build_routing(
         &self,
         config: &GatewayConfig,
+        options: Option<RecoveryOptions>,
     ) -> Result<Arc<GatewayRouting>, MeshError> {
         let resolver = self
             .inner
@@ -2716,7 +2879,7 @@ impl GatewayRuntime {
                 enabled: outbound.enabled,
             })
             .collect();
-        let policy = CompiledPolicy::compile_with_extensions(
+        let mut policy = CompiledPolicy::compile_with_extensions(
             config.mode,
             &config.rules,
             &config.default_target,
@@ -2729,17 +2892,48 @@ impl GatewayRuntime {
             .into_iter()
             .map(|outbound| (outbound.id.clone(), outbound))
             .collect();
-        Ok(Arc::new(GatewayRouting {
+        if let Some(options) = options {
+            if policy.mode == GatewayMode::Global {
+                policy.global = policy.default.target.clone();
+            }
+            // DIRECT selected explicitly remains a direct rule. A standby
+            // DIRECT member must not silently bypass a strict proxy group.
+            if !options.fallback_direct {
+                for group in policy.groups.values_mut() {
+                    if group.kind != GatewayGroupKind::Select
+                        && group.members.iter().any(|m| m != "direct")
+                    {
+                        group.members.retain(|m| m != "direct");
+                    }
+                }
+            }
+            if !options.auto_select {
+                for group in policy.groups.values_mut() {
+                    if group.kind != GatewayGroupKind::Select {
+                        group.kind = GatewayGroupKind::Select;
+                        group.selected = group.members.first().cloned();
+                    }
+                }
+            }
+        }
+        let mut router = GatewayRouting {
+            recovery: None,
             policy,
             outbounds,
             compiled_outbounds,
             direct,
             dns_timeout: Duration::from_secs(5),
             registry: self.inner.registry.clone(),
-            group_state: self.inner.group_state.clone(),
+            group_state: if options.is_some() {
+                Arc::default()
+            } else {
+                self.inner.group_state.clone()
+            },
             resolver,
             process_lookup: self.inner.process_lookup.clone(),
-        }))
+        };
+        router.recovery = options.map(|opt| Arc::new(Recovery::new(&router, opt)));
+        Ok(Arc::new(router))
     }
 
     async fn resolve_outbound_endpoint(&self, outbound: &GatewayOutboundConfig) -> ProxyEndpoint {
@@ -3556,6 +3750,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pending_node_secret_reports_starting_without_claiming_a_listener() {
+        struct PendingSecret(tokio::sync::Notify);
+        #[async_trait]
+        impl SecretResolver for PendingSecret {
+            async fn resolve(&self, _: &str) -> Result<Zeroizing<String>, MeshError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+        let secrets = Arc::new(PendingSecret(tokio::sync::Notify::new()));
+        let endpoint = SocketAddr::from(([127, 0, 0, 1], 5011));
+        let runtime = GatewayRuntime::new(secrets.clone(), options_for(endpoint));
+        let (config, _) = shadowsocks_config(endpoint, PASSWORD);
+        tokio::select! {
+            _ = secrets.0.notified() => {},
+            _ = runtime.apply(config) => panic!("unexpected credential result"),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("lookup not reached"),
+        }
+        let status = runtime.status().await;
+        assert_eq!(status.state, GatewayState::Starting);
+        assert!(status.listen.is_none());
+    }
+
     async fn socks5_round_trip(proxy: SocketAddr, target: SocketAddr) -> Vec<u8> {
         let mut client = TcpStream::connect(proxy).await.unwrap();
         client.write_all(&[5, 1, 0]).await.unwrap();
@@ -3580,6 +3798,7 @@ mod tests {
             probe_target: ProxyTarget::new(target.ip().to_string(), target.port()).unwrap(),
             probe_timeout: Duration::from_secs(2),
             stop_timeout: Duration::from_secs(2),
+            ..GatewayOptions::default()
         }
     }
 
@@ -4024,6 +4243,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn diagnostic_route_uses_the_rule_fallback_when_global_is_empty() {
+        let echo = spawn_tcp_echo().await;
+        let (server, cancel) = spawn_shadowsocks_tcp_server(METHOD, PASSWORD).await;
+        let (mut config, id) = shadowsocks_config(server, PASSWORD);
+        config.mode = GatewayMode::Rule;
+        config.default_outbound = None;
+        config.default_target = RuleTarget::Outbound { id: id.clone() };
+        let runtime = GatewayRuntime::new(
+            Arc::new(StaticSecrets::new("test/shadowsocks", PASSWORD)),
+            options_for(echo),
+        );
+        runtime.apply(config).await.unwrap();
+        let route = runtime.diagnostic_routes().unwrap().default.unwrap();
+        assert_eq!(route.outbound.id, id);
+        cancel.cancel();
+        runtime.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn diagnostic_route_reaches_only_the_configured_outbound() {
+        let echo = spawn_tcp_echo().await;
+        let (server, cancel) = spawn_shadowsocks_tcp_server(METHOD, PASSWORD).await;
+        let (mut config, id) = shadowsocks_config(server, PASSWORD);
+        config.mode = GatewayMode::Global;
+        config.default_outbound = Some(id.clone());
+        let runtime = GatewayRuntime::new(
+            Arc::new(StaticSecrets::new("test/shadowsocks", PASSWORD)),
+            options_for(echo),
+        );
+        assert!(runtime.diagnostic_routes().is_none());
+        runtime.apply(config).await.unwrap();
+        let route = runtime
+            .diagnostic_routes()
+            .expect("running router")
+            .default
+            .unwrap();
+        assert_eq!(route.outbound.id, id);
+        let target = ProxyTarget::new(echo.ip().to_string(), echo.port()).unwrap();
+        let mut stream = route.connector.connect(&target).await.unwrap();
+        stream.write_all(b"check").await.unwrap();
+        let mut reply = [0; 5];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"check");
+        cancel.cancel();
+        runtime.stop().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn switching_the_default_exit_keeps_the_old_tunnel_on_its_node() {
         let echo = spawn_tcp_echo().await;
         let (server_a, cancel_a) = spawn_shadowsocks_tcp_server(METHOD, PASSWORD).await;
@@ -4109,6 +4376,7 @@ mod tests {
         lookup: Arc<dyn ProcessLookup>,
     ) -> GatewayRouting {
         GatewayRouting {
+            recovery: None,
             policy,
             outbounds: BTreeMap::new(),
             compiled_outbounds: BTreeMap::new(),

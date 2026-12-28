@@ -1,9 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import jsQR from "jsqr";
-import { FileUp, FolderOpen, Plus, QrCode, Search } from "lucide-react";
+import { CopyAction } from "@/components/common/CopyAction";
+import {
+  ExtensionSetup,
+  extensionAction,
+  extensionDeferred,
+} from "./ExtensionSetup";
+import { ProxyTraffic } from "./ProxyTraffic";
+import { terminalCommand } from "./Settings";
+import { LocalProxyPort, parsePort, PortConflict } from "./LocalProxyPort";
+import {
+  Check,
+  Ellipsis,
+  Gauge,
+  Star,
+  Split,
+  Network,
+  Power,
+  FileUp,
+  FolderOpen,
+  Plus,
+  QrCode,
+  Search,
+} from "lucide-react";
 import {
   LoadFailed,
+  Menu,
+  MenuItem,
+  useConfirm,
+  Dot,
   Loading,
   Notice,
   Switch,
@@ -17,7 +43,6 @@ import { errorText, networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import type {
   CoexistenceEvidence,
-  CoexistencePreservedRoute,
   CoexistenceView,
   GroupType,
   ImportPreviewView,
@@ -27,13 +52,13 @@ import type {
   Subscription,
   SubscriptionPlanView,
   TakeoverModeValue,
+  TakeoverView,
   Target,
 } from "@/types/network";
 import {
   Empty,
   extensionStatus,
   formatBytes,
-  formatRate,
   formatTime,
   isTransparentLive,
   IssueList,
@@ -80,37 +105,30 @@ const FORMAT_TEXT: Record<string, string> = {
 
 const TLS_PROTOCOLS = new Set(["https_proxy", "trojan", "any_tls"]);
 
-const loadProxy = () =>
-  Promise.all([
+async function loadProxy(advanced: boolean) {
+  const [center, profile, overview, takeover, details] = await Promise.all([
     networkApi.proxyCenter(),
     networkApi.getActiveProfile(),
     networkApi.overview(),
-    networkApi.transparentStatus(),
-    networkApi.tunStatus(),
-    networkApi.tunCoexistence(),
     networkApi.takeoverView(),
-    networkApi.dnsState(),
-  ]).then(
-    ([
-      center,
-      profile,
-      overview,
-      transparent,
-      tun,
-      coexistence,
-      takeover,
-      dns,
-    ]) => ({
-      center,
-      profile,
-      overview,
-      transparent,
-      tun,
-      coexistence,
-      takeover,
-      dns,
-    })
-  );
+    advanced
+      ? Promise.all([
+          networkApi.transparentStatus(),
+          networkApi.tunStatus(),
+          networkApi.tunCoexistence(),
+          networkApi.dnsState(),
+        ])
+      : null,
+  ]);
+  return {
+    center,
+    profile,
+    overview,
+    takeover,
+    details,
+    sampledAt: Date.now(),
+  };
+}
 
 interface NodeForm {
   id: string;
@@ -217,7 +235,6 @@ export function coexistenceStatus(coexistence?: CoexistenceView): {
 export function coexistenceScenarioKey(scenario: string): string {
   const known = [
     "third_party_global_tun",
-    "tailscale_exit_node",
     "split_default_takeover",
     "capture_range_overlap",
     "address_range_overlap",
@@ -235,8 +252,6 @@ export function coexistenceScenarioKey(scenario: string): string {
     "ipv6_scoped_default",
     "dns_suffix_preserved",
     "lan_private_preserved",
-    "mesh_routes_preserved",
-    "meshvia_routes_preserved",
     "enterprise_split_vpn_preserved",
     "dns_resolver_overlap",
     "no_third_party_network",
@@ -277,58 +292,29 @@ function evidenceLine(
   return parts.join(" · ");
 }
 
-export function preservedRouteGroups(
-  routes: CoexistencePreservedRoute[],
-  splitVpnLabel: string
-): {
-  lan: CoexistencePreservedRoute[];
-  tunnels: {
-    key: string;
-    title: string;
-    routes: CoexistencePreservedRoute[];
-  }[];
-} {
-  const lan = routes.filter(
-    (route) => route.scenario === "lan_private_preserved"
-  );
-  const groups = new Map<string, CoexistencePreservedRoute[]>();
-  for (const route of routes) {
-    if (route.scenario === "lan_private_preserved") continue;
-    const key = `${route.scenario}:${route.provider_hint ?? ""}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(route);
-  }
-  const titleFor = (route: CoexistencePreservedRoute): string => {
-    if (route.scenario === "mesh_routes_preserved") return "Tailscale Mesh";
-    if (route.scenario === "meshvia_routes_preserved") return "MeshVia";
-    const hint = route.provider_hint;
-    if (!hint) return splitVpnLabel;
-    if (hint === "tailscale") return "Tailscale";
-    if (hint === "meshvia") return "MeshVia";
-    if (hint === "clash") return "Clash / Mihomo";
-    return `${splitVpnLabel} · ${hint}`;
-  };
-  const tunnels = [...groups.entries()].map(([key, list]) => ({
-    key,
-    title: titleFor(list[0]),
-    routes: list,
-  }));
-  return { lan, tunnels };
-}
-
 export function Proxy({ section }: { section: string }) {
   const { t } = useI18n();
   const localize = useLocalize();
-  const res = useResource(loadProxy, 3500);
+  const res = useResource(() => loadProxy(section === "takeover"), 3500, [
+    section,
+  ]);
   const submit = useSubmit();
+  const [setupView, setSetupView] = useState<TakeoverView | null>(null);
   const [confirmTakeover, setConfirmTakeover] = useState(false);
+  const [portEditor, setPortEditor] = useState<{
+    profile: Profile;
+    value: string;
+  } | null>(null);
   const [selectedMode, setSelectedMode] = useState<TakeoverModeValue | null>(
     null
   );
   const [serviceWarnings, setServiceWarnings] = useState<string[]>([]);
-  const lastConfigured = useRef<TakeoverModeValue | null>(null);
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
+  const [ask, confirmDialog] = useConfirm();
+  const [showGroups, setShowGroups] = useState(section === "groups");
+  const [favorites, setFavorites] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const NODE_WINDOW_STEP = 100;
   const [visibleNodeLimit, setVisibleNodeLimit] = useState(NODE_WINDOW_STEP);
   useEffect(() => {
@@ -471,13 +457,25 @@ export function Proxy({ section }: { section: string }) {
   const refresh = () => void res.refreshSilent();
   useNetworkChanged(() => void res.refreshSilent());
   const backendConfigured = res.data?.takeover?.configured_mode;
-  useEffect(() => {
-    if (!backendConfigured) return;
-    if (lastConfigured.current !== backendConfigured) {
-      lastConfigured.current = backendConfigured;
-      setSelectedMode(backendConfigured);
-    }
-  }, [backendConfigured]);
+  const requested = searchParams.get("method");
+  const requestModeHint =
+    section === "takeover" &&
+    (requested === "transparent" ||
+      requested === "tun" ||
+      requested === "system_proxy")
+      ? requested
+      : null;
+  const [configured, setConfigured] = useState(backendConfigured);
+  if (configured !== backendConfigured) {
+    setConfigured(backendConfigured);
+    setSelectedMode(
+      configured === undefined
+        ? requestModeHint
+        : section === "proxy" && backendConfigured === "local_proxy"
+          ? configured
+          : null
+    );
+  }
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
     return (
@@ -488,110 +486,7 @@ export function Proxy({ section }: { section: string }) {
         onRetry={() => void res.refresh()}
       />
     );
-  const {
-    center,
-    profile,
-    overview,
-    transparent,
-    tun,
-    coexistence,
-    takeover,
-    dns,
-  } = res.data;
-  const transparentService = transparent.service;
-  const transparentHost = transparent.host;
-  const tunService = tun.service;
-  const tunHost = tun.host;
-  const tunLive =
-    tunService.enabled &&
-    tunService.bridge_running &&
-    tunService.mode_state === "connected" &&
-    tunHost.connection_state === "connected";
-  const tunPermissionMissing =
-    !tunHost.embedded ||
-    !tunHost.host_entitlement ||
-    !tunHost.system_extension_install_entitlement;
-  const tunSimulated = tunHost.simulated === true;
-  const tunRecoveryDetail =
-    typeof tunHost.last_recovery === "string" &&
-    tunHost.last_recovery.trim().length > 0
-      ? tunHost.last_recovery.trim()
-      : null;
-  const tunHealthState =
-    typeof tunHost.health_state === "string" ? tunHost.health_state : "";
-  const tunHealthDetail =
-    typeof tunHost.health_detail === "string"
-      ? tunHost.health_detail.trim()
-      : "";
-  const tunHealthFailures =
-    typeof tunHost.health_consecutive_failures === "number"
-      ? tunHost.health_consecutive_failures
-      : 0;
-  const tunHealthConflict = tunHealthState === "recovery_conflict";
-  const tunHealthRecovering = tunHealthState === "recovering";
-  const tunHealthFailed = tunHealthState === "recovery_failed";
-  const tunHealthRecovered = tunHealthState === "recovered";
-  const tunHealthAnomaly = tunHealthState === "health_anomaly";
-  const tunHealthExternal = tunHealthState === "external_outage";
-  const tunHealthThirdParty = tunHealthState === "third_party_change";
-  const tunRecoveryConflict =
-    tunHealthConflict ||
-    (tunRecoveryDetail !== null &&
-      (tunRecoveryDetail.startsWith("cleanup_conflicts=") ||
-        tunRecoveryDetail.startsWith("recovery_conflicts=")));
-  const tunRecovering =
-    !tunSimulated &&
-    !tunHealthFailed &&
-    !tunRecoveryConflict &&
-    (tunHealthRecovering ||
-      tunService.mode_state === "recovering" ||
-      (tunHost.journal_pending === true && tunService.mode_state !== "error"));
-  const tunRecoveryCompleted =
-    tunHealthRecovered ||
-    (tunRecoveryDetail !== null &&
-      (tunRecoveryDetail.startsWith("cleanup: removed=") ||
-        tunRecoveryDetail.startsWith("recovered: removed=")));
-  const tunRecoveryFailed =
-    !tunSimulated &&
-    !tunRecovering &&
-    !tunRecoveryConflict &&
-    (tunHealthFailed ||
-      tunService.mode_state === "error" ||
-      (tunHost.journal_pending === true && !tunRecoveryCompleted));
-  const coexStatus = coexistenceStatus(coexistence);
-  const coexBlocking =
-    coexistence?.findings.filter((finding) => finding.blocking) ?? [];
-  const coexPreserved = preservedRouteGroups(
-    coexistence?.preserved_routes ?? [],
-    t("net.coexistence.preserved.split_vpn")
-  );
-  const coexRunningVpns =
-    coexistence?.detected_vpns.filter((provider) => provider.running) ?? [];
-  const coexIdleNames = (
-    coexistence?.findings.find(
-      (finding) => finding.scenario === "idle_system_utun"
-    )?.evidence ?? []
-  )
-    .map((evidence) => evidence.interface)
-    .filter((name) => name.length > 0);
-  const coexReconcile = coexistence?.reconcile;
-  const coexStrategy = profile.coexistence?.strategy ?? "auto";
-  const coexStrategyHint =
-    coexStrategy === "exclusive"
-      ? "net.coexistence.strategy_hint.exclusive"
-      : "net.coexistence.strategy_hint.auto";
-  const coexRoutesText = (routes: CoexistencePreservedRoute[]): string => {
-    const examples = routes.slice(0, 4).map((route) => route.destination);
-    return (
-      examples.join(", ") + (routes.length > 4 ? ` +${routes.length - 4}` : "")
-    );
-  };
-  const transparentLive = isTransparentLive(transparent);
-  const transparentPermissionMissing =
-    !transparentHost.embedded ||
-    !transparentHost.host_entitlement ||
-    !transparentHost.system_extension_install_entitlement;
-  const extension = extensionStatus(transparentHost);
+  const { center, profile, overview, takeover, details } = res.data;
   const modeLabel = (mode: TakeoverModeValue) => t(`net.takeover.mode.${mode}`);
   const selected = selectedMode ?? takeover.configured_mode;
   const activeMode = takeover.active_mode;
@@ -602,12 +497,7 @@ export function Proxy({ section }: { section: string }) {
       ? activeMode
       : null;
   const serviceRunning = takeover.proxy_service.running;
-  const modeOrder: TakeoverModeValue[] = [
-    "transparent",
-    "system_proxy",
-    "tun",
-    "local_proxy",
-  ];
+  const modeOrder: TakeoverModeValue[] = ["transparent", "system_proxy", "tun"];
   const modeCardTag = (
     mode: TakeoverModeValue
   ): {
@@ -678,15 +568,26 @@ export function Proxy({ section }: { section: string }) {
     mode: TakeoverModeValue,
     force = false
   ): Promise<boolean> => {
+    setSwitching(true);
     const ok = await submit.run(async () => {
       const next = await networkApi.applyTakeoverMode(mode, force);
       setServiceWarnings([]);
-      setSelectedMode(next.configured_mode);
-      lastConfigured.current = next.configured_mode;
+      setSelectedMode(
+        section === "proxy" && mode === "local_proxy"
+          ? activeAutoMode
+          : next.configured_mode
+      );
       notifyNetworkChanged();
-      if (mode === "local_proxy") {
+      if (mode === "local_proxy" && next.active_mode !== "local_proxy") {
+        toast("warning", t("net.home.releaseFailed"));
+      } else if (
+        mode === "local_proxy" &&
+        next.proxy_service.running &&
+        !next.transitional &&
+        !["failed", "needs_action", "conflict"].includes(next.recovery.state)
+      ) {
         toast("success", t("net.takeover.takeover_stopped_toast"));
-      } else if (next.active_mode === mode) {
+      } else if (next.active_mode === mode && mode !== "local_proxy") {
         toast(
           "success",
           t("net.takeover.applied_toast", { mod: modeLabel(mode) })
@@ -698,7 +599,8 @@ export function Proxy({ section }: { section: string }) {
         );
       }
     });
-    refresh();
+    setSwitching(false);
+    if (!ok) refresh();
     return ok;
   };
   const toggleProxyService = () => {
@@ -708,12 +610,13 @@ export function Proxy({ section }: { section: string }) {
         const outcome = await networkApi.setConnected(nextEnabled, false);
         setServiceWarnings(outcome.warnings ?? []);
         notifyNetworkChanged();
-        toast(
-          "success",
-          nextEnabled
-            ? t("net.takeover.service_started")
-            : t("net.takeover.service_stopped_toast")
-        );
+        if (!outcome.warnings.length)
+          toast(
+            "success",
+            nextEnabled
+              ? t("net.takeover.service_started")
+              : t("net.takeover.service_stopped_toast")
+          );
       })
       .then(() => refresh());
   };
@@ -733,38 +636,26 @@ export function Proxy({ section }: { section: string }) {
     void submit
       .run(async () => {
         const next = await networkApi.retryRecovery();
-        lastConfigured.current = next.configured_mode;
         setSelectedMode(next.configured_mode);
         notifyNetworkChanged();
         toast("success", t("net.proxy.recovery_retry_done"));
       })
       .then(() => refresh());
   };
-  let mainAction:
-    | {
-        kind: "apply";
-        mode: TakeoverModeValue;
-        labelKey: string;
-      }
-    | { kind: "service-start"; labelKey: string }
-    | null = null;
+  let mainAction: {
+    mode: TakeoverModeValue;
+    labelKey: string;
+  } | null = null;
   let mainHint: string | null = null;
   if (selected === "local_proxy") {
     if (activeAutoMode) {
       mainAction = {
-        kind: "apply",
         mode: "local_proxy",
         labelKey: "net.takeover.action.stop_takeover_local",
       };
       mainHint = t("net.takeover.stop_switch_hint", {
         from: modeLabel(activeAutoMode),
       });
-    } else if (!serviceRunning) {
-      mainAction = {
-        kind: "service-start",
-        labelKey: "net.takeover.action.start_local",
-      };
-      mainHint = t("net.takeover.local_ready_hint");
     } else {
       mainHint = t("net.takeover.local_ready_hint");
     }
@@ -772,7 +663,6 @@ export function Proxy({ section }: { section: string }) {
     const card = takeover.modes[selected];
     if (activeMode === selected) {
       mainAction = {
-        kind: "apply",
         mode: "local_proxy",
         labelKey: "net.takeover.action.stop_takeover",
       };
@@ -806,7 +696,7 @@ export function Proxy({ section }: { section: string }) {
       ) {
         labelKey = "net.takeover.action.retry";
       }
-      mainAction = { kind: "apply", mode: selected, labelKey };
+      mainAction = { mode: selected, labelKey };
       if (activeAutoMode) {
         mainHint = t("net.takeover.switch_hint", {
           from: modeLabel(activeAutoMode),
@@ -817,17 +707,6 @@ export function Proxy({ section }: { section: string }) {
   }
   const performMainAction = () => {
     if (!mainAction) return;
-    if (mainAction.kind === "service-start") {
-      void submit
-        .run(async () => {
-          const outcome = await networkApi.setConnected(true, false);
-          setServiceWarnings(outcome.warnings ?? []);
-          notifyNetworkChanged();
-          toast("success", t("net.takeover.local_started_toast"));
-        })
-        .then(() => refresh());
-      return;
-    }
     void performApply(mainAction.mode, false);
   };
   const nodes = profile.nodes
@@ -1057,6 +936,7 @@ export function Proxy({ section }: { section: string }) {
   };
 
   const filteredNodes = center.nodes.filter((node) => {
+    if (favorites && !node.favorite) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return [
@@ -1094,13 +974,21 @@ export function Proxy({ section }: { section: string }) {
       )}
     </div>
   );
+  const nodeMap = new Map(profile.nodes.map((n) => [n.id, n]));
+  const sources = new Map(center.subscriptions.map((s) => [s.id, s.name]));
+  const manual = () => {
+    setNodeError(null);
+    setNodeForm(emptyNode());
+  };
   const nodeList =
-    section === "proxy" &&
+    (section === "proxy" || section === "groups") &&
+    !showGroups &&
     (center.nodes.length === 0 ? (
-      <div className="flex flex-col items-center gap-3 rounded-xl border border-border px-5 py-9 text-center">
-        <FolderOpen className="size-8 text-text-secondary" aria-hidden />
-        <h2 className="text-sm font-semibold">{t("net.proxy.import_title")}</h2>
-        <p className="text-[13px] text-text-secondary">
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-border p-8 text-center">
+        <FolderOpen className="size-7 text-text-secondary" />
+        <h2 className="text-sm font-semibold">{t("net.home.first")}</h2>
+        <p className="text-[13px] text-text-secondary">{t("net.home.paste")}</p>
+        <p className="text-xs text-text-muted">
           {t(
             !running &&
               defaultTarget.kind === "direct" &&
@@ -1110,204 +998,243 @@ export function Proxy({ section }: { section: string }) {
               : "net.proxy.no_nodes"
           )}
         </p>
-        <div className="flex flex-wrap justify-center gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button kind="primary" onClick={() => setImportOpen(true)}>
+            {t("net.proxy.add_subscription")}
+          </Button>
+          <Button onClick={() => setImportOpen(true)}>
             {t("net.proxy.import")}
           </Button>
-          <Button
-            onClick={() => {
-              setNodeError(null);
-              setNodeForm(emptyNode());
-            }}
-          >
-            <Plus className="size-4" />
-            {t("net.proxy.add_node")}
-          </Button>
         </div>
+        <Button kind="ghost" onClick={manual}>
+          {t("net.home.manual")}
+        </Button>
       </div>
     ) : (
-      <Panel
-        title={`${t("net.proxy.nodes")} (${center.nodes.length})`}
-        actions={
-          <>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
-              <input
-                aria-label={t("net.search")}
-                className="form-input h-8 w-[154px] py-1 pl-7! text-xs"
-                placeholder={t("net.proxy.search_node")}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </div>
-            <Button
-              busy={submit.busy}
-              disabled={profile.nodes.length === 0}
-              onClick={() =>
-                void submit
-                  .run(() => networkApi.probeAll())
-                  .then(() => refresh())
-              }
-            >
-              {t("net.proxy.probe_all")}
-            </Button>
-
-            <Button
-              onClick={() => {
-                setNodeError(null);
-                setNodeForm(emptyNode());
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("net.proxy.add_node")}
-            </Button>
-
-            <Button kind="primary" onClick={() => setImportOpen(true)}>
-              {t("net.proxy.import")}
-            </Button>
-          </>
-        }
-      >
+      <>
         {sortedNodes.length === 0 ? (
           <Empty>{t("net.empty")}</Empty>
         ) : (
-          <div className="surface-scroll max-h-[max(290px,calc(100dvh-400px))] overflow-auto rounded-md border border-border">
-            <table className="w-full min-w-[565px] border-collapse text-left text-[13px]">
-              <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
-                <tr className="text-xs text-text-secondary">
-                  <th className="w-7 px-2.5 py-1.5" />
-                  <th className="px-2.5 py-1.5 font-medium">
+          <div className="surface-scroll max-h-[max(280px,calc(100dvh-430px))] overflow-auto rounded-xl border border-border">
+            <table className="w-full table-fixed border-collapse text-left text-[13px]">
+              <thead className="sticky top-0 z-[1] bg-card-secondary text-xs text-text-secondary">
+                <tr>
+                  <th className="w-10" />
+                  <th className="py-2 font-medium">
                     {t("net.proxy.node_label")}
                   </th>
-                  <th className="hidden px-2.5 py-1.5 font-medium @min-[1120px]/main:table-cell">
-                    {t("net.proxy.protocol")}
+                  <th className="w-[25%] font-medium">
+                    {t("net.home.source")}
                   </th>
-                  <th className="px-2.5 py-1.5 font-medium">
-                    {t("net.proxy.endpoint")}
-                  </th>
-                  <th className="px-2.5 py-1.5 font-medium">
+                  <th className="w-[22%] font-medium">
                     {t("net.proxy.latency")}
                   </th>
-                  <th className="px-2.5 py-1.5 text-right font-medium" />
+                  <th className="w-[88px]" />
                 </tr>
               </thead>
               <tbody>
                 {visibleNodes.map((node) => {
-                  const full = profile.nodes.find((n) => n.id === node.id);
+                  const full = nodeMap.get(node.id);
+                  const selected =
+                    defaultTarget.kind === "outbound" &&
+                    defaultTarget.id === node.id;
                   const inUse =
-                    profile.runtime.default_target.kind === "outbound" &&
-                    profile.runtime.default_target.id === node.id;
+                    !!node.gateway_id &&
+                    center.recovery?.node === node.gateway_id &&
+                    ["healthy", "switched", "partial"].includes(
+                      center.recovery.state
+                    );
+                  const health = node.health;
+                  const measured =
+                    health &&
+                    (health.down ||
+                      (health.checked_at_ms ?? 0) >=
+                        (node.probe?.checked_at_ms ?? 0))
+                      ? {
+                          available: !health.down && !health.reason,
+                          latency_ms: health.latency_ms,
+                          uncertain: !health.down && !!health.reason,
+                        }
+                      : node.probe;
+                  const disabled =
+                    submit.busy || !node.enabled || !full || selected;
+                  const choose = () => {
+                    if (!disabled)
+                      void setDefaultExit({ kind: "outbound", id: node.id });
+                  };
                   return (
                     <tr
                       key={node.id}
                       className={
-                        inUse
-                          ? "border-t border-border bg-selected"
-                          : "border-t border-border hover:bg-hover"
+                        "border-t border-border " +
+                        (inUse || (selected && !center.recovery)
+                          ? "bg-success-soft"
+                          : disabled
+                            ? ""
+                            : "cursor-pointer hover:bg-hover")
                       }
+                      onClick={(event) => {
+                        if (
+                          !(event.target as HTMLElement).closest(
+                            "button,[role=menu]"
+                          )
+                        )
+                          choose();
+                      }}
                     >
-                      <td className="px-2.5 py-1.5">
-                        <button
-                          type="button"
-                          aria-label={t("net.proxy.favorite")}
-                          aria-pressed={node.favorite}
-                          className="link text-base"
-                          onClick={() =>
-                            full && void toggleFavorite(full, !node.favorite)
-                          }
-                        >
-                          {node.favorite ? "★" : "☆"}
-                        </button>
+                      <td>
+                        {(inUse || selected) && (
+                          <Check className="mx-auto size-4 text-success" />
+                        )}
                       </td>
-                      <td className="max-w-[160px] px-2.5 py-1.5 min-[1100px]:max-w-[190px]">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-medium">
+                      <td>
+                        <div className="flex items-center gap-2 pr-3">
+                          <button
+                            className="truncate py-3 text-left font-medium"
+                            title={node.label}
+                            aria-label={
+                              t("net.proxy.use_node") + " · " + node.label
+                            }
+                            disabled={disabled}
+                            onClick={choose}
+                          >
                             {node.label}
-                          </span>
-                          {inUse && (
-                            <Tag tone="live">{t("net.proxy.in_use")}</Tag>
+                          </button>
+                          {(selected || inUse) && (
+                            <Tag tone={inUse ? "live" : "neutral"}>
+                              {t(
+                                inUse && !selected
+                                  ? "net.home.inUse"
+                                  : "net.home.selected"
+                              )}
+                            </Tag>
                           )}
                           {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
                         </div>
-                        {(node.tags.length > 0 || node.subscription_id) && (
-                          <div className="truncate text-[11px] text-text-muted">
-                            {node.tags.join(", ")}
-                            {node.subscription_id
-                              ? ` · ${t("net.proxy.subscription_tag")}`
-                              : ""}
-                          </div>
-                        )}
                       </td>
-                      <td className="hidden px-2.5 py-1.5 @min-[1120px]/main:table-cell">
-                        <Tag tone="neutral">
-                          {PROTOCOL_TEXT[node.protocol] ?? node.protocol}
-                        </Tag>
+                      <td className="truncate pr-3 text-text-secondary">
+                        {node.subscription_id
+                          ? (sources.get(node.subscription_id) ??
+                            t("net.tab.subscriptions"))
+                          : t("net.home.custom")}
                       </td>
-                      <td className="max-w-[130px] truncate px-2.5 py-1.5 font-mono text-xs min-[1100px]:max-w-[160px]">
-                        {node.host}:{node.port}
-                      </td>
-                      <td className="max-w-[150px] px-2.5 py-1.5 text-xs min-[1100px]:max-w-[210px]">
-                        {node.probe ? (
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <Tag tone={node.probe.available ? "live" : "bad"}>
-                              {node.probe.available
-                                ? t("net.proxy.available")
+                      <td>
+                        <button
+                          aria-label={t("net.proxy.probe")}
+                          disabled={submit.busy}
+                          className="flex max-w-full items-center gap-1.5 truncate py-2 hover:underline"
+                          title={t("net.proxy.probe")}
+                          onClick={() =>
+                            void submit
+                              .run(() => networkApi.probeNode(node.id))
+                              .then(refresh)
+                          }
+                        >
+                          {measured && (
+                            <Dot
+                              tone={
+                                "uncertain" in measured && measured.uncertain
+                                  ? "wait"
+                                  : measured.available
+                                    ? "live"
+                                    : "bad"
+                              }
+                            />
+                          )}
+                          {!measured
+                            ? t("net.proxy.not_probed")
+                            : "uncertain" in measured && measured.uncertain
+                              ? t("net.recovery.unverified")
+                              : measured.available &&
+                                  measured.latency_ms != null
+                                ? measured.latency_ms + " ms"
                                 : t("net.proxy.unavailable")}
-                            </Tag>
-                            <span
-                              className="min-w-0 max-w-[85px] truncate text-text-secondary min-[1100px]:max-w-[120px]"
-                              title={localize(node.probe.detail)}
-                            >
-                              {node.probe.available &&
-                              node.probe.latency_ms != null
-                                ? `${node.probe.latency_ms} ms`
-                                : localize(node.probe.detail)}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="text-text-muted">
-                            {t("net.proxy.not_probed")}
-                          </span>
-                        )}
+                        </button>
                       </td>
-                      <td className="px-2.5 py-1.5 text-right align-middle">
-                        <div className="flex flex-wrap justify-end gap-1 @min-[1180px]/main:flex-nowrap">
+                      <td>
+                        <div className="flex items-center gap-1">
                           <Button
                             kind="ghost"
-                            disabled={
-                              submit.busy || !node.enabled || !full || inUse
-                            }
+                            aria-label={t("net.proxy.favorite")}
+                            aria-pressed={node.favorite}
+                            disabled={!full || submit.busy}
                             onClick={() =>
-                              void setDefaultExit({
-                                kind: "outbound",
-                                id: node.id,
-                              })
+                              full && void toggleFavorite(full, !node.favorite)
                             }
                           >
-                            {t("net.proxy.use_node")}
+                            <Star
+                              className={
+                                "size-4 " +
+                                (node.favorite
+                                  ? "fill-current text-warning"
+                                  : "text-text-muted")
+                              }
+                            />
                           </Button>
-                          <Button
-                            kind="ghost"
-                            busy={submit.busy}
-                            onClick={() =>
-                              void submit
-                                .run(() => networkApi.probeNode(node.id))
-                                .then(() => refresh())
-                            }
+                          <Menu
+                            label={node.label}
+                            trigger={(props) => (
+                              <Button
+                                {...props}
+                                kind="ghost"
+                                aria-label={t("net.home.more")}
+                              >
+                                <Ellipsis className="size-4" />
+                              </Button>
+                            )}
                           >
-                            {t("net.proxy.probe")}
-                          </Button>
-                          <Button
-                            kind="ghost"
-                            disabled={!full}
-                            onClick={() => {
-                              if (!full) return;
-                              setNodeError(null);
-                              setNodeForm(nodeToForm(full));
-                            }}
-                          >
-                            {t("net.edit")}
-                          </Button>
+                            {(close) => (
+                              <>
+                                <div className="break-all px-2 py-2 text-xs text-text-secondary">
+                                  {PROTOCOL_TEXT[node.protocol] ??
+                                    node.protocol}{" "}
+                                  · {node.host}:{node.port}
+                                  <br />
+                                  {node.tags.join(", ")}
+                                </div>
+                                <MenuItem
+                                  disabled={!full}
+                                  onClick={() => {
+                                    close();
+                                    if (full) {
+                                      setNodeError(null);
+                                      setNodeForm(nodeToForm(full));
+                                    }
+                                  }}
+                                >
+                                  {t("net.edit")}
+                                </MenuItem>
+                                {!node.subscription_id && (
+                                  <MenuItem
+                                    danger
+                                    disabled={submit.busy || !full}
+                                    onClick={() => {
+                                      close();
+                                      ask({
+                                        title: t("net.delete"),
+                                        body: t("net.home.delete", {
+                                          name: node.label,
+                                        }),
+                                        danger: true,
+                                        confirmLabel: t("net.delete"),
+                                        run: async () => {
+                                          await networkApi.saveProfile({
+                                            ...profile,
+                                            nodes: profile.nodes.filter(
+                                              (n) => n.id !== node.id
+                                            ),
+                                          });
+                                          refresh();
+                                        },
+                                      });
+                                    }}
+                                  >
+                                    {t("net.delete")}
+                                  </MenuItem>
+                                )}
+                              </>
+                            )}
+                          </Menu>
                         </div>
                       </td>
                     </tr>
@@ -1318,28 +1245,20 @@ export function Proxy({ section }: { section: string }) {
           </div>
         )}
         {sortedNodes.length > visibleNodes.length && (
-          <div className="flex justify-center">
-            <Button
-              onClick={() =>
-                setVisibleNodeLimit((limit) => limit + NODE_WINDOW_STEP)
-              }
-            >
-              {t("net.list.show_more", {
-                shown: visibleNodes.length,
-                total: sortedNodes.length,
-              })}
-            </Button>
-          </div>
+          <Button
+            onClick={() =>
+              setVisibleNodeLimit((limit) => limit + NODE_WINDOW_STEP)
+            }
+          >
+            {t("net.list.show_more", {
+              shown: visibleNodes.length,
+              total: sortedNodes.length,
+            })}
+          </Button>
         )}
-        {center.last_probe_at_ms && (
-          <span className="text-xs text-text-muted">
-            {t("net.overview.probe")} {center.probe_target} ·{" "}
-            {formatTime(center.last_probe_at_ms)}
-          </span>
-        )}
-      </Panel>
+      </>
     ));
-  const groupList = section === "groups" && (
+  const groupList = showGroups && (
     <Panel
       title={`${t("net.proxy.groups")} (${profile.groups.length})`}
       actions={
@@ -1580,337 +1499,504 @@ export function Proxy({ section }: { section: string }) {
       )}
     </Panel>
   );
-  const takeoverSection = section === "takeover" && (
-    <>
-      <Panel
-        title={t("net.takeover.service_title")}
-        actions={
-          <>
-            <Tag tone={serviceRunning ? "live" : "neutral"}>
-              {serviceRunning
-                ? t("net.takeover.service_running")
-                : t("net.takeover.service_stopped")}
-            </Tag>
-            <Button
-              data-testid="proxy-service-toggle"
-              kind={serviceRunning ? "default" : "primary"}
-              busy={submit.busy}
-              disabled={takeover.transitional || res.busy}
-              onClick={toggleProxyService}
-            >
-              {serviceRunning
-                ? t("net.takeover.service_stop")
-                : t("net.takeover.service_start")}
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
-          <span className="font-mono">
-            {takeover.proxy_service.listen
-              ? `${t("net.takeover.service_listen")} ${takeover.proxy_service.listen}`
-              : t("net.proxy.local_only")}
-          </span>
-          <span className="min-w-0">
-            {takeover.proxy_service.auto_connect
-              ? t("net.takeover.auto_connect_on")
-              : t("net.takeover.auto_connect_off")}
-          </span>
-          <Link to="/network/settings" className="link">
-            {t("net.takeover.auto_connect_manage")} →
-          </Link>
-        </div>
-        <p className="text-xs leading-5 text-text-secondary">
-          {t("net.takeover.service_scope_local")}
-        </p>
-        <p className="text-xs leading-5 text-text-secondary">
-          {serviceRunning
-            ? t("net.takeover.service_note_stop")
-            : t("net.takeover.service_note_local")}
-        </p>
-        {takeover.transitional && (
-          <Notice tone="warn">{t("net.takeover.transitional")}</Notice>
-        )}
-        {serviceWarnings.length > 0 && (
-          <Notice tone="warn">
-            {serviceWarnings.map(localize).join(" · ")}
-          </Notice>
-        )}
-        {!serviceRunning && takeover.configured_mode !== "local_proxy" && (
-          <Notice tone="neutral">{t("net.takeover.configured_only")}</Notice>
-        )}
-      </Panel>
-
-      <Panel title={t("net.takeover.selection_title")}>
-        <p className="text-xs leading-5 text-text-secondary">
-          {t("net.takeover.selection_hint")}
-        </p>
-        <div
-          className="grid gap-2"
-          role="radiogroup"
-          aria-label={t("net.takeover.selection_title")}
-        >
-          {modeOrder.map((mode) => {
-            const card = takeover.modes[mode];
-            const tagInfo = modeCardTag(mode);
-            const isSelected = selected === mode;
-            const isActive = activeMode === mode;
-            const isStarting =
-              takeover.starting_mode === mode || card.state === "starting";
-            return (
-              <div
-                key={mode}
-                onClick={(event) => {
-                  if (submit.busy) return;
-                  const target = event.target as HTMLElement;
-                  if (target.closest("button,a,select,summary")) return;
-                  setSelectedMode(mode);
-                }}
-                className={
-                  "cursor-pointer rounded-lg border px-3 py-2.5 transition-colors " +
-                  (isSelected
-                    ? "border-accent bg-selected/40 ring-1 ring-accent/30"
-                    : "border-border hover:border-border-strong")
-                }
+  const renderTakeover = () => {
+    if (!details) return null;
+    const [transparent, tun, coexistence, dns] = details;
+    const transparentService = transparent.service;
+    const transparentHost = transparent.host;
+    const tunService = tun.service;
+    const tunHost = tun.host;
+    const tunLive =
+      tunService.enabled &&
+      tunService.bridge_running &&
+      tunService.mode_state === "connected" &&
+      tunHost.connection_state === "connected";
+    const tunPermissionMissing =
+      !tunHost.embedded ||
+      !tunHost.host_entitlement ||
+      !tunHost.system_extension_install_entitlement;
+    const tunSimulated = tunHost.simulated === true;
+    const tunRecoveryDetail =
+      typeof tunHost.last_recovery === "string" &&
+      tunHost.last_recovery.trim().length > 0
+        ? tunHost.last_recovery.trim()
+        : null;
+    const tunHealthState =
+      typeof tunHost.health_state === "string" ? tunHost.health_state : "";
+    const tunHealthDetail =
+      typeof tunHost.health_detail === "string"
+        ? tunHost.health_detail.trim()
+        : "";
+    const tunHealthFailures =
+      typeof tunHost.health_consecutive_failures === "number"
+        ? tunHost.health_consecutive_failures
+        : 0;
+    const tunHealthConflict = tunHealthState === "recovery_conflict";
+    const tunHealthRecovering = tunHealthState === "recovering";
+    const tunHealthFailed = tunHealthState === "recovery_failed";
+    const tunHealthRecovered = tunHealthState === "recovered";
+    const tunHealthAnomaly = tunHealthState === "health_anomaly";
+    const tunHealthExternal = tunHealthState === "external_outage";
+    const tunHealthThirdParty = tunHealthState === "third_party_change";
+    const tunRecoveryConflict =
+      tunHealthConflict ||
+      (tunRecoveryDetail !== null &&
+        (tunRecoveryDetail.startsWith("cleanup_conflicts=") ||
+          tunRecoveryDetail.startsWith("recovery_conflicts=")));
+    const tunRecovering =
+      !tunSimulated &&
+      !tunHealthFailed &&
+      !tunRecoveryConflict &&
+      (tunHealthRecovering ||
+        tunService.mode_state === "recovering" ||
+        (tunHost.journal_pending === true &&
+          tunService.mode_state !== "error"));
+    const tunRecoveryCompleted =
+      tunHealthRecovered ||
+      (tunRecoveryDetail !== null &&
+        (tunRecoveryDetail.startsWith("cleanup: removed=") ||
+          tunRecoveryDetail.startsWith("recovered: removed=")));
+    const tunRecoveryFailed =
+      !tunSimulated &&
+      !tunRecovering &&
+      !tunRecoveryConflict &&
+      (tunHealthFailed ||
+        tunService.mode_state === "error" ||
+        (tunHost.journal_pending === true && !tunRecoveryCompleted));
+    const coexStatus = coexistenceStatus(coexistence);
+    const coexBlocking =
+      coexistence?.findings.filter((finding) => finding.blocking) ?? [];
+    const coexIdleNames = (
+      coexistence?.findings.find(
+        (finding) => finding.scenario === "idle_system_utun"
+      )?.evidence ?? []
+    )
+      .map((evidence) => evidence.interface)
+      .filter((name) => name.length > 0);
+    const coexReconcile = coexistence?.reconcile;
+    const coexStrategy = profile.coexistence?.strategy ?? "auto";
+    const coexStrategyHint =
+      coexStrategy === "exclusive"
+        ? "net.coexistence.strategy_hint.exclusive"
+        : "net.coexistence.strategy_hint.auto";
+    const transparentLive = isTransparentLive(transparent);
+    const transparentPermissionMissing =
+      !transparentHost.embedded ||
+      !transparentHost.host_entitlement ||
+      !transparentHost.system_extension_install_entitlement;
+    const extension = extensionStatus(transparentHost);
+    const port = portEditor && parsePort(portEditor.value);
+    const liveAddress = listen && !listen.endsWith(":0") ? listen : null;
+    const savePort = async () => {
+      if (!portEditor || port === null) return;
+      const original = portEditor.profile;
+      const ok = await submit.run(
+        () =>
+          networkApi.saveProfile({
+            ...original,
+            inbound: { ...original.inbound, mixed_port: port },
+          }),
+        t("net.save")
+      );
+      if (ok) {
+        setPortEditor(null);
+        notifyNetworkChanged();
+      }
+    };
+    return (
+      <>
+        <Panel
+          title={t("net.takeover.service_title")}
+          actions={
+            <>
+              <Tag tone={serviceRunning ? "live" : "neutral"}>
+                {serviceRunning
+                  ? t("net.takeover.service_running")
+                  : t("net.takeover.service_stopped")}
+              </Tag>
+              <Button
+                data-testid="proxy-service-toggle"
+                kind={serviceRunning ? "default" : "primary"}
+                busy={submit.busy}
+                disabled={changing || res.busy}
+                onClick={toggleProxyService}
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    id={`takeover-mode-${mode}`}
-                    type="radio"
-                    name="takeover-mode"
-                    className="size-4 accent-accent"
-                    aria-label={modeLabel(mode)}
-                    checked={isSelected}
-                    disabled={submit.busy}
-                    onChange={() => setSelectedMode(mode)}
-                  />
-                  <label
-                    htmlFor={`takeover-mode-${mode}`}
-                    className="cursor-pointer text-sm font-medium"
-                  >
-                    {modeLabel(mode)}
-                  </label>
-                  {mode === "transparent" && (
-                    <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
-                      {t("net.takeover.recommended")}
+                {serviceRunning
+                  ? t("net.takeover.service_stop")
+                  : t("net.takeover.service_start")}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-text-secondary">
+              {t(
+                liveAddress
+                  ? "net.takeover.service_listen"
+                  : "net.settings.port"
+              )}
+            </span>
+            <span className="font-mono">
+              {liveAddress ?? profile.inbound.mixed_port}
+            </span>
+            {liveAddress && (
+              <CopyAction text={liveAddress} label={t("net.home.copy")} />
+            )}
+            <Button
+              disabled={changing || submit.busy || !!res.error}
+              onClick={() =>
+                setPortEditor({
+                  profile,
+                  value: String(profile.inbound.mixed_port),
+                })
+              }
+            >
+              {t("net.settings.port_edit")}
+            </Button>
+          </div>
+          <PortConflict
+            port={profile.inbound.mixed_port}
+            address={liveAddress}
+          />
+          <Dialog
+            open={portEditor !== null}
+            title={t("net.settings.port")}
+            locked={submit.busy}
+            onClose={() => setPortEditor(null)}
+            footer={
+              <>
+                <Button
+                  disabled={submit.busy}
+                  onClick={() => setPortEditor(null)}
+                >
+                  {t("net.cancel")}
+                </Button>
+                <Button
+                  kind="primary"
+                  busy={submit.busy}
+                  disabled={
+                    changing ||
+                    port === null ||
+                    port === profile.inbound.mixed_port ||
+                    portEditor?.profile.id !== profile.id
+                  }
+                  onClick={() => void savePort()}
+                >
+                  {t("net.save")}
+                </Button>
+              </>
+            }
+          >
+            {portEditor && (
+              <LocalProxyPort
+                value={portEditor.value}
+                onChange={(value) => setPortEditor({ ...portEditor, value })}
+              />
+            )}
+          </Dialog>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
+            <span className="min-w-0">
+              {takeover.proxy_service.auto_connect
+                ? t("net.takeover.auto_connect_on")
+                : profile.inbound.local_on_launch
+                  ? t("net.home.localOnlyHint")
+                  : t("net.takeover.auto_connect_off")}
+            </span>
+            <Link to="/network/startup" className="link">
+              {t("net.takeover.auto_connect_manage")} →
+            </Link>
+          </div>
+          <p className="text-xs leading-5 text-text-secondary">
+            {t("net.takeover.service_scope_local")}
+          </p>
+          <p className="text-xs leading-5 text-text-secondary">
+            {serviceRunning
+              ? t("net.takeover.service_note_stop")
+              : t("net.takeover.service_note_local")}
+          </p>
+          {takeover.transitional && (
+            <Notice tone="warn">{t("net.takeover.transitional")}</Notice>
+          )}
+          {serviceWarnings.length > 0 && (
+            <Notice tone="warn">
+              {serviceWarnings.map(localize).join(" · ")}
+            </Notice>
+          )}
+          {!serviceRunning && takeover.configured_mode !== "local_proxy" && (
+            <Notice tone="neutral">{t("net.takeover.configured_only")}</Notice>
+          )}
+        </Panel>
+
+        <Panel title={t("net.takeover.selection_title")}>
+          <p className="text-xs leading-5 text-text-secondary">
+            {t("net.takeover.selection_hint")}
+          </p>
+          <div
+            className="grid gap-2"
+            role="radiogroup"
+            aria-label={t("net.takeover.selection_title")}
+          >
+            {modeOrder.map((mode) => {
+              const card = takeover.modes[mode];
+              const tagInfo = modeCardTag(mode);
+              const isSelected = selected === mode;
+              const isActive = activeMode === mode;
+              const isStarting =
+                takeover.starting_mode === mode || card.state === "starting";
+              return (
+                <div
+                  key={mode}
+                  onClick={(event) => {
+                    if (submit.busy) return;
+                    const target = event.target as HTMLElement;
+                    if (target.closest("button,a,select,summary")) return;
+                    setSelectedMode(mode);
+                  }}
+                  className={
+                    "cursor-pointer rounded-lg border px-3 py-2.5 transition-colors " +
+                    (isSelected
+                      ? "border-accent bg-selected/40 ring-1 ring-accent/30"
+                      : "border-border hover:border-border-strong")
+                  }
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id={`takeover-mode-${mode}`}
+                      type="radio"
+                      name="takeover-mode"
+                      className="size-4 accent-accent"
+                      aria-label={modeLabel(mode)}
+                      checked={isSelected}
+                      disabled={submit.busy}
+                      onChange={() => setSelectedMode(mode)}
+                    />
+                    <label
+                      htmlFor={`takeover-mode-${mode}`}
+                      className="cursor-pointer text-sm font-medium"
+                    >
+                      {modeLabel(mode)}
+                    </label>
+                    {mode === "transparent" && (
+                      <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+                        {t("net.takeover.recommended")}
+                      </span>
+                    )}
+                    {isSelected && !isActive && !isStarting && (
+                      <Tag>{t("net.takeover.selected")}</Tag>
+                    )}
+                    <span className="ml-auto">
+                      <Tag tone={tagInfo.tone}>{tagInfo.label}</Tag>
                     </span>
-                  )}
-                  {isSelected && !isActive && !isStarting && (
-                    <Tag>{t("net.takeover.selected")}</Tag>
-                  )}
-                  <span className="ml-auto">
-                    <Tag tone={tagInfo.tone}>{tagInfo.label}</Tag>
-                  </span>
-                </div>
-                <p className="mt-1 pl-6 text-xs leading-5 text-text-secondary">
-                  {t(`net.takeover.mode.${mode}_desc`)}
-                </p>
-                {isSelected && mode === "transparent" && (
-                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
-                    {card.state === "needs_approval" && (
-                      <Notice
-                        tone="warn"
-                        action={
-                          <div className="flex flex-wrap gap-1.5">
-                            <Button
-                              kind="ghost"
-                              disabled={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                openExtensionSystemSettings();
-                              }}
-                            >
-                              {t("net.takeover.action.open_settings")}
-                            </Button>
-                            <Button
-                              kind="ghost"
-                              disabled={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                refresh();
-                              }}
-                            >
-                              {t("net.takeover.action.retry_detection")}
-                            </Button>
-                          </div>
-                        }
-                      >
-                        {t("net.takeover.transparent.needs_approval_hint")}
-                      </Notice>
-                    )}
-                    {card.state === "outdated" && (
-                      <Notice tone="warn">
-                        {t("net.takeover.transparent.outdated_action_hint", {
-                          installed:
-                            takeover.modes.transparent.installed_version ?? "?",
-                          embedded:
-                            takeover.modes.transparent.embedded_version ?? "?",
-                        })}
-                      </Notice>
-                    )}
-                    {card.state === "not_installed" && (
-                      <p className="text-xs leading-5 text-text-secondary">
-                        {t("net.takeover.transparent.not_installed_hint")}
-                      </p>
-                    )}
-                    {card.state === "permission_missing" && (
-                      <p className="text-xs leading-5 text-text-secondary">
-                        {t("net.takeover.transparent.permission_hint")}
-                      </p>
-                    )}
-                    {card.state === "unsupported_build" && (
-                      <p className="text-xs leading-5 text-text-secondary">
-                        {t("net.takeover.transparent.unsupported_build_hint")}
-                      </p>
-                    )}
-                    {card.state === "error" && (
-                      <Notice tone="bad">
-                        {card.detail
-                          ? localize(card.detail)
-                          : t("net.takeover.transparent.error_hint")}
-                      </Notice>
-                    )}
                   </div>
-                )}
-                {isSelected && mode === "system_proxy" && (
-                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
-                    {card.state === "conflict" && (
-                      <Notice
-                        tone="warn"
-                        action={
-                          takeover.modes.system_proxy.raw_state ===
-                          "occupied" ? (
-                            <Button
-                              kind="default"
-                              disabled={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setConfirmTakeover(true);
-                              }}
-                            >
-                              {t("net.takeover.action.force_system")}
-                            </Button>
-                          ) : undefined
-                        }
-                      >
-                        {card.detail
-                          ? localize(card.detail)
-                          : t("net.takeover.state.conflict")}
-                      </Notice>
-                    )}
-                    {card.state === "error" && (
-                      <Notice tone="bad">
-                        {card.detail
-                          ? localize(card.detail)
-                          : t("net.takeover.state.error")}
-                      </Notice>
-                    )}
-                  </div>
-                )}
-                {isSelected && mode === "tun" && (
-                  <div className="mt-2 flex flex-col gap-1.5 pl-6">
-                    {card.state === "not_installed" && (
-                      <Notice
-                        tone="warn"
-                        action={
-                          takeover.modes.tun.installable ? (
-                            <Button
-                              kind="primary"
-                              busy={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                installTunNetworkService();
-                              }}
-                            >
-                              {t("net.takeover.action.install_helper")}
-                            </Button>
-                          ) : undefined
-                        }
-                      >
-                        {t("net.takeover.tun.not_installed_hint")}
-                      </Notice>
-                    )}
-                    {card.state === "version_mismatch" && (
-                      <Notice
-                        tone="warn"
-                        action={
-                          takeover.modes.tun.installable ? (
-                            <Button
-                              kind="primary"
-                              busy={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                installTunNetworkService();
-                              }}
-                            >
-                              {t("net.takeover.action.reinstall_helper")}
-                            </Button>
-                          ) : undefined
-                        }
-                      >
-                        {t("net.takeover.tun.version_mismatch_hint")}
-                      </Notice>
-                    )}
-                    {card.state === "unavailable" && (
-                      <Notice
-                        tone="warn"
-                        action={
-                          takeover.modes.tun.installable ? (
-                            <Button
-                              kind="primary"
-                              busy={submit.busy}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                installTunNetworkService();
-                              }}
-                            >
+                  <p className="mt-1 pl-6 text-xs leading-5 text-text-secondary">
+                    {t(`net.takeover.mode.${mode}_desc`)}
+                  </p>
+                  {isSelected && mode === "transparent" && (
+                    <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                      {card.state === "needs_approval" && (
+                        <Notice
+                          tone="warn"
+                          action={
+                            <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                kind="ghost"
+                                disabled={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openExtensionSystemSettings();
+                                }}
+                              >
+                                {t("net.takeover.action.open_settings")}
+                              </Button>
+                              <Button
+                                kind="ghost"
+                                disabled={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  refresh();
+                                }}
+                              >
+                                {t("net.takeover.action.retry_detection")}
+                              </Button>
+                            </div>
+                          }
+                        >
+                          {t("net.takeover.transparent.needs_approval_hint")}
+                        </Notice>
+                      )}
+                      {card.state === "outdated" && (
+                        <Notice tone="warn">
+                          {t("net.takeover.transparent.outdated_action_hint", {
+                            installed:
+                              takeover.modes.transparent.installed_version ??
+                              "?",
+                            embedded:
+                              takeover.modes.transparent.embedded_version ??
+                              "?",
+                          })}
+                        </Notice>
+                      )}
+                      {card.state === "not_installed" && (
+                        <p className="text-xs leading-5 text-text-secondary">
+                          {t("net.takeover.transparent.not_installed_hint")}
+                        </p>
+                      )}
+                      {card.state === "permission_missing" && (
+                        <p className="text-xs leading-5 text-text-secondary">
+                          {t("net.takeover.transparent.permission_hint")}
+                        </p>
+                      )}
+                      {card.state === "unsupported_build" && (
+                        <p className="text-xs leading-5 text-text-secondary">
+                          {t("net.takeover.transparent.unsupported_build_hint")}
+                        </p>
+                      )}
+                      {card.state === "error" && (
+                        <Notice tone="bad">
+                          {card.detail
+                            ? localize(card.detail)
+                            : t("net.takeover.transparent.error_hint")}
+                        </Notice>
+                      )}
+                    </div>
+                  )}
+                  {isSelected && mode === "system_proxy" && (
+                    <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                      {card.state === "conflict" && (
+                        <Notice
+                          tone="warn"
+                          action={
+                            takeover.modes.system_proxy.raw_state ===
+                            "occupied" ? (
+                              <Button
+                                kind="default"
+                                disabled={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setConfirmTakeover(true);
+                                }}
+                              >
+                                {t("net.takeover.action.force_system")}
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {card.detail
+                            ? localize(card.detail)
+                            : t("net.takeover.state.conflict")}
+                        </Notice>
+                      )}
+                      {card.state === "error" && (
+                        <Notice tone="bad">
+                          {card.detail
+                            ? localize(card.detail)
+                            : t("net.takeover.state.error")}
+                        </Notice>
+                      )}
+                    </div>
+                  )}
+                  {isSelected && mode === "tun" && (
+                    <div className="mt-2 flex flex-col gap-1.5 pl-6">
+                      {card.state === "not_installed" && (
+                        <Notice
+                          tone="warn"
+                          action={
+                            takeover.modes.tun.installable ? (
+                              <Button
+                                kind="primary"
+                                busy={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  installTunNetworkService();
+                                }}
+                              >
+                                {t("net.takeover.action.install_helper")}
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {t("net.takeover.tun.not_installed_hint")}
+                        </Notice>
+                      )}
+                      {card.state === "version_mismatch" && (
+                        <Notice
+                          tone="warn"
+                          action={
+                            takeover.modes.tun.installable ? (
+                              <Button
+                                kind="primary"
+                                busy={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  installTunNetworkService();
+                                }}
+                              >
+                                {t("net.takeover.action.reinstall_helper")}
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {t("net.takeover.tun.version_mismatch_hint")}
+                        </Notice>
+                      )}
+                      {card.state === "unavailable" && (
+                        <Notice
+                          tone="warn"
+                          action={
+                            takeover.modes.tun.installable ? (
+                              <Button
+                                kind="primary"
+                                busy={submit.busy}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  installTunNetworkService();
+                                }}
+                              >
+                                {t(
+                                  takeover.modes.tun.installed_present
+                                    ? "net.takeover.action.repair_helper"
+                                    : "net.takeover.action.install_helper"
+                                )}
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          {t("net.takeover.tun.unavailable_hint")}
+                        </Notice>
+                      )}
+                      {(card.state === "conflict" ||
+                        (takeover.modes.tun.simulated &&
+                          tunService.mode_state === "conflict")) && (
+                        <>
+                          <Notice tone="bad">{t("net.tun.conflict")}</Notice>
+                          {tunConflictGuidanceKey(tunService.mode_detail) && (
+                            <p className="text-xs leading-5 text-text-secondary">
                               {t(
-                                takeover.modes.tun.installed_present
-                                  ? "net.takeover.action.repair_helper"
-                                  : "net.takeover.action.install_helper"
+                                tunConflictGuidanceKey(tunService.mode_detail)
                               )}
-                            </Button>
-                          ) : undefined
-                        }
-                      >
-                        {t("net.takeover.tun.unavailable_hint")}
-                      </Notice>
-                    )}
-                    {(card.state === "conflict" ||
-                      (takeover.modes.tun.simulated &&
-                        tunService.mode_state === "conflict")) && (
-                      <>
-                        <Notice tone="bad">{t("net.tun.conflict")}</Notice>
-                        {tunConflictGuidanceKey(tunService.mode_detail) && (
-                          <p className="text-xs leading-5 text-text-secondary">
-                            {t(tunConflictGuidanceKey(tunService.mode_detail))}
-                          </p>
-                        )}
-                      </>
-                    )}
-                    {card.state === "error" && (
-                      <Notice tone="bad">
-                        {card.detail
-                          ? localize(card.detail)
-                          : t("net.takeover.state.error")}
-                      </Notice>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
-          <span className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
-            {mainHint ?? ""}
-          </span>
-          <div className="flex items-center gap-2">
-            {activeAutoMode &&
-              !(
-                mainAction?.kind === "apply" &&
-                mainAction.mode === "local_proxy"
-              ) && (
+                            </p>
+                          )}
+                        </>
+                      )}
+                      {card.state === "error" && (
+                        <Notice tone="bad">
+                          {card.detail
+                            ? localize(card.detail)
+                            : t("net.takeover.state.error")}
+                        </Notice>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
+            <span className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
+              {mainHint ?? ""}
+            </span>
+            <div className="flex items-center gap-2">
+              {activeAutoMode && !(mainAction?.mode === "local_proxy") && (
                 <Button
                   kind="ghost"
                   busy={submit.busy}
@@ -1919,564 +2005,447 @@ export function Proxy({ section }: { section: string }) {
                   {t("net.takeover.action.stop_takeover")}
                 </Button>
               )}
-            {mainAction && (
-              <Button
-                data-testid="takeover-main-action"
-                kind="primary"
-                busy={submit.busy}
-                onClick={performMainAction}
-              >
-                {t(mainAction.labelKey)}
-              </Button>
-            )}
+              {mainAction && (
+                <Button
+                  data-testid="takeover-main-action"
+                  kind="primary"
+                  busy={submit.busy}
+                  onClick={performMainAction}
+                >
+                  {t(mainAction.labelKey)}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      </Panel>
+        </Panel>
 
-      <Panel
-        title={t("net.takeover.recovery_title")}
-        actions={
-          <>
-            <Tag tone={recoveryTone}>{recoveryStateLabel}</Tag>
-            <Button
-              kind="ghost"
-              disabled={submit.busy}
-              onClick={() => refresh()}
-            >
-              {t("net.takeover.recovery_check")}
-            </Button>
-            {recovery.can_retry && (
-              <Button busy={submit.busy} onClick={retryNetworkRecovery}>
-                {t("net.proxy.recovery_retry")}
-              </Button>
-            )}
-          </>
-        }
-      >
-        <p className="text-xs leading-5 text-text-secondary">
-          {recoveryDetail}
-        </p>
-      </Panel>
-
-      <details
-        className="rounded-xl border border-border bg-card px-4 py-3 text-xs leading-5 text-text-secondary"
-        data-testid="takeover-advanced-details"
-      >
-        <summary className="cursor-pointer font-medium text-text-primary">
-          {t("net.takeover.advanced_title")}
-        </summary>
-        <p className="mt-1">{t("net.takeover.advanced_summary")}</p>
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2"
-          data-testid="transparent-extension-status"
-        >
-          <span>{t("net.transparent.extension_title")}</span>
-          <Tag tone={extension.tone}>
-            {transparentService.platform_supported
-              ? t(extension.labelKey)
-              : t("net.sysproxy.state.unsupported")}
-          </Tag>
-          {transparentService.platform_supported && extension.ready && (
-            <span>{t("net.transparent.extension_status_normal")}</span>
-          )}
-          <Link to="/network/extensions" className="link ml-auto">
-            {t("net.transparent.advanced_management")}
-          </Link>
-        </div>
-        <dl className="mt-2 grid gap-1">
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_host_bundle")}</dt>
-            <dd className="break-all font-mono">
-              {transparentHost.host_bundle_id ||
-                t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_ext_bundle")}</dt>
-            <dd className="break-all font-mono">
-              {transparentHost.extension_bundle_id ||
-                t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_versions")}</dt>
-            <dd className="font-mono">
-              {transparentHost.installed_version || "-"} /{" "}
-              {transparentHost.embedded_version || "-"}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_identity")}</dt>
-            <dd className="font-mono">
-              {transparentHost.identity_state || "-"}
-              {transparentHost.installed_found === false
-                ? " · not_installed"
-                : ""}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_clients")}</dt>
-            <dd className="font-mono">
-              {transparentService.connected_clients}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_socket")}</dt>
-            <dd className="break-all font-mono">
-              {transparentService.bridge?.socket_path ||
-                transparentService.socket_path ||
-                t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_helper")}</dt>
-            <dd className="break-all font-mono">
-              {t("net.takeover.advanced_helper_detail", {
-                state: takeover.modes.tun.helper_state,
-                bundled: takeover.modes.tun.bundled_present
-                  ? t("net.takeover.advanced_yes")
-                  : t("net.takeover.advanced_no"),
-                installed: takeover.modes.tun.installed_present
-                  ? t("net.takeover.advanced_yes")
-                  : t("net.takeover.advanced_no"),
-                installable: takeover.modes.tun.installable
-                  ? t("net.takeover.advanced_yes")
-                  : t("net.takeover.advanced_no"),
-              })}
-              {tunHost.helper_detail ? ` · ${tunHost.helper_detail}` : ""}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_dns_fakeip")}</dt>
-            <dd className="font-mono">
-              {t("net.takeover.advanced_dns_summary", {
-                mode: profile.dns.fake_ip
-                  ? t("net.takeover.advanced_dns_mode_on")
-                  : t("net.takeover.advanced_dns_mode_off"),
-                queries: dns.ingress.queries,
-              })}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_ifname")}</dt>
-            <dd className="font-mono">
-              {tunHost.ifname
-                ? `${tunHost.ifname} / ${tunHost.mtu ?? "-"}`
-                : t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_routes")}</dt>
-            <dd className="break-all font-mono">
-              {tunHost.tunnel_routes && tunHost.tunnel_routes.length > 0
-                ? tunHost.tunnel_routes.join(", ")
-                : t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_dns_servers")}</dt>
-            <dd className="break-all font-mono">
-              {tunHost.dns_servers && tunHost.dns_servers.length > 0
-                ? tunHost.dns_servers.join(", ")
-                : t("net.takeover.advanced_none")}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_journal")}</dt>
-            <dd className="break-all font-mono">
-              {tunHost.journal_pending ? "pending" : "clear"}
-            </dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt>{t("net.takeover.advanced_watchdog")}</dt>
-            <dd className="break-all font-mono">{tunHealthState || "idle"}</dd>
-          </div>
-        </dl>
-        <div className="mt-2 flex flex-wrap gap-3">
-          <Link to="/network/extensions" className="link">
-            {t("net.takeover.advanced_extensions_link")} →
-          </Link>
-          <Link to="/network/diagnostics" className="link">
-            {t("net.takeover.advanced_diagnostics_link")} →
-          </Link>
-        </div>
-        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-2">
-          {transparentService.platform_supported &&
-            transparentHost.identity_match === false &&
-            transparentHost.installed_found && (
-              <Notice tone="warn">
-                {t("net.transparent.extension_outdated_hint", {
-                  installed: transparentHost.installed_version ?? "?",
-                  embedded: transparentHost.embedded_version ?? "?",
-                })}
-              </Notice>
-            )}
-          {transparentService.enabled &&
-            !transparentLive &&
-            !transparentPermissionMissing && (
-              <Notice tone="warn">
-                {t("net.transparent.waiting_host", {
-                  activation: transparentHost.activation_state,
-                  connection: transparentHost.connection_state,
-                })}
-              </Notice>
-            )}
-          {transparentLive && (
-            <p>
-              {t("net.transparent.dns_summary", {
-                mode: profile.dns.fake_ip
-                  ? t("net.transparent.dns_mode_fake")
-                  : t("net.transparent.dns_mode_direct"),
-                queries: dns.ingress.queries,
-              })}
-            </p>
-          )}
-          {transparentService.platform_supported &&
-          !transparentPermissionMissing &&
-          !transparentService.gateway_ready &&
-          !transparentService.enabled ? (
-            <p>{t("net.proxy.need_gateway")}</p>
-          ) : null}
-          {tunSimulated && (
-            <Notice tone="warn">{t("net.tun.simulated")}</Notice>
-          )}
-          {!tunSimulated && tunService.enabled && !tunLive && (
+        <Panel
+          title={t("net.takeover.recovery_title")}
+          actions={
             <>
-              {tunService.mode_state ===
-              "conflict" ? null : tunPermissionMissing ? null : (
+              <Tag tone={recoveryTone}>{recoveryStateLabel}</Tag>
+              <Button
+                kind="ghost"
+                disabled={submit.busy}
+                onClick={() => refresh()}
+              >
+                {t("net.takeover.recovery_check")}
+              </Button>
+              {recovery.can_retry && (
+                <Button busy={submit.busy} onClick={retryNetworkRecovery}>
+                  {t("net.proxy.recovery_retry")}
+                </Button>
+              )}
+            </>
+          }
+        >
+          <p className="text-xs leading-5 text-text-secondary">
+            {recoveryDetail}
+          </p>
+        </Panel>
+
+        <details
+          className="rounded-xl border border-border bg-card px-4 py-3 text-xs leading-5 text-text-secondary"
+          data-testid="takeover-advanced-details"
+        >
+          <summary className="cursor-pointer font-medium text-text-primary">
+            {t("net.takeover.advanced_title")}
+          </summary>
+          <p className="mt-1">{t("net.takeover.advanced_summary")}</p>
+          <div
+            className="mt-2 flex flex-wrap items-center gap-2"
+            data-testid="transparent-extension-status"
+          >
+            <span>{t("net.transparent.extension_title")}</span>
+            <Tag tone={extension.tone}>
+              {transparentService.platform_supported
+                ? t(extension.labelKey)
+                : t("net.sysproxy.state.unsupported")}
+            </Tag>
+            {transparentService.platform_supported && extension.ready && (
+              <span>{t("net.transparent.extension_status_normal")}</span>
+            )}
+            <Link to="/network/extensions" className="link ml-auto">
+              {t("net.transparent.advanced_management")}
+            </Link>
+          </div>
+          <dl className="mt-2 grid gap-1">
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_host_bundle")}</dt>
+              <dd className="break-all font-mono">
+                {transparentHost.host_bundle_id ||
+                  t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_ext_bundle")}</dt>
+              <dd className="break-all font-mono">
+                {transparentHost.extension_bundle_id ||
+                  t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_versions")}</dt>
+              <dd className="font-mono">
+                {transparentHost.installed_version || "-"} /{" "}
+                {transparentHost.embedded_version || "-"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_identity")}</dt>
+              <dd className="font-mono">
+                {transparentHost.identity_state || "-"}
+                {transparentHost.installed_found === false
+                  ? " · not_installed"
+                  : ""}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_clients")}</dt>
+              <dd className="font-mono">
+                {transparentService.connected_clients}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_socket")}</dt>
+              <dd className="break-all font-mono">
+                {transparentService.bridge?.socket_path ||
+                  transparentService.socket_path ||
+                  t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_helper")}</dt>
+              <dd className="break-all font-mono">
+                {t("net.takeover.advanced_helper_detail", {
+                  state: takeover.modes.tun.helper_state,
+                  bundled: takeover.modes.tun.bundled_present
+                    ? t("net.takeover.advanced_yes")
+                    : t("net.takeover.advanced_no"),
+                  installed: takeover.modes.tun.installed_present
+                    ? t("net.takeover.advanced_yes")
+                    : t("net.takeover.advanced_no"),
+                  installable: takeover.modes.tun.installable
+                    ? t("net.takeover.advanced_yes")
+                    : t("net.takeover.advanced_no"),
+                })}
+                {tunHost.helper_detail ? ` · ${tunHost.helper_detail}` : ""}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_dns_fakeip")}</dt>
+              <dd className="font-mono">
+                {t("net.takeover.advanced_dns_summary", {
+                  mode: profile.dns.fake_ip
+                    ? t("net.takeover.advanced_dns_mode_on")
+                    : t("net.takeover.advanced_dns_mode_off"),
+                  queries: dns.ingress.queries,
+                })}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_ifname")}</dt>
+              <dd className="font-mono">
+                {tunHost.ifname
+                  ? `${tunHost.ifname} / ${tunHost.mtu ?? "-"}`
+                  : t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_routes")}</dt>
+              <dd className="break-all font-mono">
+                {tunHost.tunnel_routes && tunHost.tunnel_routes.length > 0
+                  ? tunHost.tunnel_routes.join(", ")
+                  : t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_dns_servers")}</dt>
+              <dd className="break-all font-mono">
+                {tunHost.dns_servers && tunHost.dns_servers.length > 0
+                  ? tunHost.dns_servers.join(", ")
+                  : t("net.takeover.advanced_none")}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_journal")}</dt>
+              <dd className="break-all font-mono">
+                {tunHost.journal_pending ? "pending" : "clear"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt>{t("net.takeover.advanced_watchdog")}</dt>
+              <dd className="break-all font-mono">
+                {tunHealthState || "idle"}
+              </dd>
+            </div>
+          </dl>
+          <div className="mt-2 flex flex-wrap gap-3">
+            <Link to="/network/extensions" className="link">
+              {t("net.takeover.advanced_extensions_link")} →
+            </Link>
+            <Link to="/network/diagnostics" className="link">
+              {t("net.takeover.advanced_diagnostics_link")} →
+            </Link>
+          </div>
+          <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-2">
+            {transparentService.platform_supported &&
+              extension.labelKey === "net.transparent.extension_outdated" && (
                 <Notice tone="warn">
-                  {t("net.tun.waiting_host", {
-                    activation: tunHost.activation_state,
-                    connection: tunHost.connection_state,
+                  {t("net.transparent.extension_outdated_hint", {
+                    installed: transparentHost.installed_version ?? "?",
+                    embedded: transparentHost.embedded_version ?? "?",
                   })}
                 </Notice>
               )}
-            </>
-          )}
-          <p>{t("net.transparent.tun_hint")}</p>
-          {tunLive && <p>{t("net.tun.active_hint")}</p>}
-          {!tunSimulated && tunRecoveryConflict ? (
-            <Notice tone="bad">
-              {t("net.tun.recovery.conflict", {
-                detail: tunHealthDetail || tunRecoveryDetail || "",
-              })}
-            </Notice>
-          ) : !tunSimulated && tunRecovering ? (
-            <Notice tone="warn">{t("net.tun.recovery.recovering")}</Notice>
-          ) : !tunSimulated && tunRecoveryFailed ? (
-            <Notice tone="bad">
-              {t("net.tun.recovery.failed", {
-                detail:
-                  tunHealthDetail ||
-                  tunService.mode_detail ||
-                  tunRecoveryDetail ||
-                  "",
-              })}
-            </Notice>
-          ) : !tunSimulated && tunRecoveryCompleted ? (
-            <Notice tone="neutral">
-              {t("net.tun.recovery.completed", {
-                detail: tunHealthDetail || tunRecoveryDetail || "",
-              })}
-            </Notice>
-          ) : !tunSimulated && tunHealthAnomaly ? (
-            <Notice tone="bad">
-              {t("net.tun.health.anomaly", {
-                failures: tunHealthFailures,
-                detail: tunHealthDetail,
-              })}
-            </Notice>
-          ) : !tunSimulated && tunHealthExternal ? (
-            <Notice tone="warn">
-              {t("net.tun.health.external_outage", {
-                detail: tunHealthDetail,
-              })}
-            </Notice>
-          ) : !tunSimulated && tunHealthThirdParty ? (
-            <Notice tone="warn">
-              {t("net.tun.health.third_party_change", {
-                detail: tunHealthDetail,
-              })}
-            </Notice>
-          ) : null}
-          {!tunSimulated && tunLive && tunService.stats && (
-            <dl className="mt-1 grid gap-0.5">
-              <div>
-                {t("net.tun.stats_traffic", {
-                  rx_packets: tunService.stats.packets_in,
-                  rx_bytes: formatBytes(tunService.stats.tcp_bytes_downloaded),
-                  tx_packets: tunService.stats.packets_out,
-                  tx_bytes: formatBytes(tunService.stats.tcp_bytes_uploaded),
+            {transparentService.enabled &&
+              !transparentLive &&
+              !transparentPermissionMissing && (
+                <Notice tone="warn">
+                  {t("net.transparent.waiting_host", {
+                    activation: transparentHost.activation_state,
+                    connection: transparentHost.connection_state,
+                  })}
+                </Notice>
+              )}
+            {transparentLive && (
+              <p>
+                {t("net.transparent.dns_summary", {
+                  mode: profile.dns.fake_ip
+                    ? t("net.transparent.dns_mode_fake")
+                    : t("net.transparent.dns_mode_direct"),
+                  queries: dns.ingress.queries,
                 })}
-              </div>
-              <div>
-                {t("net.tun.stats_flows", {
-                  tcp_active: tunService.stats.tcp_connections_active,
-                  tcp_opened: tunService.stats.tcp_connections_opened,
-                  udp_active: tunService.stats.udp_associations_active,
-                  udp_opened: tunService.stats.udp_associations_opened,
-                  dropped:
-                    tunService.stats.packets_invalid +
-                    tunService.stats.packets_dropped,
-                })}
-              </div>
-            </dl>
-          )}
-        </div>
-      </details>
-      <Panel
-        title={t("net.coexistence.title")}
-        actions={
-          <Tag tone={coexStatus.tone}>
-            {t(`net.coexistence.status.${coexStatus.key}`)}
-          </Tag>
-        }
-      >
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
-            {t("net.coexistence.strategy")}
-            <select
-              aria-label={t("net.coexistence.strategy")}
-              className="form-input h-8 py-1 text-[13px] text-text-primary"
-              value={coexStrategy}
-              disabled={submit.busy}
-              onChange={(event) =>
-                void saveCoexistenceStrategy(
-                  event.target.value as "auto" | "exclusive"
-                )
-              }
-            >
-              <option value="auto">{t("net.coexistence.strategy.auto")}</option>
-              <option value="exclusive">
-                {t("net.coexistence.strategy.exclusive")}
-              </option>
-            </select>
-          </label>
-          <p className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
-            {t(coexStrategyHint)}
-          </p>
-        </div>
-        {!coexistence ? (
-          <Notice tone="neutral">{t("net.coexistence.status.loading")}</Notice>
-        ) : (
-          <>
-            {coexBlocking.length > 0 ? (
-              <Notice tone="bad">
-                {t(`net.coexistence.status.${coexStatus.key}`)}
-              </Notice>
-            ) : (
-              <p
-                className="text-xs leading-5 text-text-secondary"
-                data-testid="coexistence-summary"
-              >
-                {coexistence.preserved_routes.length +
-                  coexistence.preserved_dns.length >
-                0
-                  ? t("net.coexistence.summary.safe", {
-                      capture: coexistence.capture_routes.length
-                        ? coexistence.capture_routes.join(", ")
-                        : t("net.coexistence.none"),
-                      routes: coexistence.preserved_routes.length,
-                      dns: coexistence.preserved_dns.length,
-                    })
-                  : t("net.coexistence.summary.clean")}
               </p>
             )}
-            {coexBlocking.length > 0 && (
-              <div
-                className="flex flex-col gap-1.5"
-                data-testid="coexistence-conflicts"
-              >
-                <div className="text-xs font-medium text-text-secondary">
-                  {t("net.coexistence.conflicts_title")}
-                </div>
-                {coexBlocking.map((finding, index) => (
-                  <div
-                    key={`${finding.scenario}-${index}`}
-                    className="rounded-lg border border-border bg-card-secondary px-3 py-2"
-                  >
-                    <div className="text-[13px] font-medium">
-                      {t(coexistenceScenarioKey(finding.scenario))}
-                    </div>
-                    <div className="mt-1 flex flex-col gap-0.5">
-                      {finding.evidence.map((evidence, evidenceIndex) => (
-                        <code
-                          key={evidenceIndex}
-                          className="block break-all font-mono text-[11px] leading-4 text-text-secondary"
-                        >
-                          {evidenceLine(evidence, t)}
-                        </code>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            {transparentService.platform_supported &&
+            !transparentPermissionMissing &&
+            !transparentService.gateway_ready &&
+            !transparentService.enabled ? (
+              <p>{t("net.proxy.need_gateway")}</p>
+            ) : null}
+            {tunSimulated && (
+              <Notice tone="warn">{t("net.tun.simulated")}</Notice>
             )}
-            <div className="grid gap-1.5 text-xs leading-5">
-              <div className="flex flex-wrap gap-x-2 gap-y-1">
-                <span className="text-text-secondary">
-                  {t("net.coexistence.capture")}
-                </span>
-                {coexistence.capture_routes.length ? (
-                  coexistence.capture_routes.map((route) => (
-                    <code
-                      key={route}
-                      className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
-                    >
-                      {route}
-                    </code>
-                  ))
-                ) : (
-                  <span>{t("net.coexistence.none")}</span>
+            {!tunSimulated && tunService.enabled && !tunLive && (
+              <>
+                {tunService.mode_state ===
+                "conflict" ? null : tunPermissionMissing ? null : (
+                  <Notice tone="warn">
+                    {t("net.tun.waiting_host", {
+                      activation: tunHost.activation_state,
+                      connection: tunHost.connection_state,
+                    })}
+                  </Notice>
                 )}
-              </div>
-              <div className="flex flex-wrap gap-x-2 gap-y-1">
-                <span className="text-text-secondary">
-                  {t("net.coexistence.egress")}
-                </span>
-                {coexistence.physical_egress.length ? (
-                  coexistence.physical_egress.map((egress) => (
-                    <code
-                      key={`${egress.family}-${egress.interface}`}
-                      className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
-                    >
-                      {egress.family === "v4" ? "IPv4" : "IPv6"}{" "}
-                      {egress.interface}
-                      {egress.gateway ? ` → ${egress.gateway}` : ""}
-                    </code>
-                  ))
-                ) : (
-                  <span>{t("net.coexistence.none")}</span>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-col gap-1.5 border-t border-border pt-2 text-xs leading-5">
-              <div className="font-medium text-text-secondary">
-                {t("net.coexistence.preserved_title")}
-              </div>
-              {coexistence.preserved_routes.length === 0 && (
-                <p className="text-text-secondary">
-                  {t("net.coexistence.preserved.none")}
-                </p>
-              )}
-              {coexPreserved.lan.length > 0 && (
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium">
-                      {t("net.coexistence.preserved.lan")}
-                    </span>
-                    <Tag tone="neutral">
-                      {t("net.coexistence.owner.system")}
-                    </Tag>
-                    <span className="break-all text-text-secondary">
-                      {t("net.coexistence.preserved.routes_count", {
-                        count: coexPreserved.lan.length,
-                        examples: coexRoutesText(coexPreserved.lan),
-                      })}
-                    </span>
-                  </div>
-                  <p className="text-text-secondary">
-                    {t("net.coexistence.preserved.lan_hint")}
-                  </p>
+              </>
+            )}
+            <p>{t("net.transparent.tun_hint")}</p>
+            {tunLive && <p>{t("net.tun.active_hint")}</p>}
+            {!tunSimulated && tunRecoveryConflict ? (
+              <Notice tone="bad">
+                {t("net.tun.recovery.conflict", {
+                  detail: tunHealthDetail || tunRecoveryDetail || "",
+                })}
+              </Notice>
+            ) : !tunSimulated && tunRecovering ? (
+              <Notice tone="warn">{t("net.tun.recovery.recovering")}</Notice>
+            ) : !tunSimulated && tunRecoveryFailed ? (
+              <Notice tone="bad">
+                {t("net.tun.recovery.failed", {
+                  detail:
+                    tunHealthDetail ||
+                    tunService.mode_detail ||
+                    tunRecoveryDetail ||
+                    "",
+                })}
+              </Notice>
+            ) : !tunSimulated && tunRecoveryCompleted ? (
+              <Notice tone="neutral">
+                {t("net.tun.recovery.completed", {
+                  detail: tunHealthDetail || tunRecoveryDetail || "",
+                })}
+              </Notice>
+            ) : !tunSimulated && tunHealthAnomaly ? (
+              <Notice tone="bad">
+                {t("net.tun.health.anomaly", {
+                  failures: tunHealthFailures,
+                  detail: tunHealthDetail,
+                })}
+              </Notice>
+            ) : !tunSimulated && tunHealthExternal ? (
+              <Notice tone="warn">
+                {t("net.tun.health.external_outage", {
+                  detail: tunHealthDetail,
+                })}
+              </Notice>
+            ) : !tunSimulated && tunHealthThirdParty ? (
+              <Notice tone="warn">
+                {t("net.tun.health.third_party_change", {
+                  detail: tunHealthDetail,
+                })}
+              </Notice>
+            ) : null}
+            {!tunSimulated && tunLive && tunService.stats && (
+              <dl className="mt-1 grid gap-0.5">
+                <div>
+                  {t("net.tun.stats_traffic", {
+                    rx_packets: tunService.stats.packets_in,
+                    rx_bytes: formatBytes(
+                      tunService.stats.tcp_bytes_downloaded
+                    ),
+                    tx_packets: tunService.stats.packets_out,
+                    tx_bytes: formatBytes(tunService.stats.tcp_bytes_uploaded),
+                  })}
                 </div>
-              )}
-              {coexPreserved.tunnels.map((group) => (
-                <div key={group.key} className="flex flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium">{group.title}</span>
-                    <Tag tone="neutral">
-                      {t(`net.coexistence.owner.${group.routes[0].owner}`)}
-                    </Tag>
-                    <span className="break-all text-text-secondary">
-                      {t("net.coexistence.preserved.routes_count", {
-                        count: group.routes.length,
-                        examples: coexRoutesText(group.routes),
-                      })}
-                    </span>
-                  </div>
-                  <p className="text-text-secondary">
-                    {t("net.coexistence.preserved.tunnel_hint")}
-                  </p>
+                <div>
+                  {t("net.tun.stats_flows", {
+                    tcp_active: tunService.stats.tcp_connections_active,
+                    tcp_opened: tunService.stats.tcp_connections_opened,
+                    udp_active: tunService.stats.udp_associations_active,
+                    udp_opened: tunService.stats.udp_associations_opened,
+                    dropped:
+                      tunService.stats.packets_invalid +
+                      tunService.stats.packets_dropped,
+                  })}
                 </div>
-              ))}
-            </div>
-            <div className="flex flex-col gap-1 border-t border-border pt-2 text-xs leading-5">
-              <div className="font-medium text-text-secondary">
-                {t("net.coexistence.vpn_title")}
-              </div>
-              {coexRunningVpns.length === 0 ? (
-                <p className="text-text-secondary">
-                  {t("net.coexistence.vpn_none")}
-                </p>
+              </dl>
+            )}
+          </div>
+        </details>
+        <Panel
+          title={t("net.coexistence.title")}
+          actions={
+            <Tag tone={coexStatus.tone}>
+              {t(`net.coexistence.status.${coexStatus.key}`)}
+            </Tag>
+          }
+        >
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+              {t("net.coexistence.strategy")}
+              <select
+                aria-label={t("net.coexistence.strategy")}
+                className="form-input h-8 py-1 text-[13px] text-text-primary"
+                value={coexStrategy}
+                disabled={submit.busy}
+                onChange={(event) =>
+                  void saveCoexistenceStrategy(
+                    event.target.value as "auto" | "exclusive"
+                  )
+                }
+              >
+                <option value="auto">
+                  {t("net.coexistence.strategy.auto")}
+                </option>
+                <option value="exclusive">
+                  {t("net.coexistence.strategy.exclusive")}
+                </option>
+              </select>
+            </label>
+            <p className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">
+              {t(coexStrategyHint)}
+            </p>
+          </div>
+          {!coexistence ? (
+            <Notice tone="neutral">
+              {t("net.coexistence.status.loading")}
+            </Notice>
+          ) : (
+            <>
+              {coexBlocking.length > 0 ? (
+                <Notice tone="bad">
+                  {t(`net.coexistence.status.${coexStatus.key}`)}
+                </Notice>
               ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {coexRunningVpns.map((provider) => (
-                    <span
-                      key={provider.id}
-                      className="inline-flex items-center gap-1.5 rounded bg-card-secondary px-2 py-0.5"
+                <p
+                  className="text-xs leading-5 text-text-secondary"
+                  data-testid="coexistence-summary"
+                >
+                  {coexistence.preserved_routes.length +
+                    coexistence.preserved_dns.length >
+                  0
+                    ? t("net.coexistence.summary.safe", {
+                        capture: coexistence.capture_routes.length
+                          ? coexistence.capture_routes.join(", ")
+                          : t("net.coexistence.none"),
+                        routes: coexistence.preserved_routes.length,
+                        dns: coexistence.preserved_dns.length,
+                      })
+                    : t("net.coexistence.summary.clean")}
+                </p>
+              )}
+              {coexBlocking.length > 0 && (
+                <div
+                  className="flex flex-col gap-1.5"
+                  data-testid="coexistence-conflicts"
+                >
+                  <div className="text-xs font-medium text-text-secondary">
+                    {t("net.coexistence.conflicts_title")}
+                  </div>
+                  {coexBlocking.map((finding, index) => (
+                    <div
+                      key={`${finding.scenario}-${index}`}
+                      className="rounded-lg border border-border bg-card-secondary px-3 py-2"
                     >
-                      {provider.name}
-                      <span className="text-text-secondary">
-                        · {t("net.coexistence.vpn_detect_only")}
-                      </span>
-                    </span>
+                      <div className="text-[13px] font-medium">
+                        {t(coexistenceScenarioKey(finding.scenario))}
+                      </div>
+                      <div className="mt-1 flex flex-col gap-0.5">
+                        {finding.evidence.map((evidence, evidenceIndex) => (
+                          <code
+                            key={evidenceIndex}
+                            className="block break-all font-mono text-[11px] leading-4 text-text-secondary"
+                          >
+                            {evidenceLine(evidence, t)}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               )}
-              {coexistence.local_proxies.length > 0 && (
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-medium text-text-secondary">
-                    {t("net.coexistence.local_proxies")}
+              <div className="grid gap-1.5 text-xs leading-5">
+                <div className="flex flex-wrap gap-x-2 gap-y-1">
+                  <span className="text-text-secondary">
+                    {t("net.coexistence.capture")}
                   </span>
-                  <p className="break-all text-text-secondary">
-                    {t("net.coexistence.local_proxies_hint", {
-                      list: coexistence.local_proxies
-                        .map((proxy) => `${proxy.address} (${proxy.process})`)
-                        .join(", "),
-                    })}
-                  </p>
-                </div>
-              )}
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium text-text-secondary">
-                  {t("net.coexistence.dns_title")}
-                </span>
-                {coexistence.preserved_dns.length === 0 ? (
-                  <p className="text-text-secondary">
-                    {t("net.coexistence.dns_none")}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {coexistence.preserved_dns.map((item) => (
+                  {coexistence.capture_routes.length ? (
+                    coexistence.capture_routes.map((route) => (
                       <code
-                        key={`${item.suffix}-${item.servers.join(",")}`}
-                        className="break-all rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
+                        key={route}
+                        className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
                       >
-                        {item.suffix} →{" "}
-                        {item.servers.join(", ") || t("net.coexistence.none")}
+                        {route}
                       </code>
-                    ))}
-                  </div>
-                )}
-                <p className="text-text-secondary">
-                  {t("net.coexistence.dns_hint")}
-                </p>
-              </div>
-              {coexIdleNames.length > 0 && (
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-medium text-text-secondary">
-                    {t("net.coexistence.idle_title")}
-                  </span>
-                  <p className="break-all text-text-secondary">
-                    {t("net.coexistence.idle_hint", {
-                      names: coexIdleNames.join(", "),
-                    })}
-                  </p>
+                    ))
+                  ) : (
+                    <span>{t("net.coexistence.none")}</span>
+                  )}
                 </div>
-              )}
+                <div className="flex flex-wrap gap-x-2 gap-y-1">
+                  <span className="text-text-secondary">
+                    {t("net.coexistence.egress")}
+                  </span>
+                  {coexistence.physical_egress.length ? (
+                    coexistence.physical_egress.map((egress) => (
+                      <code
+                        key={`${egress.family}-${egress.interface}`}
+                        className="rounded bg-card-secondary px-1.5 py-0.5 font-mono text-[11px]"
+                      >
+                        {egress.family === "v4" ? "IPv4" : "IPv6"}{" "}
+                        {egress.interface}
+                        {egress.gateway ? ` → ${egress.gateway}` : ""}
+                      </code>
+                    ))
+                  ) : (
+                    <span>{t("net.coexistence.none")}</span>
+                  )}
+                </div>
+              </div>
               {coexReconcile && coexReconcile.state !== "idle" && (
                 <div
-                  className="flex flex-col gap-0.5"
+                  className="flex flex-col gap-0.5 text-xs leading-5"
                   data-testid="coexistence-reconcile"
                 >
                   <span className="font-medium text-text-secondary">
@@ -2495,268 +2464,689 @@ export function Proxy({ section }: { section: string }) {
                   )}
                 </div>
               )}
-            </div>
-            <details className="text-xs leading-5 text-text-secondary">
-              <summary className="cursor-pointer">
-                {t("net.coexistence.advanced")}
-              </summary>
-              <div className="mt-1.5 flex flex-col gap-2">
-                <div>
-                  <div className="font-medium">
-                    {t("net.coexistence.adv.interfaces")}
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {coexistence.interfaces.map((item) => (
-                      <code
-                        key={item.name}
-                        className="block break-all font-mono text-[11px]"
-                      >
-                        {item.name} ·{" "}
-                        {item.addresses.join(", ") || t("net.coexistence.none")}{" "}
-                        · MTU {item.mtu ?? "-"}
-                        {item.provider_hint
-                          ? ` · ${item.provider_hint}`
-                          : ""} · {t(`net.coexistence.owner.${item.owner}`)}
-                      </code>
-                    ))}
-                  </div>
-                </div>
-                {coexistence.preserved_routes.length > 0 && (
+              <details className="text-xs leading-5 text-text-secondary">
+                <summary className="cursor-pointer">
+                  {t("net.coexistence.advanced")}
+                </summary>
+                <div className="mt-1.5 flex flex-col gap-2">
                   <div>
                     <div className="font-medium">
-                      {t("net.coexistence.adv.routes")}
+                      {t("net.coexistence.adv.interfaces")}
                     </div>
                     <div className="flex flex-col gap-0.5">
-                      {coexistence.preserved_routes.map((route) => (
+                      {coexistence.interfaces.map((item) => (
                         <code
-                          key={`${route.interface}-${route.destination}`}
+                          key={item.name}
                           className="block break-all font-mono text-[11px]"
                         >
-                          {route.destination} → {route.interface} ·{" "}
-                          {t(coexistenceScenarioKey(route.scenario))}
+                          {item.name} ·{" "}
+                          {item.addresses.join(", ") ||
+                            t("net.coexistence.none")}{" "}
+                          · MTU {item.mtu ?? "-"}
+                          {item.provider_hint
+                            ? ` · ${item.provider_hint}`
+                            : ""}{" "}
+                          · {t(`net.coexistence.owner.${item.owner}`)}
                         </code>
                       ))}
                     </div>
                   </div>
-                )}
-                <div>
-                  <div className="font-medium">
-                    {t("net.coexistence.adv.dns")}
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {coexistence.dns_resolvers.map((resolver, index) => (
-                      <code
-                        key={`${resolver.id}-${index}`}
-                        className="block break-all font-mono text-[11px]"
-                      >
-                        #{resolver.id} {resolver.domains.join(", ") || "*"} →{" "}
-                        {resolver.nameservers.join(", ")}
-                        {resolver.interface
-                          ? ` · ${resolver.interface}`
-                          : ""} · {resolver.role}
-                      </code>
-                    ))}
-                  </div>
-                  {coexistence.fallback_system_dns.length > 0 && (
-                    <code className="mt-0.5 block break-all font-mono text-[11px]">
-                      {t("net.coexistence.adv.fallback_dns")}:{" "}
-                      {coexistence.fallback_system_dns.join(", ")}
-                    </code>
+                  {coexIdleNames.length > 0 && (
+                    <div className="flex flex-col gap-0.5">
+                      <span className="font-medium text-text-secondary">
+                        {t("net.coexistence.idle_title")}
+                      </span>
+                      <p className="break-all text-text-secondary">
+                        {t("net.coexistence.idle_hint", {
+                          names: coexIdleNames.join(", "),
+                        })}
+                      </p>
+                    </div>
                   )}
-                </div>
-                <div>
-                  <div className="font-medium">
-                    {t("net.coexistence.adv.own")}
-                  </div>
-                  {coexistence.own.journal_stage === "unreadable" ? (
-                    <code className="block font-mono text-[11px]">
-                      {t("net.coexistence.adv.own_unknown")}
-                    </code>
-                  ) : coexistence.own.interface ||
-                    coexistence.own.journal_present ||
-                    coexistence.own.journal_pending ? (
-                    <code className="block break-all font-mono text-[11px]">
-                      {t("net.coexistence.adv.journal", {
-                        ifname: coexistence.own.interface ?? "-",
-                        stage: coexistence.own.journal_stage ?? "-",
-                        pending: coexistence.own.journal_pending
-                          ? "true"
-                          : "false",
-                      })}
-                      {coexistence.own.routes.length > 0
-                        ? ` · ${coexistence.own.routes.join(", ")}`
-                        : ""}
-                    </code>
-                  ) : (
-                    <code className="block font-mono text-[11px]">
-                      {t("net.coexistence.adv.own_none")}
-                    </code>
+                  {coexistence.preserved_routes.length > 0 && (
+                    <div>
+                      <div className="font-medium">
+                        {t("net.coexistence.adv.routes")}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {coexistence.preserved_routes.map((route) => (
+                          <code
+                            key={`${route.interface}-${route.destination}`}
+                            className="block break-all font-mono text-[11px]"
+                          >
+                            {route.destination} → {route.interface} ·{" "}
+                            {t(coexistenceScenarioKey(route.scenario))}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
                   )}
-                </div>
-                {coexistence.limitations.length > 0 && (
+                  {coexistence.preserved_dns.length > 0 && (
+                    <div>
+                      <div className="font-medium">
+                        {t("net.coexistence.dns_title")}
+                      </div>
+                      {coexistence.preserved_dns.map((item) => (
+                        <code
+                          key={item.suffix}
+                          className="block break-all font-mono text-[11px]"
+                        >
+                          {item.suffix} →{" "}
+                          {item.servers.join(", ") || t("net.coexistence.none")}
+                        </code>
+                      ))}
+                    </div>
+                  )}
                   <div>
                     <div className="font-medium">
-                      {t("net.coexistence.adv.limitations")}
+                      {t("net.coexistence.adv.dns")}
                     </div>
-                    {coexistence.limitations.map((item, index) => (
-                      <code
-                        key={index}
-                        className="block break-all font-mono text-[11px]"
-                      >
-                        {item}
+                    <div className="flex flex-col gap-0.5">
+                      {coexistence.dns_resolvers.map((resolver, index) => (
+                        <code
+                          key={`${resolver.id}-${index}`}
+                          className="block break-all font-mono text-[11px]"
+                        >
+                          #{resolver.id} {resolver.domains.join(", ") || "*"} →{" "}
+                          {resolver.nameservers.join(", ")}
+                          {resolver.interface
+                            ? ` · ${resolver.interface}`
+                            : ""}{" "}
+                          · {resolver.role}
+                        </code>
+                      ))}
+                    </div>
+                    {coexistence.fallback_system_dns.length > 0 && (
+                      <code className="mt-0.5 block break-all font-mono text-[11px]">
+                        {t("net.coexistence.adv.fallback_dns")}:{" "}
+                        {coexistence.fallback_system_dns.join(", ")}
                       </code>
-                    ))}
+                    )}
                   </div>
-                )}
-                <div>
-                  <div className="font-medium">
-                    {t("net.coexistence.adv.summary")}
+                  <div>
+                    <div className="font-medium">
+                      {t("net.coexistence.adv.own")}
+                    </div>
+                    {coexistence.own.journal_stage === "unreadable" ? (
+                      <code className="block font-mono text-[11px]">
+                        {t("net.coexistence.adv.own_unknown")}
+                      </code>
+                    ) : coexistence.own.interface ||
+                      coexistence.own.journal_present ||
+                      coexistence.own.journal_pending ? (
+                      <code className="block break-all font-mono text-[11px]">
+                        {t("net.coexistence.adv.journal", {
+                          ifname: coexistence.own.interface ?? "-",
+                          stage: coexistence.own.journal_stage ?? "-",
+                          pending: coexistence.own.journal_pending
+                            ? "true"
+                            : "false",
+                        })}
+                        {coexistence.own.routes.length > 0
+                          ? ` · ${coexistence.own.routes.join(", ")}`
+                          : ""}
+                      </code>
+                    ) : (
+                      <code className="block font-mono text-[11px]">
+                        {t("net.coexistence.adv.own_none")}
+                      </code>
+                    )}
                   </div>
-                  <code className="block break-all font-mono text-[11px]">
-                    {coexistence.summary}
-                  </code>
+                  {coexistence.limitations.length > 0 && (
+                    <div>
+                      <div className="font-medium">
+                        {t("net.coexistence.adv.limitations")}
+                      </div>
+                      {coexistence.limitations.map((item, index) => (
+                        <code
+                          key={index}
+                          className="block break-all font-mono text-[11px]"
+                        >
+                          {item}
+                        </code>
+                      ))}
+                    </div>
+                  )}
+                  <div>
+                    <div className="font-medium">
+                      {t("net.coexistence.adv.summary")}
+                    </div>
+                    <code className="block break-all font-mono text-[11px]">
+                      {coexistence.summary}
+                    </code>
+                  </div>
                 </div>
-              </div>
-            </details>
-          </>
+              </details>
+            </>
+          )}
+        </Panel>
+        {center.app_ingresses.length > 0 && (
+          <Link to="/network/apps" className="link self-start text-xs">
+            {t("net.proxy.app_ingress_link", {
+              n: center.app_ingresses.length,
+            })}{" "}
+            →
+          </Link>
         )}
-      </Panel>
-      {center.app_ingresses.length > 0 && (
-        <Link to="/network/apps" className="link self-start text-xs">
-          {t("net.proxy.app_ingress_link", { n: center.app_ingresses.length })}{" "}
-          →
-        </Link>
-      )}
-    </>
-  );
+      </>
+    );
+  };
+  const smartUnavailable = [
+    "unsupported_build",
+    "unsupported",
+    "permission_missing",
+  ].includes(takeover.modes.transparent.state);
+  const compatible = smartUnavailable && takeover.modes.system_proxy.supported;
+  const method =
+    activeAutoMode ??
+    (selected === "local_proxy" ||
+    (selected === "transparent" && smartUnavailable)
+      ? compatible
+        ? "system_proxy"
+        : "transparent"
+      : selected);
+  const startLocal =
+    !serviceRunning &&
+    !activeAutoMode &&
+    smartUnavailable &&
+    selectedMode == null &&
+    (selected === "local_proxy" || selected === "transparent");
+  const hint = (mode: TakeoverModeValue) =>
+    t(
+      mode === "tun"
+        ? "net.home.tunHint"
+        : mode === "system_proxy"
+          ? "net.home.compat"
+          : "net.home.smartHint"
+    );
+  const requestMode = (mode: TakeoverModeValue) => {
+    const card = takeover.modes[mode];
+    if (
+      mode === "system_proxy" &&
+      card.state === "conflict" &&
+      takeover.modes.system_proxy.raw_state === "occupied"
+    ) {
+      setConfirmTakeover(true);
+      return;
+    }
+    if (
+      mode === "tun" &&
+      takeover.modes.tun.installable &&
+      ["not_installed", "version_mismatch", "unavailable"].includes(card.state)
+    ) {
+      ask({
+        title: t("net.takeover.action.install_helper"),
+        body: t("net.takeover.tun.not_installed_hint"),
+        confirmLabel: t("net.takeover.action.install_helper"),
+        run: installTunNetworkService,
+      });
+      return;
+    }
+    if (mode === "transparent" && extensionAction(card.state)) {
+      setSetupView(takeover);
+      if (card.state === "needs_approval") openExtensionSystemSettings();
+      return;
+    }
+    if (!card.available || card.state === "simulated") {
+      toast(
+        "warning",
+        card.detail
+          ? localize(card.detail)
+          : t(`net.takeover.state.${card.state}`)
+      );
+      return;
+    }
+    if (!activeAutoMode) {
+      void performApply(mode);
+      return;
+    }
+    ask({
+      title: modeLabel(mode),
+      body: (
+        <>
+          {mode === "system_proxy" ? t("net.home.systemConsent") : hint(mode)}
+          <br />
+          {t("net.home.switch")}
+        </>
+      ),
+      confirmLabel: t("net.home.confirm"),
+      run: async () => {
+        await performApply(mode);
+      },
+    });
+  };
+  const startingLocal = takeover.proxy_service.state === "starting";
+  const changing = startingLocal || switching || takeover.transitional;
+  const listen =
+    serviceRunning && !res.error ? takeover.proxy_service.listen : null;
+  const command = terminalCommand(listen);
+  const probe =
+    defaultTarget.kind === "outbound"
+      ? center.nodes.find((n) => n.id === defaultTarget.id)?.probe
+      : null;
+  const smartState =
+    method === "transparent" && !activeAutoMode
+      ? takeover.modes.transparent.state
+      : "";
+  const needsRestart = smartState === "reboot_required";
+  const setupAction = extensionDeferred()
+    ? undefined
+    : extensionAction(smartState);
+  const nodeHealth =
+    listen && profile.runtime.mode !== "direct" ? center.recovery : null;
+  const actual = nodeHealth?.node
+    ? center.nodes.find((n) => n.gateway_id === nodeHealth.node)
+    : null;
+  const degraded =
+    nodeHealth?.state === "fallback" || nodeHealth?.state === "blocked";
+  const status = res.error
+    ? t("net.load_failed")
+    : startingLocal
+      ? t("net.home.startingLocal")
+      : needsRestart
+        ? t("net.takeover.state.reboot_required")
+        : setupAction && smartState === "needs_approval"
+          ? t("net.home.wait")
+          : changing
+            ? t("net.home.busy")
+            : !listen
+              ? t("net.proxy.local_state", {
+                  state: t(`net.state.${takeover.proxy_service.state}`),
+                })
+              : t(
+                  activeAutoMode === "transparent"
+                    ? "net.home.smartLive"
+                    : activeAutoMode === "tun"
+                      ? "net.home.tunLive"
+                      : activeAutoMode === "system_proxy"
+                        ? "net.home.system"
+                        : "net.home.local"
+                );
   return (
-    <div className="flex w-full flex-col gap-4">
+    <div className="flex w-full flex-col gap-4 [--color-success:var(--color-gateway)] [--color-success-soft:color-mix(in_srgb,var(--color-gateway)_5%,var(--color-card))]">
       {res.error && <Notice tone="warn">{res.error}</Notice>}
       {center.blocking_issues.length > 0 && (
         <IssueList issues={center.blocking_issues} />
       )}
-      {section === "proxy" && (
-        <div className="grid items-start gap-5 @min-[930px]/main:grid-cols-[minmax(0,1fr)_272px] @min-[1200px]/main:grid-cols-[minmax(0,1fr)_308px]">
-          <div className="flex min-w-0 flex-col gap-4">
-            <div className="grid grid-cols-2 gap-4">
-              <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
-                {t("net.proxy.mode_col")}
-                <select
-                  className="form-input h-8 py-1 text-[13px] text-text-primary"
-                  value={profile.runtime.mode}
-                  onChange={(event) =>
-                    void saveRouting({
-                      mode: event.target.value as Profile["runtime"]["mode"],
-                    })
+      {confirmDialog}
+      {setupView && (
+        <ExtensionSetup view={setupView} onClose={() => setSetupView(null)} />
+      )}
+      {(section === "proxy" || section === "groups") && (
+        <>
+          <div className="grid gap-5 rounded-xl border border-border p-5 @min-[740px]/main:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-2 @min-[740px]/main:border-r @min-[740px]/main:border-border @min-[740px]/main:pr-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2
+                  role="status"
+                  className="flex items-center gap-2 text-base font-semibold"
+                >
+                  <Dot
+                    tone={
+                      res.error
+                        ? "bad"
+                        : degraded || setupAction || needsRestart
+                          ? "warn"
+                          : changing
+                            ? "wait"
+                            : listen
+                              ? "live"
+                              : "neutral"
+                    }
+                  />
+                  {status}
+                </h2>
+                <Button
+                  kind={activeAutoMode ? "default" : "primary"}
+                  busy={changing || submit.busy}
+                  disabled={!!res.error || needsRestart}
+                  onClick={() =>
+                    activeAutoMode
+                      ? void performApply("local_proxy")
+                      : startLocal
+                        ? toggleProxyService()
+                        : requestMode(method)
                   }
                 >
-                  <option value="rule">{t("net.mode.rule")}</option>
-                  <option value="global">{t("net.mode.global")}</option>
-                  <option value="direct">{t("net.mode.direct")}</option>
-                </select>
-              </label>
-              <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
-                {t("net.proxy.default_exit_col")}
-                <div className="min-w-0">
-                  <TargetSelect
-                    label={t("net.proxy.default_exit_col")}
-                    value={profile.runtime.default_target}
-                    nodes={nodes}
-                    groups={groups}
-                    allowReject={false}
-                    onChange={(target: Target) => void setDefaultExit(target)}
-                  />
-                </div>
-              </label>
-            </div>
-            {profile.runtime.mode === "direct" && (
-              <Notice tone="neutral">{t("net.proxy.direct_mode")}</Notice>
-            )}
-            {nodeList}
-            <div className="flex flex-wrap justify-between gap-2 text-xs">
-              <Link to="/network/rules" className="link">
-                {t("net.tab.rules")} →
-              </Link>
-              <Link to="/network/settings" className="link">
-                {t("net.proxy.manage_profiles")} →
-              </Link>
-            </div>
-          </div>
-          <div className="grid min-w-0 gap-4 @max-[930px]/main:grid-cols-2">
-            <Panel
-              title={t("net.proxy.scope")}
-              actions={
-                <Link className="link text-xs" to="/network/takeover">
-                  {t("net.proxy.manage")} →
-                </Link>
-              }
-            >
-              <dl className="divide-y divide-border text-[13px]">
-                <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>{t("net.takeover.selection_title")}</dt>
-                  <dd>
-                    <Tag tone={activeAutoMode ? "live" : "neutral"}>
-                      {activeMode === "none"
-                        ? t("net.proxy.recovery_protection_state.idle")
-                        : modeLabel(activeMode)}
-                    </Tag>
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>{t("net.takeover.selected")}</dt>
-                  <dd>{modeLabel(takeover.configured_mode)}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2.5">
-                  <dt>{t("net.coexistence.title")}</dt>
-                  <dd>
-                    <Tag tone={coexStatus.tone}>
-                      {t(`net.coexistence.status.${coexStatus.key}`)}
-                    </Tag>
-                  </dd>
-                </div>
-              </dl>
-              <p className="rounded-lg bg-card-secondary px-3 py-2 text-xs leading-5 text-text-secondary">
-                {running
-                  ? takeover.proxy_service.listen
-                  : t("net.proxy.local_only")}
-              </p>
-              {recovery.state !== "idle" && recoveryStatus}
-            </Panel>
-            <Panel
-              title={t("net.proxy.system_traffic")}
-              actions={
-                <Link to="/network/connections" className="link text-xs">
-                  {t("net.proxy.view_connections")} →
-                </Link>
-              }
-            >
-              <div className="flex flex-wrap justify-between gap-2 font-medium tabular-nums">
-                <span>↑ {formatRate(overview.upload_bytes_per_sec)}</span>
-                <span>↓ {formatRate(overview.download_bytes_per_sec)}</span>
+                  <Power className="size-4" />
+                  {t(
+                    activeAutoMode
+                      ? "net.home.off"
+                      : startLocal
+                        ? "net.home.startLocal"
+                        : (setupAction ?? "net.home.on")
+                  )}
+                </Button>
               </div>
-              <p className="text-xs leading-5 text-text-secondary">
-                {t("net.proxy.observation_hint")}
-              </p>
-              {running && (
-                <div className="flex flex-col gap-1 border-t border-border pt-3 text-xs text-text-secondary">
-                  <span>{t("net.proxy.live_traffic")}</span>
-                  <span>
-                    ↑ {formatRate(overview.connections.upload_bytes_per_sec)} ·
-                    ↓ {formatRate(overview.connections.download_bytes_per_sec)}
+              {listen && !activeAutoMode && !setupAction && (
+                <p className="text-xs text-text-secondary">
+                  {t("net.recovery.local")}
+                </p>
+              )}
+              {listen &&
+                (profile.runtime.mode === "direct" ? (
+                  <span>{t("net.mode.direct")}</span>
+                ) : center.nodes.length === 0 &&
+                  defaultTarget.kind === "direct" ? (
+                  <span>{t("net.recovery.empty")}</span>
+                ) : degraded ? (
+                  <Notice tone="warn">
+                    <strong>
+                      {t(
+                        nodeHealth.state === "fallback"
+                          ? "net.recovery.fallback"
+                          : "net.recovery.blocked"
+                      )}
+                    </strong>
+                    {nodeHealth.state === "fallback" && (
+                      <p>{t("net.recovery.restore")}</p>
+                    )}
+                  </Notice>
+                ) : (
+                  nodeHealth && (
+                    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                      {actual && (
+                        <strong className="max-w-[60%] truncate">
+                          {actual.label}
+                        </strong>
+                      )}
+                      {nodeHealth.state === "direct" && (
+                        <span>{t("net.rules.target_direct")}</span>
+                      )}
+                      {nodeHealth.latency_ms != null && (
+                        <span>{nodeHealth.latency_ms} ms</span>
+                      )}
+                      {actual && (
+                        <span className="text-xs text-text-secondary">
+                          {t(`net.mode.${profile.runtime.mode}`)}
+                        </span>
+                      )}
+                      {nodeHealth.state === "switched" && (
+                        <Tag>{t("net.recovery.switched")}</Tag>
+                      )}
+                      {nodeHealth.state === "checking" && (
+                        <span>{t("net.recovery.checking")}</span>
+                      )}
+                      {nodeHealth.state === "partial" && (
+                        <span>{t("net.recovery.partial")}</span>
+                      )}
+                      {nodeHealth.state === "unverified" && (
+                        <span>{t("net.recovery.unverified")}</span>
+                      )}
+                    </div>
+                  )
+                ))}
+              {listen && activeAutoMode === "transparent" && !degraded && (
+                <p className="text-xs text-text-secondary">
+                  {t("net.recovery.appHint")}
+                </p>
+              )}
+              {center.nodes.length > 0 && (
+                <div className="flex min-w-0 items-center gap-2 text-[13px]">
+                  <span className="shrink-0 text-xs text-text-secondary">
+                    {t("net.proxy.default_exit_col")}
                   </span>
-                  <span>
-                    ↑ {formatBytes(overview.connections.upload_bytes)} · ↓{" "}
-                    {formatBytes(overview.connections.download_bytes)}
-                  </span>
+                  <div className="min-w-0 max-w-[60%]">
+                    <TargetSelect
+                      label={t("net.proxy.default_exit_col")}
+                      value={defaultTarget}
+                      nodes={nodes}
+                      groups={groups}
+                      allowReject={false}
+                      onChange={(target) => void setDefaultExit(target)}
+                    />
+                  </div>
+                  {defaultTarget.kind === "group" && (
+                    <Tag>{t("net.home.groups")}</Tag>
+                  )}
+                  {!nodeHealth &&
+                    probe?.available &&
+                    probe.latency_ms != null && (
+                      <span className="text-xs text-text-secondary">
+                        {probe.latency_ms} ms
+                      </span>
+                    )}
                 </div>
               )}
-            </Panel>
+              {listen && command && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+                  <Link className="hover:underline" to="/network/startup">
+                    {t("net.home.listener")}
+                  </Link>
+
+                  <span>{listen}</span>
+                  <CopyAction
+                    iconOnly
+                    text={listen}
+                    label={t("net.home.copy")}
+                  />
+                  <CopyAction text={command} label={t("net.home.terminal")} />
+                </div>
+              )}
+            </div>
+            {listen ? (
+              <ProxyTraffic
+                key={profile.id + ":" + overview.gateway.generation}
+                overview={overview}
+                at={res.data.sampledAt}
+              />
+            ) : (
+              <div className="flex items-center justify-center text-xs text-text-secondary">
+                {startingLocal &&
+                profile.nodes.some((n) => n.enabled && n.secret_ref)
+                  ? t("net.home.credentialHint")
+                  : hint(method)}
+              </div>
+            )}
           </div>
-        </div>
+          <div className="grid gap-3 @min-[620px]/main:grid-cols-2">
+            <label className="flex min-w-0 items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]">
+              <Network className="size-4 shrink-0" />
+              <span className="shrink-0">{t("net.home.method")}</span>
+              <select
+                className="ml-auto min-w-0 bg-transparent py-1.5 text-right font-medium"
+                disabled={changing || !!res.error}
+                aria-label={t("net.home.method")}
+                value={method}
+                onChange={(e) => {
+                  const next = e.target.value as TakeoverModeValue;
+                  if (activeAutoMode) requestMode(next);
+                  else setSelectedMode(next);
+                }}
+              >
+                {!smartUnavailable && (
+                  <option value="transparent">{t("net.home.smart")}</option>
+                )}
+                {(compatible || method === "system_proxy") && (
+                  <option value="system_proxy">
+                    {modeLabel("system_proxy")}
+                  </option>
+                )}
+                {smartUnavailable && !compatible && (
+                  <option value="transparent" disabled>
+                    {t("net.home.noSmart")}
+                  </option>
+                )}
+                <option value="tun">{t("net.home.tun")}</option>
+              </select>
+            </label>
+            <label className="flex min-w-0 items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]">
+              <Split className="size-4 shrink-0" />
+              {t("net.proxy.mode_col")}
+              <select
+                className="ml-auto min-w-0 bg-transparent py-1.5 text-right font-medium"
+                disabled={changing}
+                aria-label={t("net.proxy.mode_col")}
+                value={profile.runtime.mode}
+                onChange={(e) =>
+                  void saveRouting({
+                    mode: e.target.value as Profile["runtime"]["mode"],
+                  })
+                }
+              >
+                {["rule", "global", "direct"].map((m) => (
+                  <option key={m} value={m}>
+                    {t(`net.mode.${m}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {(profile.runtime.mode === "direct" ||
+            (listen && !activeAutoMode && method !== "transparent") ||
+            smartUnavailable) && (
+            <div className="text-xs text-text-secondary">
+              {smartUnavailable && method !== "tun"
+                ? t("net.home.unsupported")
+                : listen && !activeAutoMode
+                  ? hint(method)
+                  : null}{" "}
+              {profile.runtime.mode === "direct" && t("net.proxy.direct_mode")}
+            </div>
+          )}
+          {!activeAutoMode && takeover.configured_mode !== "local_proxy" && (
+            <span className="text-xs text-text-secondary">
+              {t("net.takeover.selected")} {modeLabel(takeover.configured_mode)}{" "}
+              · {t("net.home.disabled")}
+            </span>
+          )}
+          {serviceWarnings.length > 0 && (
+            <Notice tone="warn">
+              {serviceWarnings.map(localize).join(" · ")}
+            </Notice>
+          )}
+          {recovery.state !== "idle" && recoveryStatus}
+          {(center.nodes.length > 0 || showGroups) && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="mr-auto text-base font-semibold">
+                  {t("net.proxy.nodes")}{" "}
+                  <span className="text-sm font-normal text-text-muted">
+                    {center.nodes.length}
+                  </span>
+                </h2>
+                <Button
+                  busy={submit.busy}
+                  disabled={!nodes.length}
+                  onClick={() =>
+                    void submit.run(() => networkApi.probeAll()).then(refresh)
+                  }
+                >
+                  <Gauge className="size-4" />
+                  {t("net.proxy.probe_all")}
+                </Button>
+                <Menu
+                  label={t("net.add")}
+                  trigger={(props) => (
+                    <Button {...props} kind="primary">
+                      <Plus className="size-4" />
+                      {t("net.add")}
+                    </Button>
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      {[
+                        "net.proxy.add_subscription",
+                        "net.proxy.import",
+                        "net.home.manual",
+                      ].map((k, i) => (
+                        <MenuItem
+                          key={k}
+                          onClick={() => {
+                            close();
+                            if (i === 2) manual();
+                            else setImportOpen(true);
+                          }}
+                        >
+                          {t(k)}
+                        </MenuItem>
+                      ))}
+                    </>
+                  )}
+                </Menu>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex rounded-lg bg-card-secondary p-1">
+                  {["all", "favorite", "groups"].map((key) => (
+                    <button
+                      key={key}
+                      className={
+                        "rounded-md px-3 py-1 text-[13px] " +
+                        ((showGroups
+                          ? "groups"
+                          : favorites
+                            ? "favorite"
+                            : "all") === key
+                          ? "bg-card font-medium shadow-sm"
+                          : "text-text-secondary hover:text-text-primary")
+                      }
+                      onClick={() => {
+                        setShowGroups(key === "groups");
+                        setFavorites(key === "favorite");
+                        setVisibleNodeLimit(NODE_WINDOW_STEP);
+                      }}
+                    >
+                      {t(
+                        key === "favorite"
+                          ? "net.proxy.favorite"
+                          : `net.home.${key}`
+                      )}
+                    </button>
+                  ))}
+                </div>
+                {!showGroups && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-text-muted" />
+                    <input
+                      aria-label={t("net.search")}
+                      className="form-input h-8 w-[210px] py-1 pl-7! text-xs"
+                      placeholder={t("net.proxy.search_node")}
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+          {nodeList}
+          {groupList}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-text-secondary">
+            {center.subscriptions.length === 1 && (
+              <>
+                <span className="max-w-[45%] truncate">
+                  {center.subscriptions[0].name}
+                </span>
+                <Button
+                  kind="ghost"
+                  busy={submit.busy}
+                  onClick={() =>
+                    refreshSubscription(center.subscriptions[0].id)
+                  }
+                >
+                  {t("net.proxy.update_subscription")}
+                </Button>
+              </>
+            )}
+            <Link className="link ml-auto" to="/network/subscriptions">
+              {t("net.home.subs")}
+            </Link>
+            <Link className="link" to="/network/settings">
+              {t("net.tab.settings")}
+            </Link>
+          </div>
+        </>
       )}
-      {groupList}
       {subscriptionList}
-      {takeoverSection}
+      {details && (
+        <section
+          aria-label={t("net.home.advancedProxy")}
+          className="flex flex-col gap-4"
+        >
+          {renderTakeover()}
+        </section>
+      )}
       <Dialog
         open={confirmTakeover}
         title={t("net.proxy.system_proxy_force")}
@@ -3364,6 +3754,13 @@ export function Proxy({ section }: { section: string }) {
                 )}
 
                 <div className="border-t border-border pt-1.5 text-text-secondary">
+                  {pvProfile.runtime.mode === "rule" &&
+                    pvProfile.runtime.smart_defaults &&
+                    (pvProfile.runtime.default_target.kind === "group" ||
+                      pvProfile.runtime.default_target.kind === "outbound") &&
+                    pvProfile.nodes.some((node) => node.enabled) && (
+                      <div>{t("net.rules.proxy_split")}</div>
+                    )}
                   {t("net.proxy.import_default_exit", {
                     exit: targetText(pvProfile.runtime.default_target),
                   })}

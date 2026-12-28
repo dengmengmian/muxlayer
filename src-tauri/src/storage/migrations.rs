@@ -1216,12 +1216,12 @@ fn legacy_baseline_v1(conn: &Connection) -> Result<(), AppError> {
     // Ensure pet_settings has exactly one row
     let pet_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM pet_settings", [], |row| row.get(0))?;
-    // 新装:宠物默认隐藏,也不主动调用模型。已有的行不动。
+    // 新装默认隐藏桌宠，主动说话默认开启，仅显示时生效。已有的行不动。
     if pet_count == 0 {
         add_column_if_missing(conn, "pet_settings", "proactive_enabled", "INTEGER")?;
         conn.execute(
             "INSERT INTO pet_settings (id, pet_type, visible, pos_x, pos_y, proactive_enabled)
-             VALUES (1, 'robot', 0, 100.0, 100.0, 0)",
+             VALUES (1, 'robot', 0, 100.0, 100.0, 1)",
             [],
         )?;
     }

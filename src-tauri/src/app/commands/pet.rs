@@ -29,13 +29,15 @@ pub fn update_pet_settings(
     state: State<'_, AppState>,
 ) -> Result<crate::models::pet::PetSettings, AppError> {
     let result = save_pet_settings(&state.db, input)?;
-    let _ = PetSettingsChanged(result.clone()).emit(&app_handle);
+    if let Err(err) = PetSettingsChanged(result.clone()).emit(&app_handle) {
+        tracing::warn!("Failed to notify windows of pet settings: {err}");
+    }
     Ok(result)
 }
 
 /// 改宠物设置的唯一入口。隐藏或关掉主动调用时,先存设置再取消在途请求
 /// (顺序的原因见 `PetGate::proactive`)。存失败也取消:用户要的是让它停。
-pub(crate) fn save_pet_settings(
+fn save_pet_settings(
     db: &crate::storage::db::DbPool,
     input: crate::models::pet::UpdatePetSettingsInput,
 ) -> Result<crate::models::pet::PetSettings, AppError> {
@@ -65,6 +67,7 @@ fn pet_presence(
 ) -> Result<PetPresence, AppError> {
     let conn = db.get().map_err(|_| AppError::internal("DB lock failed"))?;
     let settings = storage::pet_settings::get(&conn)?;
+    drop(conn);
     // 设置和窗口都说可见才算:窗口已经藏起来、设置还没存上的瞬间也不能发。
     let window_visible = app_handle
         .get_webview_window("pet")
@@ -82,22 +85,28 @@ pub fn set_pet_visible(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::models::pet::PetSettings, AppError> {
-    if let Some(pet_win) = app_handle.get_webview_window("pet") {
-        if visible {
-            crate::move_pet_to_visible_area(&app_handle, &pet_win);
-            let _ = pet_win.show();
-            let _ = pet_win.set_focus();
-        } else {
-            let _ = pet_win.hide();
-        }
-    }
-    save_pet_settings(
-        &state.db,
+    let window = app_handle.get_webview_window("pet");
+    // 即使原生窗口隐藏失败，也要保存关闭状态并取消在途的主动调用。
+    let hidden = if visible {
+        let pet = window.ok_or_else(|| AppError::internal("pet window not found"))?;
+        crate::move_pet_to_visible_area(&app_handle, &pet);
+        pet.show()
+            .map_err(|e| AppError::internal(format!("Failed to show pet: {e}")))?;
+        let _ = pet.set_focus();
+        Ok(())
+    } else {
+        window.map_or(Ok(()), |pet| pet.hide())
+    };
+    let saved = update_pet_settings(
         crate::models::pet::UpdatePetSettingsInput {
             visible: Some(visible),
             ..Default::default()
         },
-    )
+        app_handle,
+        state,
+    )?;
+    hidden.map_err(|e| AppError::internal(format!("Failed to hide pet: {e}")))?;
+    Ok(saved)
 }
 
 /// 网关最近一次报错。不算宠物自己的请求:否则它的失败会被当成新错误,再触发一次调用。

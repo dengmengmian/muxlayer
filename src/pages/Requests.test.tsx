@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
+import { networkApi } from "@/lib/networkApi";
 import { I18nProvider } from "@/lib/i18n";
 import { useClients } from "@/store/clients";
 import { __resetGlobalStoresForTest, useGatewayStatus } from "@/store/global";
@@ -22,7 +23,9 @@ import type {
 import { Requests } from "./Requests";
 import { line } from "./lines/fixtures";
 import { attempt, logDetail, request, trace } from "./requests/fixtures";
+import { aiView } from "./network/testFixtures";
 
+vi.mock("@/lib/networkApi", () => ({ networkApi: { aiView: vi.fn() } }));
 vi.mock("@/lib/api");
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "9.9.9" }));
 
@@ -145,6 +148,9 @@ const chooseMore = async (label: string, value: string) => {
 describe("请求页", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(networkApi.aiView).mockResolvedValue(
+      aiView({ correlations: [] })
+    );
     __resetGlobalStoresForTest();
     useLines.setState({ value: null, error: null });
     useClients.setState({ value: null, error: null });
@@ -162,6 +168,67 @@ describe("请求页", () => {
     Object.assign(navigator, {
       clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
     });
+  });
+
+  it("网络路径只显示本请求的候选连接，并能进入连接详情", async () => {
+    setup();
+    const link = aiView().correlations[0];
+    vi.mocked(networkApi.aiView).mockResolvedValue(
+      aiView({ correlations: [{ ...link, request_id: "r1" }] })
+    );
+    await open("/requests?request=r1");
+    expect(await screen.findByText("网络路径")).toBeVisible();
+    expect(screen.getByText(/域名和时间相符/)).toBeVisible();
+    expect(screen.getByText(/命中规则/)).toBeVisible();
+    expect(screen.getByText(/网络出口/)).toBeVisible();
+    expect(screen.getByText(/DOMAIN api.example.com/)).toHaveTextContent(
+      "Tokyo"
+    );
+    expect(
+      screen.getByRole("link", { name: /#9 api.example.com:443/ })
+    ).toHaveAttribute("href", "/network/connections?connection=9");
+  });
+
+  it("执行中的请求完成后自动显示网络路径", async () => {
+    setup();
+    const entry = { ...aiView().correlations[0], request_id: "r1" };
+    vi.mocked(networkApi.aiView)
+      .mockResolvedValueOnce(aiView({ in_flight: [entry], correlations: [] }))
+      .mockResolvedValue(aiView({ correlations: [entry] }));
+    await open("/requests?request=r1");
+    expect(await screen.findByText("正在执行")).toBeVisible();
+    expect(
+      await screen.findByText(/DOMAIN api.example.com/, {}, { timeout: 3000 })
+    ).toHaveTextContent("Tokyo");
+  });
+
+  it("网络路径缺少记录时不借用其他请求的线路", async () => {
+    setup();
+    vi.mocked(networkApi.aiView).mockResolvedValue(aiView());
+    await open("/requests?request=r1");
+    expect(await screen.findByText("暂无此请求的网络记录")).toBeVisible();
+    expect(screen.queryByText(/Tokyo/)).toBeNull();
+  });
+
+  it("网络路径按请求发生时的开关标记未匹配请求", async () => {
+    setup();
+    const sample = aiView().correlations[0];
+    vi.mocked(networkApi.aiView).mockResolvedValue(
+      aiView({
+        enabled: true,
+        correlations: [
+          {
+            ...sample,
+            request_id: "r1",
+            routing_enabled: false,
+            connections: [],
+          },
+        ],
+      })
+    );
+    await open("/requests?request=r1");
+    expect(await screen.findByText("跟随系统")).toBeVisible();
+    expect(screen.queryByText(/Tokyo/)).toBeNull();
   });
 
   it("线路页带来的条件都生效，工具编号换成记录里的名字，只查一次", async () => {

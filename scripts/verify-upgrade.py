@@ -331,8 +331,8 @@ def run(args, root, upstream):
     with clean.db() as c:
         pet = dict(c.execute("SELECT * FROM pet_settings").fetchone())
         settings = dict(c.execute("SELECT * FROM gateway_settings").fetchone())
-    check("全新安装：桌宠不显示、不主动调用模型",
-          rc == 0 and pet["visible"] == 0 and pet["proactive_enabled"] == 0, pet)
+    check("全新安装：桌宠默认隐藏，主动说话默认开启",
+          rc == 0 and pet["visible"] == 0 and pet["proactive_enabled"] == 1, pet)
     compact = {k: v for k, v in settings.items() if "compact" in k}
     check("全新安装：自动压缩关闭", not compact.get("auto_compact_enabled"), compact)
     check("全新安装：预算拦截关闭", settings["cost_budget_enabled"] == 0)

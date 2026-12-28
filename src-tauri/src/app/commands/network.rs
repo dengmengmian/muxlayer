@@ -392,6 +392,15 @@ async fn check_transparent_start(service: &NetworkService) -> Result<(), AppErro
     )
 }
 
+// A pending installation has no matching active CDHash yet. After a
+// relaunch only the installed state retains the pending approval.
+fn transparent_approval_pending(host: &serde_json::Value) -> bool {
+    matches!(
+        field_str(host, "activation_state").as_str(),
+        "needs_user_approval" | "user_approval_required"
+    ) || field_str(host, "installed_state") == "activated_waiting_for_user"
+}
+
 async fn pending_transparent_restore<'a>(
     lifecycle: &'a tokio::sync::Mutex<()>,
     service_status: impl std::future::Future<
@@ -404,6 +413,17 @@ async fn pending_transparent_restore<'a>(
     let host = host_status.await;
     let guard = lifecycle.lock().await;
     let status = service_status.await.ok()?;
+    // Installation, approval and extension replacement require a user action.
+    if !field_bool(&host, "identity_match")
+        || !field_bool(&host, "configured")
+        || transparent_approval_pending(&host)
+        || matches!(
+            field_str(&host, "activation_state").as_str(),
+            "will_activate_after_reboot" | "deactivation_pending_reboot"
+        )
+    {
+        return None;
+    }
     let plan = transparent_restore_plan(
         status.enabled,
         status.bridge_running,
@@ -437,11 +457,6 @@ pub async fn restore_transparent_host_after_connect(
     };
     if let Err(error) = check_transparent_start(service_instance).await {
         eprintln!("[transparent] restore blocked {}", error.message);
-        return;
-    }
-    let activated = crate::app::transparent_host::activate("").await;
-    if activated.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        eprintln!("[transparent] restore activate failed: {activated}");
         return;
     }
     if let Err(error) = start_transparent_host_from_status(service_instance, &status).await {
@@ -502,6 +517,186 @@ async fn collect_takeover_signals(service: &NetworkService) -> Result<serde_json
         "tun_service": tun,
         "tun_host": tun_host,
     }))
+}
+
+use muxlayer_network::diagnosis::{Check, State as DiagnosisState};
+use std::time::Duration;
+
+fn automatic_check(signals: &serde_json::Value) -> Check {
+    use DiagnosisState::*;
+    let view = compute_takeover_view(signals);
+    let system = &signals["system_proxy"];
+    let ext = &signals["transparent_host"];
+    let tun = &signals["tun_host"];
+    let config = &signals["inbound"];
+    let configured = if field_bool(config, "tun_enabled") {
+        "tun"
+    } else if field_bool(config, "transparent_enabled") {
+        "transparent"
+    } else if field_bool(config, "system_proxy") {
+        "system_proxy"
+    } else {
+        "local_proxy"
+    };
+    let active = field_str(&view, "active_mode");
+    let recovery = field_str(&view["recovery"], "state");
+    let (state, reason, action) =
+        if matches!(recovery.as_str(), "failed" | "conflict" | "needs_action") {
+            (Warning, "restore", Some("takeover"))
+        } else if field_bool(&view, "transitional") {
+            (Unknown, "changing", Some("takeover"))
+        } else if configured == "transparent"
+            && view["modes"]["transparent"]["state"] == "needs_approval"
+        {
+            (Warning, "approval", Some("extensions"))
+        } else if configured == "local_proxy" && matches!(active.as_str(), "none" | "local_proxy") {
+            (Skipped, "off", None)
+        } else if configured != active || !field_bool(&view["proxy_service"], "running") {
+            (Warning, "mismatch", Some("takeover"))
+        } else if active == "tun"
+            && (tun["ifname"].as_str().unwrap_or_default().is_empty()
+                || !tun["tunnel_routes"]
+                    .as_array()
+                    .is_some_and(|routes| !routes.is_empty()))
+        {
+            (Unknown, "uncertain", Some("takeover"))
+        } else if active == "system_proxy" {
+            let listen = signals["gateway"]["listen"]
+                .as_str()
+                .and_then(|s| s.parse::<std::net::SocketAddr>().ok());
+            let mut enabled = system["endpoints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| field_bool(v, "enabled"))
+                .peekable();
+            if enabled.peek().is_none() {
+                (Unknown, "uncertain", Some("takeover"))
+            } else if enabled.all(|v| {
+                listen.is_some_and(|addr| {
+                    v["port"] == addr.port() && v["host"] == addr.ip().to_string()
+                })
+            }) {
+                (Normal, "system", None)
+            } else {
+                (Warning, "mismatch", Some("takeover"))
+            }
+        } else if active == "transparent" {
+            (Normal, "smart", None)
+        } else {
+            (Normal, "tun", None)
+        };
+    let endpoints=system["endpoints"].as_array().into_iter().flatten().map(|v|serde_json::json!({"protocol":v["protocol"],"host":v["host"].as_str().and_then(|h|h.parse::<std::net::IpAddr>().ok()),"enabled":v["enabled"],"port":v["port"]})).collect::<Vec<_>>();
+    Check::new(
+        "automatic",
+        state,
+        reason,
+        action,
+        serde_json::json!({
+            "configured":configured,"active":active,"recovery":recovery,
+            "system":{"state":system["state"],"owned":system["owned"],"endpoints":endpoints,"pac":system["pac_enabled"]},
+            "extension":{"embedded":ext["embedded"],"installed":ext["installed_found"],"approval":ext["activation_state"],"connection":ext["connection_state"],"identity":ext["identity_state"]},
+            "tun":{"interface":tun["ifname"],"routes":tun["tunnel_routes"],"bypass":tun["bypass_routes"],"connection":tun["connection_state"],"health":tun["health_state"]}
+        }),
+    )
+}
+
+async fn inspect_host(service: &NetworkService) -> Check {
+    match tokio::time::timeout(Duration::from_secs(4), collect_takeover_signals(service)).await {
+        Ok(Ok(signals)) => automatic_check(&signals),
+        Ok(Err(_)) => Check::unknown("automatic", "unavailable"),
+        Err(_) => Check::unknown("automatic", "timeout"),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_cancel_diagnosis(
+    run_id: String,
+    state: State<'_, NetworkManager>,
+) -> Result<(), AppError> {
+    let mut active = state.diagnosis.lock().await;
+    if active.as_ref().is_some_and(|(id, _)| id == &run_id) {
+        active.take();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn network_diagnose(
+    run_id: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    use tauri::Emitter;
+    if run_id.is_empty()
+        || run_id.len() > 64
+        || !run_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err(AppError::new("diagnosis_id", "无效的检查编号"));
+    }
+    let service = service(&state)?;
+    let profile = service.get_active_profile().map_err(to_app)?;
+    let (sender, cancel) = tokio::sync::oneshot::channel::<()>();
+    // Replacing the sender drops the previous future, including open sockets.
+    *state.diagnosis.lock().await = Some((run_id.clone(), sender));
+    let work = async {
+        let before = service.runtime().status().await;
+        let results = std::sync::Mutex::new(Vec::new());
+        let emit = |check: Check| {
+            if let Err(e) = window.emit_to(
+                tauri::EventTarget::WebviewWindow {
+                    label: window.label().to_string(),
+                },
+                "network://diagnosis",
+                serde_json::json!({"id":run_id,"check":check}),
+            ) {
+                eprintln!("[network] diagnostic progress delivery failed: {e}");
+            }
+            results
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(check);
+        };
+        let host = async {
+            let item = inspect_host(&service).await;
+            let snapshot = item.evidence.clone();
+            emit(item);
+            snapshot
+        };
+        let ((), initial) = tokio::join!(
+            muxlayer_network::diagnosis::run(&service, &profile, emit),
+            host
+        );
+        let end = inspect_host(&service).await;
+        let now = service.get_active_profile().map_err(to_app)?;
+        let after = service.runtime().status().await;
+        if profile.id != now.id
+            || profile.revision != now.revision
+            || profile.inbound != now.inbound
+            || before.generation != after.generation
+            || before.state != after.state
+            || initial["active"] != end.evidence["active"]
+        {
+            return Err(AppError::new(
+                "diagnosis_changed",
+                "网络设置已变化，请重新诊断",
+            ));
+        }
+        json(&results.into_inner().unwrap_or_else(|e| e.into_inner()))
+    };
+    let result = tokio::select! {
+        _=cancel=>Err(AppError::new("diagnosis_cancelled","检查已取消")),
+        result=tokio::time::timeout(Duration::from_secs(16),work)=>result.unwrap_or_else(|_|Err(AppError::new("diagnosis_timeout","检查超时"))),
+    };
+    let mut active = state.diagnosis.lock().await;
+    if active.as_ref().is_some_and(|(id, _)| id == &run_id) {
+        active.take();
+    }
+    result
 }
 
 async fn collect_takeover_view(service: &NetworkService) -> Result<serde_json::Value, AppError> {
@@ -1538,10 +1733,12 @@ fn transparent_host_error(code: &str, host: &serde_json::Value) -> AppError {
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let (message, mapped) = match raw_code {
-        "user_approval_required" | "needs_user_approval" => (
-            "需要在系统设置中批准 MuxLayer 的网络扩展，然后重试",
-            true,
-        ),
+        "user_approval_required" | "needs_user_approval" => {
+            return AppError::new(
+                "transparent_approval_required",
+                "需要在系统设置中批准 MuxLayer 的网络扩展",
+            );
+        }
         "extension_not_embedded" => (
             "当前应用包未内置透明代理系统扩展（需要 Developer ID 签名与 Network Extension provisioning profile）",
             true,
@@ -2278,6 +2475,12 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
     let system_owned = field_bool(system, "owned");
     let system_recovery_pending = field_bool(system, "recovery_pending");
     let transparent_live = field_bool(transparent_service, "enabled")
+        && field_bool(transparent_host, "identity_match")
+        && !transparent_approval_pending(transparent_host)
+        && !matches!(
+            field_str(transparent_host, "activation_state").as_str(),
+            "will_activate_after_reboot" | "deactivation_pending_reboot"
+        )
         && field_bool(transparent_service, "bridge_running")
         && field_bool(transparent_service, "gateway_ready")
         && transparent_service
@@ -2377,9 +2580,9 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
         field_trimmed(transparent_host, "error"),
         field_trimmed(transparent_host, "message"),
     ]);
-    let needs_approval = matches!(
+    let reboot_required = matches!(
         transparent_activation.as_str(),
-        "needs_user_approval" | "will_activate_after_reboot" | "deactivation_pending_reboot"
+        "will_activate_after_reboot" | "deactivation_pending_reboot"
     );
     let (
         transparent_mode_state,
@@ -2392,12 +2595,14 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
         ("unsupported_build", false, false, false)
     } else if !transparent_host_entitlement || !transparent_install_entitlement {
         ("permission_missing", false, false, false)
-    } else if identity_match == Some(false) && installed_found {
-        ("outdated", true, false, false)
+    } else if reboot_required {
+        ("reboot_required", false, false, false)
     } else if transparent_activation == "requesting" {
         ("starting", false, false, true)
-    } else if needs_approval {
+    } else if transparent_approval_pending(transparent_host) {
         ("needs_approval", false, true, false)
+    } else if identity_match == Some(false) && installed_found {
+        ("outdated", true, false, false)
     } else if !transparent_configured
         && !transparent_enabled_host
         && !installed_found
@@ -2413,9 +2618,15 @@ pub(crate) fn compute_takeover_view(signals: &serde_json::Value) -> serde_json::
         } else if !transparent_gateway_ready {
             ("service_stopped", true, false, false)
         } else if transparent_bridge
-            && (transparent_connection == "disconnected" || transparent_connection == "connected")
+            && (transparent_connection == "disconnected"
+                // The first approved installation has no saved manager until
+                // we start it. A preferences read failure is not approval.
+                || (transparent_connection == "unconfigured"
+                    && identity_match == Some(true)
+                    && !transparent_configured
+                    && transparent_host.get("load_error").is_none()))
         {
-            ("starting", false, false, true)
+            ("ready", true, false, false)
         } else if transparent_bridge {
             ("error", true, false, false)
         } else {
@@ -2858,6 +3069,29 @@ mod transparent_error_tests {
     }
 
     #[tokio::test]
+    async fn transparent_restore_never_installs_an_unapproved_extension() {
+        let lifecycle = tokio::sync::Mutex::new(());
+        let status = super::TransparentStatus {
+            platform_supported: true,
+            enabled: true,
+            bridge_running: true,
+            gateway_ready: true,
+            socket_path: None,
+            protocol_version: 1,
+            peer_requirement_configured: true,
+            connected_clients: 0,
+            detail: None,
+            bridge: None,
+        };
+        let host = serde_json::json!({"embedded":true,"host_entitlement":true,"connection_state":"disconnected","activation_state":"needs_user_approval"});
+        assert!(
+            super::pending_transparent_restore(&lifecycle, async { Ok(status) }, async { host })
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn transparent_restore_honors_disable_during_host_status() {
         let lifecycle = tokio::sync::Mutex::new(());
         let enabled = std::cell::Cell::new(true);
@@ -2885,6 +3119,7 @@ mod transparent_error_tests {
                 .expect("a user stop must not wait on host status");
             enabled.set(false);
             serde_json::json!({
+                "identity_match":true, "configured":true,
                 "embedded": true,
                 "host_entitlement": true,
                 "connection_state": "disconnected"
@@ -3051,6 +3286,24 @@ mod takeover_contract_tests {
     }
 
     #[test]
+    fn diagnosis_distinguishes_off_permissions_and_unverified_routes() {
+        let mut input = signals();
+        assert_eq!(automatic_check(&input).state, DiagnosisState::Skipped);
+        input["inbound"]["transparent_enabled"] = true.into();
+        input["transparent_host"]["activation_state"] = "needs_user_approval".into();
+        assert_eq!(automatic_check(&input).action, Some("extensions"));
+        let mut input = signals();
+        input["inbound"]["system_proxy"] = true.into();
+        input["system_proxy"]["owned"] = true.into();
+        input["system_proxy"]["state"] = "active".into();
+        input["system_proxy"]["endpoints"] =
+            serde_json::json!([{"protocol":"http","enabled":true,"host":"127.0.0.1","port":9999}]);
+        assert_ne!(automatic_check(&input).state, DiagnosisState::Normal);
+        input["system_proxy"]["endpoints"][0]["port"] = 5353.into();
+        assert_eq!(automatic_check(&input).state, DiagnosisState::Normal);
+    }
+
+    #[test]
     fn local_running_service_is_truthful_and_not_claimed_as_takeover() {
         let view = compute_takeover_view(&signals());
         assert_eq!(view["active_mode"], "local_proxy");
@@ -3079,6 +3332,77 @@ mod takeover_contract_tests {
         assert_eq!(view["recovery"]["state"], "idle");
         assert_eq!(mode(&view, "system_proxy")["state"], "service_stopped");
         assert_eq!(mode(&view, "system_proxy")["available"], true);
+    }
+
+    #[test]
+    fn extension_guide_can_continue_after_first_approval_before_manager_creation() {
+        let mut input = signals();
+        input["inbound"]["transparent_enabled"] = true.into();
+        input["transparent_service"]["enabled"] = true.into();
+        input["transparent_service"]["bridge_running"] = true.into();
+        input["transparent_host"]["configured"] = false.into();
+        input["transparent_host"]["enabled"] = false.into();
+        input["transparent_host"]["connection_state"] = "unconfigured".into();
+        let view = compute_takeover_view(&input);
+        assert_eq!(view["active_mode"], "local_proxy");
+        assert_eq!(mode(&view, "transparent")["state"], "ready");
+        input["transparent_host"]["load_error"] = serde_json::json!({"code":1});
+        let view = compute_takeover_view(&input);
+        assert_eq!(mode(&view, "transparent")["state"], "error");
+    }
+
+    #[test]
+    fn extension_guide_prioritizes_approval_and_restart_over_version_mismatch() {
+        let mut input = signals();
+        input["transparent_host"]["identity_match"] = false.into();
+        for (activation, installed, expected) in [
+            ("needs_user_approval", "activated_enabled", "needs_approval"),
+            (
+                "user_approval_required",
+                "activated_enabled",
+                "needs_approval",
+            ),
+            ("unknown", "activated_waiting_for_user", "needs_approval"),
+            (
+                "will_activate_after_reboot",
+                "activated_enabled",
+                "reboot_required",
+            ),
+        ] {
+            input["transparent_host"]["activation_state"] = activation.into();
+            input["transparent_host"]["installed_state"] = installed.into();
+            let view = compute_takeover_view(&input);
+            assert_eq!(mode(&view, "transparent")["state"], expected);
+            assert_eq!(mode(&view, "transparent")["available"], false);
+            assert_eq!(view["active_mode"], "local_proxy");
+        }
+    }
+
+    #[test]
+    fn extension_guide_distinguishes_pending_approval_from_activation_failure() {
+        let error = transparent_host_error(
+            "transparent_activation_failed",
+            &serde_json::json!({"error": "user_approval_required"}),
+        );
+        assert_eq!(error.code, "transparent_approval_required");
+    }
+
+    #[test]
+    fn smart_launch_is_actionable_without_a_session_and_never_claims_pending_approval() {
+        let mut input = signals();
+        input["inbound"]["transparent_enabled"] = true.into();
+        input["transparent_service"]["enabled"] = true.into();
+        input["transparent_service"]["bridge_running"] = true.into();
+        let view = compute_takeover_view(&input);
+        assert_eq!(view["active_mode"], "local_proxy");
+        assert_eq!(view["transitional"], false);
+        assert_eq!(mode(&view, "transparent")["available"], true);
+        input["transparent_service"]["connected_clients"] = 1.into();
+        input["transparent_host"]["connection_state"] = "connected".into();
+        input["transparent_host"]["activation_state"] = "needs_user_approval".into();
+        let view = compute_takeover_view(&input);
+        assert_eq!(view["active_mode"], "local_proxy");
+        assert_eq!(mode(&view, "transparent")["state"], "needs_approval");
     }
 
     #[test]

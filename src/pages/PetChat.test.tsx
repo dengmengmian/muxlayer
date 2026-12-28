@@ -64,6 +64,29 @@ describe("PetChat", () => {
     expect(screen.getByText("早呀")).toBeVisible();
   });
 
+  it.each([{ visible: false }, { proactive_enabled: false }])(
+    "关闭后仍能手动聊天，但不再调用 AI 提取记忆 %o",
+    async (patch) => {
+      vi.mocked(api.getPetSettings).mockResolvedValue({
+        ...pet,
+        ...patch,
+      } as never);
+      vi.mocked(api.petChat).mockResolvedValue("在");
+      vi.mocked(api.petProactiveChat).mockResolvedValue("NONE");
+      renderPage(<PetChat />);
+      await screen.findByText("早上好");
+      fireEvent.change(screen.getByLabelText("说点什么"), {
+        target: { value: "在吗" },
+      });
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: "发送" }))
+      );
+      expect(api.petChat).toHaveBeenCalledOnce();
+      expect(api.savePetChatHistory).toHaveBeenCalledTimes(2);
+      expect(api.petProactiveChat).not.toHaveBeenCalled();
+    }
+  );
+
   it("发送失败只显示原因，不混进聊天记录", async () => {
     vi.mocked(api.petChat).mockRejectedValue({ code: "GATEWAY_NOT_RUNNING" });
     renderPage(<PetChat />);

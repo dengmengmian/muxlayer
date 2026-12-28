@@ -14,6 +14,7 @@ use muxlayer_network::transparent::TransparentBridgeOptions;
 use crate::errors::AppError;
 
 pub struct NetworkManager {
+    pub(crate) diagnosis: tokio::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
     pub(crate) lifecycle: tokio::sync::Mutex<()>,
     service: Mutex<Option<Arc<NetworkService>>>,
     open_error: Mutex<Option<String>>,
@@ -27,6 +28,7 @@ impl NetworkManager {
                 configure_transparent_bridge(&service);
                 Self {
                     lifecycle: tokio::sync::Mutex::new(()),
+                    diagnosis: Default::default(),
                     service: Mutex::new(Some(service)),
                     open_error: Mutex::new(None),
                     pending_deeplink: Mutex::new(None),
@@ -34,6 +36,7 @@ impl NetworkManager {
             }
             Err(error) => Self {
                 lifecycle: tokio::sync::Mutex::new(()),
+                diagnosis: Default::default(),
                 service: Mutex::new(None),
                 open_error: Mutex::new(Some(format!("{}: {}", error.code, error.message))),
                 pending_deeplink: Mutex::new(None),
@@ -85,6 +88,8 @@ impl NetworkManager {
             "managed": managed,
             "blocked": blocked,
             "dns_intercept": profile.inbound.transparent_enabled,
+            "strict_proxy": !profile.runtime.fallback_direct
+                && profile.runtime.mode != muxlayer_network::config::RuntimeMode::Direct,
         })
     }
 

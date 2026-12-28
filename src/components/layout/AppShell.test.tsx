@@ -5,7 +5,17 @@ import { Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/components/test-utils";
 import { __resetGlobalStoresForTest } from "@/store/global";
+import { networkApi } from "@/lib/networkApi";
+import { takeoverView } from "@/pages/network/testFixtures";
 import { AppShell } from "./AppShell";
+
+vi.mock("@/lib/networkApi", () => ({
+  networkApi: {
+    takeoverView: vi.fn(),
+    applyTakeoverMode: vi.fn(),
+    openExtensionSettings: vi.fn(),
+  },
+}));
 
 vi.mock("@/lib/bindings", () => {
   const event = { listen: vi.fn().mockResolvedValue(() => {}) };
@@ -109,4 +119,60 @@ describe("AppShell", () => {
       vi.useRealTimers();
     }
   });
+});
+
+describe("Smart proxy launch guide", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem("agentgate_locale", "zh");
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    return () => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    };
+  });
+  it.each([
+    ["not_installed", "安装系统扩展"],
+    ["outdated", "更新系统扩展"],
+    ["needs_approval", "前往授权"],
+  ])("offers %s on desktop launch and remembers skip", async (state, label) => {
+    vi.mocked(networkApi.takeoverView).mockResolvedValue(
+      takeoverView({
+        configured_mode: "transparent",
+        proxy_service: { auto_connect: true },
+        modes: {
+          transparent: { state, available: state !== "needs_approval" },
+        },
+      })
+    );
+    const first = renderWithProviders(<AppShell />);
+    expect(await screen.findByRole("button", { name: label })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "暂时跳过" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    first.unmount();
+    await renderShell("/");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(networkApi.applyTakeoverMode).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["ready", true],
+    ["unsupported_build", true],
+    ["permission_missing", true],
+    ["not_installed", false],
+  ])(
+    "leaves %s alone with launch preference %s",
+    async (state, auto_connect) => {
+      vi.mocked(networkApi.takeoverView).mockResolvedValue(
+        takeoverView({
+          configured_mode: "transparent",
+          proxy_service: { auto_connect },
+          modes: { transparent: { state } },
+        })
+      );
+      await renderShell("/");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(networkApi.applyTakeoverMode).not.toHaveBeenCalled();
+    }
+  );
 });

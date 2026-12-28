@@ -1,8 +1,7 @@
 //! Unified read-only inventory of network resources before TUN planning.
 //!
 //! Everything here is derived from a real [`NetworkSnapshot`] plus explicit
-//! ownership evidence (our active session/journal). Process names are only
-//! used as diagnostic hints; conflict decisions never depend on them.
+//! ownership evidence (our active session/journal and system VPN interface mappings).
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -20,10 +19,6 @@ pub const FAKE_IP_V4_SUBNET: (Ipv4Addr, u8) = (Ipv4Addr::new(198, 18, 0, 0), 16)
 /// Mirrors `meshvia_gateway::domain::FakeIpPool::is_fake_ip` (top 18 bits of
 /// `fc00::`).
 pub const FAKE_IP_V6_SUBNET: (Ipv6Addr, u8) = (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 18);
-pub const CGNAT_V4_SUBNET: (Ipv4Addr, u8) = (Ipv4Addr::new(100, 64, 0, 0), 10);
-pub const TAILSCALE_V6_SUBNET: (Ipv6Addr, u8) =
-    (Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0), 48);
-
 const TUNNEL_PREFIXES: &[&str] = &["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf", "wg"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,80 +375,6 @@ fn route_scope(
     RouteScope::Global
 }
 
-fn provider_hints(snapshot: &NetworkSnapshot) -> Vec<(&'static str, bool)> {
-    [
-        "tailscale",
-        "meshvia",
-        "clash",
-        "outline",
-        "efanapp",
-        "netease-uu",
-    ]
-    .into_iter()
-    .map(|id| {
-        let running = snapshot
-            .vpn_providers
-            .iter()
-            .any(|provider| provider.id == id && provider.running);
-        (id, running)
-    })
-    .collect()
-}
-
-fn provider_hint_for_interface(
-    interface: &InterfaceInfo,
-    hints: &[(&'static str, bool)],
-) -> Option<String> {
-    if interface.kind != InterfaceKind::Utun
-        && interface_role(&interface.name, interface.kind) != InterfaceRole::TunnelLike
-    {
-        return None;
-    }
-    let running = |id: &str| hints.iter().any(|(name, active)| *name == id && *active);
-    let has = |address: IpAddr| {
-        interface
-            .addresses
-            .iter()
-            .any(|item| item.address == address)
-    };
-    let in_v4_cgnat = |address: IpAddr| match address {
-        IpAddr::V4(v4) => prefix_overlap(
-            IpAddr::V4(v4),
-            32,
-            IpAddr::V4(CGNAT_V4_SUBNET.0),
-            CGNAT_V4_SUBNET.1,
-        ),
-        IpAddr::V6(_) => false,
-    };
-    let in_ts_v6 = |address: IpAddr| match address {
-        IpAddr::V6(v6) => prefix_overlap(
-            IpAddr::V6(v6),
-            128,
-            IpAddr::V6(TAILSCALE_V6_SUBNET.0),
-            TAILSCALE_V6_SUBNET.1,
-        ),
-        IpAddr::V4(_) => false,
-    };
-    if running("tailscale")
-        && interface
-            .addresses
-            .iter()
-            .any(|item| in_v4_cgnat(item.address) || in_ts_v6(item.address))
-    {
-        return Some("tailscale".to_owned());
-    }
-    if running("clash") && has(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))) {
-        return Some("clash".to_owned());
-    }
-    if running("meshvia") {
-        return Some("meshvia".to_owned());
-    }
-    if running("outline") {
-        return Some("outline".to_owned());
-    }
-    None
-}
-
 pub fn normalize_dns_suffix(raw: &str) -> Option<String> {
     normalize_domain(raw)
 }
@@ -543,7 +464,6 @@ fn is_self_address_route(
 }
 
 pub fn build_inventory(snapshot: &NetworkSnapshot, own: &OwnResources) -> NetworkInventory {
-    let hints = provider_hints(snapshot);
     let own_dns = vec![IpAddr::V4(TUN_IPV4_DNS), IpAddr::V6(TUN_IPV6_DNS)];
     let addresses: Vec<(String, IpAddr)> = snapshot
         .interfaces
@@ -561,16 +481,32 @@ pub fn build_inventory(snapshot: &NetworkSnapshot, own: &OwnResources) -> Networ
         .iter()
         .map(|interface| {
             let role = interface_role(&interface.name, interface.kind);
+            let mut matches = snapshot.vpn_providers.iter().filter(|provider| {
+                provider.running
+                    && provider.ownership == meshvia_gateway::snapshot::ProviderOwnership::Observed
+                    && provider.interface.as_deref() == Some(interface.name.as_str())
+            });
+            let provider_hint = if role.is_tunnel_like() && !own.owns_interface(&interface.name) {
+                matches
+                    .next()
+                    .filter(|_| matches.next().is_none())
+                    .map(|provider| provider.name.clone())
+            } else {
+                None
+            };
             let owner = if own.owns_interface(&interface.name) {
                 ResourceOwner::MuxLayer
+            } else if provider_hint.is_some() {
+                ResourceOwner::ThirdParty
             } else if matches!(role, InterfaceRole::Loopback | InterfaceRole::Physical) {
                 ResourceOwner::System
             } else {
                 ResourceOwner::Unknown
             };
             let confidence = match owner {
-                ResourceOwner::MuxLayer => OwnershipConfidence::Confirmed,
-                ResourceOwner::System => OwnershipConfidence::Confirmed,
+                ResourceOwner::MuxLayer | ResourceOwner::ThirdParty | ResourceOwner::System => {
+                    OwnershipConfidence::Confirmed
+                }
                 _ => OwnershipConfidence::Unknown,
             };
             InventoryInterface {
@@ -586,7 +522,7 @@ pub fn build_inventory(snapshot: &NetworkSnapshot, own: &OwnResources) -> Networ
                     .collect(),
                 owner,
                 ownership_confidence: confidence,
-                provider_hint: provider_hint_for_interface(interface, &hints),
+                provider_hint,
                 has_traffic_address: has_traffic_address(interface),
             }
         })
@@ -782,9 +718,38 @@ pub fn build_inventory(snapshot: &NetworkSnapshot, own: &OwnResources) -> Networ
         .map(|(_, resolver)| resolver.nameservers.clone())
         .unwrap_or_default();
 
+    // A listening socket alone says nothing about its protocol. Match only
+    // explicit proxy settings, without probing arbitrary local services.
+    let env = &snapshot.process_proxy;
+    let endpoints: Vec<_> = snapshot
+        .system_proxy
+        .endpoints()
+        .map(|(_, endpoint)| endpoint)
+        .chain(
+            [env.http.as_ref(), env.https.as_ref(), env.all.as_ref()]
+                .into_iter()
+                .flatten(),
+        )
+        .collect();
     let local_proxies: Vec<LocalProxyListener> = snapshot
         .proxy_listeners
         .iter()
+        .filter(|listener| {
+            let ip = listener.address.ip();
+            listener.loopback
+                && ip.is_loopback()
+                && endpoints.iter().any(|endpoint| {
+                    let host = endpoint.host.as_str();
+                    let host = host
+                        .strip_prefix('[')
+                        .and_then(|s| s.strip_suffix(']'))
+                        .unwrap_or(host);
+                    endpoint.port == listener.address.port()
+                        && (host.parse::<IpAddr>() == Ok(ip)
+                            || (host.eq_ignore_ascii_case("localhost")
+                                && (ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST)))
+                })
+        })
         .map(|listener| LocalProxyListener {
             process: listener.process.clone(),
             pid: listener.pid,
@@ -1069,6 +1034,7 @@ mod tests {
                 running: true,
                 pids: vec![1],
                 ownership: meshvia_gateway::snapshot::ProviderOwnership::Unknown,
+                interface: None,
                 notes: Vec::new(),
             }],
             mesh: None,
@@ -1103,25 +1069,110 @@ mod tests {
     }
 
     #[test]
-    fn third_party_interface_ownership_stays_unknown_but_carries_a_hint() {
+    fn dynamic_detection_does_not_guess_ownership_from_process_or_subnet() {
         let inventory = build_inventory(&snapshot(), &OwnResources::default());
         let utun6 = inventory.interface("utun6").unwrap();
         assert_eq!(utun6.owner, ResourceOwner::Unknown);
         assert_eq!(utun6.ownership_confidence, OwnershipConfidence::Unknown);
-        assert_eq!(utun6.provider_hint.as_deref(), Some("tailscale"));
+        assert_eq!(utun6.provider_hint, None);
         let route = inventory
             .routes
             .iter()
             .find(|route| destination_ends_with(route, "100.100.100.100/32"))
             .unwrap();
-        assert_eq!(route.owner, ResourceOwner::ThirdParty);
-        assert_eq!(route.ownership_confidence, OwnershipConfidence::Inferred);
+        assert_eq!(route.owner, ResourceOwner::Unknown);
+        assert_eq!(route.ownership_confidence, OwnershipConfidence::Unknown);
         let self_route = inventory
             .routes
             .iter()
             .find(|route| destination_ends_with(route, "100.122.109.61/32"))
             .unwrap();
         assert!(self_route.self_address_route);
+    }
+
+    #[test]
+    fn dynamic_detection_only_attributes_the_interface_reported_by_the_system() {
+        let mut snap = snapshot();
+        snap.interfaces
+            .push(interface("utun0", InterfaceKind::Utun, &["100.111.22.33"]));
+        snap.vpn_providers = vec![VpnProvider {
+            id: "random-id".to_owned(),
+            name: "Office Link".to_owned(),
+            installed: true,
+            running: true,
+            pids: Vec::new(),
+            ownership: meshvia_gateway::snapshot::ProviderOwnership::Observed,
+            interface: Some("utun6".to_owned()),
+            notes: Vec::new(),
+        }];
+        let inventory = build_inventory(&snap, &OwnResources::default());
+        assert_eq!(
+            inventory
+                .interface("utun6")
+                .unwrap()
+                .provider_hint
+                .as_deref(),
+            Some("Office Link")
+        );
+        assert_eq!(inventory.interface("utun0").unwrap().provider_hint, None);
+        assert_eq!(
+            inventory.interface("utun6").unwrap().ownership_confidence,
+            OwnershipConfidence::Confirmed
+        );
+        // macOS identifies the service interface, not who installed a route on it.
+        assert!(inventory
+            .routes
+            .iter()
+            .any(|route| route.interface == "utun6"
+                && route.owner == ResourceOwner::ThirdParty
+                && route.ownership_confidence == OwnershipConfidence::Inferred));
+    }
+
+    #[test]
+    fn dynamic_detection_requires_configured_loopback_proxy_endpoints() {
+        use meshvia_gateway::snapshot::ProxyEndpoint;
+        let mut snap = snapshot();
+        assert!(build_inventory(&snap, &OwnResources::default())
+            .local_proxies
+            .is_empty());
+        for address in [
+            "127.0.0.1:3306",
+            "127.0.0.2:7898",
+            "[::1]:4042",
+            "127.0.0.1:4043",
+            "192.0.2.1:7898",
+        ] {
+            let address: std::net::SocketAddr = address.parse().unwrap();
+            snap.proxy_listeners.push(ProxyListener {
+                process: "arbitrary".into(),
+                pid: 5,
+                address,
+                loopback: address.ip().is_loopback(),
+            });
+        }
+        snap.system_proxy.http = Some(ProxyEndpoint {
+            host: "127.0.0.1".into(),
+            port: 7898,
+        });
+        snap.system_proxy.https = snap.system_proxy.http.clone();
+        snap.system_proxy.socks = Some(ProxyEndpoint {
+            host: "localhost".into(),
+            port: 4042,
+        });
+        snap.process_proxy.all = Some(ProxyEndpoint {
+            host: "127.0.0.1".into(),
+            port: 4043,
+        });
+        let inventory = build_inventory(&snap, &OwnResources::default());
+        let addresses: Vec<_> = inventory
+            .local_proxies
+            .iter()
+            .map(|proxy| proxy.address.as_str())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["127.0.0.1:7898", "[::1]:4042", "127.0.0.1:4043"]
+        );
     }
 
     fn destination_ends_with(route: &InventoryRoute, expected: &str) -> bool {

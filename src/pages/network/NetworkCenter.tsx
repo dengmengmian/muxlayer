@@ -3,17 +3,23 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Link,
   Navigate,
-  NavLink,
   useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
-import { Activity, Bug, Compass, Layers, Settings2, Split } from "lucide-react";
-import { Button, Dot, Notice } from "@/components/ui";
+import {
+  Activity,
+  LayoutGrid,
+  Compass,
+  ArrowLeft,
+  Settings2,
+  Split,
+  HeartPulse,
+} from "lucide-react";
+import { Button, Notice } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { AiPath } from "./AiPath";
 import { Apps } from "./Apps";
 import { Connections, type ConnectionViewState } from "./Connections";
 import { Dns } from "./Dns";
@@ -24,50 +30,84 @@ import { Processes } from "./Processes";
 import { Proxy } from "./Proxy";
 import { Rules } from "./Rules";
 import { Settings } from "./Settings";
-import {
-  notifyNetworkChanged,
-  useLocalize,
-  useResource,
-  useSubmit,
-} from "./shared";
+import { Diagnosis } from "./Diagnosis";
+import { notifyNetworkChanged, useNetworkChanged, useResource } from "./shared";
 
-const groups = [
+const pages = [
   {
     key: "proxy",
+    label: "net.tab.overview",
     icon: Compass,
-    pages: ["proxy", "groups", "subscriptions", "takeover"],
+    sections: ["proxy", "groups"],
   },
   {
-    key: "activity",
+    key: "apps",
+    label: "net.home.apps",
+    icon: LayoutGrid,
+    sections: ["apps", "processes"],
+  },
+  { key: "rules", label: "net.home.rules", icon: Split, sections: ["rules"] },
+  {
+    key: "connections",
+    label: "net.group.activity",
     icon: Activity,
-    pages: ["connections", "processes", "ai"],
-  },
-  { key: "routing", icon: Split, pages: ["apps", "rules", "dns"] },
-  { key: "debug", icon: Bug, pages: ["http", "mitm", "lookup", "diagnostics"] },
-  {
-    key: "settings",
-    icon: Settings2,
-    pages: ["settings", "startup", "terminal", "modules", "extensions"],
+    sections: ["connections", "http", "mitm", "lookup"],
   },
 ];
+const preferences = ["startup", "dns", "takeover", "extensions", "modules"];
+const profiles = ["settings", "subscriptions"];
 
-const loadShell = () =>
-  Promise.all([networkApi.overview(), networkApi.takeoverView()]).then(
-    ([overview, takeover]) => ({ overview, takeover })
+function SettingsPage({ section }: { section: string }) {
+  const res = useResource(networkApi.overview, 2000);
+  useNetworkChanged(() => void res.refreshSilent());
+  return (
+    <>
+      {res.error && <Notice tone="bad">{res.error}</Notice>}
+      <Settings section={section} overview={res.error ? null : res.data} />
+    </>
   );
+}
 
 export function NetworkCenter() {
   const { t } = useI18n();
-  const { section = "" } = useParams();
-  const localize = useLocalize();
-  const [warnings, setWarnings] = useState<string[]>([]);
+  const { section: route = "" } = useParams();
+  const section = route === "terminal" ? "startup" : route;
+  const [checking, setChecking] = useState(false);
   const [connectionHistory] = useState(
     () => new Map<string, ConnectionViewState>()
   );
-  const submit = useSubmit();
-  const shell = useResource(loadShell, 2000);
   const navigate = useNavigate();
   const location = useLocation();
+  const showPreferences = new URLSearchParams(location.search).has(
+    "preferences"
+  );
+  const group = pages.find((item) => item.sections.includes(section));
+  const settings = preferences.includes(section);
+  const tabs = settings
+    ? preferences
+    : profiles.includes(section)
+      ? profiles
+      : null;
+  const [origin, setOrigin] = useState({
+    to: "/network/proxy",
+    label: "net.tab.overview",
+  });
+  const current = location.pathname + location.search;
+  if (group && !showPreferences && origin.to !== current) {
+    setOrigin({ to: current, label: group.label });
+  }
+  const legacyCheck =
+    section === "diagnostics" &&
+    !new URLSearchParams(location.search).has("history");
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const changed = listen("network://changed", () =>
+      notifyNetworkChanged()
+    ).catch((e) => console.warn("Network event listener unavailable", e));
+    return () => {
+      void changed.then((stop) => stop?.());
+    };
+  }, []);
   // `muxlayer://install-config` deep links: forward to the Proxy page, which
   // owns the import preview dialog (cold-start links are queued in the
   // backend and picked up there).
@@ -76,6 +116,7 @@ export function NetworkCenter() {
     let unlisten: (() => void) | undefined;
     void listen<string>("network://deeplink", (event) => {
       if (typeof event.payload !== "string") return;
+      setChecking(false);
       if (location.pathname.includes("/network/proxy")) {
         window.dispatchEvent(
           new CustomEvent("muxlayer-deeplink", { detail: event.payload })
@@ -103,55 +144,32 @@ export function NetworkCenter() {
       unlisten?.();
     };
   }, [location.pathname, navigate]);
-  const group = groups.find((item) => item.pages.includes(section));
-  if (!group)
+  if (showPreferences) return <Navigate replace to="/network/startup" />;
+  if (!group && !tabs && section !== "diagnostics")
     return <Navigate replace to={"/network/proxy" + location.search} />;
-  const data = shell.data?.overview;
-  const takeover = shell.data?.takeover;
-  const state = data?.gateway.state;
-  const running = state === "running";
-  const transitioning =
-    state === "starting" || state === "stopping" || state === "recovering";
   const fullHeight = ["apps", "connections", "processes", "http"].includes(
     section
   );
-  const activeModeLabel = takeover
-    ? t(
-        `net.takeover.mode.${
-          takeover.active_mode === "none"
-            ? takeover.configured_mode
-            : takeover.active_mode
-        }`
-      )
-    : null;
-  const toggle = async () => {
-    await submit.run(async () => {
-      const outcome = await networkApi.setConnected(!running, false);
-      setWarnings(outcome.warnings);
-      notifyNetworkChanged();
-      await shell.refreshSilent();
-    });
-  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex-none border-b border-border px-5">
-        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-x-2">
           <nav aria-label={t("net.title")} className="flex gap-1">
-            {groups.map(({ key, icon: Icon, pages }) => (
+            {pages.map(({ key, icon: Icon, label }) => (
               <Link
                 key={key}
-                to={`/network/${pages[0]}`}
-                aria-current={key === group.key ? "page" : undefined}
+                to={`/network/${key}`}
+                aria-current={key === group?.key ? "page" : undefined}
                 className={cn(
                   "relative flex h-11 items-center gap-1.5 px-2.5 text-sm",
-                  key === group.key
+                  key === group?.key
                     ? "font-semibold text-text-primary"
                     : "text-text-secondary hover:text-text-primary"
                 )}
               >
                 <Icon className="size-4" aria-hidden />
-                {t(`net.group.${key}`)}
-                {key === group.key && (
+                {t(label)}
+                {key === group?.key && (
                   <span
                     aria-hidden
                     className="absolute inset-x-1 bottom-0 h-0.5 bg-accent"
@@ -160,101 +178,96 @@ export function NetworkCenter() {
               </Link>
             ))}
           </nav>
-          {data && (
+          <div className="flex gap-1 py-1">
+            <Button kind="ghost" onClick={() => setChecking(true)}>
+              <HeartPulse className="size-4" />
+              {t("net.home.check")}
+            </Button>
             <Link
-              to="/network/settings"
-              className="flex min-w-0 max-w-[230px] items-center gap-1.5 rounded-md px-2 py-1.5 text-xs hover:bg-hover"
-              title={t("net.proxy.manage_profiles")}
+              className="btn"
+              data-kind={settings ? "default" : "ghost"}
+              to={settings ? current : "/network/startup"}
+              aria-current={settings ? "location" : undefined}
             >
-              <Layers className="size-4 flex-none" />
-              <span className="truncate">
-                {data.profile_name === "默认配置"
-                  ? t("net.default_profile")
-                  : data.profile_name}
-              </span>
+              <Settings2 className="size-4" aria-hidden />
+              {t("net.home.settings")}
             </Link>
-          )}
-        </div>
-        <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-2 py-2.5">
-          <nav
-            aria-label={t(`net.group.${group.key}`)}
-            className="flex flex-wrap items-center gap-1"
-          >
-            {group.pages.map((page) => (
-              <NavLink
-                key={page}
-                to={`/network/${page}`}
-                className={cn(
-                  "rounded-md px-2.5 py-1.5 text-[13px]",
-                  section === page
-                    ? "bg-selected font-medium"
-                    : "text-text-secondary hover:bg-hover"
-                )}
-              >
-                {t(`net.tab.${page}`)}
-              </NavLink>
-            ))}
-          </nav>
-          {data && (
-            <div className="flex items-center gap-3 text-xs">
-              <Link
-                to="/network/proxy"
-                className="flex items-center gap-1.5 text-text-secondary"
-                title={data.gateway.listen ?? localize(data.gateway.detail)}
-              >
-                <Dot
-                  tone={running ? "live" : transitioning ? "wait" : "neutral"}
-                />
-                {t("net.proxy.local_state", { state: t(`net.state.${state}`) })}
-                {takeover && activeModeLabel && (
-                  <span className="text-text-muted">
-                    {running
-                      ? `· ${activeModeLabel}`
-                      : takeover.configured_mode !== "local_proxy"
-                        ? `· ${t("net.takeover.selected")} ${activeModeLabel}`
-                        : ""}
-                  </span>
-                )}
-              </Link>
-              {group.key === "proxy" && (
-                <Button
-                  kind={running ? "default" : "primary"}
-                  busy={submit.busy || transitioning}
-                  disabled={shell.loading}
-                  onClick={() => void toggle()}
-                >
-                  {running ? t("net.disconnect") : t("net.connect")}
-                </Button>
-              )}
-            </div>
-          )}
+          </div>
         </div>
       </div>
-      {shell.error && <Notice tone="bad">{shell.error}</Notice>}
-      {warnings.length > 0 && (
-        <Notice
-          tone="warn"
-          action={
-            <Button kind="ghost" onClick={() => setWarnings([])}>
-              {t("net.close")}
-            </Button>
-          }
-        >
-          {warnings.map(localize).join(" · ")}
-        </Notice>
+      {(checking || legacyCheck) && (
+        <Diagnosis
+          close={() => {
+            setChecking(false);
+            if (legacyCheck)
+              navigate("/network/diagnostics?history=1", { replace: true });
+          }}
+        />
       )}
-      {(data?.system_proxy.recovery_pending ||
-        (takeover &&
-          ["failed", "conflict", "needs_action"].includes(
-            takeover.recovery.state
-          ))) &&
-        section !== "takeover" && (
-          <Notice tone="warn">
-            <Link to="/network/takeover" className="link">
-              {t("net.takeover.recovery_title")}
+      {!group && (
+        <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-3 px-5 pt-4">
+          <Link
+            className="flex items-center gap-1 text-[13px] text-text-secondary hover:text-text-primary"
+            to={origin.to}
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+            {t("net.home.back", { page: t(origin.label) })}
+          </Link>
+          {tabs && (
+            <nav
+              aria-label={t(
+                settings ? "net.home.settings" : "net.home.profiles"
+              )}
+              className="flex flex-wrap rounded-lg bg-card-secondary p-1"
+            >
+              {tabs.map((tab) => (
+                <Link
+                  key={tab}
+                  to={"/network/" + tab}
+                  aria-current={section === tab ? "page" : undefined}
+                  className={cn(
+                    "rounded-md px-3 py-1.5 text-[13px]",
+                    section === tab
+                      ? "bg-card font-medium shadow-sm"
+                      : "text-text-secondary hover:text-text-primary"
+                  )}
+                >
+                  {t(
+                    tab === "takeover"
+                      ? "net.home.advancedProxy"
+                      : `net.tab.${tab}`
+                  )}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </div>
+      )}
+      {group?.key === "connections" && (
+        <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-2 px-5 pt-4">
+          <div className="flex flex-wrap rounded-lg bg-card-secondary p-1">
+            {["connections", "http", "lookup"].map((view) => (
+              <Link
+                key={view}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-[13px]",
+                  (section === "mitm" ? "http" : section) === view
+                    ? "bg-card font-medium shadow-sm"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+                to={"/network/" + view}
+              >
+                {t(`net.home.${view}`)}
+              </Link>
+            ))}
+          </div>
+          {section === "http" && (
+            <Link className="link ml-auto text-[13px]" to="/network/mitm">
+              {t("net.home.capture")}
             </Link>
-          </Notice>
-        )}
+          )}
+        </div>
+      )}
       <div
         key={section}
         className={cn(
@@ -270,7 +283,9 @@ export function NetworkCenter() {
               : "max-w-[1320px]"
           )}
         >
-          {group.key === "proxy" && <Proxy section={section} />}
+          {["proxy", "groups", "subscriptions", "takeover"].includes(
+            section
+          ) && <Proxy section={section} />}
           {section === "apps" && <Apps />}
           {section === "connections" && (
             <Connections history={connectionHistory} />
@@ -283,14 +298,9 @@ export function NetworkCenter() {
           )}
           {section === "mitm" && <Mitm />}
           {section === "modules" && <Modules />}
-          {section === "ai" && <AiPath />}
-          {((group.key === "settings" && section !== "modules") ||
-            section === "diagnostics") && (
-            <Settings
-              section={section}
-              overview={shell.error ? null : (data ?? null)}
-            />
-          )}
+          {["settings", "startup", "extensions", "diagnostics"].includes(
+            section
+          ) && <SettingsPage section={section} />}
         </div>
       </div>
     </div>

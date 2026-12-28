@@ -180,8 +180,7 @@ pub struct ProxyListener {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderOwnership {
-    /// The process is visible, but which interface or route it owns cannot be
-    /// proven from process presence.
+    /// No reliable mapping from the service to an interface is available.
     Unknown,
     /// A platform API explicitly attributes a resource to the provider.
     Observed,
@@ -195,6 +194,9 @@ pub struct VpnProvider {
     pub running: bool,
     pub pids: Vec<u32>,
     pub ownership: ProviderOwnership,
+    /// Interface explicitly reported for this connected system service.
+    #[serde(default)]
+    pub interface: Option<String>,
     pub notes: Vec<String>,
 }
 

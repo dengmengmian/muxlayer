@@ -248,6 +248,7 @@ async fn spawn_http_origin(body: &'static str) -> TestServer {
 }
 
 struct CountingProxy {
+    reject: Arc<std::sync::atomic::AtomicBool>,
     addr: SocketAddr,
     hits: Arc<AtomicUsize>,
     hosts: Arc<Mutex<Vec<String>>>,
@@ -271,6 +272,8 @@ async fn spawn_http_proxy_with_mapping(map_host: bool) -> CountingProxy {
     let token = cancel.clone();
     let hits_task = hits.clone();
     let hosts_task = hosts.clone();
+    let reject = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fault = reject.clone();
     let task = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -279,6 +282,7 @@ async fn spawn_http_proxy_with_mapping(map_host: bool) -> CountingProxy {
                     let Ok((mut stream, _)) = accepted else { break };
                     let hits = hits_task.clone();
                     let hosts = hosts_task.clone();
+                    let reject=fault.load(Ordering::SeqCst);
                     tokio::spawn(async move {
                         let mut head = Vec::new();
                         let mut byte = [0u8; 1];
@@ -291,6 +295,10 @@ async fn spawn_http_proxy_with_mapping(map_host: bool) -> CountingProxy {
                         let Some(authority) = first.split_whitespace().nth(1) else { return };
                         hits.fetch_add(1, Ordering::SeqCst);
                         hosts.lock().unwrap().push(authority.to_owned());
+                        if reject {
+                            let _=stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n").await;
+                            return;
+                        }
                         let connect_target = if map_host {
                             match authority.rsplit_once(':') {
                                 Some((_host, port)) => format!("127.0.0.1:{port}"),
@@ -313,6 +321,7 @@ async fn spawn_http_proxy_with_mapping(map_host: bool) -> CountingProxy {
         }
     });
     CountingProxy {
+        reject,
         addr,
         hits,
         hosts,
@@ -665,6 +674,8 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
     let profile = Profile {
         nodes: vec![http_node("node_a", "出口 A", proxy_a.addr)],
         runtime: RuntimeConfig {
+            // The loopback origin must exercise the proxy after rollback.
+            smart_defaults: false,
             default_target: Target::Outbound {
                 id: "node_a".to_owned(),
             },
@@ -699,15 +710,11 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
     );
     assert_eq!(after.gateway.listen, Some(initial_running));
 
-    // 2. Runtime apply failure (occupied listen port) rolls back to the old
-    //    profile so the gateway keeps serving.
-    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let occupied_port = occupied.local_addr().unwrap().port();
-    let mut port_conflict = service.get_active_profile().unwrap();
-    port_conflict.inbound.mixed_port = occupied_port;
-    port_conflict.name = "冲突配置".to_owned();
-    let error = service.save_profile(port_conflict).await.unwrap_err();
-    assert!(!error.message.is_empty());
+    // 2. A proxy loop must still fail instead of moving to another port.
+    let mut looped = service.get_active_profile().unwrap();
+    looped.inbound.mixed_port = proxy_a.addr.port();
+    let error = service.save_profile(looped).await.unwrap_err();
+    assert!(error.message.contains("proxy loop"), "{error}");
     let after = service.proxy_center().await.unwrap();
     assert_eq!(
         after.revision, initial_revision,
@@ -718,6 +725,7 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
         meshvia_gateway::runtime::GatewayState::Running
     );
     let listen = after.gateway.listen.unwrap();
+    assert_eq!(listen, initial_running);
     assert_eq!(
         echo_via(listen, "127.0.0.1", echo.addr.port(), b"still-alive")
             .await
@@ -725,7 +733,6 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
         b"still-alive"
     );
     assert_eq!(proxy_a.hits.load(Ordering::SeqCst), 1);
-    drop(occupied);
 
     // 3. Successful hot update bumps the revision and switches routing.
     let proxy_b = spawn_http_proxy_with_mapping(false).await;
@@ -1619,7 +1626,10 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
     assert_eq!(correlation.request_id, "req-ai-1");
     assert_eq!(correlation.client, "Claude Code");
     assert_eq!(correlation.provider_id.as_deref(), Some("prov-1"));
-    assert!(correlation.gateway_controlled, "{correlation:?}");
+    assert!(
+        !correlation.gateway_controlled,
+        "a host and time window cannot prove a request used this connection"
+    );
     assert!(!correlation.local_bypass);
     let link = &correlation.connections[0];
     assert_eq!(link.target_host, "ai.test.example");
@@ -1636,6 +1646,14 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
     assert!(link.upload_bytes > 0);
     assert!(link.download_bytes >= "ai-origin-ok".len() as u64);
 
+    // Another provider on the parent domain must not inherit this connection.
+    service.ai_started("parent", "Codex", "/v1/responses");
+    service.ai_selection("parent", "prov-2", "Provider Two", &["test.example".into()]);
+    service.ai_finished("parent");
+    assert!(service.ai_correlation_view().unwrap().correlations[0]
+        .connections
+        .is_empty());
+
     // A local first attempt must not classify the remote retry as loopback.
     service.ai_started("retry", "Codex", "/v1/responses");
     service.ai_selection("retry", "local", "Local", &["127.0.0.1".into()]);
@@ -1651,7 +1669,8 @@ async fn ai_routing_uses_ai_ingress_and_correlates_real_connections() {
     assert_eq!(response.text().await.unwrap(), "ai-origin-ok");
     service.ai_finished("retry");
     let retry = &service.ai_correlation_view().unwrap().correlations[0];
-    assert!(retry.gateway_controlled && !retry.local_bypass);
+    assert!(!retry.gateway_controlled && !retry.local_bypass);
+    assert!(!retry.connections.is_empty());
     assert_eq!(retry.provider_hosts, ["ai.test.example"]);
 
     // A reported destination takes precedence over a stale per-provider route.
@@ -1803,6 +1822,7 @@ async fn spawn_auth_proxy(user: &'static str, pass: &'static str) -> CountingPro
         }
     });
     CountingProxy {
+        reject: Default::default(),
         addr,
         hits,
         hosts,
@@ -2218,6 +2238,49 @@ async fn auto_connect_profile_connects_on_start_background() {
         meshvia_gateway::runtime::GatewayState::Running
     );
     service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn saving_a_zero_port_selects_the_default_instead_of_randomizing() {
+    let service = open_service(
+        &temp_dir("default-port"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut profile = service.get_active_profile().unwrap();
+    profile.inbound.mixed_port = 0;
+    let saved = service.save_profile(profile).await.unwrap();
+    assert_eq!(saved.active().unwrap().inbound.mixed_port, 7890);
+}
+
+#[tokio::test]
+async fn occupied_proxy_port_uses_a_stable_temporary_address_until_restart() {
+    let dir = temp_dir("busy-port");
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, Arc::new(MemorySecretStore::default()), fake.clone());
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wanted = occupied.local_addr().unwrap();
+    let mut profile = service.get_active_profile().unwrap();
+    profile.inbound.mixed_port = wanted.port();
+    profile.inbound.system_proxy = true;
+    service.save_profile(profile).await.unwrap();
+
+    let outcome = service.set_connected(true, true).await.unwrap();
+    let temporary = outcome.status.listen.unwrap();
+    assert!(temporary.ip().is_loopback());
+    assert_ne!(temporary, wanted);
+    assert_eq!(fake.snapshot().web.port, temporary.port());
+    let mut saved = service.get_active_profile().unwrap();
+    assert_eq!(saved.inbound.mixed_port, wanted.port());
+    saved.name = "renamed".to_owned();
+    service.save_profile(saved).await.unwrap();
+    assert_eq!(service.runtime().status().await.listen, Some(temporary));
+    service.set_connected(false, false).await.unwrap();
+    drop(occupied);
+    let restarted = service.set_connected(true, true).await.unwrap();
+    assert_eq!(restarted.status.listen, Some(wanted));
+    assert_eq!(fake.snapshot().web.port, wanted.port());
     service.set_connected(false, false).await.unwrap();
 }
 
@@ -3314,5 +3377,827 @@ async fn clash_subscription_import_hot_applies_without_restarting_gateway() {
             connection.target_port == echo.addr.port()
                 && connection.outbound_label.as_deref() == Some("导入出口")
         }));
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn first_launch_requests_smart_takeover_and_respects_existing_opt_out() {
+    let dir = temp_dir("first-launch").join("network");
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, Arc::new(MemorySecretStore::default()), fake.clone());
+    assert_eq!(
+        service.get_active_profile().unwrap().inbound.mixed_port,
+        7890
+    );
+    service.start_background().await;
+    let status = service.runtime().status().await;
+    assert!(
+        status.listen.is_some(),
+        "new install needs a local listener"
+    );
+    let address: SocketAddr = status.listen.unwrap().to_string().parse().unwrap();
+    assert!(address.ip().is_loopback());
+    assert_ne!(address.port(), 0);
+    assert_eq!(fake.snapshot(), clean_snapshot());
+    let fresh = service.get_active_profile().unwrap();
+    assert!(fresh.inbound.auto_connect && fresh.inbound.transparent_enabled);
+    assert_eq!(
+        serde_json::to_value(fresh.runtime).unwrap()["fallback_direct"],
+        true
+    );
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+    let mut opted_out = Profile::default();
+    opted_out.inbound.auto_connect = false;
+    opted_out.inbound.local_on_launch = false;
+    service.save_profile(opted_out).await.unwrap();
+    drop(service);
+    let existing = open_service(&dir, Arc::new(MemorySecretStore::default()), fake);
+    existing.start_background().await;
+    assert!(existing.runtime().status().await.listen.is_none());
+    existing.stop_background();
+}
+
+#[tokio::test]
+async fn first_launch_manual_node_changes_live_default_but_not_lan_or_block() {
+    let dir = temp_dir("manual-first").join("network");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let echo = spawn_echo().await;
+    let proxy = spawn_http_proxy_with_mapping(false).await;
+    let mut p = service.get_active_profile().unwrap();
+    p.rules
+        .push(rule("deny", RuleKind::Port, "1", Target::Reject));
+    service.save_profile(p).await.unwrap();
+    let listen = service
+        .connect_local_only()
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"lan")
+            .await
+            .unwrap(),
+        b"lan"
+    );
+    assert!(echo_via(listen, "127.0.0.1", 1, b"x").await.is_err());
+    service
+        .upsert_node(http_node("", "local", proxy.addr), None)
+        .await
+        .unwrap();
+    let profile = service.get_active_profile().unwrap();
+    let route = service
+        .runtime()
+        .diagnostic_routes()
+        .unwrap()
+        .default
+        .unwrap();
+    assert_eq!(route.outbound.label, profile.nodes[0].label);
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), b"lan")
+            .await
+            .unwrap(),
+        b"lan"
+    );
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 0);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_single_manual_failure_does_not_change_exit() {
+    let service = open_service(
+        &temp_dir("recovery-single"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let a = spawn_http_proxy_with_mapping(false).await;
+    let b = spawn_http_proxy_with_mapping(false).await;
+    let echo = spawn_echo().await;
+    let mut p = Profile::default();
+    p.nodes = vec![
+        http_node("node_a", "A", a.addr),
+        http_node("node_b", "B", b.addr),
+    ];
+    muxlayer_network::config::ensure_default_groups(&mut p);
+    p.runtime.probe_target = echo.addr.to_string();
+    service.save_profile(p).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    drop(a);
+    tokio::task::yield_now().await;
+    assert!(!service.probe_node("node_a").await.unwrap().available);
+    assert_eq!(
+        service
+            .runtime()
+            .diagnostic_routes()
+            .unwrap()
+            .default
+            .unwrap()
+            .outbound
+            .label,
+        "A"
+    );
+    let center = serde_json::to_value(service.proxy_center().await.unwrap()).unwrap();
+    assert_eq!(center["recovery"]["candidates"], 2);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_live_policy_keeps_listener_and_original_mode() {
+    use muxlayer_network::config::RuntimeMode;
+    let service = open_service(
+        &temp_dir("live-policy"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let a = spawn_http_proxy_with_mapping(false).await;
+    let b = spawn_http_proxy_with_mapping(false).await;
+    let outside = spawn_http_proxy_with_mapping(false).await;
+    let echo = spawn_echo().await;
+    let mut p = Profile::default();
+    p.nodes = vec![
+        http_node("node_a", "A", a.addr),
+        http_node("node_b", "B", b.addr),
+    ];
+    muxlayer_network::config::ensure_default_groups(&mut p);
+    p.nodes.push(http_node("node_c", "C", outside.addr));
+    p.runtime.mode = RuntimeMode::Global;
+    p.runtime.fallback_direct = true;
+    p.rules
+        .push(rule("deny", RuleKind::Port, "1", Target::Reject));
+    service.save_profile(p.clone()).await.unwrap();
+    let listen = service
+        .connect_local_only()
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    let send = || echo_via(listen, "127.0.0.1", echo.addr.port(), b"once");
+    assert_eq!(send().await.unwrap(), b"once");
+    assert_eq!(a.hits.load(Ordering::SeqCst), 1);
+    let state = || async {
+        serde_json::to_value(service.proxy_center().await.unwrap()).unwrap()["recovery"].clone()
+    };
+    assert_eq!(state().await["candidates"], 2);
+    use meshvia_gateway::runtime::recovery::Observation::*;
+    let health = service.runtime().recovery().unwrap();
+    let ids = service
+        .proxy_center()
+        .await
+        .unwrap()
+        .nodes
+        .into_iter()
+        .map(|n| n.gateway_id.unwrap())
+        .collect::<Vec<_>>();
+    let (epoch, batch) = health.batch(1);
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|route| route.outbound.id != ids[2]));
+    let check = |i: usize, observation| health.record(epoch, &ids[i], observation, 10);
+    check(0, Verified(12));
+    check(1, Verified(16));
+    check(0, Failed("timeout"));
+    assert_eq!(state().await["node"], ids[0]);
+    check(0, Inconclusive("dns"));
+    check(0, Inconclusive("offline"));
+    check(0, Failed("timeout"));
+    assert_eq!(state().await["unavailable"], 0);
+    check(0, Failed("timeout"));
+    assert_eq!(state().await["state"], "switched");
+    assert_eq!(state().await["last_switch_ms"], 10);
+    let rows = serde_json::to_value(service.proxy_center().await.unwrap()).unwrap();
+    assert_eq!(rows["nodes"][0]["health"]["down"], true);
+    assert_eq!(rows["nodes"][1]["health"]["latency_ms"], 16);
+    assert_eq!(send().await.unwrap(), b"once");
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
+    check(1, Failed("authentication"));
+    check(1, Failed("authentication"));
+    assert_eq!(state().await["state"], "fallback");
+    assert_eq!(send().await.unwrap(), b"once");
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(a.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(outside.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        service.get_active_profile().unwrap().runtime.mode,
+        RuntimeMode::Global
+    );
+    check(0, Verified(17));
+    assert_eq!(state().await["state"], "fallback");
+    check(0, Verified(16));
+    assert_eq!(send().await.unwrap(), b"once");
+    assert_eq!(a.hits.load(Ordering::SeqCst), 2);
+    service.handle_system_network_event().await;
+    check(0, Failed("late"));
+    check(0, Failed("late"));
+    assert_eq!(state().await["unavailable"], 0);
+    let (fresh, _) = health.batch(100);
+    let (wake, _) = health.batch(100_000);
+    assert_ne!(fresh, wake);
+
+    p = service.get_active_profile().unwrap();
+    p.runtime.fallback_direct = false;
+    // Only the explicit localhost rule may bypass the unavailable proxy.
+    p.runtime.smart_defaults = false;
+    p.runtime.mode = RuntimeMode::Rule;
+    p.runtime.auto_select = false;
+    p.rules
+        .push(rule("allow", RuleKind::Domain, "localhost", Target::Direct));
+    service.save_profile(p.clone()).await.unwrap();
+    assert_eq!(state().await["candidates"], 1);
+    for _ in 0..2 {
+        health.record(wake, &ids[0], Failed("stale"), 200);
+    }
+    assert_eq!(state().await["unavailable"], 0);
+    let strict = service.runtime().recovery().unwrap();
+    for _ in 0..2 {
+        strict.record(0, &ids[0], Failed("timeout"), 20);
+    }
+    assert_eq!(state().await["state"], "blocked");
+    assert!(send().await.is_err());
+    assert_eq!(
+        echo_via(listen, "localhost", echo.addr.port(), b"direct")
+            .await
+            .unwrap(),
+        b"direct"
+    );
+    for _ in 0..2 {
+        strict.record(0, &ids[0], Verified(10), 30);
+    }
+    assert_eq!(send().await.unwrap(), b"once");
+    p = service.get_active_profile().unwrap();
+    p.runtime.mode = RuntimeMode::Direct;
+    service.save_profile(p).await.unwrap();
+    assert!(service.runtime().recovery().unwrap().batch(0).1.is_empty());
+    assert_eq!(send().await.unwrap(), b"once");
+    assert_eq!(a.hits.load(Ordering::SeqCst), 3);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_background_verifies_repeated_proxy_auth_rejections() {
+    let service = open_service(
+        &temp_dir("auth-probe"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = Profile::default();
+    p.nodes.push(http_node(
+        "node_auth",
+        "auth",
+        listener.local_addr().unwrap(),
+    ));
+    p.runtime.default_target = Target::Outbound {
+        id: "node_auth".into(),
+    };
+    p.runtime.probe_target = "127.0.0.1:1".into();
+    p.runtime.fallback_direct = true;
+    service.save_profile(p).await.unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0; 2048];
+            stream.read(&mut buf).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        }
+    });
+    service.connect_local_only().await.unwrap();
+    service.start_background().await;
+    let confirmed = tokio::time::timeout(Duration::from_secs(13), async {
+        loop {
+            let view = service.runtime().recovery_view().unwrap();
+            if view.state == "fallback" {
+                assert_eq!(view.reason, Some("authentication"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+    task.abort();
+    assert!(
+        confirmed.is_ok(),
+        "no confirmed fallback after repeated HTTP 407"
+    );
+}
+
+#[tokio::test]
+async fn recovery_first_subscription_is_hot_and_failed_refresh_keeps_cached_route() {
+    let service = open_service(
+        &temp_dir("first-sub").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let echo = spawn_echo().await;
+    let listen = service
+        .connect_local_only()
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    let server = spawn_subscription_server(&format!(
+        "proxies:\n  - name: A\n    type: http\n    server: 127.0.0.1\n    port: {}\n",
+        proxy.addr.port()
+    ))
+    .await;
+    let preview = service
+        .subscription_preview_new(&format!("http://{}/sub", server.addr), None)
+        .await
+        .unwrap();
+    let saved = service
+        .subscription_confirm(&preview.plan_id)
+        .await
+        .unwrap();
+    let sub = &saved.active().unwrap().subscriptions[0].id;
+    assert_eq!(
+        echo_via(listen, "example.test", echo.addr.port(), b"hot")
+            .await
+            .unwrap(),
+        b"hot"
+    );
+    drop(server);
+    tokio::task::yield_now().await;
+    assert!(service.subscription_preview_refresh(sub).await.is_err());
+    assert_eq!(
+        echo_via(listen, "example.test", echo.addr.port(), b"cached")
+            .await
+            .unwrap(),
+        b"cached"
+    );
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 2);
+    assert!(service.get_active_profile().unwrap().subscriptions[0]
+        .last_error
+        .is_some());
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_import_while_smart_is_live_preserves_safety_and_listener() {
+    let service = open_service(
+        &temp_dir("live-import").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let echo = spawn_echo().await;
+    let mut p = service.get_active_profile().unwrap();
+    p.runtime.fallback_direct = false;
+    p.rules
+        .push(rule("deny", RuleKind::Domain, "block.test", Target::Reject));
+    service.save_profile(p).await.unwrap();
+    let listen = service
+        .set_connected(true, false)
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    let yaml = format!(
+        "proxies:\n  - name: A\n    type: http\n    server: 127.0.0.1\n    port: {}\n",
+        proxy.addr.port()
+    );
+    let preview = service.import_clash_preview(&yaml, None, None).unwrap();
+    service
+        .import_clash_confirm(&preview.preview_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        echo_via(listen, "example.test", echo.addr.port(), b"import")
+            .await
+            .unwrap(),
+        b"import"
+    );
+    assert!(echo_via(listen, "block.test", echo.addr.port(), b"x")
+        .await
+        .is_err());
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 1);
+    let current = service.get_active_profile().unwrap();
+    assert!(current.inbound.transparent_enabled && !current.runtime.fallback_direct);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_second_manual_node_joins_only_the_generated_group() {
+    let service = open_service(
+        &temp_dir("second").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    service.connect_local_only().await.unwrap();
+    for port in [5101, 5102] {
+        service
+            .upsert_node(
+                http_node("", &format!("node {port}"), ([127, 0, 0, 1], port).into()),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(service.runtime().recovery_view().unwrap().candidates, 2);
+    let mut p = service.get_active_profile().unwrap();
+    p.groups[0].name = "香港".into();
+    service.save_profile(p).await.unwrap();
+    service
+        .upsert_node(http_node("", "new", ([127, 0, 0, 1], 5103).into()), None)
+        .await
+        .unwrap();
+    assert_eq!(service.runtime().recovery_view().unwrap().candidates, 2);
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires public HTTPS connectivity through two ephemeral loopback proxies"]
+async fn live_automatic_failover_with_real_tls_and_no_request_replay() {
+    let dir = temp_dir("live-recovery");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let a = spawn_http_proxy_with_mapping(false).await;
+    let b = spawn_http_proxy_with_mapping(false).await;
+    let echo = spawn_echo().await;
+    let mut p = Profile::default();
+    p.runtime.fallback_direct = true;
+    p.runtime.probe_interval_seconds = 5;
+    p.nodes = vec![
+        http_node("node_a", "A", a.addr),
+        http_node("node_b", "B", b.addr),
+    ];
+    muxlayer_network::config::ensure_default_groups(&mut p);
+    p.groups[0].group_type = muxlayer_network::config::GroupType::Fallback;
+    service.save_profile(p).await.unwrap();
+    let listen = service
+        .connect_local_only()
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    service.start_background().await;
+    for (expected, fail_a, fail_b) in [
+        ("healthy", false, false),
+        ("switched", true, false),
+        ("fallback", true, true),
+        ("partial", false, true),
+    ] {
+        a.reject.store(fail_a, Ordering::SeqCst);
+        b.reject.store(fail_b, Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_secs(70), async {
+            loop {
+                let view = service.runtime().recovery_view().unwrap();
+                if view.state == expected
+                    || (expected == "partial"
+                        && view.unavailable == 1
+                        && view.node == service.proxy_center().await.unwrap().nodes[0].gateway_id
+                        && view.latency_ms.is_some())
+                {
+                    eprintln!("{expected}: {view:?}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(
+            result.is_ok(),
+            "waiting for {expected}: {:?}",
+            service.runtime().recovery_view()
+        );
+        assert_eq!(
+            echo_via(listen, "127.0.0.1", echo.addr.port(), expected.as_bytes())
+                .await
+                .unwrap(),
+            expected.as_bytes()
+        );
+    }
+    let business = |proxy: &CountingProxy| {
+        proxy
+            .hosts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|authority| **authority == echo.addr.to_string())
+            .count()
+    };
+    assert_eq!((business(&a), business(&b)), (2, 1));
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+    drop(service);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn recovery_managed_nodes_can_be_deleted_without_dangling_bindings() {
+    let service = open_service(
+        &temp_dir("remove").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    service.connect_local_only().await.unwrap();
+    service
+        .upsert_node(http_node("", "one", ([127, 0, 0, 1], 5101).into()), None)
+        .await
+        .unwrap();
+    let mut p = service.get_active_profile().unwrap();
+    p.nodes.clear();
+    service.save_profile(p).await.unwrap();
+    let active = service.get_active_profile().unwrap();
+    assert!(active.groups.is_empty() && active.runtime.default_target == Target::Direct);
+    assert_eq!(service.runtime().recovery_view().unwrap().state, "direct");
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_strict_default_does_not_select_implicit_direct_member() {
+    let service = open_service(
+        &temp_dir("strict-group"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut p = Profile::default();
+    p.nodes
+        .push(http_node("node_a", "A", ([127, 0, 0, 1], 5100).into()));
+    muxlayer_network::config::ensure_default_groups(&mut p);
+    p.groups[0].members.push("direct".into());
+    service.save_profile(p).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    let health = service.runtime().recovery().unwrap();
+    let id = service.runtime().recovery_view().unwrap().node.unwrap();
+    for _ in 0..2 {
+        health.record(
+            0,
+            &id,
+            meshvia_gateway::runtime::recovery::Observation::Failed("timeout"),
+            1,
+        );
+    }
+    assert!(service
+        .runtime()
+        .diagnostic_routes()
+        .unwrap()
+        .default
+        .is_err());
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_smart_full_import_keeps_original_profile_and_user_direct() {
+    let service = open_service(
+        &temp_dir("keep-old").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut p = service.get_active_profile().unwrap();
+    p.runtime.mode = muxlayer_network::config::RuntimeMode::Direct;
+    service.save_profile(p).await.unwrap();
+    service.set_connected(true, false).await.unwrap();
+    let yaml="proxies:\n  - name: A\n    type: http\n    server: 127.0.0.1\n    port: 5022\nrules:\n  - MATCH,A\n";
+    let preview = service.import_clash_preview(yaml, None, None).unwrap();
+    let saved = service
+        .import_clash_confirm(&preview.preview_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(saved.profiles.len(), 2);
+    assert!(saved.active().unwrap().runtime.fallback_direct);
+    assert_eq!(
+        saved.active().unwrap().runtime.mode,
+        muxlayer_network::config::RuntimeMode::Direct
+    );
+    assert_eq!(service.runtime().recovery_view().unwrap().state, "direct");
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_bounds_work_and_stops_scanning_when_a_backup_is_ready() {
+    use meshvia_gateway::runtime::recovery::Observation::*;
+    let service = open_service(
+        &temp_dir("bounds"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut p = Profile::default();
+    for port in 5000..5100 {
+        let name = format!("n{port}");
+        p.nodes
+            .push(http_node(&name, &name, ([127, 0, 0, 1], port).into()));
+    }
+    muxlayer_network::config::ensure_default_groups(&mut p);
+    service.save_profile(p).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    let health = service.runtime().recovery().unwrap();
+    let (epoch, jobs) = health.batch(100);
+    assert!(jobs.len() <= 3);
+    for job in &jobs {
+        health.record(epoch, &job.outbound.id, Verified(20), 100);
+    }
+    assert!(health.batch(200).1.is_empty());
+    for job in &jobs {
+        health.record(epoch, &job.outbound.id, Failed("timeout"), 300);
+        health.record(epoch, &job.outbound.id, Failed("timeout"), 400);
+    }
+    let (_, next) = health.batch(11_000);
+    assert!(
+        next.iter()
+            .any(|j| !jobs.iter().any(|k| k.outbound.id == j.outbound.id)),
+        "retries must not starve untested candidates"
+    );
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn smart_without_nodes_obeys_explicit_lan_denials_and_allows_other_private_flows() {
+    use meshvia_gateway::{
+        proxy::ProxyTarget,
+        transparent::{TransparentDecisionKind, TransparentIdentity},
+    };
+    let service = open_service(
+        &temp_dir("private-block").join("network"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut profile = service.get_active_profile().unwrap();
+    profile
+        .rules
+        .push(rule("deny", RuleKind::Port, "4567", Target::Reject));
+    service.save_profile(profile).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    let runtime = service.runtime();
+    let source = TransparentIdentity::default();
+    for port in [4567, 4568] {
+        let target = ProxyTarget::new("192.168.10.1", port).unwrap();
+        let decision = runtime.evaluate_transparent_flow(&target, &source).await;
+        assert_eq!(
+            decision.kind,
+            if port == 4567 {
+                TransparentDecisionKind::Reject
+            } else {
+                TransparentDecisionKind::PassThrough
+            }
+        );
+    }
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_launch_legacy_profile_starts_loopback_without_restoring_takeover() {
+    let dir = temp_dir("legacy-launch");
+    let secrets = Arc::new(MemorySecretStore::default());
+    let fake = FakeSetup::new(clean_snapshot());
+    let service = open_service(&dir, secrets.clone(), fake.clone());
+    let mut p = Profile::default();
+    p.inbound.system_proxy = true;
+    p.inbound.auto_connect = false;
+    service.save_profile(p).await.unwrap();
+    drop(service);
+    let file = dir.join("profiles.json");
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    raw["profiles"][0]["inbound"]
+        .as_object_mut()
+        .unwrap()
+        .remove("local_on_launch");
+    std::fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let service = open_service(&dir, secrets.clone(), fake.clone());
+    service.start_background().await;
+    let listen = service
+        .runtime()
+        .status()
+        .await
+        .listen
+        .expect("old profiles need a loopback listener");
+    let address: SocketAddr = listen.to_string().parse().unwrap();
+    assert!(address.ip().is_loopback());
+    assert_eq!(fake.snapshot(), clean_snapshot());
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+    let mut off = service.get_active_profile().unwrap();
+    off.inbound.local_on_launch = false;
+    service.save_profile(off).await.unwrap();
+    drop(service);
+    let reopened = open_service(&dir, secrets, fake);
+    reopened.start_background().await;
+    assert!(reopened.runtime().status().await.listen.is_none());
+    reopened.stop_background();
+}
+
+#[tokio::test]
+async fn desktop_launch_keeps_short_transfers_before_overview_is_opened() {
+    let service = open_service(
+        &temp_dir("traffic-window"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut p = Profile::default();
+    p.inbound.local_on_launch = true;
+    service.save_profile(p).await.unwrap();
+    service.start_background().await;
+    let listen = service
+        .runtime()
+        .status()
+        .await
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    let echo = spawn_echo().await;
+    let body = vec![7u8; 2048];
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), &body)
+            .await
+            .unwrap(),
+        body
+    );
+    tokio::time::sleep(Duration::from_millis(2400)).await;
+    let view = serde_json::to_value(service.overview().await.unwrap()).unwrap();
+    let history = view["proxy_traffic"]
+        .as_array()
+        .expect("missing gateway history");
+    assert!(history
+        .iter()
+        .any(|r| r["down"].as_u64().unwrap() > 0 && r["up"].as_u64().unwrap() > 0));
+    assert_eq!(history.last().unwrap()["down"], 0);
+    assert_eq!(history.last().unwrap()["up"], 0);
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[test]
+fn desktop_launch_default_profile_requests_only_local_service() {
+    let inbound = Profile::default().inbound;
+    assert!(inbound.local_on_launch);
+    assert!(
+        !inbound.auto_connect
+            && !inbound.system_proxy
+            && !inbound.transparent_enabled
+            && !inbound.tun_enabled
+    );
+}
+
+#[tokio::test]
+async fn desktop_launch_delayed_manual_start_counts_the_first_request() {
+    let service = open_service(
+        &temp_dir("delayed-start"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut p = Profile::default();
+    p.inbound.local_on_launch = false;
+    service.save_profile(p).await.unwrap();
+    service.start_background().await;
+    tokio::time::sleep(Duration::from_millis(4200)).await;
+    let listen = service
+        .connect_local_only()
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap()
+        .to_string()
+        .parse()
+        .unwrap();
+    let echo = spawn_echo().await;
+    let body = vec![4u8; 128];
+    assert_eq!(
+        echo_via(listen, "127.0.0.1", echo.addr.port(), &body)
+            .await
+            .unwrap(),
+        body
+    );
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let overview = service.overview().await.unwrap();
+    assert!(overview
+        .proxy_traffic
+        .iter()
+        .any(|s| s.up > 0 && s.down > 0));
+    service.stop_background();
     service.set_connected(false, false).await.unwrap();
 }

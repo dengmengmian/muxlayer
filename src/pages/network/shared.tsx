@@ -120,12 +120,21 @@ export function extensionStatus(host: TransparentHostStatus): {
     };
   }
   if (
-    [
-      "needs_user_approval",
-      "requesting",
-      "will_activate_after_reboot",
-      "deactivation_pending_reboot",
-    ].includes(host.activation_state)
+    ["will_activate_after_reboot", "deactivation_pending_reboot"].includes(
+      host.activation_state
+    )
+  ) {
+    return {
+      labelKey: "net.takeover.state.reboot_required",
+      tone: "warn",
+      ready: false,
+    };
+  }
+  if (
+    ["needs_user_approval", "user_approval_required", "requesting"].includes(
+      host.activation_state
+    ) ||
+    host.installed_state === "activated_waiting_for_user"
   ) {
     return {
       labelKey: "net.transparent.extension_pending",
@@ -450,6 +459,7 @@ export function TargetSelect({
   nodes,
   groups,
   allowReject = true,
+  onInherit,
   label,
   placeholder,
 }: {
@@ -458,6 +468,7 @@ export function TargetSelect({
   nodes: { id: string; label: string }[];
   groups: { id: string; name: string }[];
   allowReject?: boolean;
+  onInherit?: () => void;
   label: string;
   /// Optional empty option shown when no target is selected yet, so a
   /// not-yet-chosen exit is never displayed as DIRECT by accident.
@@ -468,12 +479,22 @@ export function TargetSelect({
     <select
       aria-label={label}
       className="form-input h-8 py-1"
-      value={value ? targetKey(value) : placeholder ? "" : "direct"}
+      value={
+        value
+          ? targetKey(value)
+          : onInherit
+            ? "inherit"
+            : placeholder
+              ? ""
+              : "direct"
+      }
       onChange={(event) => {
         if (event.target.value === "") return;
+        if (event.target.value === "inherit") return onInherit?.();
         onChange(targetFromKey(event.target.value));
       }}
     >
+      {onInherit && <option value="inherit">{t("net.ai.inherit")}</option>}
       {placeholder && !value && <option value="">{placeholder}</option>}
       <option value="direct">{t("net.rules.target_direct")}</option>
       {allowReject && (

@@ -9,6 +9,7 @@ import {
 import { getCurrentWindow, currentMonitor } from "@tauri-apps/api/window";
 import { events } from "@/lib/bindings";
 import * as api from "@/lib/api";
+import type { PetSettings, PetGatewayInfo } from "@/types/pet";
 
 vi.mock("@tauri-apps/api/window", () => ({
   currentMonitor: vi.fn(() =>
@@ -42,8 +43,16 @@ vi.mock("@tauri-apps/api/window", () => ({
   },
 }));
 
+const pet = {
+  pet_type: "robot",
+  visible: true,
+  proactive_enabled: true,
+  pos_x: 100,
+  pos_y: 100,
+} as const;
+
 vi.mock("@/lib/api", () => ({
-  getPetSettings: vi.fn(() => Promise.resolve({ pet_type: "robot" })),
+  getPetSettings: vi.fn(async () => pet),
   updatePetSettings: vi.fn(() => Promise.resolve({})),
   getPetGatewayState: vi.fn(() =>
     Promise.resolve({ state: "stopped", today: { requests: 0, cost: 0 } })
@@ -82,11 +91,129 @@ describe("PetApp", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.mocked(api.getPetGatewayStateLite).mockReset();
     vi.restoreAllMocks();
     vi.mocked(getCurrentWindow).mockReset();
   });
 
-  function openPet(start = { x: 800, y: 600 }, scale = 2) {
+  function changeSettings(patch: Partial<PetSettings>) {
+    const receive = vi.mocked(events.petSettingsChanged.listen).mock
+      .calls[0][0];
+    act(() =>
+      receive({
+        event: "pet-settings-changed",
+        id: 1,
+        payload: { ...pet, ...patch },
+      })
+    );
+  }
+
+  it.each([{ visible: false }, { proactive_enabled: false }])(
+    "does not run reminders on startup with %o",
+    async (patch) => {
+      vi.useFakeTimers();
+      vi.mocked(api.getPetSettings).mockResolvedValueOnce({ ...pet, ...patch });
+      vi.mocked(api.getPetGatewayStateLite).mockResolvedValueOnce({
+        state: "running",
+        last_error: { message: "error", timestamp: new Date().toISOString() },
+      });
+      const { container } = render(<PetApp />);
+      await act(async () => {});
+      await act(() => vi.advanceTimersByTimeAsync(31 * 60_000));
+      expect(api.petProactiveChat).not.toHaveBeenCalled();
+      expect(api.getPetGatewayState).not.toHaveBeenCalled();
+      if ("visible" in patch)
+        expect(api.getPetGatewayStateLite).not.toHaveBeenCalled();
+      expect(container.querySelector(".bubble")).toBeNull();
+    }
+  );
+
+  it("cancels the greeting on hide, ignores late polls and resumes on show", async () => {
+    vi.useFakeTimers();
+    let finishPoll!: (value: PetGatewayInfo) => void;
+    vi.mocked(api.getPetGatewayStateLite).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishPoll = resolve;
+      })
+    );
+    render(<PetApp />);
+    await act(async () => {});
+    expect(api.getPetGatewayStateLite).toHaveBeenCalledOnce();
+    changeSettings({ visible: false });
+    await act(async () => {
+      finishPoll({
+        state: "running",
+        last_error: { message: "late", timestamp: new Date().toISOString() },
+      });
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+    });
+    expect(api.petProactiveChat).not.toHaveBeenCalled();
+    expect(api.getPetGatewayStateLite).toHaveBeenCalledOnce();
+    changeSettings({ visible: true });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(api.getPetGatewayStateLite).toHaveBeenCalledTimes(2);
+    // 重新显示时不补发已经取消的开机问候。
+    expect(api.petProactiveChat).not.toHaveBeenCalled();
+    // 显示后遇到新错误，仍按原来的开关主动解读。
+    vi.mocked(api.getPetGatewayStateLite).mockResolvedValueOnce({
+      state: "running",
+      last_error: { message: "new error", timestamp: new Date().toISOString() },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(api.petProactiveChat).toHaveBeenCalledOnce();
+    expect(api.petProactiveChat).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          content: expect.stringContaining("new error"),
+        }),
+      ])
+    );
+  });
+
+  it("ignores startup settings that arrive after a hide event", async () => {
+    vi.useFakeTimers();
+    let resolveSettings!: (value: PetSettings) => void;
+    vi.mocked(api.getPetSettings).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSettings = resolve;
+      })
+    );
+    render(<PetApp />);
+    await act(async () => {});
+    changeSettings({ visible: false });
+    await act(async () => {
+      resolveSettings(pet);
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(api.petProactiveChat).not.toHaveBeenCalled();
+    expect(api.getPetGatewayStateLite).not.toHaveBeenCalled();
+  });
+
+  it("drops an ambient prompt whose stats arrive after proactive speech is disabled", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.getPetGatewayStateLite).mockResolvedValue({
+      state: "running",
+    });
+    let finishStats!: (value: PetGatewayInfo) => void;
+    vi.mocked(api.getPetGatewayState).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishStats = resolve;
+      })
+    );
+    const { container } = render(<PetApp />);
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(api.petProactiveChat).toHaveBeenCalledOnce();
+    fireEvent.click(container.querySelector(".bubble-text")!);
+    await act(() => vi.advanceTimersByTimeAsync(118000));
+    expect(api.getPetGatewayState).toHaveBeenCalledOnce();
+    changeSettings({ proactive_enabled: false });
+    await act(async () => finishStats({ state: "running" }));
+    expect(api.petProactiveChat).toHaveBeenCalledOnce();
+  });
+
+  async function openPet(start = { x: 800, y: 600 }, scale = 2) {
     const win = getCurrentWindow();
     vi.mocked(getCurrentWindow).mockReturnValue(win);
     vi.mocked(win.scaleFactor).mockResolvedValue(scale);
@@ -105,6 +232,7 @@ describe("PetApp", () => {
       }
     );
     const { container } = render(<PetApp />);
+    await act(async () => {});
     const receive = vi.mocked(events.petBubble.listen).mock.calls[0][0];
     const emit = (text: string, type = "chat") =>
       act(() =>
@@ -121,7 +249,7 @@ describe("PetApp", () => {
     "restores the exact pixel position after reading at %sx scale",
     async (scale) => {
       const start = { x: 800, y: 600 };
-      const { container, emit, win, position } = openPet(start, scale);
+      const { container, emit, win, position } = await openPet(start, scale);
       emit("这是一段需要翻页的文字。".repeat(6));
       await waitFor(() => expect(win.setPosition).toHaveBeenCalledOnce());
       expect(position().x).toBeLessThan(start.x);
@@ -133,8 +261,8 @@ describe("PetApp", () => {
 
   it.each(["你好", "这是一条需要翻页的回复。".repeat(5)])(
     "dismisses a visible bubble on a pet click and only pokes on the next click (%#)",
-    (text) => {
-      const { container, emit } = openPet();
+    async (text) => {
+      const { container, emit } = await openPet();
       const pet = container.querySelector(".pet-art")!;
       emit(text);
       expect(container.querySelector(".bubble")).toBeInTheDocument();
@@ -148,8 +276,8 @@ describe("PetApp", () => {
     }
   );
 
-  it("preserves a reply while dragging and opens chat without a new poke on double click", () => {
-    const { win, container, emit } = openPet();
+  it("preserves a reply while dragging and opens chat without a new poke on double click", async () => {
+    const { win, container, emit } = await openPet();
     const pet = container.querySelector(".pet-art")!;
     emit("你好");
     fireEvent.mouseDown(pet, { clientX: 20 });
@@ -172,7 +300,7 @@ describe("PetApp", () => {
       ...monitor!,
       workArea: { position: monitor!.position, size: monitor!.size },
     });
-    const { win, emit, position } = openPet({ x: 0, y: 0 });
+    const { win, emit, position } = await openPet({ x: 0, y: 0 });
     emit("一段话。".repeat(15));
     await waitFor(() => expect(win.setSize).toHaveBeenCalled());
     expect(position()).toEqual({ x: 0, y: 0 });
@@ -185,7 +313,7 @@ describe("PetApp", () => {
   });
 
   it("does not save the temporary reading position as a user move", async () => {
-    const { win, emit } = openPet();
+    const { win, emit } = await openPet();
     const moved = vi.mocked(win.onMoved).mock.calls[0][0];
     vi.mocked(win.setSize).mockImplementationOnce(async () => {
       // Native resize can emit an intermediate move before the final setPosition.
@@ -199,7 +327,7 @@ describe("PetApp", () => {
   });
 
   it("keeps the actual chat reply when an alert arrives while waiting for the model", async () => {
-    const { container, emit } = openPet();
+    const { container, emit } = await openPet();
     const reply = "实际回复。".repeat(12);
     vi.mocked(api.petChat).mockResolvedValueOnce(reply);
     fireEvent.doubleClick(container.querySelector(".pet-container")!);
@@ -217,7 +345,7 @@ describe("PetApp", () => {
   });
 
   it("keeps a long reply readable across incoming alerts and restores the window at 2x scale", async () => {
-    const { win, container, emit, position } = openPet();
+    const { win, container, emit, position } = await openPet();
     const first = "第一段文字，先看完这一段。";
     const second = "第二段文字，在下一页显示。";
     emit(first + second);

@@ -106,8 +106,20 @@ pub struct RouteFailure {
     pub error: MeshError,
 }
 
+pub struct DiagnosticRoutes {
+    pub default: Result<RouteDecision, RouteFailure>,
+    pub rules: Arc<dyn IngressRouter>,
+}
+
 #[async_trait]
 pub trait IngressRouter: Send + Sync {
+    fn recovery(&self) -> Option<Arc<crate::runtime::recovery::Recovery>> {
+        None
+    }
+    /// A read-only selection for one diagnostic run using the live routing policy.
+    fn diagnostic_routes(&self) -> Option<DiagnosticRoutes> {
+        None
+    }
     async fn route(&self, target: &ProxyTarget) -> Result<RouteDecision, RouteFailure>;
 
     /// Route with the local socket peer identity available for PROCESS-NAME
@@ -170,7 +182,12 @@ pub trait IngressRouter: Send + Sync {
     /// A direct route for unmanaged LAN/local/tailnet destinations that must
     /// bypass proxy-capable global rules, matching TUN coexistence bypass
     /// semantics. Routers without a stable direct connector return None.
-    fn private_direct_route(&self) -> Option<RouteDecision> {
+    fn private_direct_route(
+        &self,
+        _target: &ProxyTarget,
+        _process_names: &[String],
+        _process_paths: &[String],
+    ) -> Option<RouteDecision> {
         None
     }
 }
@@ -916,6 +933,7 @@ impl RateController {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundLimits {
+    pub allow_port_fallback: bool,
     pub max_connections: usize,
     pub handshake_timeout: Duration,
     pub udp_idle: Duration,
@@ -924,6 +942,7 @@ pub struct InboundLimits {
 impl Default for InboundLimits {
     fn default() -> Self {
         Self {
+            allow_port_fallback: false,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             udp_idle: DEFAULT_UDP_IDLE,
@@ -1103,7 +1122,17 @@ impl InboundServer {
                 "max_connections must be 1..=1024",
             ));
         }
-        let listener = bind_ingress_listener(bind).await.map_err(|error| {
+        let listener = match bind_ingress_listener(bind).await {
+            Err(error)
+                if limits.allow_port_fallback
+                    && bind.port() != 0
+                    && error.kind() == std::io::ErrorKind::AddrInUse =>
+            {
+                bind_ingress_listener(SocketAddr::new(bind.ip(), 0)).await
+            }
+            result => result,
+        }
+        .map_err(|error| {
             MeshError::with_context(
                 ErrorCode::PlatformIo,
                 format!("binding proxy ingress {bind} failed: {error}"),

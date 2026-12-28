@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Search } from "lucide-react";
+import { NetworkDrawer } from "./NetworkDrawer";
+import { Search, ChevronRight } from "lucide-react";
 import { CopyAction } from "@/components/common/CopyAction";
 import {
   Button,
   Dialog,
   Field,
-  Inspector,
   InspectorSection,
   LoadFailed,
   Loading,
@@ -15,6 +15,7 @@ import {
   Switch,
   Tag,
   type Tone,
+  useConfirm,
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
 import { useI18n } from "@/lib/i18n";
@@ -34,6 +35,9 @@ import {
   configNodes,
   Empty,
   formatBytes,
+  formatRate,
+  targetKey,
+  targetFromKey,
   formatTime,
   isTransparentLive,
   KeyValue,
@@ -140,14 +144,12 @@ const loadApps = () =>
     networkApi.appsView(),
     networkApi.getActiveProfile(),
     networkApi.overview(),
-    networkApi.installedApps().catch(() => [] as InstalledApp[]),
     networkApi.processesView(),
     networkApi.transparentStatus(),
-  ]).then(([view, profile, overview, installed, processes, transparent]) => ({
+  ]).then(([view, profile, overview, processes, transparent]) => ({
     view,
     profile,
     overview,
-    installed,
     processes,
     transparent,
   }));
@@ -165,13 +167,17 @@ export function Apps() {
   const { t } = useI18n();
   const localize = useLocalize();
   const res = useResource(loadApps, 3000);
+  const installed = useResource(networkApi.installedApps, 60000);
   const submit = useSubmit();
+  const [ask, confirmation] = useConfirm();
+  const [focusedApp, focusApp] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedApp = searchParams.get("app");
+  const [limit, setLimit] = useState(100);
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
-  const [filter, setFilter] = useState<
-    "active" | "running" | "policies" | "all"
-  >(linkedApp ? "all" : "active");
+  const [filter, setFilter] = useState<"active" | "policies" | "all">(
+    linkedApp ? "all" : "active"
+  );
   const [selectedKey, setSelectedKey] = useState<string | null>(linkedApp);
   const [form, setForm] = useState<PolicyForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -186,7 +192,7 @@ export function Apps() {
 
   const catalog = useMemo<CatalogEntry[]>(() => {
     if (!res.data) return [];
-    const { view, profile, installed } = res.data;
+    const { view, profile } = res.data;
     const map = new Map<string, CatalogEntry>();
     const ensure = (key: string, label: string): CatalogEntry => {
       let entry = map.get(key);
@@ -196,7 +202,7 @@ export function Apps() {
       }
       return entry;
     };
-    for (const app of installed) {
+    for (const app of installed.data ?? []) {
       const entry = ensure(app.identity_key, app.label);
       entry.installed = app;
       if (!entry.policy && !entry.observed) entry.label = app.label;
@@ -206,26 +212,29 @@ export function Apps() {
       entry.observed = observed;
       if (!entry.policy) entry.label = observed.label;
     }
+    const byId = new Map(view.policies.map((item) => [item.id, item]));
+    for (const [pid, key] of Object.entries(res.data.processes.app_keys)) {
+      const label = res.data.processes.app_labels[pid];
+      if (label && key.startsWith("bundle:")) ensure(key, label);
+    }
     for (const policy of profile.app_policies) {
-      const viewPolicy = view.policies.find((item) => item.id === policy.id);
+      const viewPolicy = byId.get(policy.id);
       const entry = ensure(policy.identity_key, policy.label);
       entry.policy = policy;
       entry.policyView = viewPolicy;
       entry.label = policy.label;
     }
     return [...map.values()];
-  }, [res.data]);
+  }, [res.data, installed.data]);
 
   const pickerEntries = useMemo(() => {
     if (!form) return [];
-    const seen = new Set<string>();
-    const installedList = res.data?.installed ?? [];
     const list: { key: string; label: string; kind: string; source: string }[] =
       [];
     for (const entry of catalog) {
-      if (!entry.installed && !entry.observed) continue;
+      if (entry.policy) continue;
       const parsed = parseIdentity(entry.identityKey);
-      seen.add(entry.identityKey);
+
       list.push({
         key: entry.identityKey,
         label: entry.label,
@@ -235,18 +244,9 @@ export function Apps() {
             ? `${t("net.apps.tag_installed")} · ${t("net.apps.tag_observed")}`
             : entry.installed
               ? t("net.apps.tag_installed")
-              : t("net.apps.tag_observed"),
-      });
-    }
-    for (const item of installedList) {
-      if (seen.has(item.identity_key)) continue;
-      seen.add(item.identity_key);
-      const parsed = parseIdentity(item.identity_key);
-      list.push({
-        key: item.identity_key,
-        label: item.label,
-        kind: parsed.kind,
-        source: t("net.apps.tag_installed"),
+              : entry.observed
+                ? t("net.apps.tag_observed")
+                : t("net.apps.filter_running"),
       });
     }
     const q = pickerQuery.trim().toLowerCase();
@@ -260,7 +260,7 @@ export function Apps() {
       .sort((left, right) =>
         left.label.toLowerCase().localeCompare(right.label.toLowerCase())
       );
-  }, [catalog, form, pickerQuery, res.data?.installed, t]);
+  }, [catalog, form, pickerQuery, t]);
 
   if (res.loading && !res.data) return <Loading />;
   if (!res.data)
@@ -278,19 +278,29 @@ export function Apps() {
   const refresh = () => void res.refreshSilent();
   const running = overview.gateway.state === "running";
 
+  const active = (entry: CatalogEntry) =>
+    !!(
+      entry.observed?.active_exits?.length ||
+      entry.observed?.active_connections ||
+      entry.policyView?.active_connections ||
+      entry.policyView?.last_connection?.status === "active"
+    );
   const visible = catalog
     .filter((entry) => {
       if (linkedApp !== null && entry.identityKey !== linkedApp) return false;
       if (filter === "active") {
-        return Boolean(entry.policy || entry.observed);
-      }
-      if (filter === "running") {
-        return runningPidsOf(entry).length > 0;
+        return (
+          active(entry) &&
+          (entry.identityKey.startsWith("bundle:") ||
+            !!entry.policy ||
+            !!entry.installed ||
+            entry.identityKey.includes(".app/"))
+        );
       }
       if (filter === "policies") {
         return Boolean(entry.policy);
       }
-      return Boolean(entry.policy || entry.observed || entry.installed);
+      return true;
     })
     .filter((entry) => {
       const q = query.trim().toLowerCase();
@@ -360,6 +370,19 @@ export function Apps() {
     const policy = entry.policy;
     const policyView = entry.policyView;
     if (!policy || !policyView) {
+      if (entry.observed?.active_exits?.length) {
+        return {
+          tone: "live",
+          kind: "two_way",
+          label: entry.observed.active_exits
+            .map((exit) =>
+              exit === "DIRECT" ? t("net.rules.target_direct") : exit
+            )
+            .join(" · "),
+          connection: null,
+          oldConnection: null,
+        };
+      }
       if (entry.observed && entry.observed.connections > 0) {
         return {
           tone: "neutral",
@@ -631,7 +654,17 @@ export function Apps() {
     setForm(policyToForm(policy));
   };
 
-  const savePolicy = async () => {
+  const confirmReplacement = (reset: boolean, run: () => Promise<void>) => {
+    const title = t(reset ? "net.apps.reset" : "net.home.confirm");
+    ask({
+      title,
+      confirmLabel: title,
+      body: t(reset ? "net.apps.resetHint" : "net.apps.changeHint"),
+      danger: true,
+      run,
+    });
+  };
+  const savePolicy = async (confirmed = false) => {
     if (!form) return;
     setFormError(null);
     const identity = form.identityRest.trim();
@@ -665,6 +698,15 @@ export function Apps() {
     }
     const identityKey = `${form.identityKind}:${identity}`;
     const existingFull = profile.app_policies.find((p) => p.id === form.id);
+    if (
+      !confirmed &&
+      existingFull &&
+      (form.mode === "default" ||
+        (existingFull.mode === "custom" && form.mode !== "custom"))
+    ) {
+      confirmReplacement(form.mode === "default", () => savePolicy(true));
+      return;
+    }
     const policy: AppPolicy | null =
       form.mode === "default"
         ? null
@@ -709,8 +751,13 @@ export function Apps() {
     }
   };
 
-  const quickModeChange = async (entry: CatalogEntry, mode: AppPolicyMode) => {
-    if (mode === "fixed" || mode === "custom") {
+  const quickModeChange = async (
+    entry: CatalogEntry,
+    mode: AppPolicyMode,
+    target: Target | null = null,
+    confirmed = false
+  ) => {
+    if ((mode === "fixed" && !target) || mode === "custom") {
       const existing = entry.policy;
       setFormError(null);
       setPickerQuery("");
@@ -722,6 +769,16 @@ export function Apps() {
       return;
     }
     const existing = entry.policy;
+    if (
+      !confirmed &&
+      existing &&
+      (mode === "default" || existing.mode === "custom")
+    ) {
+      confirmReplacement(mode === "default", () =>
+        quickModeChange(entry, mode, target, true)
+      );
+      return;
+    }
     if (mode === "default") {
       if (!existing) return;
       const ok = await submit.run(
@@ -743,7 +800,7 @@ export function Apps() {
       identity_key: entry.identityKey,
       label: entry.label,
       mode,
-      target: null,
+      target,
       rules: [],
       route_after_rules: null,
       upload_limit_kbps: existing?.upload_limit_kbps ?? null,
@@ -763,7 +820,6 @@ export function Apps() {
       t("net.save")
     );
     if (ok) {
-      setSelectedKey(entry.identityKey);
       refresh();
     }
   };
@@ -794,238 +850,264 @@ export function Apps() {
       )
       .then(() => refresh());
 
+  const rates = new Map<string, { up: number; down: number }>();
+  for (const sample of processes.traffic) {
+    const key = processes.app_keys[sample.pid];
+    if (!key) continue;
+    const value = rates.get(key) ?? { up: 0, down: 0 };
+    value.up += sample.upload_bytes_per_sec;
+    value.down += sample.download_bytes_per_sec;
+    rates.set(key, value);
+  }
+  const rateOf = (entry: CatalogEntry) => {
+    const r = rates.get(entry.identityKey);
+    return r ? "↑ " + formatRate(r.up) + " · ↓ " + formatRate(r.down) : "—";
+  };
+  const policyPicker = (entry: CatalogEntry) => {
+    const policy = entry.policy;
+    const target =
+      policy?.mode === "fixed" && policy.target
+        ? targetKey(policy.target)
+        : null;
+    const fullList =
+      nodes.length + groups.length <= 100 || focusedApp === entry.identityKey;
+    const value = target?.includes(":") ? target : (policy?.mode ?? "default");
+    const matchingNodes = fullList
+      ? nodes
+      : nodes.filter((n) => value === "outbound:" + n.id);
+    const matchingGroups = fullList
+      ? groups
+      : groups.filter((n) => value === "group:" + n.id);
+    const unavailable = target?.startsWith("outbound:")
+      ? !matchingNodes.some((n) => n.id === policy?.target?.id)
+      : target?.startsWith("group:") &&
+        !matchingGroups.some((g) => g.id === policy?.target?.id);
+    return (
+      <select
+        aria-label={t("net.apps.select_policy")}
+        onFocus={() => focusApp(entry.identityKey)}
+        onPointerDown={() => focusApp(entry.identityKey)}
+        onBlur={() => focusApp(null)}
+        className="form-input h-8 min-w-0 py-1 text-[13px]"
+        value={value}
+        disabled={submit.busy}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "more") {
+            if (policy) openEdit(policy);
+            else setForm(newPolicyForm(entry.identityKey, entry.label));
+            return;
+          }
+          if (v.includes(":"))
+            void quickModeChange(entry, "fixed", targetFromKey(v));
+          else void quickModeChange(entry, v as AppPolicyMode);
+        }}
+      >
+        {unavailable && (
+          <option value={value} disabled>
+            {t("net.apps.targetUnavailable")}
+          </option>
+        )}
+        {MODES.map((mode) => (
+          <option key={mode} value={mode}>
+            {t(`net.apps.mode.${mode}`)}
+          </option>
+        ))}
+        {nodes.length > 0 && (
+          <optgroup label={t("net.proxy.nodes")}>
+            {matchingNodes.map((n) => (
+              <option key={n.id} value={"outbound:" + n.id}>
+                {n.label}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {groups.length > 0 && (
+          <optgroup label={t("net.home.groups")}>
+            {matchingGroups.map((n) => (
+              <option key={n.id} value={"group:" + n.id}>
+                {n.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        <option value="more">{t("net.apps.more")}…</option>
+      </select>
+    );
+  };
   return (
-    <div className="mx-auto flex min-h-0 w-full flex-1 gap-0 [&>.inspector]:w-[42%] [&>.inspector]:min-w-[352px] [&>.inspector]:max-w-[560px]">
+    <div className="mx-auto flex min-h-0 w-full flex-1">
+      {confirmation}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {res.error && <Notice tone="warn">{res.error}</Notice>}
-        <details className="rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-[13px]">
-          <summary className="cursor-pointer select-none text-text-secondary">
-            {transparentActive
-              ? t("net.apps.scope_short_transparent")
-              : t("net.apps.scope_short")}
-          </summary>
-          <div className="mt-2 flex flex-col gap-1.5 text-xs text-text-secondary">
-            <p className="font-medium text-text-primary">
-              {transparentActive
-                ? t("net.apps.why_transparent_title")
-                : t("net.apps.why_not_all")}
-            </p>
-            <p>
-              {transparentActive
-                ? t("net.apps.why_detail_transparent")
-                : t("net.apps.why_detail")}
-            </p>
-          </div>
-        </details>
-
-        {linkedApp !== null && (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="truncate rounded-md bg-selected px-2 py-1.5">
-              {linkedApp}
-            </span>
-            <Button
-              kind="ghost"
-              onClick={() => {
-                setSearchParams({}, { replace: true });
-                setSelectedKey(null);
-              }}
-            >
-              {t("net.filter.clear")}
-            </Button>
+        {installed.error && (
+          <Notice tone="warn">{t("net.apps.pickError")}</Notice>
+        )}
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">{t("net.apps.policies")}</h2>
+          <Button kind="primary" onClick={openCreate}>
+            <span aria-hidden>＋</span>
+            {t("net.apps.add_policy")}
+          </Button>
+        </div>
+        {!transparentActive && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card-secondary px-3 py-2 text-xs text-text-secondary">
+            {t("net.apps.scope_short")}
+            <Link className="link" to="/network/takeover?method=transparent">
+              {t("net.apps.toSmart")} →
+            </Link>
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2">
+        {linkedApp !== null && (
+          <Button
+            kind="ghost"
+            className="self-start"
+            onClick={() => {
+              setSearchParams({}, { replace: true });
+              setSelectedKey(null);
+            }}
+          >
+            {t("net.filter.clear")}
+          </Button>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Segmented
             label={t("net.apps.filter_active")}
             value={filter}
             options={[
               ["active", t("net.apps.filter_active")],
-              ["running", t("net.apps.filter_running")],
               ["policies", t("net.apps.filter_policies")],
               ["all", t("net.apps.filter_all")],
             ]}
-            onChange={setFilter}
+            onChange={(v) => {
+              setFilter(v);
+              setLimit(100);
+            }}
           />
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-text-muted" />
             <input
               aria-label={t("net.search")}
-              className="form-input h-8 w-[240px] py-1 pl-7! text-xs"
+              className="form-input h-8 w-[220px] py-1 pl-7! text-xs"
               placeholder={t("net.apps.search_app")}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setLimit(100);
+              }}
             />
           </div>
-          <span className="flex-1" />
-          <Button onClick={openCreate}>{t("net.apps.add_policy")}</Button>
         </div>
-
-        <section className="flex min-h-0 flex-1 flex-col rounded-[12px] border border-border bg-card">
-          <div className="flex flex-none items-center gap-2 border-b border-border px-4 py-2.5">
-            <h2 className="text-sm font-semibold">{t("net.apps.policies")}</h2>
-            <span className="text-xs text-text-muted">
-              {visible.length} / {catalog.length}
-            </span>
-            <span className="flex-1" />
-            <span className="text-xs text-text-muted">
-              {t("net.apps.mode_help")}
-            </span>
-          </div>
-          {visible.length === 0 ? (
-            <Empty>{t("net.apps.no_policies")}</Empty>
+        <section className="surface-scroll min-h-0 overflow-auto rounded-xl border border-border bg-card">
+          {!visible.length ? (
+            <Empty>{t("net.empty")}</Empty>
           ) : (
-            <div className="surface-scroll min-h-0 flex-1 overflow-y-auto">
-              <table
-                className={cn(
-                  "w-full border-collapse text-left text-[13px]",
-                  selected
-                    ? "@min-[941px]/main:[&_tr>*:nth-child(n+3)]:hidden"
-                    : "min-w-[540px]"
-                )}
-              >
-                <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
-                  <tr className="text-xs text-text-secondary">
-                    <th className="px-4 py-2 font-medium">
-                      {t("net.connections.app")}
+            <table className="w-full min-w-[580px] table-fixed border-collapse text-left text-[13px]">
+              <thead className="sticky top-0 z-[1] bg-card-secondary text-xs text-text-secondary">
+                <tr>
+                  {[
+                    "net.connections.app",
+                    "net.apps.select_policy",
+                    "net.apps.path",
+                    "net.apps.rates",
+                  ].map((k) => (
+                    <th className="px-3 py-2 font-medium" key={k}>
+                      {t(k)}
                     </th>
-                    <th className="px-2 py-2 font-medium">
-                      {t("net.apps.select_policy")}
-                    </th>
-                    <th className="px-2 py-2 font-medium">
-                      {t("net.apps.col.state")}
-                    </th>
-                    <th className="px-2 py-2 font-medium">
-                      {t("net.apps.col.next")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((entry) => {
-                    const status = statusOf(entry);
-                    const next = nextStepOf(entry, status);
-                    const connectionsTo = `/network/connections?app=${encodeURIComponent(entry.identityKey)}`;
-                    return (
-                      <tr
-                        key={entry.identityKey}
-                        className={`cursor-pointer border-t border-border align-middle hover:bg-hover ${
-                          selectedKey === entry.identityKey ? "bg-selected" : ""
-                        }`}
-                        onClick={() => setSelectedKey(entry.identityKey)}
-                      >
-                        <td className="max-w-[240px] px-3 py-2">
-                          <div className="flex items-center gap-2.5">
-                            <AppIcon
-                              identityKey={entry.identityKey}
-                              label={entry.label}
-                              size={26}
-                            />
-                            <div className="min-w-0">
-                              <div className="truncate font-medium">
-                                {entry.label}
-                              </div>
-                              <div
-                                className="truncate font-mono text-[11px] text-text-muted"
-                                title={entry.identityKey}
-                              >
-                                {entry.identityKey}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td
-                          className="w-[136px] px-2 py-2"
-                          onClick={(event) => event.stopPropagation()}
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visible.slice(0, limit).map((entry) => {
+                  const state = statusOf(entry);
+                  const next = nextStepOf(entry, state);
+                  const current = active(entry);
+                  return (
+                    <tr
+                      key={entry.identityKey}
+                      className="cursor-pointer border-t border-border hover:bg-hover"
+                      onClick={() => setSelectedKey(entry.identityKey)}
+                    >
+                      <td className="px-3 py-3">
+                        <button
+                          className="flex w-full items-center gap-2 text-left"
+                          title={entry.label}
                         >
-                          <select
-                            aria-label={t("net.apps.select_policy")}
-                            className="form-input h-7 w-[128px] py-0.5 text-xs"
-                            value={entry.policy?.mode ?? "default"}
-                            disabled={submit.busy}
-                            onChange={(event) =>
-                              void quickModeChange(
-                                entry,
-                                event.target.value as AppPolicyMode
-                              )
-                            }
-                          >
-                            {MODES.map((mode) => (
-                              <option key={mode} value={mode}>
-                                {t(`net.apps.mode.${mode}`)}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="max-w-[190px] px-2 py-2">
-                          <Tag tone={status.tone}>
-                            <span className="whitespace-normal [overflow-wrap:anywhere]">
-                              {status.label}
-                            </span>
-                          </Tag>
-                          {status.oldConnection && (
-                            <div
-                              className="mt-1 text-[11px] text-text-muted"
-                              title={t("net.apps.status.old_connection_hint")}
-                            >
-                              {t("net.apps.status.old_connection", {
-                                exit: connectionExit(status.oldConnection),
-                              })}
-                            </div>
+                          <AppIcon
+                            identityKey={entry.identityKey}
+                            label={entry.label}
+                            size={26}
+                          />
+                          <span className="truncate font-medium">
+                            {entry.label}
+                          </span>
+                        </button>
+                      </td>
+                      <td className="px-2" onClick={(e) => e.stopPropagation()}>
+                        {policyPicker(entry)}
+                      </td>
+                      <td className="px-3 py-2 text-xs">
+                        <div
+                          className={cn(
+                            "truncate",
+                            state.tone === "bad" && "text-error"
                           )}
-                        </td>
-                        <td
-                          className="min-w-[140px] px-2 py-2 text-xs"
-                          onClick={(event) => event.stopPropagation()}
+                          title={
+                            state.kind === "system"
+                              ? t("net.apps.status.system_route_hint")
+                              : state.label
+                          }
                         >
-                          <div className="flex flex-col items-start gap-1">
-                            {(status.kind === "failed" ||
-                              status.kind === "waiting" ||
-                              status.kind === "saved") && (
-                              <span
-                                className={cn(
-                                  "text-text-secondary [overflow-wrap:anywhere]",
-                                  status.kind === "failed" && "text-error"
-                                )}
-                              >
-                                {next.hint}
-                              </span>
-                            )}
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                              {next.action && next.onAction && (
-                                <Button kind="ghost" onClick={next.onAction}>
-                                  {next.action}
-                                </Button>
-                              )}
-                              <Link
-                                to={connectionsTo}
-                                className="link text-xs"
-                                onClick={(event) => event.stopPropagation()}
-                              >
-                                {t("net.apps.next.connections")} →
-                              </Link>
-                              <Link
-                                to={`/network/processes?app=${encodeURIComponent(entry.identityKey)}`}
-                                className="link text-xs"
-                                onClick={(event) => event.stopPropagation()}
-                              >
-                                {t("net.tab.processes")} →
-                              </Link>
-                            </div>
+                          {!current && state.kind === "system"
+                            ? t("net.apps.noConnection")
+                            : state.label}
+                        </div>
+                        {state.oldConnection && (
+                          <span>
+                            {t("net.apps.status.old_connection", {
+                              exit: connectionExit(state.oldConnection),
+                            })}
+                          </span>
+                        )}
+                        {state.kind === "failed" && next.action && (
+                          <button
+                            className="link block"
+                            onClick={next.onAction}
+                          >
+                            {next.action}
+                          </button>
+                        )}
+                        {state.kind === "waiting" && (
+                          <div
+                            className="truncate text-text-secondary"
+                            title={next.hint}
+                          >
+                            {next.hint}
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        )}
+                      </td>
+                      <td className="px-3 text-xs tabular-nums text-text-secondary">
+                        <div className="flex items-center justify-between gap-1">
+                          <span>{rateOf(entry)}</span>
+                          <ChevronRight className="size-4 shrink-0" />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {visible.length > limit && (
+            <Button onClick={() => setLimit((n) => n + 100)}>
+              {t("net.list.show_more", { shown: limit, total: visible.length })}
+            </Button>
           )}
         </section>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-muted">
-          <span>
-            {view.coverage.source} · {view.coverage.process_count}{" "}
-            {t("net.tab.processes")} · {view.coverage.connection_count}{" "}
-            {t("net.tab.connections")}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+          <Link className="link" to="/network/processes">
+            {t("net.home.processes")} →
+          </Link>
           {view.coverage.limitations.length > 0 && (
             <details>
               <summary className="cursor-pointer">
@@ -1042,358 +1124,387 @@ export function Apps() {
       </div>
 
       {selected && (
-        <Inspector
+        <NetworkDrawer
           title={selected.label}
-          subtitle={
-            <span className="block truncate" title={selected.identityKey}>
-              {selected.identityKey}
-            </span>
-          }
-          actions={
-            selected.policy ? (
-              <Button kind="ghost" onClick={() => openEdit(selected.policy!)}>
-                {t("net.edit")}
-              </Button>
-            ) : undefined
-          }
-          onClose={() => setSelectedKey(null)}
+          close={() => setSelectedKey(null)}
         >
-          <InspectorSection title={t("net.apps.details")}>
-            <div className="grid min-w-0 grid-cols-2 gap-3 rounded-lg bg-card-secondary p-3 text-[13px]">
-              <div className="min-w-0 [overflow-wrap:anywhere]">
-                <p className="mb-1 text-xs text-text-secondary">
-                  {t("net.apps.planned_title")}
-                </p>
-                {exitOf(selected)}
-              </div>
-              <div className="min-w-0 [overflow-wrap:anywhere]">
-                <p className="mb-1 text-xs text-text-secondary">
-                  {t("net.apps.actual")}
-                </p>
-                {selectedState?.kind === "two_way" && selectedState.connection
-                  ? connectionExit(selectedState.connection)
-                  : selectedState?.oldConnection
-                    ? connectionExit(selectedState.oldConnection)
-                    : t("net.apps.no_evidence")}
-              </div>
+          <aside aria-label={selected.label} className="flex flex-col gap-4">
+            <div className="flex items-center gap-2">
+              <AppIcon
+                label={selected.label}
+                identityKey={selected.identityKey}
+                size={32}
+              />
+              <div className="min-w-0 flex-1">{policyPicker(selected)}</div>
+              {selected.policy && (
+                <Button onClick={() => openEdit(selected.policy!)}>
+                  {t("net.edit")}
+                </Button>
+              )}
             </div>
-            {selectedState && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Tag tone={selectedState.tone}>
-                  <span className="whitespace-normal [overflow-wrap:anywhere]">
-                    {selectedState.label}
-                  </span>
-                </Tag>
-                <span className="text-xs leading-5 text-text-secondary">
-                  {nextStepOf(selected, selectedState).hint}
-                </span>
-              </div>
-            )}
-            <div className="flex flex-wrap gap-3 text-xs">
-              <Link
-                className="link"
-                to={`/network/connections?app=${encodeURIComponent(selected.identityKey)}`}
-              >
-                {t("net.apps.next.connections")} →
-              </Link>
-              <Link
-                className="link"
-                to={`/network/processes?app=${encodeURIComponent(selected.identityKey)}`}
-              >
-                {t("net.tab.processes")} →
-              </Link>
-              <Link className="link" to="/network/takeover">
-                {t("net.tab.takeover")} →
-              </Link>
-            </div>
-            <KeyValue label={t("net.apps.ingress")} mono>
-              {selected.policy
-                ? (selected.policyView?.listen ??
-                  selected.policyView?.planned_listen ??
-                  "—")
-                : "—"}
-            </KeyValue>
-            {!selected.policy &&
-              selected.observed &&
-              selected.observed.connections > 0 && (
-                <Notice tone="neutral">
-                  {t("net.apps.system_route_note")}
-                </Notice>
-              )}
-            {(selected.policyView?.active_connections ?? 0) > 0 &&
-              selected.policy && (
-                <div>
-                  <Button
-                    kind="ghost"
-                    busy={submit.busy}
-                    onClick={() =>
-                      void submit
-                        .run(
-                          () =>
-                            networkApi.disconnectAppConnections(
-                              selected.policy!.identity_key
-                            ),
-                          t("net.apps.disconnect_all_done")
-                        )
-                        .then((ok) => {
-                          if (ok) refresh();
-                        })
-                    }
-                  >
-                    {t("net.apps.disconnect_all")}
-                  </Button>
-                </div>
-              )}
-            <KeyValue label={t("net.connections.bytes")}>
-              ↑ {formatBytes(selected.observed?.upload_bytes ?? 0)} · ↓{" "}
-              {formatBytes(selected.observed?.download_bytes ?? 0)}
-            </KeyValue>
-            <KeyValue label={t("net.processes.connections")}>
-              {t("net.apps.conn_count", {
-                n:
-                  selected.policyView?.active_connections ??
-                  selected.observed?.active_connections ??
-                  0,
-              })}
-              {selected.policyView
-                ? ` · ${t("net.apps.accepted", {
-                    n: selected.policyView.accepted,
-                  })}`
-                : ""}
-            </KeyValue>
-          </InspectorSection>
-
-          {selectedState?.connection && (
-            <InspectorSection title={t("net.apps.verified_title")}>
-              {selectedState.kind === "two_way" && (
-                <KeyValue label={t("net.apps.exit_label")}>
-                  {connectionExit(selectedState.connection)}
-                </KeyValue>
-              )}
-              <KeyValue label={t("net.connections.target")} mono>
-                {selectedState.connection.domain ??
-                  selectedState.connection.target_host}
-                :{selectedState.connection.target_port}
-              </KeyValue>
-              <KeyValue label={t("net.connections.rule")}>
-                {selectedState.connection.rule_label ?? "—"}
-              </KeyValue>
-              <KeyValue label={t("net.connections.state")}>
-                {t(
-                  `net.connections.status.${selectedState.connection.status}`,
-                  selectedState.connection.status
-                )}
-                {" · "}
-                {formatTime(selectedState.connection.started_at_ms)}
-              </KeyValue>
-              <KeyValue label={t("net.connections.bytes")}>
-                ↑ {formatBytes(selectedState.connection.upload_bytes)} · ↓{" "}
-                {formatBytes(selectedState.connection.download_bytes)}
-              </KeyValue>
-              {selectedState.connection.failure_category && (
-                <Notice tone="bad">
-                  {localize(
-                    selectedState.connection.failure_message ??
-                      selectedState.connection.failure_category
-                  )}
-                </Notice>
-              )}
-            </InspectorSection>
-          )}
-
-          {earlierTraffic && (
-            <KeyValue label={t("net.apps.earlier_traffic")}>
-              {connectionExit(earlierTraffic)} ·{" "}
-              {formatTime(earlierTraffic.started_at_ms)}
-            </KeyValue>
-          )}
-
-          {selectedState?.oldConnection && (
-            <InspectorSection title={t("net.apps.verified_title")}>
-              <KeyValue label={t("net.apps.exit_label")}>
-                {connectionExit(selectedState.oldConnection)}
-              </KeyValue>
-              <KeyValue label={t("net.connections.target")} mono>
-                {selectedState.oldConnection.domain ??
-                  selectedState.oldConnection.target_host}
-                :{selectedState.oldConnection.target_port}
-              </KeyValue>
+            {!transparentActive && selected.policy && (
               <Notice tone="neutral">
-                {t("net.apps.connection_before_policy")}
+                {t("net.apps.inactive")}{" "}
+                <Link
+                  className="link"
+                  to="/network/takeover?method=transparent"
+                >
+                  {t("net.apps.toSmart")}
+                </Link>
               </Notice>
-            </InspectorSection>
-          )}
-
-          {selected.policy && selected.policyView ? (
-            <>
-              <InspectorSection
-                title={t("net.apps.select_policy")}
-                action={
-                  <div className="flex gap-1.5">
-                    <Button
-                      kind="ghost"
-                      onClick={() =>
-                        setPendingDelete(selected.policyView ?? null)
-                      }
-                    >
-                      {t("net.delete")}
-                    </Button>
-                  </div>
-                }
-              >
-                <div className="text-[13px] font-medium">
-                  {t(`net.apps.mode.${selected.policy.mode}`)}
+            )}
+            <KeyValue label={t("net.apps.speed")}>{rateOf(selected)}</KeyValue>
+            <details className="text-xs text-text-secondary">
+              <summary className="cursor-pointer">
+                {t("net.tab.processes")}
+              </summary>
+              {selected.identityKey} · PID{" "}
+              {runningPidsOf(selected).join(", ") || "—"}
+            </details>
+            <InspectorSection title={t("net.apps.details")}>
+              <div className="grid min-w-0 grid-cols-2 gap-3 rounded-lg bg-card-secondary p-3 text-[13px]">
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  <p className="mb-1 text-xs text-text-secondary">
+                    {t("net.apps.planned_title")}
+                  </p>
+                  {exitOf(selected)}
                 </div>
-                <p className="text-xs text-text-secondary">
-                  {t(`net.apps.desc.${selected.policy.mode}`)}
-                </p>
-                {selected.policyView.quota.quota_bytes != null && (
-                  <div className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-                      <span>
-                        {t("net.apps.quota_progress", {
-                          used: formatBytes(
-                            selected.policyView.quota.used_bytes
-                          ),
-                          total: formatBytes(
-                            selected.policyView.quota.quota_bytes
-                          ),
-                        })}
-                      </span>
-                      {(selected.policyView.quota.exceeded ||
-                        selected.policyView.status === "quota_exceeded") && (
-                        <Button
-                          busy={submit.busy}
-                          onClick={() => resetQuota(selected.policy!.id)}
-                        >
-                          {t("net.apps.reset_quota")}
-                        </Button>
-                      )}
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-hover">
-                      <div
-                        className={
-                          selected.policyView.quota.exceeded
-                            ? "h-full bg-error"
-                            : "h-full bg-accent"
-                        }
-                        style={{
-                          width: `${Math.min(100, (selected.policyView.quota.used_bytes / selected.policyView.quota.quota_bytes) * 100)}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {(selected.policyView.upload_limit_kbps ||
-                  selected.policyView.download_limit_kbps ||
-                  selected.policyView.max_connections) && (
-                  <div className="text-xs text-text-secondary">
-                    {selected.policyView.upload_limit_kbps
-                      ? `↑ ${selected.policyView.upload_limit_kbps} KB/s `
-                      : ""}
-                    {selected.policyView.download_limit_kbps
-                      ? `↓ ${selected.policyView.download_limit_kbps} KB/s `
-                      : ""}
-                    {selected.policyView.max_connections
-                      ? `${t("net.apps.max_connections")} ${selected.policyView.max_connections}`
-                      : ""}
-                  </div>
-                )}
-              </InspectorSection>
-
-              <InspectorSection
-                title={
-                  transparentActive
-                    ? t("net.apps.guide_title_transparent")
-                    : t("net.apps.guide_title")
-                }
-              >
-                {transparentActive ? (
-                  <>
-                    <p className="text-xs text-text-secondary">
-                      {t("net.apps.guide_body_transparent", {
-                        mode: t(
-                          `net.apps.mode.${selected.policy?.mode ?? "default"}`
-                        ),
-                      })}
-                    </p>
-                    <Notice tone="neutral">
-                      {t("net.apps.guide_limit_transparent")}
-                    </Notice>
-                  </>
-                ) : selected.policyView.launch_env ? (
-                  <div className="flex items-start gap-2">
-                    <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
-                      {selected.policyView.launch_env}
-                    </pre>
-                    <CopyAction
-                      text={selected.policyView.launch_env}
-                      label={t("net.settings.copy_env")}
-                      iconOnly
-                    />
-                  </div>
-                ) : (
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  <p className="mb-1 text-xs text-text-secondary">
+                    {t("net.apps.actual")}
+                  </p>
+                  {selectedState?.kind === "two_way" &&
+                  !selectedState.connection
+                    ? selectedState.label
+                    : selectedState?.kind === "two_way" &&
+                        selectedState.connection
+                      ? connectionExit(selectedState.connection)
+                      : selectedState?.oldConnection
+                        ? connectionExit(selectedState.oldConnection)
+                        : t("net.apps.no_evidence")}
+                </div>
+              </div>
+              {selectedState && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Tag tone={selectedState.tone}>
+                    <span className="whitespace-normal [overflow-wrap:anywhere]">
+                      {selectedState.label}
+                    </span>
+                  </Tag>
+                  <span className="text-xs leading-5 text-text-secondary">
+                    {nextStepOf(selected, selectedState).hint}
+                  </span>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-3 text-xs">
+                <Link
+                  className="link"
+                  to={`/network/connections?app=${encodeURIComponent(selected.identityKey)}`}
+                >
+                  {t("net.apps.next.connections")} →
+                </Link>
+                <Link
+                  className="link"
+                  to={`/network/processes?app=${encodeURIComponent(selected.identityKey)}`}
+                >
+                  {t("net.tab.processes")} →
+                </Link>
+                <Link className="link" to="/network/takeover">
+                  {t("net.tab.takeover")} →
+                </Link>
+              </div>
+              <KeyValue label={t("net.apps.ingress")} mono>
+                {selected.policy
+                  ? (selected.policyView?.listen ??
+                    selected.policyView?.planned_listen ??
+                    "—")
+                  : "—"}
+              </KeyValue>
+              {!selected.policy &&
+                !selected.observed?.active_exits?.length &&
+                selected.observed &&
+                selected.observed.connections > 0 && (
                   <Notice tone="neutral">
-                    {t("net.apps.guide_env_missing")}
+                    {t("net.apps.system_route_note")}
                   </Notice>
                 )}
-                {!transparentActive && (
-                  <>
-                    {(() => {
-                      const pids = runningPidsOf(selected);
-                      const listen =
-                        selected.policyView?.listen ??
-                        selected.policyView?.planned_listen ??
-                        "—";
-                      const port = listen.replace(/^.*:/, "");
-                      return pids.length > 0 ? (
-                        <Notice tone="warn">
-                          {t("net.apps.guide_running", {
-                            pids: pids.join(", "),
-                            port,
-                          })}
-                        </Notice>
-                      ) : (
-                        <Notice tone="neutral">
-                          {t("net.apps.guide_not_running", { port })}
-                        </Notice>
-                      );
-                    })()}
-                    <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
-                      <li>
-                        {t("net.apps.guide_step1", {
-                          port: (
-                            selected.policyView.listen ??
-                            selected.policyView.planned_listen ??
-                            "—"
-                          ).replace(/^.*:/, ""),
-                        })}
-                      </li>
-                      <li>{t("net.apps.guide_step2")}</li>
-                    </ol>
-                    <Notice tone="warn">{t("net.apps.guide_limit")}</Notice>
-                  </>
+              {(selected.policyView?.active_connections ?? 0) > 0 &&
+                selected.policy && (
+                  <div>
+                    <Button
+                      kind="ghost"
+                      busy={submit.busy}
+                      onClick={() =>
+                        void submit
+                          .run(
+                            () =>
+                              networkApi.disconnectAppConnections(
+                                selected.policy!.identity_key
+                              ),
+                            t("net.apps.disconnect_all_done")
+                          )
+                          .then((ok) => {
+                            if (ok) refresh();
+                          })
+                      }
+                    >
+                      {t("net.apps.disconnect_all")}
+                    </Button>
+                  </div>
+                )}
+              <KeyValue label={t("net.connections.bytes")}>
+                ↑ {formatBytes(selected.observed?.upload_bytes ?? 0)} · ↓{" "}
+                {formatBytes(selected.observed?.download_bytes ?? 0)}
+              </KeyValue>
+              <KeyValue label={t("net.processes.connections")}>
+                {t("net.apps.conn_count", {
+                  n:
+                    selected.policyView?.active_connections ??
+                    selected.observed?.active_connections ??
+                    0,
+                })}
+                {selected.policyView
+                  ? ` · ${t("net.apps.accepted", {
+                      n: selected.policyView.accepted,
+                    })}`
+                  : ""}
+              </KeyValue>
+            </InspectorSection>
+
+            {selectedState?.connection && (
+              <InspectorSection title={t("net.apps.verified_title")}>
+                {selectedState.kind === "two_way" && (
+                  <KeyValue label={t("net.apps.exit_label")}>
+                    {connectionExit(selectedState.connection)}
+                  </KeyValue>
+                )}
+                <KeyValue label={t("net.connections.target")} mono>
+                  {selectedState.connection.domain ??
+                    selectedState.connection.target_host}
+                  :{selectedState.connection.target_port}
+                </KeyValue>
+                <KeyValue label={t("net.connections.rule")}>
+                  {selectedState.connection.rule_label ?? "—"}
+                </KeyValue>
+                <KeyValue label={t("net.connections.state")}>
+                  {t(
+                    `net.connections.status.${selectedState.connection.status}`,
+                    selectedState.connection.status
+                  )}
+                  {" · "}
+                  {formatTime(selectedState.connection.started_at_ms)}
+                </KeyValue>
+                <KeyValue label={t("net.connections.bytes")}>
+                  ↑ {formatBytes(selectedState.connection.upload_bytes)} · ↓{" "}
+                  {formatBytes(selectedState.connection.download_bytes)}
+                </KeyValue>
+                {selectedState.connection.failure_category && (
+                  <Notice tone="bad">
+                    {localize(
+                      selectedState.connection.failure_message ??
+                        selectedState.connection.failure_category
+                    )}
+                  </Notice>
                 )}
               </InspectorSection>
-            </>
-          ) : (
-            <InspectorSection title={t("net.apps.no_policy_title")}>
-              <p className="text-xs text-text-secondary">
-                {t("net.apps.no_policy_body", { port: globalPort })}
-              </p>
-              <Button
-                kind="primary"
-                onClick={() => {
-                  setFormError(null);
-                  setPickerQuery("");
-                  setForm(newPolicyForm(selected.identityKey, selected.label));
-                }}
-              >
-                {t("net.apps.add_policy")}
-              </Button>
-            </InspectorSection>
-          )}
-        </Inspector>
+            )}
+
+            {earlierTraffic && (
+              <KeyValue label={t("net.apps.earlier_traffic")}>
+                {connectionExit(earlierTraffic)} ·{" "}
+                {formatTime(earlierTraffic.started_at_ms)}
+              </KeyValue>
+            )}
+
+            {selectedState?.oldConnection && (
+              <InspectorSection title={t("net.apps.verified_title")}>
+                <KeyValue label={t("net.apps.exit_label")}>
+                  {connectionExit(selectedState.oldConnection)}
+                </KeyValue>
+                <KeyValue label={t("net.connections.target")} mono>
+                  {selectedState.oldConnection.domain ??
+                    selectedState.oldConnection.target_host}
+                  :{selectedState.oldConnection.target_port}
+                </KeyValue>
+                <Notice tone="neutral">
+                  {t("net.apps.connection_before_policy")}
+                </Notice>
+              </InspectorSection>
+            )}
+
+            {selected.policy && selected.policyView ? (
+              <>
+                <InspectorSection
+                  title={t("net.apps.select_policy")}
+                  action={
+                    <div className="flex gap-1.5">
+                      <Button
+                        kind="ghost"
+                        onClick={() =>
+                          setPendingDelete(selected.policyView ?? null)
+                        }
+                      >
+                        {t("net.delete")}
+                      </Button>
+                    </div>
+                  }
+                >
+                  <div className="text-[13px] font-medium">
+                    {t(`net.apps.mode.${selected.policy.mode}`)}
+                  </div>
+                  <p className="text-xs text-text-secondary">
+                    {t(`net.apps.desc.${selected.policy.mode}`)}
+                  </p>
+                  {selected.policyView.quota.quota_bytes != null && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+                        <span>
+                          {t("net.apps.quota_progress", {
+                            used: formatBytes(
+                              selected.policyView.quota.used_bytes
+                            ),
+                            total: formatBytes(
+                              selected.policyView.quota.quota_bytes
+                            ),
+                          })}
+                        </span>
+                        {(selected.policyView.quota.exceeded ||
+                          selected.policyView.status === "quota_exceeded") && (
+                          <Button
+                            busy={submit.busy}
+                            onClick={() => resetQuota(selected.policy!.id)}
+                          >
+                            {t("net.apps.reset_quota")}
+                          </Button>
+                        )}
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-hover">
+                        <div
+                          className={
+                            selected.policyView.quota.exceeded
+                              ? "h-full bg-error"
+                              : "h-full bg-accent"
+                          }
+                          style={{
+                            width: `${Math.min(100, (selected.policyView.quota.used_bytes / selected.policyView.quota.quota_bytes) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {(selected.policyView.upload_limit_kbps ||
+                    selected.policyView.download_limit_kbps ||
+                    selected.policyView.max_connections) && (
+                    <div className="text-xs text-text-secondary">
+                      {selected.policyView.upload_limit_kbps
+                        ? `↑ ${selected.policyView.upload_limit_kbps} KB/s `
+                        : ""}
+                      {selected.policyView.download_limit_kbps
+                        ? `↓ ${selected.policyView.download_limit_kbps} KB/s `
+                        : ""}
+                      {selected.policyView.max_connections
+                        ? `${t("net.apps.max_connections")} ${selected.policyView.max_connections}`
+                        : ""}
+                    </div>
+                  )}
+                </InspectorSection>
+
+                <InspectorSection
+                  title={
+                    transparentActive
+                      ? t("net.apps.guide_title_transparent")
+                      : t("net.apps.guide_title")
+                  }
+                >
+                  {transparentActive ? (
+                    <>
+                      <p className="text-xs text-text-secondary">
+                        {t("net.apps.guide_body_transparent", {
+                          mode: t(
+                            `net.apps.mode.${selected.policy?.mode ?? "default"}`
+                          ),
+                        })}
+                      </p>
+                      <Notice tone="neutral">
+                        {t("net.apps.guide_limit_transparent")}
+                      </Notice>
+                    </>
+                  ) : selected.policyView.launch_env ? (
+                    <div className="flex items-start gap-2">
+                      <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
+                        {selected.policyView.launch_env}
+                      </pre>
+                      <CopyAction
+                        text={selected.policyView.launch_env}
+                        label={t("net.settings.copy_env")}
+                        iconOnly
+                      />
+                    </div>
+                  ) : (
+                    <Notice tone="neutral">
+                      {t("net.apps.guide_env_missing")}
+                    </Notice>
+                  )}
+                  {!transparentActive && (
+                    <>
+                      {(() => {
+                        const pids = runningPidsOf(selected);
+                        const listen =
+                          selected.policyView?.listen ??
+                          selected.policyView?.planned_listen ??
+                          "—";
+                        const port = listen.replace(/^.*:/, "");
+                        return pids.length > 0 ? (
+                          <Notice tone="warn">
+                            {t("net.apps.guide_running", {
+                              pids: pids.join(", "),
+                              port,
+                            })}
+                          </Notice>
+                        ) : (
+                          <Notice tone="neutral">
+                            {t("net.apps.guide_not_running", { port })}
+                          </Notice>
+                        );
+                      })()}
+                      <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
+                        <li>
+                          {t("net.apps.guide_step1", {
+                            port: (
+                              selected.policyView.listen ??
+                              selected.policyView.planned_listen ??
+                              "—"
+                            ).replace(/^.*:/, ""),
+                          })}
+                        </li>
+                        <li>{t("net.apps.guide_step2")}</li>
+                      </ol>
+                      <Notice tone="warn">{t("net.apps.guide_limit")}</Notice>
+                    </>
+                  )}
+                </InspectorSection>
+              </>
+            ) : (
+              <InspectorSection title={t("net.apps.no_policy_title")}>
+                <p className="text-xs text-text-secondary">
+                  {t("net.apps.no_policy_body", { port: globalPort })}
+                </p>
+                <Button
+                  kind="primary"
+                  onClick={() => {
+                    setFormError(null);
+                    setPickerQuery("");
+                    setForm(
+                      newPolicyForm(selected.identityKey, selected.label)
+                    );
+                  }}
+                >
+                  {t("net.apps.add_policy")}
+                </Button>
+              </InspectorSection>
+            )}
+          </aside>
+        </NetworkDrawer>
       )}
 
       <Dialog
@@ -1474,9 +1585,6 @@ export function Apps() {
                           <span className="min-w-0 flex-1 truncate font-medium">
                             {item.label}
                           </span>
-                          <span className="hidden max-w-[180px] truncate font-mono text-[10px] text-text-muted sm:inline">
-                            {item.key}
-                          </span>
                           <span className="text-[10px] text-text-muted">
                             {item.source}
                           </span>
@@ -1487,59 +1595,66 @@ export function Apps() {
                 </div>
               </div>
             )}
-            <Field
-              label={t("net.apps.identity")}
-              hint={t("net.apps.identity_hint")}
-            >
-              {({ id }) => (
-                <select
-                  id={id}
-                  className="form-input w-[130px]"
-                  value={form.identityKind}
-                  onChange={(e) =>
-                    setForm({ ...form, identityKind: e.target.value })
-                  }
-                >
-                  {IDENTITY_KINDS.map((kind) => (
-                    <option key={kind} value={kind}>
-                      {kind}:
-                    </option>
-                  ))}
-                </select>
-              )}
-            </Field>
-            <Field
-              label={t("net.apps.identity_value")}
-              hint={
-                form.identityKind === "name"
-                  ? t("net.apps.identity_weak")
-                  : undefined
-              }
-            >
-              {({ id }) => (
-                <div className="flex min-w-0 flex-1 gap-2">
+            <details className="space-y-2 text-[13px]">
+              <summary className="cursor-pointer">
+                {t("net.apps.identity_more")}
+              </summary>{" "}
+              <Field
+                label={t("net.apps.identity")}
+                hint={t("net.apps.identity_hint")}
+              >
+                {({ id }) => (
+                  <select
+                    id={id}
+                    className="form-input w-[130px]"
+                    value={form.identityKind}
+                    onChange={(e) =>
+                      setForm({ ...form, identityKind: e.target.value })
+                    }
+                  >
+                    {IDENTITY_KINDS.map((kind) => (
+                      <option key={kind} value={kind}>
+                        {kind}:
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+              <Field
+                label={t("net.apps.identity_value")}
+                hint={
+                  form.identityKind === "name"
+                    ? t("net.apps.identity_weak")
+                    : undefined
+                }
+              >
+                {({ id }) => (
+                  <div className="flex min-w-0 flex-1 gap-2">
+                    <input
+                      id={id}
+                      className="form-input min-w-0 flex-1 font-mono text-xs"
+                      placeholder="com.example.app / /Applications/App.app/..."
+                      value={form.identityRest}
+                      onChange={(e) =>
+                        setForm({ ...form, identityRest: e.target.value })
+                      }
+                    />
+                  </div>
+                )}
+              </Field>
+              <Field label={t("net.apps.label")}>
+                {({ id }) => (
                   <input
                     id={id}
-                    className="form-input min-w-0 flex-1 font-mono text-xs"
-                    placeholder="com.example.app / /Applications/App.app/..."
-                    value={form.identityRest}
+                    className="form-input"
+                    value={form.label}
                     onChange={(e) =>
-                      setForm({ ...form, identityRest: e.target.value })
+                      setForm({ ...form, label: e.target.value })
                     }
                   />
-                </div>
-              )}
-            </Field>
-            <Field label={t("net.apps.label")}>
-              {({ id }) => (
-                <input
-                  id={id}
-                  className="form-input"
-                  value={form.label}
-                  onChange={(e) => setForm({ ...form, label: e.target.value })}
-                />
-              )}
-            </Field>
+                )}
+              </Field>
+            </details>{" "}
             <Field
               label={t("net.apps.mode")}
               hint={t(`net.apps.desc.${form.mode}`)}

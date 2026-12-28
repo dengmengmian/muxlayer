@@ -1,5 +1,7 @@
+import { Link } from "react-router-dom";
 import { useMemo, useState } from "react";
 import {
+  Button,
   Inspector,
   InspectorSection,
   LoadFailed,
@@ -16,6 +18,7 @@ import {
   KeyValue,
   Panel,
   useResource,
+  useSubmit,
   ClearCaptureButton,
 } from "./shared";
 
@@ -41,6 +44,8 @@ function HeaderList({
 
 export function HttpRequests() {
   const { t } = useI18n();
+  const debug = useResource(networkApi.httpsDebugView, 5000);
+  const submit = useSubmit();
   const res = useResource(loadRequests, 2500);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -88,6 +93,36 @@ export function HttpRequests() {
           }}
         />
         <span className="flex-1" />
+        {debug.error ? (
+          <Notice tone="warn">{debug.error}</Notice>
+        ) : debug.data?.settings.enabled ? (
+          <Button
+            busy={submit.busy}
+            onClick={() =>
+              void submit.run(async () => {
+                const profile = await networkApi.getActiveProfile();
+                await networkApi.saveProfile({
+                  ...profile,
+                  capture: { ...profile.capture, mitm_enabled: false },
+                });
+                await debug.refreshSilent();
+              })
+            }
+          >
+            {t("net.http.stop")}
+          </Button>
+        ) : (
+          debug.data && (
+            <Link
+              className="btn"
+              data-kind="primary"
+              title={t("net.http.scope")}
+              to="/network/mitm"
+            >
+              {t("net.http.start")}
+            </Link>
+          )
+        )}
         <ClearCaptureButton
           disabled={res.data.length === 0}
           onCleared={async () => {
