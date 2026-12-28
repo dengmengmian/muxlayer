@@ -54,6 +54,7 @@ export const SETTING_SECTIONS = [
   "data",
   "pet",
   ...(__CLIPBOARD_HISTORY_ENABLED__ ? (["clipboard"] as const) : []),
+  ...(__SCREENSHOT_ENABLED__ ? (["screenshot"] as const) : []),
   "about",
 ] as const;
 

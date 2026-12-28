@@ -9,6 +9,7 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   define: {
+    __SCREENSHOT_ENABLED__: JSON.stringify(process.env.VITE_SCREENSHOT !== "0"),
     __CLIPBOARD_HISTORY_ENABLED__: JSON.stringify(
       process.env.VITE_CLIPBOARD_HISTORY !== "0",
     ),

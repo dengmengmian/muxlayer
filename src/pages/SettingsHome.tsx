@@ -9,6 +9,7 @@ import { Data } from "@/pages/settings/Data";
 import { General } from "@/pages/settings/General";
 import { PetSettings } from "@/pages/settings/PetSettings";
 import { Rules } from "@/pages/settings/Rules";
+import { ScreenshotSettings } from "@/pages/settings/ScreenshotSettings";
 import { Security } from "@/pages/settings/Security";
 
 type Section = (typeof SETTING_SECTIONS)[number];
@@ -20,6 +21,7 @@ const CONTENT: Record<Section, () => React.ReactNode> = {
   data: Data,
   pet: PetSettings,
   clipboard: ClipboardSettings,
+  screenshot: __SCREENSHOT_ENABLED__ ? ScreenshotSettings : General,
   about: About,
 };
 
