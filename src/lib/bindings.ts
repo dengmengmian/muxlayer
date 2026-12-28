@@ -1890,30 +1890,6 @@ async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null,
     else return { status: "error", error: e  as any };
 }
 },
-async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_status") };
@@ -1957,6 +1933,30 @@ async clipboardIgnoredAppIcons() : Promise<Result<Partial<{ [key in string]: str
 async clipboardSourceIcons(names: string[]) : Promise<Result<Partial<{ [key in string]: string }>, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_source_icons", { names }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4488,6 +4488,9 @@ request_price: number | null;
  * RFC 3339。缺省为现在;不能晚于现在,也不能早于上一条记录的生效时间。
  */
 effective_from: string | null }
+export type ShortcutAction = "recording_permission" | "end_recording"
+export type ShortcutConflict = { owner: string | null; evidence: ShortcutEvidence }
+export type ShortcutEvidence = "registered" | "system" | "configured" | "unknown"
 /**
  * 一个本地 skill（归一后的展示形态）。
  */
@@ -4504,9 +4507,6 @@ id: string;
  * frontmatter 的 name，缺失时回退到目录名。
  */
 name: string; 
-export type ShortcutAction = "recording_permission" | "end_recording"
-export type ShortcutConflict = { owner: string | null; evidence: ShortcutEvidence }
-export type ShortcutEvidence = "registered" | "system" | "configured" | "unknown"
 /**
  * frontmatter 的 description，缺失为空串。
  */

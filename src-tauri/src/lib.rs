@@ -499,15 +499,6 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_installed_apps,
             commands::network_app_icon,
         ])
-}
-
-/// debug 模式启动时把 TS bindings 写到 src/lib/bindings.ts。
-/// 生成文件含 tauri-specta boilerplate(unused imports 等)——加 @ts-nocheck
-/// 让 tsc 不去 lint generated artifact。前端 import 这个文件仍能拿类型。
-/// BigInt: i64/u64 字段映射成 `number`(JS 没有原生 i64,前端用 number 处理,
-/// 超过 2^53 的极端情况靠 backend 保证不出现——AgentGate 的 latency/token
-/// count/timestamp 都远小于 2^53)。
-#[cfg(debug_assertions)]
         // tauri-specta removes the placeholder Channel type when registering events.
         .events(collect_events![
             GatewayActivityChanged,
@@ -526,6 +517,15 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             ClipboardStateChanged,
             ClipboardPreferencesChanged,
         ])
+}
+
+/// debug 模式启动时把 TS bindings 写到 src/lib/bindings.ts。
+/// 生成文件含 tauri-specta boilerplate(unused imports 等)——加 @ts-nocheck
+/// 让 tsc 不去 lint generated artifact。前端 import 这个文件仍能拿类型。
+/// BigInt: i64/u64 字段映射成 `number`(JS 没有原生 i64,前端用 number 处理,
+/// 超过 2^53 的极端情况靠 backend 保证不出现——AgentGate 的 latency/token
+/// count/timestamp 都远小于 2^53)。
+#[cfg(debug_assertions)]
 #[cfg(feature = "desktop")]
 fn export_ts_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
     use specta_typescript::Typescript;
@@ -562,10 +562,6 @@ mod specta_export_tests {
             "RouteProfileView",
             "RequestLogListItem",
             "SessionListItem",
-        assert!(
-            !content.contains("export type TAURI_CHANNEL"),
-            "recording must use Tauri's Channel, not a null placeholder"
-        );
             "LiveSessionView",
             "CheckReport",
             "ModelPricing",
@@ -586,6 +582,11 @@ mod specta_export_tests {
         ] {
             assert!(content.contains(ty), "missing type {ty}");
         }
+
+        assert!(
+            !content.contains("export type TAURI_CHANNEL"),
+            "recording must use Tauri's Channel, not a null placeholder"
+        );
 
         // 代表性 commands
         for cmd in [
@@ -1078,6 +1079,12 @@ pub fn run() {
                         api.prevent_close();
                     }
                 }),
+                None => eprintln!("[setup] main window not found; close-to-tray handler not installed"),
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
             #[cfg(any(feature = "screenshot", feature = "clipboard-history"))]
             if matches!(window.label(), "main" | "clipboard-settings")
                 && matches!(
@@ -1091,12 +1098,6 @@ pub fn run() {
                     eprintln!("[shortcuts] {e}");
                 }
             }
-                None => eprintln!("[setup] main window not found; close-to-tray handler not installed"),
-            }
-
-            Ok(())
-        })
-        .on_window_event(|window, event| {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let label = window.label();
