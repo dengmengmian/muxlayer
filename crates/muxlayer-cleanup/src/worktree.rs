@@ -32,6 +32,19 @@ fn git_env() -> Vec<(OsString, OsString)> {
     env.push((OsString::from("GIT_OPTIONAL_LOCKS"), OsString::from("0")));
     env.push((OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")));
     env.push((OsString::from("GIT_PAGER"), OsString::from("cat")));
+    env.push((
+        OsString::from("GIT_ASKPASS"),
+        OsString::from("/usr/bin/false"),
+    ));
+    env.push((
+        OsString::from("SSH_ASKPASS"),
+        OsString::from("/usr/bin/false"),
+    ));
+    env.push((OsString::from("GIT_SSH_COMMAND"), OsString::from("false")));
+    env.push((
+        OsString::from("GIT_PROTOCOL_FROM_USER"),
+        OsString::from("0"),
+    ));
     env
 }
 
@@ -47,7 +60,15 @@ fn run_git_c(
         OsString::from("-c"),
         OsString::from("core.hooksPath=/dev/null"),
         OsString::from("-c"),
+        OsString::from("core.untrackedCache=false"),
+        OsString::from("-c"),
         OsString::from("core.quotepath=false"),
+        OsString::from("-c"),
+        OsString::from("gc.auto=0"),
+        OsString::from("-c"),
+        OsString::from("maintenance.auto=false"),
+        OsString::from("-c"),
+        OsString::from("core.pager=cat"),
     ];
     full.extend(args.iter().map(OsString::from));
     crate::proc::run_command_cancellable(

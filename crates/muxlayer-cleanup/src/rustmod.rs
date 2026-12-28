@@ -136,75 +136,124 @@ fn components_within(child: &Path, parent: &Path) -> bool {
     !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
 }
 
-/// Resolve the already-active rustup toolchain once, without reading any
-/// project `rust-toolchain(.toml)` file (cwd is None). Pinned into every
-/// cargo probe so untrusted projects cannot switch/install toolchains.
-pub(crate) fn active_rustup_toolchain() -> Option<String> {
+/// Parse the rustup default toolchain from `settings.toml` (read-only) and
+/// resolve the active toolchain name without executing `rustup`: invoking the
+/// rustup proxy would write `settings.toml` when missing and could follow a
+/// project `rust-toolchain` file.
+fn read_rustup_default_toolchain(get: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
+    let rustup_home = get("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| get("HOME").map(|h| PathBuf::from(h).join(".rustup")))?;
+    let text = fs::read_to_string(rustup_home.join("settings.toml")).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("default_toolchain") {
+            let (_, value) = rest.split_once('=')?;
+            let name = value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            if valid_toolchain_token(&name) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn valid_toolchain_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 128
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn active_toolchain_static() -> Option<String> {
     static CACHE: OnceLock<Option<String>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
             if let Some(value) = std::env::var_os("RUSTUP_TOOLCHAIN") {
                 let text = value.to_string_lossy().trim().to_string();
-                if !text.is_empty()
-                    && text.len() <= 128
-                    && text
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-                {
+                if valid_toolchain_token(&text) {
                     return Some(text);
                 }
             }
-            let mut env: Vec<(OsString, OsString)> = Vec::new();
-            for key in [
-                "PATH",
-                "HOME",
-                "TMPDIR",
-                "USER",
-                "LOGNAME",
-                "RUSTUP_HOME",
-                "CARGO_HOME",
-            ] {
-                if let Some(value) = std::env::var_os(key) {
-                    env.push((OsString::from(key), value));
-                }
-            }
-            env.push((OsString::from("RUSTUP_AUTO_INSTALL"), OsString::from("0")));
-            env.push((
-                OsString::from("RUSTUP_NO_UPDATE_CHECK"),
-                OsString::from("1"),
-            ));
-            let out = crate::proc::run_command_cancellable(
-                std::ffi::OsStr::new("rustup"),
-                &[OsString::from("show"), OsString::from("active-toolchain")],
-                None,
-                &env,
-                Duration::from_millis(3_000),
-                8 * 1024,
-                None,
-            );
-            if !out.ok() {
-                return None;
-            }
-            let line = out.stdout_lossy();
-            let token = line.split_whitespace().next()?.trim();
-            if token.is_empty()
-                || token.len() > 128
-                || !token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                return None;
-            }
-            Some(token.to_string())
+            read_rustup_default_toolchain(&|key| std::env::var_os(key))
         })
         .clone()
 }
 
+/// Name of the already-active rustup toolchain, resolved statically without
+/// running `rustup`. `None` when rustup is not used on this machine.
+pub(crate) fn active_rustup_toolchain() -> Option<String> {
+    active_toolchain_static()
+}
+
+/// Resolve the cargo executable to run for a given sanitized environment.
+///
+/// When a rustup toolchain is pinned, the toolchain's real `bin/cargo` is
+/// executed directly (never the rustup proxy), so the rustup settings file is
+/// never written and project `rust-toolchain` files cannot switch anything.
+/// If the pinned toolchain directory does not exist the probe fails closed.
+pub fn resolve_cargo_program(env: &[(OsString, OsString)]) -> Result<OsString, String> {
+    let get = |key: &str| -> Option<OsString> {
+        env.iter()
+            .find(|(k, _)| k == std::ffi::OsStr::new(key))
+            .map(|(_, v)| v.clone())
+    };
+    let Some(tc) = get("RUSTUP_TOOLCHAIN") else {
+        return Ok(OsString::from("cargo"));
+    };
+    let tc_name = tc.to_string_lossy().trim().to_string();
+    if !valid_toolchain_token(&tc_name) {
+        return Err("固定工具链名称无效".to_string());
+    }
+    let rustup_home = get("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| get("HOME").map(|h| PathBuf::from(h).join(".rustup")))
+        .ok_or_else(|| "无法确定 RUSTUP_HOME/HOME，拒绝调用 rustup 代理".to_string())?;
+    if !rustup_home.is_absolute() {
+        return Err("RUSTUP_HOME/HOME 必须为绝对路径".to_string());
+    }
+    let toolchain_dir = rustup_home.join("toolchains").join(&tc_name);
+    let meta = fs::symlink_metadata(&toolchain_dir).map_err(|_| {
+        format!(
+            "固定工具链 {} 未在 {} 中找到；扫描不会安装或切换工具链",
+            tc_name,
+            rustup_home.display()
+        )
+    })?;
+    if !meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+        return Err(format!("固定工具链 {} 路径类型异常", tc_name));
+    }
+    let real_dir = fs::canonicalize(&toolchain_dir).unwrap_or(toolchain_dir);
+    let cargo = real_dir.join("bin").join("cargo");
+    if !cargo.is_file() {
+        return Err(format!("固定工具链 {} 缺少 cargo 可执行文件", tc_name));
+    }
+    Ok(cargo.into_os_string())
+}
+
 /// Sanitized environment for cargo probes: inherited `CARGO_*` overrides are
 /// dropped; `--offline` + `--no-deps` prevent network work. The active rustup
-/// toolchain is pinned via `RUSTUP_TOOLCHAIN` and `RUSTUP_AUTO_INSTALL=0`, so
-/// project `rust-toolchain(.toml)` files can never trigger a switch/download.
+/// toolchain is pinned via `RUSTUP_TOOLCHAIN` and `RUSTUP_AUTO_INSTALL=0`, and
+/// the actual probe executes that toolchain's `bin/cargo` directly, so project
+/// `rust-toolchain(.toml)` files can never trigger a switch/download.
 pub fn sanitized_env() -> Vec<(OsString, OsString)> {
+    sanitized_env_from(|key| std::env::var_os(key), active_toolchain_static())
+}
+
+/// Build the cargo probe environment from an explicit source so tests can
+/// substitute isolated `HOME`/`CARGO_HOME`/`RUSTUP_HOME` directories.
+pub fn sanitized_env_from<F: Fn(&str) -> Option<OsString>>(
+    get: F,
+    pinned_toolchain: Option<String>,
+) -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
     for key in [
         "PATH",
@@ -217,17 +266,18 @@ pub fn sanitized_env() -> Vec<(OsString, OsString)> {
         "LANG",
         "TERM",
     ] {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = get(key) {
             env.push((OsString::from(key), value));
         }
     }
     env.push((OsString::from("CARGO_NET_OFFLINE"), OsString::from("true")));
+    env.push((OsString::from("CARGO_TERM_COLOR"), OsString::from("never")));
     env.push((OsString::from("RUSTUP_AUTO_INSTALL"), OsString::from("0")));
     env.push((
         OsString::from("RUSTUP_NO_UPDATE_CHECK"),
         OsString::from("1"),
     ));
-    if let Some(toolchain) = active_rustup_toolchain() {
+    if let Some(toolchain) = pinned_toolchain {
         env.push((
             OsString::from("RUSTUP_TOOLCHAIN"),
             OsString::from(toolchain),
@@ -247,11 +297,21 @@ pub fn run_cargo_cancellable(
     cancel: Option<&dyn Fn() -> bool>,
 ) -> CmdOutput {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let env = sanitized_env();
+    let program = match resolve_cargo_program(&env) {
+        Ok(p) => p,
+        Err(msg) => {
+            return CmdOutput {
+                spawn_error: Some(msg),
+                ..Default::default()
+            }
+        }
+    };
     run_command_cancellable(
-        std::ffi::OsStr::new("cargo"),
+        std::ffi::OsStr::new(&program),
         &args,
         cwd,
-        &sanitized_env(),
+        &env,
         Duration::from_millis(timeout_ms),
         4 * 1024 * 1024,
         cancel,
@@ -279,6 +339,34 @@ pub fn cargo_version() -> Option<String> {
 
 pub fn cargo_version_cancellable(cancel: Option<&dyn Fn() -> bool>) -> Option<String> {
     let out = run_cargo_cancellable(&["--version"], None, 5_000, cancel);
+    if out.ok() {
+        parse_cargo_version(&out.stdout_lossy())
+    } else {
+        None
+    }
+}
+
+/// Run `cargo --version` with an already-sanitized explicit environment (used
+/// by the global cache environment probe so it never goes through the rustup
+/// proxy either).
+pub fn cargo_version_with_env(
+    env: &[(OsString, OsString)],
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Option<String> {
+    let program = resolve_cargo_program(env).ok()?;
+    let home = env
+        .iter()
+        .find(|(k, _)| k == std::ffi::OsStr::new("HOME"))
+        .map(|(_, v)| PathBuf::from(v));
+    let out = run_command_cancellable(
+        std::ffi::OsStr::new(&program),
+        &[OsString::from("--version")],
+        home.as_deref(),
+        env,
+        Duration::from_millis(5_000),
+        64 * 1024,
+        cancel,
+    );
     if out.ok() {
         parse_cargo_version(&out.stdout_lossy())
     } else {
@@ -355,6 +443,54 @@ pub fn probe_project_cancellable(
             || fs::symlink_metadata(project_dir.join("rust-toolchain.toml")).is_ok(),
         error: None,
     };
+    let env = sanitized_env();
+    probe_project_into(&mut base, project_dir, manifest_path, &env, cancel);
+    base
+}
+
+/// Probe with an explicit environment (used by tests and for isolated
+/// verification). Never invokes a project `rust-toolchain` channel: the cargo
+/// probe is always pinned to the explicit environment's active toolchain.
+pub fn probe_project_with_env(
+    project_dir: &Path,
+    manifest_path: &Path,
+    env: &[(OsString, OsString)],
+    cancel: Option<&dyn Fn() -> bool>,
+) -> RustBase {
+    let mut base = RustBase {
+        manifest_path: manifest_path.to_path_buf(),
+        project_dir: project_dir.to_path_buf(),
+        workspace_root: project_dir.to_path_buf(),
+        target_dir: None,
+        build_dir: None,
+        bin_names: Vec::new(),
+        is_workspace: false,
+        toolchain_pinned: fs::symlink_metadata(project_dir.join("rust-toolchain")).is_ok()
+            || fs::symlink_metadata(project_dir.join("rust-toolchain.toml")).is_ok(),
+        error: None,
+    };
+    probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
+    base
+}
+
+fn probe_project_into(
+    base: &mut RustBase,
+    project_dir: &Path,
+    manifest_path: &Path,
+    env: &[(OsString, OsString)],
+    cancel: Option<&dyn Fn() -> bool>,
+) {
+    if base.toolchain_pinned
+        && !env
+            .iter()
+            .any(|(k, _)| k == std::ffi::OsStr::new("RUSTUP_TOOLCHAIN"))
+    {
+        base.error = Some(
+            "项目包含 rust-toolchain 配置，但无法确认当前固定工具链；为避免触发工具链切换/安装，跳过探测"
+                .to_string(),
+        );
+        return;
+    }
     let args = vec![
         OsString::from("metadata"),
         OsString::from("--format-version"),
@@ -364,24 +500,31 @@ pub fn probe_project_cancellable(
         OsString::from("--manifest-path"),
         manifest_path.as_os_str().to_os_string(),
     ];
+    let program = match resolve_cargo_program(env) {
+        Ok(p) => p,
+        Err(msg) => {
+            base.error = Some(format!("无法启动 cargo metadata: {msg}"));
+            return;
+        }
+    };
     let out = run_command_cancellable(
-        std::ffi::OsStr::new("cargo"),
+        std::ffi::OsStr::new(&program),
         &args,
         Some(project_dir),
-        &sanitized_env(),
+        env,
         Duration::from_millis(METADATA_TIMEOUT_MS),
         4 * 1024 * 1024,
         cancel,
     );
     if !out.ok() {
         base.error = Some(metadata_error(&out));
-        return base;
+        return;
     }
     let json: serde_json::Value = match serde_json::from_slice(&out.stdout) {
         Ok(v) => v,
         Err(e) => {
             base.error = Some(format!("cargo metadata 输出无法解析: {e}"));
-            return base;
+            return;
         }
     };
     let workspace_root = json.get("workspace_root").and_then(|v| v.as_str());
@@ -393,7 +536,7 @@ pub fn probe_project_cancellable(
         base.error = Some(
             "cargo metadata 未提供 workspace_root / target_directory / build_directory".to_string(),
         );
-        return base;
+        return;
     };
     base.workspace_root = canon_path(Path::new(workspace_root));
     base.target_dir = Some(canon_path(Path::new(target_directory)));
@@ -428,9 +571,7 @@ pub fn probe_project_cancellable(
         || fs::read_to_string(base.workspace_root.join("Cargo.toml"))
             .map(|text| text.lines().any(|l| l.trim().starts_with("[workspace")))
             .unwrap_or(false);
-    base
 }
-
 pub struct AnalyzeContext<'a> {
     pub project_id: &'a str,
     pub project_name: &'a str,

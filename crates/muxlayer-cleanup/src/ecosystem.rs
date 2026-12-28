@@ -157,6 +157,8 @@ fn sanitized_tool_env(env: &HashMap<String, String>) -> Vec<(OsString, OsString)
         }
     }
     out.push((OsString::from("GOTOOLCHAIN"), OsString::from("local")));
+    // Go telemetry defaults to local counter writes; probes must stay read-only.
+    out.push((OsString::from("GOTELEMETRY"), OsString::from("off")));
     out.push((
         OsString::from("PIP_DISABLE_PIP_VERSION_CHECK"),
         OsString::from("1"),
@@ -169,6 +171,37 @@ fn sanitized_tool_env(env: &HashMap<String, String>) -> Vec<(OsString, OsString)
         OsString::from("RUSTUP_NO_UPDATE_CHECK"),
         OsString::from("1"),
     ));
+    // Node package managers: no update notifier, no telemetry, no corepack
+    // download or automatic package-manager version switching.
+    out.push((OsString::from("NO_UPDATE_NOTIFIER"), OsString::from("1")));
+    out.push((
+        OsString::from("npm_config_update_notifier"),
+        OsString::from("false"),
+    ));
+    out.push((
+        OsString::from("npm_config_manage_package_manager_versions"),
+        OsString::from("false"),
+    ));
+    out.push((
+        OsString::from("COREPACK_ENABLE_NETWORK"),
+        OsString::from("0"),
+    ));
+    out.push((
+        OsString::from("COREPACK_ENABLE_DOWNLOAD_PROMPT"),
+        OsString::from("0"),
+    ));
+    out.push((
+        OsString::from("COREPACK_ENABLE_AUTO_PIN"),
+        OsString::from("0"),
+    ));
+    out.push((
+        OsString::from("COREPACK_ENABLE_STRICT"),
+        OsString::from("0"),
+    ));
+    out.push((OsString::from("YARN_ENABLE_NETWORK"), OsString::from("0")));
+    out.push((OsString::from("YARN_ENABLE_TELEMETRY"), OsString::from("0")));
+    out.push((OsString::from("UV_OFFLINE"), OsString::from("1")));
+    out.push((OsString::from("UV_NO_PROGRESS"), OsString::from("1")));
     if !map_has_key(env, "RUSTUP_TOOLCHAIN") {
         if let Some(toolchain) = crate::rustmod::active_rustup_toolchain() {
             out.push((
@@ -216,17 +249,11 @@ pub fn resolve_global_cache_env(
     resolved.cargo_home = abs_map_path(&map, "CARGO_HOME").or_else(|| Some(home.join(".cargo")));
     resolved.npm_cache = abs_map_path(&map, "NPM_CONFIG_CACHE").or_else(|| Some(home.join(".npm")));
 
-    resolved.cargo_version = run_probe(
-        "cargo",
-        &["--version"],
-        Some(home.as_path()),
-        &tool_env,
-        cancel,
-    )
-    .and_then(|s| first_line_version(&s));
+    // Run the resolved toolchain's cargo directly (never the rustup proxy).
+    resolved.cargo_version = crate::rustmod::cargo_version_with_env(&tool_env, Some(cancel));
     resolved.npm_version = run_probe(
         "npm",
-        &["--version"],
+        &["--version", "--offline"],
         Some(home.as_path()),
         &tool_env,
         cancel,
@@ -314,7 +341,7 @@ pub fn resolve_global_cache_env(
     }
     if let Some(ver) = run_probe(
         "python3",
-        &["-m", "pip", "--version"],
+        &["-I", "-m", "pip", "--version"],
         Some(home.as_path()),
         &tool_env,
         cancel,
@@ -324,7 +351,7 @@ pub fn resolve_global_cache_env(
         resolved.pip_version = Some(ver);
         resolved.pip_cache = run_probe(
             "python3",
-            &["-m", "pip", "cache", "dir"],
+            &["-I", "-m", "pip", "cache", "dir"],
             Some(home.as_path()),
             &tool_env,
             cancel,
