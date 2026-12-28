@@ -1,0 +1,1232 @@
+//! Cleanup Center runtime manager: single-flight scans with cancellation and
+//! throttled progress, plan registry, global single-execution lock, history
+//! persistence and honest result views. All file-system mutations happen in
+//! `muxlayer-cleanup`; this module only adapts Tauri + SQLite.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+use tauri_specta::Event;
+
+use muxlayer_cleanup::execute::{execute_plan, ExecuteOptions};
+use muxlayer_cleanup::fs_safety::normalize_absolute;
+use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
+use muxlayer_cleanup::protection::ProtectionPolicy;
+use muxlayer_cleanup::rustmod::is_verified_cargo_version;
+use muxlayer_cleanup::scan::{scan, ScanOptions};
+use muxlayer_cleanup::types::{
+    ExecProgress, ExecReport, ExecTotals, ItemOutcome, Plan, PlanState, PlanView, Project,
+    ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
+};
+
+use crate::errors::AppError;
+
+use super::events::{
+    CleanupPlanFinished, CleanupPlanProgress, CleanupScanFinished, CleanupScanProgress,
+};
+use super::store::{self, CleanupSettings, HistoryDetail, HistorySummary};
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, AppError> {
+    serde_json::to_string(value).map_err(|e| AppError::internal(format!("序列化失败：{e}")))
+}
+
+fn app_error_from_plan(err: muxlayer_cleanup::types::PlanError) -> AppError {
+    AppError::new(err.code, err.message)
+}
+
+fn plan_status_str(status: PlanState) -> &'static str {
+    match status {
+        PlanState::Pending => "pending",
+        PlanState::Running => "running",
+        PlanState::Completed => "completed",
+        PlanState::PartiallyCompleted => "partially_completed",
+        PlanState::Cancelled => "cancelled",
+        PlanState::Failed => "failed",
+        PlanState::Expired => "expired",
+        PlanState::RecoveryRequired => "recovery_required",
+    }
+}
+
+fn scan_state_str(state: ScanState) -> &'static str {
+    match state {
+        ScanState::Running => "running",
+        ScanState::Completed => "completed",
+        ScanState::Cancelled => "cancelled",
+        ScanState::Failed => "failed",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatusView {
+    pub scan_id: Option<String>,
+    pub generation: u64,
+    pub state: ScanState,
+    pub phase: String,
+    pub entries_scanned: u64,
+    pub projects_found: u64,
+    pub candidates_found: u64,
+    pub permission_denied: u64,
+    pub errors_total: u64,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub elapsed_ms: u64,
+    pub incomplete: bool,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSettingsView {
+    pub dev_roots: Vec<String>,
+    pub keep_days: u32,
+    pub scan_concurrency: u32,
+    pub plan_ttl_minutes: u32,
+    pub last_scan_at_ms: Option<i64>,
+    pub last_scan_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSettingsInput {
+    pub keep_days: Option<u32>,
+    pub scan_concurrency: Option<u32>,
+    pub plan_ttl_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinProtectionView {
+    pub id: String,
+    pub kind: String,
+    pub value: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionsView {
+    pub user: Vec<ProtectionRule>,
+    pub builtin: Vec<BuiltinProtectionView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionResultView {
+    pub plan_id: String,
+    pub status: PlanState,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+    pub outcomes: Vec<ItemOutcome>,
+    pub totals: ExecTotals,
+    pub history_error: Option<String>,
+    pub error_message: Option<String>,
+}
+
+struct ActiveScan {
+    scan_id: String,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct CurrentScan {
+    snapshot: Arc<ScanSnapshot>,
+    stale: bool,
+}
+
+struct ExecutingState {
+    plan_id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct ManagerState {
+    generation: u64,
+    active_scan: Option<ActiveScan>,
+    status: Option<ScanStatusView>,
+    current: Option<CurrentScan>,
+    plans: PlanStore,
+    executing: Option<ExecutingState>,
+    results: HashMap<String, ExecutionResultView>,
+}
+
+pub struct CleanupManager {
+    app: AppHandle,
+    db: crate::storage::db::DbPool,
+    extra_protected: Vec<PathBuf>,
+    state: Mutex<ManagerState>,
+}
+
+impl ManagerState {
+    fn new() -> Self {
+        Self {
+            generation: 0,
+            active_scan: None,
+            status: None,
+            current: None,
+            plans: PlanStore::new(),
+            executing: None,
+            results: HashMap::new(),
+        }
+    }
+}
+
+impl CleanupManager {
+    pub fn new(
+        app: AppHandle,
+        db: crate::storage::db::DbPool,
+        app_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, AppError> {
+        let mut extra_protected = Vec::new();
+        if app_data_dir.is_absolute() {
+            extra_protected.push(app_data_dir.clone());
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                extra_protected.push(dir.to_path_buf());
+            }
+        }
+        // Recover interrupted history records from a previous process once at start.
+        match db.get() {
+            Ok(conn) => {
+                let finished = chrono::Utc::now().to_rfc3339();
+                if let Err(e) = store::mark_interrupted_history(&conn, &finished) {
+                    eprintln!(
+                        "[cleanup] failed to mark interrupted history: {}",
+                        e.message
+                    );
+                }
+            }
+            Err(e) => eprintln!("[cleanup] database unavailable for history recovery: {e}"),
+        }
+        Ok(Arc::new(Self {
+            app,
+            db,
+            extra_protected,
+            state: Mutex::new(ManagerState::new()),
+        }))
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, ManagerState>, AppError> {
+        self.state
+            .lock()
+            .map_err(|_| AppError::internal("清理模块内部状态不可用"))
+    }
+
+    fn conn(
+        &self,
+    ) -> Result<r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>, AppError> {
+        self.db
+            .get()
+            .map_err(|e| AppError::internal(format!("数据库连接失败：{e}")))
+    }
+
+    fn load_settings_and_rules(&self) -> Result<(CleanupSettings, Vec<ProtectionRule>), AppError> {
+        let conn = self.conn()?;
+        let settings = store::load_settings(&conn)?;
+        let rules = store::list_protections(&conn)?;
+        Ok((settings, rules))
+    }
+
+    fn build_policy(&self, rules: &[ProtectionRule]) -> ProtectionPolicy {
+        ProtectionPolicy::new(rules, &self.extra_protected)
+    }
+
+    fn authorized_roots(dev_roots: &[String]) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for raw in dev_roots {
+            let Ok(norm) = normalize_absolute(Path::new(raw)) else {
+                continue;
+            };
+            if !norm.is_dir() {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&norm).unwrap_or(norm);
+            if !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        }
+        roots.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then_with(|| a.cmp(b))
+        });
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            let nested = kept.iter().any(|k| {
+                root.components().count() >= k.components().count()
+                    && root.components().zip(k.components()).all(|(a, b)| {
+                        a.as_os_str()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+                    })
+            });
+            if !nested {
+                kept.push(root);
+            }
+        }
+        kept
+    }
+
+    // -------- settings / roots / protections --------
+
+    fn settings_view(&self, settings: CleanupSettings) -> Result<CleanupSettingsView, AppError> {
+        let st = self.lock()?;
+        let last_scan = st.status.as_ref().and_then(|s| {
+            s.scan_id
+                .as_ref()
+                .map(|_| (s.started_at_ms, scan_state_str(s.state).to_string()))
+        });
+        Ok(CleanupSettingsView {
+            dev_roots: settings.dev_roots,
+            keep_days: settings.keep_days,
+            scan_concurrency: settings.scan_concurrency,
+            plan_ttl_minutes: settings.plan_ttl_minutes,
+            last_scan_at_ms: last_scan.as_ref().map(|(t, _)| *t),
+            last_scan_state: last_scan.map(|(_, s)| s),
+        })
+    }
+
+    pub fn dev_roots_get(&self) -> Result<Vec<String>, AppError> {
+        Ok(self.load_settings_and_rules()?.0.dev_roots)
+    }
+
+    pub fn dev_roots_set(&self, roots: Vec<String>) -> Result<Vec<String>, AppError> {
+        // Hold the manager lock across validation, persistence and stale-marking
+        // so begin_execute cannot start with roots that are being replaced.
+        let mut st = self.lock()?;
+        if st.active_scan.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "扫描进行中，请等待完成或取消后再修改扫描范围",
+            ));
+        }
+        if st.executing.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_PLAN_ALREADY_STARTED",
+                "清理执行中，请等待完成后再修改扫描范围",
+            ));
+        }
+        if roots.len() > 32 {
+            return Err(AppError::new("INVALID_INPUT", "开发目录数量过多"));
+        }
+        const FORBIDDEN: &[&str] = &[
+            "/System",
+            "/usr",
+            "/Library",
+            "/private/etc",
+            "/etc",
+            "/bin",
+            "/sbin",
+            "/dev",
+            "/Applications",
+        ];
+        let mut normalized: Vec<PathBuf> = Vec::new();
+        for raw in roots {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let path = normalize_absolute(Path::new(trimmed))
+                .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+            if path == Path::new("/") {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "不能添加磁盘根目录作为开发目录",
+                ));
+            }
+            if !path.is_dir() {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    format!("目录不存在或不可访问：{}", path.display()),
+                ));
+            }
+            let canon = std::fs::canonicalize(&path)
+                .map_err(|_| AppError::new("INVALID_INPUT", "目录不存在或不可访问"))?;
+            // Check the canonical real path, not only the user's spelling: a
+            // symlink pointing at /System, /Applications or /usr/local must be
+            // rejected before it is stored and scanned.
+            for checked in [&path, &canon] {
+                let lower = checked.to_string_lossy().to_ascii_lowercase();
+                if checked == Path::new("/")
+                    || FORBIDDEN
+                        .iter()
+                        .any(|f| lower == *f || lower.starts_with(&format!("{f}/")))
+                {
+                    return Err(AppError::new(
+                        "INVALID_INPUT",
+                        "不能添加系统目录作为开发目录",
+                    ));
+                }
+            }
+            if !normalized.contains(&canon) {
+                normalized.push(canon);
+            }
+        }
+        let (before_settings, _) = self.load_settings_and_rules()?;
+        let before = before_settings.dev_roots.clone();
+        let mut settings = before_settings;
+        settings.dev_roots = normalized
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        {
+            let conn = self.conn()?;
+            store::save_dev_roots(&conn, &settings.dev_roots)?;
+        }
+        let effective = Self::authorized_roots(&settings.dev_roots);
+        let effective_strings: Vec<String> = effective
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        if settings.dev_roots != before {
+            // Any previously displayed scan no longer matches the configured scope.
+            if let Some(cur) = st.current.as_mut() {
+                cur.stale = true;
+            }
+        }
+        Ok(effective_strings)
+    }
+
+    pub fn settings_get(&self) -> Result<CleanupSettingsView, AppError> {
+        let settings = self.load_settings_and_rules()?.0;
+        self.settings_view(settings)
+    }
+
+    pub fn settings_set(
+        &self,
+        input: CleanupSettingsInput,
+    ) -> Result<CleanupSettingsView, AppError> {
+        let mut settings = self.load_settings_and_rules()?.0;
+        if let Some(v) = input.keep_days {
+            if v > 365 {
+                return Err(AppError::new("INVALID_INPUT", "保留天数必须在 0–365 之间"));
+            }
+            settings.keep_days = v;
+        }
+        if let Some(v) = input.scan_concurrency {
+            if !(1..=4).contains(&v) {
+                return Err(AppError::new("INVALID_INPUT", "扫描并发必须在 1–4 之间"));
+            }
+            settings.scan_concurrency = v;
+        }
+        if let Some(v) = input.plan_ttl_minutes {
+            if !(5..=60).contains(&v) {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "计划有效期必须在 5–60 分钟之间",
+                ));
+            }
+            settings.plan_ttl_minutes = v;
+        }
+        {
+            let conn = self.conn()?;
+            store::save_settings(&conn, &settings)?;
+        }
+        self.settings_view(settings)
+    }
+
+    pub fn protections_list(&self) -> Result<ProtectionsView, AppError> {
+        let user = self.load_settings_and_rules()?.1;
+        let builtin = muxlayer_cleanup::protection::builtin_rules()
+            .into_iter()
+            .map(|r| BuiltinProtectionView {
+                id: r.id.to_string(),
+                kind: r.kind.to_string(),
+                value: r.value.to_string(),
+                note: r.note.to_string(),
+            })
+            .collect();
+        Ok(ProtectionsView { user, builtin })
+    }
+
+    pub fn protections_add(
+        &self,
+        kind: &str,
+        value: &str,
+        note: Option<&str>,
+    ) -> Result<ProtectionRule, AppError> {
+        let st = self.lock()?;
+        if st.executing.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_PLAN_ALREADY_STARTED",
+                "清理执行中，请等待完成后再修改保护规则",
+            ));
+        }
+        let conn = self.conn()?;
+        store::add_protection(&conn, kind, value, note)
+    }
+
+    pub fn protections_remove(&self, id: &str) -> Result<(), AppError> {
+        let st = self.lock()?;
+        if st.executing.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_PLAN_ALREADY_STARTED",
+                "清理执行中，请等待完成后再修改保护规则",
+            ));
+        }
+        let conn = self.conn()?;
+        store::remove_protection(&conn, id)
+    }
+
+    // -------- scanning --------
+
+    pub fn start_scan(self: &Arc<Self>) -> Result<String, AppError> {
+        let (settings, rules) = self.load_settings_and_rules()?;
+        if settings.dev_roots.is_empty() {
+            return Err(AppError::new("INVALID_INPUT", "请先添加开发目录"));
+        }
+        let mut st = self.lock()?;
+        if st.active_scan.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "已有扫描正在运行，请先取消或等待完成",
+            ));
+        }
+        st.generation = st.generation.wrapping_add(1).max(1);
+        let generation = st.generation;
+        let scan_id = uuid::Uuid::new_v4().to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = now_ms();
+        st.status = Some(ScanStatusView {
+            scan_id: Some(scan_id.clone()),
+            generation,
+            state: ScanState::Running,
+            phase: "starting".to_string(),
+            entries_scanned: 0,
+            projects_found: 0,
+            candidates_found: 0,
+            permission_denied: 0,
+            errors_total: 0,
+            started_at_ms: started,
+            finished_at_ms: None,
+            elapsed_ms: 0,
+            incomplete: false,
+            error_message: None,
+        });
+        if let Some(cur) = st.current.as_mut() {
+            cur.stale = true;
+        }
+        st.active_scan = Some(ActiveScan {
+            scan_id: scan_id.clone(),
+            generation,
+            cancel: cancel.clone(),
+        });
+        drop(st);
+        let manager = self.clone();
+        let scan_id_for_task = scan_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            manager.run_scan(scan_id_for_task, generation, settings, rules, cancel);
+        });
+        Ok(scan_id)
+    }
+
+    fn record_progress(
+        &self,
+        scan_id: &str,
+        generation: u64,
+        progress: &ScanProgress,
+        elapsed_ms: u64,
+    ) {
+        if let Ok(mut st) = self.lock() {
+            let matches = st
+                .active_scan
+                .as_ref()
+                .map(|a| a.scan_id == scan_id && a.generation == generation)
+                .unwrap_or(false);
+            if !matches {
+                return;
+            }
+            if let Some(status) = st.status.as_mut() {
+                if status.scan_id.as_deref() == Some(scan_id) {
+                    status.phase = progress.phase.to_string();
+                    status.entries_scanned = progress.entries_scanned;
+                    status.projects_found = progress.projects_found;
+                    status.candidates_found = progress.candidates_found;
+                    status.permission_denied = progress.permission_denied;
+                    status.errors_total = progress.errors_total;
+                    status.elapsed_ms = elapsed_ms;
+                }
+            }
+        }
+    }
+
+    fn run_scan(
+        self: Arc<Self>,
+        scan_id: String,
+        generation: u64,
+        settings: CleanupSettings,
+        rules: Vec<ProtectionRule>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let started = Instant::now();
+        let roots: Vec<PathBuf> = settings.dev_roots.iter().map(PathBuf::from).collect();
+        let options = ScanOptions {
+            scan_id: scan_id.clone(),
+            generation,
+            roots,
+            user_rules: rules,
+            extra_protected: self.extra_protected.clone(),
+            keep_days: settings.keep_days,
+            now_ms: now_ms(),
+            scan_concurrency: settings.scan_concurrency as usize,
+        };
+        let cancel_for_cb = cancel.clone();
+        let cancel_for_scan = cancel.clone();
+        let manager = self.clone();
+        let app = self.app.clone();
+        let scan_id_cb = scan_id.clone();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut progress = |p: ScanProgress| {
+            if cancel_for_cb.load(Ordering::Relaxed) {
+                return;
+            }
+            let elapsed = started.elapsed().as_millis() as u64;
+            manager.record_progress(&scan_id_cb, generation, &p, elapsed);
+            if last_emit.elapsed() >= Duration::from_millis(100) {
+                last_emit = Instant::now();
+                let payload = CleanupScanProgress {
+                    job_id: scan_id_cb.clone(),
+                    scan_id: scan_id_cb.clone(),
+                    generation,
+                    phase: p.phase.to_string(),
+                    entries_scanned: p.entries_scanned,
+                    projects_found: p.projects_found.min(u32::MAX as u64) as u32,
+                    candidates_found: p.candidates_found.min(u32::MAX as u64) as u32,
+                    permission_denied: p.permission_denied,
+                    errors_total: p.errors_total,
+                    elapsed_ms: elapsed,
+                };
+                if let Err(e) = payload.emit(&app) {
+                    eprintln!("[cleanup] scan progress emit failed: {e}");
+                }
+            }
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scan(
+                &options,
+                &move || cancel_for_scan.load(Ordering::Relaxed),
+                &mut progress,
+            )
+        }));
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let finished_ms = now_ms();
+
+        let (state, snapshot, error_message) = match outcome {
+            Ok(snapshot) => (snapshot.state, Some(snapshot), None),
+            Err(_) => (
+                ScanState::Failed,
+                None,
+                Some("扫描任务发生内部错误，请重试".to_string()),
+            ),
+        };
+        let projects = snapshot
+            .as_ref()
+            .map(|s| s.projects.len() as u32)
+            .unwrap_or(0);
+        let candidates = snapshot
+            .as_ref()
+            .map(|s| s.candidates.len() as u32)
+            .unwrap_or(0);
+        let incomplete = snapshot.as_ref().map(|s| s.incomplete).unwrap_or(true);
+        let permission_denied = snapshot
+            .as_ref()
+            .map(|s| s.errors.permission_denied)
+            .unwrap_or(0);
+        let errors_total = snapshot
+            .as_ref()
+            .map(|s| {
+                s.errors.permission_denied
+                    + s.errors.not_found
+                    + s.errors.other
+                    + s.errors.metadata_failed
+            })
+            .unwrap_or(0);
+
+        let mut finished_ok = false;
+        if let Ok(mut st) = self.lock() {
+            let matches = st
+                .active_scan
+                .as_ref()
+                .map(|a| a.scan_id == scan_id && a.generation == generation)
+                .unwrap_or(false);
+            if matches {
+                st.active_scan = None;
+                let previous_entries = st.status.as_ref().map(|s| s.entries_scanned).unwrap_or(0);
+                let started_at_ms = st
+                    .status
+                    .as_ref()
+                    .map(|s| s.started_at_ms)
+                    .unwrap_or(finished_ms);
+                st.status = Some(ScanStatusView {
+                    scan_id: Some(scan_id.clone()),
+                    generation,
+                    state,
+                    phase: if state == ScanState::Completed {
+                        "done".to_string()
+                    } else if state == ScanState::Cancelled {
+                        "cancelled".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    entries_scanned: previous_entries,
+                    projects_found: projects as u64,
+                    candidates_found: candidates as u64,
+                    permission_denied,
+                    errors_total,
+                    started_at_ms,
+                    finished_at_ms: Some(finished_ms),
+                    elapsed_ms,
+                    incomplete,
+                    error_message: error_message.clone(),
+                });
+                if state == ScanState::Completed {
+                    if let Some(snapshot) = snapshot {
+                        st.current = Some(CurrentScan {
+                            snapshot: Arc::new(snapshot),
+                            stale: false,
+                        });
+                    }
+                }
+                finished_ok = true;
+            }
+        }
+        if finished_ok {
+            let payload = CleanupScanFinished {
+                job_id: scan_id.clone(),
+                scan_id,
+                generation,
+                state: scan_state_str(state).to_string(),
+                projects,
+                candidates,
+                incomplete,
+                permission_denied,
+                errors_total,
+                elapsed_ms,
+                error_message,
+            };
+            if let Err(e) = payload.emit(&self.app) {
+                eprintln!("[cleanup] scan finish emit failed: {e}");
+            }
+        }
+    }
+
+    pub fn cancel_scan(&self, scan_id: Option<&str>) -> Result<bool, AppError> {
+        let st = self.lock()?;
+        let Some(active) = st.active_scan.as_ref() else {
+            return Err(AppError::new("NOT_FOUND", "没有正在运行的扫描"));
+        };
+        if let Some(expected) = scan_id {
+            if active.scan_id != expected {
+                return Err(AppError::new("NOT_FOUND", "扫描任务不存在或已结束"));
+            }
+        }
+        active.cancel.store(true, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    pub fn scan_status(&self) -> Result<Option<ScanStatusView>, AppError> {
+        Ok(self.lock()?.status.clone())
+    }
+
+    pub fn scan_result_json(&self) -> Result<String, AppError> {
+        let current = {
+            let st = self.lock()?;
+            if st.active_scan.is_some() {
+                return Err(AppError::new(
+                    "CLEANUP_SCAN_IN_PROGRESS",
+                    "扫描尚未完成，请等待完成",
+                ));
+            }
+            if st.current.as_ref().map(|c| c.stale).unwrap_or(false) {
+                return Err(AppError::new("PLAN_EXPIRED", "扫描结果已过期，请重新扫描"));
+            }
+            st.current.clone()
+        };
+        let Some(current) = current else {
+            let st = self.lock()?;
+            if st
+                .status
+                .as_ref()
+                .map(|s| s.state == ScanState::Cancelled)
+                .unwrap_or(false)
+            {
+                return Err(AppError::new("SCAN_CANCELLED", "扫描已取消，请重新扫描"));
+            }
+            return Err(AppError::new("NOT_FOUND", "尚无扫描结果，请先扫描开发项目"));
+        };
+        to_json(&*current.snapshot)
+    }
+
+    pub fn rust_probe_json(&self, project_id: &str) -> Result<String, AppError> {
+        let current = self.lock()?.current.clone();
+        let Some(current) = current else {
+            return Err(AppError::new("NOT_FOUND", "尚无扫描结果"));
+        };
+        if current.stale {
+            return Err(AppError::new("PLAN_EXPIRED", "扫描结果已过期，请重新扫描"));
+        }
+        let project: Option<&Project> = current
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.id == project_id);
+        let Some(project) = project else {
+            return Err(AppError::new("NOT_FOUND", "项目不存在或已被移除"));
+        };
+        to_json(project)
+    }
+
+    // -------- plans --------
+
+    pub fn create_plan(&self, selected_ids: Vec<String>) -> Result<PlanView, AppError> {
+        let (settings, rules) = self.load_settings_and_rules()?;
+        let (current, active, executing) = {
+            let st = self.lock()?;
+            (
+                st.current.clone(),
+                st.active_scan.is_some(),
+                st.executing.is_some(),
+            )
+        };
+        if active {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "扫描进行中，请等待完成后再生成清理计划",
+            ));
+        }
+        if executing {
+            return Err(AppError::new(
+                "CLEANUP_PLAN_ALREADY_STARTED",
+                "已有清理任务正在执行，请等待完成",
+            ));
+        }
+        let Some(current) = current else {
+            return Err(AppError::new("NOT_FOUND", "尚无扫描结果，请先扫描开发项目"));
+        };
+        if current.stale {
+            return Err(AppError::new(
+                "PLAN_EXPIRED",
+                "扫描结果已过期，请重新扫描后再生成计划",
+            ));
+        }
+        let snapshot = current.snapshot.clone();
+        if snapshot.state == ScanState::Cancelled {
+            return Err(AppError::new("SCAN_CANCELLED", "扫描已取消，请重新扫描"));
+        }
+        if snapshot.state != ScanState::Completed {
+            return Err(AppError::new("NOT_FOUND", "扫描结果不可用，请重新扫描"));
+        }
+        let policy = self.build_policy(&rules);
+        let authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        if authorized_roots.is_empty() {
+            return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新扫描"));
+        }
+        // Never trust only the scan-time snapshot: if the active toolchain is
+        // no longer a verified Cargo 1.95.x, no plan can be created.
+        let live_cargo_verified = muxlayer_cleanup::rustmod::cargo_version()
+            .map(|v| muxlayer_cleanup::rustmod::is_verified_cargo_version(&v))
+            .unwrap_or(false);
+        let cargo_verified = live_cargo_verified
+            && snapshot
+                .projects
+                .iter()
+                .filter_map(|p| p.rust.as_ref())
+                .any(|r| r.cargo_version_verified);
+        let plan_id = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let now = now_ms();
+        let ttl_ms = i64::from(settings.plan_ttl_minutes) * 60_000;
+        let plan = create_plan(&CreatePlanInput {
+            plan_id: &plan_id,
+            scan_id: &snapshot.scan_id,
+            generation: snapshot.generation,
+            confirm_token: &token,
+            selected_ids: &selected_ids,
+            candidates: &snapshot.candidates,
+            policy: &policy,
+            authorized_roots: &authorized_roots,
+            now_ms: now,
+            ttl_ms,
+            cargo_verified,
+        })
+        .map_err(app_error_from_plan)?;
+        let view = plan.to_view();
+        {
+            let mut st = self.lock()?;
+            let still_valid = st.active_scan.is_none()
+                && st.executing.is_none()
+                && st
+                    .current
+                    .as_ref()
+                    .map(|c| !c.stale && c.snapshot.scan_id == snapshot.scan_id)
+                    .unwrap_or(false);
+            if !still_valid {
+                return Err(AppError::new(
+                    "PLAN_EXPIRED",
+                    "扫描结果已变化，请重新扫描后生成计划",
+                ));
+            }
+            st.plans.insert(plan);
+        }
+        Ok(view)
+    }
+
+    pub fn begin_execute(
+        self: &Arc<Self>,
+        plan_id: &str,
+        confirm_token: &str,
+    ) -> Result<bool, AppError> {
+        let mut st = self.lock()?;
+        if st.executing.is_some() {
+            return Err(AppError::new(
+                "CLEANUP_PLAN_ALREADY_STARTED",
+                "已有清理任务正在执行，请等待完成",
+            ));
+        }
+        // Load live settings/protection rules while holding the same lock that
+        // serializes protection/root mutations, so the execution policy cannot
+        // miss a rule added just before confirmation.
+        let (settings, rules) = self.load_settings_and_rules()?;
+        let policy = self.build_policy(&rules);
+        let authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        let current = st.current.clone();
+        let snapshot_plan = st
+            .plans
+            .begin_execute(plan_id, confirm_token, now_ms())
+            .map_err(app_error_from_plan)?;
+        let Some(current) = current else {
+            st.plans.finish(plan_id, PlanState::Expired);
+            return Err(AppError::new(
+                "PLAN_EXPIRED",
+                "清理计划对应的扫描结果已失效，请重新扫描",
+            ));
+        };
+        if current.stale
+            || current.snapshot.scan_id != snapshot_plan.scan_id
+            || current.snapshot.generation != snapshot_plan.generation
+        {
+            st.plans.finish(plan_id, PlanState::Expired);
+            return Err(AppError::new(
+                "PLAN_EXPIRED",
+                "扫描结果已变化，请重新扫描后生成计划",
+            ));
+        }
+        if authorized_roots.is_empty() {
+            st.plans.finish(plan_id, PlanState::Expired);
+            return Err(AppError::new(
+                "PLAN_EXPIRED",
+                "授权扫描范围为空，请重新配置并扫描",
+            ));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Record execution intent before touching the file system. If history
+        // cannot be written, refuse to start (no silent failure).
+        match self.conn() {
+            Ok(conn) => {
+                let started = chrono::Utc::now().to_rfc3339();
+                if let Err(e) = store::insert_history_running(&conn, &snapshot_plan, &started) {
+                    st.plans.finish(plan_id, PlanState::Pending);
+                    return Err(e);
+                }
+            }
+            Err(e) => {
+                st.plans.finish(plan_id, PlanState::Pending);
+                return Err(e);
+            }
+        }
+        st.executing = Some(ExecutingState {
+            plan_id: plan_id.to_string(),
+            cancel: cancel.clone(),
+        });
+        st.results.remove(plan_id);
+        drop(st);
+        let plan = snapshot_plan;
+        let plan_id_owned = plan_id.to_string();
+        let manager = self.clone();
+        let started_ms = now_ms();
+        tauri::async_runtime::spawn_blocking(move || {
+            manager.run_execute(
+                plan,
+                plan_id_owned,
+                policy,
+                authorized_roots,
+                cancel,
+                started_ms,
+            );
+        });
+        Ok(true)
+    }
+
+    fn run_execute(
+        self: Arc<Self>,
+        plan: Plan,
+        plan_id: String,
+        policy: ProtectionPolicy,
+        authorized_roots: Vec<PathBuf>,
+        cancel: Arc<AtomicBool>,
+        started_at_ms: i64,
+    ) {
+        let live_cargo_verified = muxlayer_cleanup::rustmod::cargo_version()
+            .map(|v| muxlayer_cleanup::rustmod::is_verified_cargo_version(&v))
+            .unwrap_or(false);
+        let cargo_verified = live_cargo_verified
+            && plan
+                .items
+                .iter()
+                .all(|i| is_verified_cargo_version(&i.candidate.cargo_version));
+        let app = self.app.clone();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut progress = |p: ExecProgress| {
+            if last_emit.elapsed() < Duration::from_millis(100) && p.done_items < p.total_items {
+                return;
+            }
+            last_emit = Instant::now();
+            let payload = CleanupPlanProgress {
+                plan_id: p.plan_id.clone(),
+                done_items: p.done_items.min(u32::MAX as usize) as u32,
+                total_items: p.total_items.min(u32::MAX as usize) as u32,
+                completed_items: p.completed_items.min(u32::MAX as usize) as u32,
+                skipped_items: p.skipped_items.min(u32::MAX as usize) as u32,
+                failed_items: p.failed_items.min(u32::MAX as usize) as u32,
+                freed_bytes: p.freed_bytes,
+                current_project: p.current_project,
+                current_path: p.current_path,
+            };
+            if let Err(e) = payload.emit(&app) {
+                eprintln!("[cleanup] plan progress emit failed: {e}");
+            }
+        };
+        let cancel_fn = || cancel.load(Ordering::Relaxed);
+        let mut opts = ExecuteOptions {
+            policy: &policy,
+            authorized_roots: &authorized_roots,
+            cancel: &cancel_fn,
+            now_ms: started_at_ms,
+            cargo_verified,
+            progress: &mut progress,
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            execute_plan(&plan, &mut opts)
+        }));
+        let finished_at_ms = now_ms();
+        let view = match result {
+            Ok(Ok(report)) => {
+                self.finish_success(plan_id.clone(), report, started_at_ms, finished_at_ms)
+            }
+            Ok(Err(err)) => self.finish_failure(
+                &plan,
+                plan_id.clone(),
+                err.code,
+                err.message,
+                started_at_ms,
+                finished_at_ms,
+                if err.code == "PLAN_EXPIRED" {
+                    PlanState::Expired
+                } else {
+                    PlanState::Failed
+                },
+            ),
+            Err(_) => self.finish_failure(
+                &plan,
+                plan_id.clone(),
+                "INTERNAL",
+                "清理执行发生内部错误并中断；可能有对象已被部分删除且不会恢复，请重新扫描核对"
+                    .to_string(),
+                started_at_ms,
+                finished_at_ms,
+                PlanState::Failed,
+            ),
+        };
+        let status = view.status;
+        let totals = view.totals.clone();
+        let history_error = view.history_error.clone();
+        let error_message = view.error_message.clone();
+        let completed_items = (totals.completed + totals.partially_completed) as u32;
+        let failed_items = totals.failed as u32;
+        {
+            if let Ok(mut st) = self.lock() {
+                st.plans.finish(&plan_id, status);
+                st.executing = None;
+                if let Some(cur) = st.current.as_mut() {
+                    cur.stale = true;
+                }
+                st.results.insert(plan_id.clone(), view);
+            }
+        }
+        let payload = CleanupPlanFinished {
+            plan_id: plan_id.clone(),
+            status: plan_status_str(status).to_string(),
+            freed_bytes: totals.freed_bytes,
+            skipped_bytes: totals.skipped_bytes,
+            failed_bytes: totals.failed_bytes,
+            completed_items,
+            failed_items,
+            cancelled: status == PlanState::Cancelled,
+            history_id: plan_id,
+            history_error,
+            error_message,
+        };
+        if let Err(e) = payload.emit(&self.app) {
+            eprintln!("[cleanup] plan finish emit failed: {e}");
+        }
+    }
+
+    fn finish_success(
+        &self,
+        plan_id: String,
+        report: ExecReport,
+        started_at_ms: i64,
+        finished_at_ms: i64,
+    ) -> ExecutionResultView {
+        let finished_rfc = chrono::Utc::now().to_rfc3339();
+        let mut history_error = None;
+        match self.conn() {
+            Ok(conn) => {
+                if let Err(e) = store::finish_history(&conn, &report, &finished_rfc) {
+                    history_error = Some(format!("清理历史写入失败：{}", e.message));
+                    eprintln!("[cleanup] finish_history failed: {}", e.message);
+                }
+            }
+            Err(e) => {
+                history_error = Some(format!("清理历史写入失败：{}", e.message));
+            }
+        }
+        ExecutionResultView {
+            plan_id,
+            status: report.status,
+            started_at_ms,
+            finished_at_ms,
+            outcomes: report.outcomes,
+            totals: report.totals,
+            history_error,
+            error_message: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_failure(
+        &self,
+        plan: &Plan,
+        plan_id: String,
+        code: &str,
+        message: String,
+        started_at_ms: i64,
+        finished_at_ms: i64,
+        status: PlanState,
+    ) -> ExecutionResultView {
+        let finished_rfc = chrono::Utc::now().to_rfc3339();
+        let mut history_error = None;
+        match self.conn() {
+            Ok(conn) => {
+                if let Err(e) = store::fail_history(&conn, plan, code, &message, &finished_rfc) {
+                    history_error = Some(format!("清理历史写入失败：{}", e.message));
+                    eprintln!("[cleanup] fail_history failed: {}", e.message);
+                }
+            }
+            Err(e) => {
+                history_error = Some(format!("清理历史写入失败：{}", e.message));
+            }
+        }
+        let totals = ExecTotals {
+            total: plan.items.len(),
+            failed: plan.items.len(),
+            ..Default::default()
+        };
+        ExecutionResultView {
+            plan_id,
+            status,
+            started_at_ms,
+            finished_at_ms,
+            outcomes: Vec::new(),
+            totals,
+            history_error,
+            error_message: Some(message),
+        }
+    }
+
+    pub fn cancel_plan(&self, plan_id: &str) -> Result<bool, AppError> {
+        let mut st = self.lock()?;
+        if let Some(exec) = st.executing.as_ref() {
+            if exec.plan_id == plan_id {
+                exec.cancel.store(true, Ordering::Relaxed);
+                return Ok(true);
+            }
+        }
+        if let Some(plan) = st.plans.get(plan_id) {
+            if plan.state == PlanState::Pending {
+                st.plans.finish(plan_id, PlanState::Cancelled);
+                return Ok(true);
+            }
+        }
+        Err(AppError::new("NOT_FOUND", "没有可取消的清理计划"))
+    }
+
+    pub fn plan_result(&self, plan_id: &str) -> Result<Option<ExecutionResultView>, AppError> {
+        let st = self.lock()?;
+        if let Some(view) = st.results.get(plan_id) {
+            return Ok(Some(view.clone()));
+        }
+        if st.plans.get(plan_id).is_some() {
+            return Ok(None);
+        }
+        Err(AppError::new("NOT_FOUND", "清理计划不存在或已失效"))
+    }
+
+    // -------- history / reveal --------
+
+    pub fn history_list(&self, limit: Option<u32>) -> Result<Vec<HistorySummary>, AppError> {
+        let conn = self.conn()?;
+        store::list_history(&conn, limit.unwrap_or(100))
+    }
+
+    pub fn history_get(&self, id: &str) -> Result<HistoryDetail, AppError> {
+        let conn = self.conn()?;
+        store::history_detail(&conn, id)?
+            .ok_or_else(|| AppError::new("NOT_FOUND", "历史记录不存在"))
+    }
+
+    pub fn reveal_in_finder(&self, path: &str) -> Result<bool, AppError> {
+        let norm =
+            normalize_absolute(Path::new(path)).map_err(|m| AppError::new("INVALID_INPUT", m))?;
+        if !norm.exists() {
+            return Err(AppError::new("NOT_FOUND", "路径不存在"));
+        }
+        let canon = std::fs::canonicalize(&norm).unwrap_or(norm);
+        let settings = self.load_settings_and_rules()?.0;
+        let roots = Self::authorized_roots(&settings.dev_roots);
+        let allowed = roots.iter().any(|r| canon.starts_with(r));
+        if !allowed {
+            return Err(AppError::new("PROTECTED", "仅支持在已授权的开发目录中定位"));
+        }
+        super::platform::reveal_in_finder(&canon)?;
+        Ok(true)
+    }
+}
+
+impl Drop for CleanupManager {
+    fn drop(&mut self) {
+        if let Ok(st) = self.state.lock() {
+            if let Some(active) = st.active_scan.as_ref() {
+                active.cancel.store(true, Ordering::Relaxed);
+            }
+            if let Some(exec) = st.executing.as_ref() {
+                exec.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}

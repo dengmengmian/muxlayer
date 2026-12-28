@@ -64,6 +64,7 @@ export function TopBar({ onOpenSearch }: { onOpenSearch: () => void }) {
     if (pathname.startsWith("/extensions")) return t("shell.extensions");
     if (pathname === "/agents") return t("shell.agents");
     if (pathname.startsWith("/network")) return t("shell.network");
+    if (pathname.startsWith("/cleanup")) return t("cleanup.title");
     if (pathname === "/service") return t("shell.service");
     if (pathname === "/sessions") return t("shell.sessions");
     if (pathname === "/requests") {

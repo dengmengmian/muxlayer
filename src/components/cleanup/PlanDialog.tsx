@@ -1,0 +1,508 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
+import { Button, Dialog, Notice, Tag } from "@/components/ui";
+import { useI18n } from "@/lib/i18n";
+import {
+  formatBytes,
+  formatDateTime,
+  localizeBackendText,
+  outcomeLabelKey,
+  outcomeTone,
+} from "@/lib/cleanupFormat";
+import { useCleanup } from "@/store/cleanup";
+import { cn } from "@/lib/utils";
+import { ProgressBar } from "./Bits";
+
+export function PlanDialog() {
+  const { t, locale } = useI18n();
+  const navigate = useNavigate();
+  const open = useCleanup((s) => s.planDialogOpen);
+  const plan = useCleanup((s) => s.plan);
+  const executing = useCleanup((s) => s.executing);
+  const progress = useCleanup((s) => s.progress);
+  const result = useCleanup((s) => s.result);
+  const planBusy = useCleanup((s) => s.planBusy);
+  const planError = useCleanup((s) => s.planError);
+  const confirmPlan = useCleanup((s) => s.confirmPlan);
+  const closePlan = useCleanup((s) => s.closePlan);
+  const cancelPlanExecution = useCleanup((s) => s.cancelPlanExecution);
+  const pollPlanResult = useCleanup((s) => s.pollPlanResult);
+  const startScan = useCleanup((s) => s.startScan);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const reasonText = (code: string | null, raw: string | null | undefined) => {
+    if (code) {
+      return t(
+        `cleanup.reason.${code}`,
+        localizeBackendText(raw ?? code, locale)
+      );
+    }
+    return raw ? localizeBackendText(raw, locale) : "";
+  };
+
+  useEffect(() => {
+    setCancelRequested(false);
+  }, [plan?.id]);
+
+  // Polling fallback for missed events; stops automatically once the result lands.
+  useEffect(() => {
+    if (!open || !executing || !plan) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const res = await pollPlanResult(plan.id);
+        if (stopped || res || useCleanup.getState().planError) return;
+      } catch {
+        return;
+      }
+      timer = window.setTimeout(tick, 450);
+    };
+    timer = window.setTimeout(tick, 450);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [open, executing, plan, pollPlanResult]);
+
+  const groupedItems = useMemo(() => {
+    if (!plan) return [];
+    const groups = new Map<string, typeof plan.items>();
+    for (const item of plan.items) {
+      const list = groups.get(item.projectName) ?? [];
+      list.push(item);
+      groups.set(item.projectName, list);
+    }
+    return Array.from(groups.entries());
+  }, [plan]);
+
+  if (!plan) return null;
+
+  const hasResult = Boolean(result);
+  const title = hasResult
+    ? t("cleanup.plan.title.result")
+    : executing || planBusy
+      ? t("cleanup.plan.title.running")
+      : t("cleanup.plan.title.confirm");
+
+  const errorInfo = planError ? (
+    <Notice tone="bad">
+      {t(`cleanup.error.${planError.code}`, planError.message)}
+    </Notice>
+  ) : null;
+
+  // ---- confirmed state ----
+  if (!result && !executing) {
+    return (
+      <Dialog
+        open={open}
+        title={title}
+        onClose={closePlan}
+        wide
+        locked={planBusy}
+        footer={
+          <>
+            <Button kind="default" onClick={closePlan} disabled={planBusy}>
+              {t("cleanup.plan.close")}
+            </Button>
+            <Button
+              kind="primary"
+              busy={planBusy}
+              disabled={plan.items.length === 0}
+              onClick={() => void confirmPlan()}
+            >
+              {t("cleanup.plan.confirm")}
+            </Button>
+          </>
+        }
+      >
+        {errorInfo}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+            <div className="text-xs text-text-secondary">
+              {t("cleanup.plan.size")}
+            </div>
+            <div className="text-base font-semibold tabular-nums">
+              {formatBytes(plan.totals.freedBytes)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+            <div className="text-xs text-text-secondary">
+              {t("cleanup.plan.type")}
+            </div>
+            <div className="text-sm">{t("cleanup.plan.type.incremental")}</div>
+          </div>
+          <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+            <div className="text-xs text-text-secondary">
+              {t("cleanup.plan.action")}
+            </div>
+            <div className="text-sm">
+              {t("cleanup.plan.action.direct_delete")}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+            <div className="text-xs text-text-secondary">
+              {t("cleanup.plan.expires", {
+                time: formatDateTime(plan.expiresAtMs, locale),
+              })}
+            </div>
+            <div className="text-sm">
+              {t("cleanup.plan.summary", {
+                items: plan.totals.itemCount,
+                bytes: formatBytes(plan.totals.freedBytes),
+              })}
+            </div>
+          </div>
+        </div>
+        <ul className="list-disc space-y-1 pl-5 text-xs text-text-secondary">
+          <li>{t("cleanup.plan.warning_irreversible")}</li>
+          <li>{t("cleanup.plan.warning_rebuild")}</li>
+          <li>{t("cleanup.plan.warning_safe")}</li>
+          <li>{t("cleanup.plan.warning_estimate")}</li>
+        </ul>
+        {plan.skipped.length > 0 && (
+          <Notice tone="warn">
+            <div className="font-medium">
+              {t("cleanup.plan.skipped_title", { n: plan.skipped.length })}
+            </div>
+            <div className="text-xs">{t("cleanup.plan.skipped_hint")}</div>
+            <ul className="mt-2 space-y-1 text-xs">
+              {plan.skipped.map((skip) => (
+                <li key={skip.candidateId} className="[overflow-wrap:anywhere]">
+                  <span className="font-medium">{skip.projectName}</span> ·{" "}
+                  <span className="font-mono">{skip.path}</span> ·{" "}
+                  {reasonText(skip.reasonCode, skip.reason)}
+                </li>
+              ))}
+            </ul>
+          </Notice>
+        )}
+        <div className="rounded-lg border border-border">
+          <div className="border-b border-border bg-card-secondary px-3 py-1.5 text-xs font-medium text-text-secondary">
+            {t("cleanup.plan.summary", {
+              items: plan.totals.itemCount,
+              bytes: formatBytes(plan.totals.freedBytes),
+            })}
+          </div>
+          <div className="max-h-[260px] overflow-y-auto">
+            {groupedItems.map(([projectName, items]) => (
+              <div
+                key={projectName}
+                className="border-b border-border last:border-b-0"
+              >
+                <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
+                  <span>{projectName}</span>
+                  <span className="text-text-muted">
+                    {items.length} ·{" "}
+                    {formatBytes(
+                      items.reduce((sum, i) => sum + i.reclaimableBytes, 0)
+                    )}
+                  </span>
+                </div>
+                <ul className="pb-1">
+                  {items.map((item) => (
+                    <li
+                      key={item.candidateId}
+                      className="flex items-start gap-2 px-3 py-1 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all font-mono">
+                          {item.unitPath}
+                        </div>
+                        <div className="text-text-muted">
+                          {item.profileLabel} · {item.files} files ·{" "}
+                          {formatBytes(item.allocatedBytes)}
+                          {item.sharedHardlinkBytes > 0 &&
+                            ` · ${t("cleanup.plan.planned_shared", {
+                              bytes: formatBytes(item.sharedHardlinkBytes),
+                            })}`}
+                        </div>
+                      </div>
+                      <div className="flex-none tabular-nums">
+                        {formatBytes(item.reclaimableBytes)}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
+
+  // ---- running state ----
+  if (executing && !result) {
+    const done = progress?.doneItems ?? 0;
+    const total = progress?.totalItems ?? plan.totals.itemCount;
+    const percent = total > 0 ? (done / total) * 100 : null;
+    return (
+      <Dialog
+        open={open}
+        title={title}
+        onClose={() => undefined}
+        wide
+        locked
+        footer={
+          <>
+            <Button
+              kind="danger"
+              disabled={cancelRequested}
+              onClick={() => {
+                setCancelRequested(true);
+                void cancelPlanExecution();
+              }}
+            >
+              {cancelRequested
+                ? t("cleanup.plan.running_cancelling")
+                : t("cleanup.plan.running_cancel")}
+            </Button>
+          </>
+        }
+      >
+        {errorInfo}
+        <div className="rounded-lg border border-border bg-card-secondary p-3">
+          <ProgressBar
+            value={percent}
+            label={t("cleanup.plan.running_progress", { done, total })}
+          />
+          <div className="mt-2 flex items-center justify-between text-sm">
+            <span className="font-medium">
+              {t("cleanup.plan.running_progress", { done, total })}
+            </span>
+            <span className="tabular-nums text-text-secondary">
+              {formatBytes(progress?.freedBytes ?? 0)}
+            </span>
+          </div>
+          <div className="mt-1 text-xs text-text-secondary">
+            {t("cleanup.plan.running_stats", {
+              completed: progress?.completedItems ?? 0,
+              skipped: progress?.skippedItems ?? 0,
+              failed: progress?.failedItems ?? 0,
+            })}
+          </div>
+          {progress?.currentProject && (
+            <div className="mt-2 text-xs">
+              {t("cleanup.plan.running_current", {
+                name: progress.currentProject,
+              })}
+            </div>
+          )}
+          {progress?.currentPath && (
+            <div className="mt-0.5 break-all font-mono text-[11px] text-text-muted">
+              {t("cleanup.plan.running_current_path", {
+                path: progress.currentPath,
+              })}
+            </div>
+          )}
+        </div>
+        <p className="text-xs text-text-secondary">
+          {t("cleanup.plan.warning_irreversible")}
+        </p>
+        {cancelRequested && (
+          <Notice tone="warn">{t("cleanup.plan.running_cancelling")}</Notice>
+        )}
+      </Dialog>
+    );
+  }
+
+  // ---- result state ----
+  if (!result) return null;
+  const totals = result.totals;
+  const allSkipped =
+    !result.errorMessage &&
+    totals.completed + totals.partiallyCompleted === 0 &&
+    totals.skipped + totals.blocked > 0 &&
+    totals.failed === 0 &&
+    result.status !== "cancelled";
+  const headline = result.errorMessage
+    ? t("cleanup.plan.result.failed")
+    : result.status === "cancelled"
+      ? t("cleanup.plan.result.cancelled")
+      : result.status === "completed"
+        ? t("cleanup.plan.result.completed")
+        : allSkipped
+          ? t("cleanup.plan.result.skipped_all")
+          : result.status === "failed"
+            ? t("cleanup.plan.result.failed")
+            : t("cleanup.plan.result.partially");
+  const headlineTone =
+    result.errorMessage || result.status === "failed"
+      ? "text-error"
+      : result.status === "completed"
+        ? "text-success"
+        : "text-warning";
+  const HeadIcon =
+    result.errorMessage || result.status === "failed"
+      ? XCircle
+      : result.status === "completed"
+        ? CheckCircle2
+        : result.status === "cancelled"
+          ? ShieldAlert
+          : AlertTriangle;
+  const delta = totals.observedVolumeDeltaBytes;
+
+  return (
+    <Dialog
+      open={open}
+      title={title}
+      onClose={closePlan}
+      wide
+      footer={
+        <>
+          <Button
+            kind="default"
+            onClick={() => {
+              closePlan();
+              navigate("/cleanup/history");
+            }}
+          >
+            {t("cleanup.plan.view_history")}
+          </Button>
+          <Button
+            kind="default"
+            onClick={() => {
+              void startScan();
+              closePlan();
+            }}
+          >
+            {t("cleanup.plan.rescan")}
+          </Button>
+          <Button kind="primary" onClick={closePlan}>
+            {t("cleanup.plan.close")}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex items-center gap-2 text-base font-semibold">
+        <HeadIcon
+          className={cn("size-5 flex-none", headlineTone)}
+          aria-hidden="true"
+        />
+        <span className={headlineTone}>{headline}</span>
+      </div>
+      {result.errorMessage && <Notice tone="bad">{result.errorMessage}</Notice>}
+      {result.historyError && (
+        <Notice tone="warn">{result.historyError}</Notice>
+      )}
+      {result.status === "cancelled" && (
+        <Notice tone="warn">{t("cleanup.plan.result.cancel_note")}</Notice>
+      )}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+          <div className="text-xs text-text-secondary">
+            {t("cleanup.plan.result.deleted_items")}
+          </div>
+          <div className="text-base font-semibold tabular-nums">
+            {totals.completed}
+          </div>
+          {totals.partiallyCompleted > 0 && (
+            <div className="text-[11px] text-text-muted">
+              {t("cleanup.plan.result.partial_note", {
+                n: totals.partiallyCompleted,
+              })}
+            </div>
+          )}
+          {totals.cancelled > 0 && (
+            <div className="text-[11px] text-text-muted">
+              {t("cleanup.plan.result.cancelled_items", {
+                n: totals.cancelled,
+              })}
+            </div>
+          )}
+        </div>
+        <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+          <div className="text-xs text-text-secondary">
+            {t("cleanup.plan.result.deleted_bytes")}
+          </div>
+          <div className="text-base font-semibold tabular-nums">
+            {formatBytes(totals.freedBytes)}
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+          <div className="text-xs text-text-secondary">
+            {t("cleanup.plan.result.volume_delta")}
+          </div>
+          <div className="text-base font-semibold tabular-nums">
+            {delta === null
+              ? "—"
+              : `${delta >= 0 ? "+" : "−"}${formatBytes(Math.abs(delta))}`}
+          </div>
+        </div>
+        <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
+          <div className="text-xs text-text-secondary">
+            {t("cleanup.plan.result.skipped", {
+              n: totals.skipped + totals.blocked,
+            })}{" "}
+            · {t("cleanup.plan.result.failed_count", { n: totals.failed })}
+          </div>
+          <div className="text-base font-semibold tabular-nums">
+            {totals.skipped + totals.blocked} / {totals.failed}
+          </div>
+        </div>
+      </div>
+      <p className="text-xs text-text-muted">
+        {t("cleanup.plan.result.volume_note")}
+      </p>
+      {totals.sharedHardlinkBytes > 0 && (
+        <Notice tone="neutral">
+          {t("cleanup.plan.result.hardlink", {
+            bytes: formatBytes(totals.sharedHardlinkBytes),
+          })}
+        </Notice>
+      )}
+      {result.outcomes.length > 0 && (
+        <div className="rounded-lg border border-border">
+          <div className="border-b border-border bg-card-secondary px-3 py-1.5 text-xs font-medium text-text-secondary">
+            {t("cleanup.plan.result.reasons_title")}
+          </div>
+          <div className="max-h-[240px] overflow-y-auto">
+            <table className="w-full border-collapse text-xs">
+              <tbody>
+                {result.outcomes.map((outcome) => (
+                  <tr
+                    key={outcome.candidateId}
+                    className="border-b border-border last:border-b-0"
+                  >
+                    <td className="px-3 py-1.5 align-top">
+                      <Tag tone={outcomeTone(outcome.status)}>
+                        {t(outcomeLabelKey(outcome.status))}
+                      </Tag>
+                    </td>
+                    <td className="px-2 py-1.5 align-top font-medium">
+                      {outcome.projectName}
+                      <div className="break-all font-mono font-normal text-text-muted">
+                        {outcome.unitPath}
+                      </div>
+                      {(outcome.reason || outcome.reasonCode) && (
+                        <div className="text-text-secondary">
+                          {reasonText(outcome.reasonCode, outcome.reason)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right align-top tabular-nums">
+                      {formatBytes(outcome.freedBytes)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {plan.skipped.length > 0 && (
+        <div className="text-xs text-text-secondary">
+          {t("cleanup.plan.skipped_title", { n: plan.skipped.length })} ·{" "}
+          {t("cleanup.plan.skipped_hint")}
+        </div>
+      )}
+    </Dialog>
+  );
+}

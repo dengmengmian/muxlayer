@@ -16,6 +16,7 @@ members = [
     "crates/meshvia-desktop",
     "crates/meshvia-p1-node",
     "crates/muxlayer-network",
+    "crates/muxlayer-cleanup",
     "crates/muxlayer-native-tun",
     "native/windows/meshvia-windows-host",
     "native/macos/meshvia-macos-utun",

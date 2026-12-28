@@ -3030,6 +3030,166 @@ async networkAppIcon(identityKey: string) : Promise<Result<string | null, AppErr
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async cleanupDevRootsGet() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_dev_roots_get") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupDevRootsSet(roots: string[]) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_dev_roots_set", { roots }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupSettingsGet() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_settings_get") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupSettingsSet(inputJson: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_settings_set", { inputJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupProtectionsList() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_protections_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupProtectionsAdd(kind: string, value: string, note: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_protections_add", { kind, value, note }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupProtectionsRemove(id: string) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_protections_remove", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScanStart() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_start") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScanCancel(scanId: string | null) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_cancel", { scanId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScanStatus() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScanResult() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scan_result") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRustProbe(projectId: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_rust_probe", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupPlanCreate(selectedIds: string[]) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_plan_create", { selectedIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupPlanExecute(planId: string, confirmToken: string) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_plan_execute", { planId, confirmToken }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupPlanCancel(planId: string) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_plan_cancel", { planId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupPlanResult(planId: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_plan_result", { planId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupHistoryList(limit: number | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_history_list", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupHistoryGet(id: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_history_get", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupPickFolder() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_pick_folder") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupRevealInFinder(path: string) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_reveal_in_finder", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -3037,6 +3197,10 @@ async networkAppIcon(identityKey: string) : Promise<Result<string | null, AppErr
 
 
 export const events = __makeEvents__<{
+cleanupPlanFinished: CleanupPlanFinished,
+cleanupPlanProgress: CleanupPlanProgress,
+cleanupScanFinished: CleanupScanFinished,
+cleanupScanProgress: CleanupScanProgress,
 clipboardHistoryChanged: ClipboardHistoryChanged,
 clipboardPreferencesChanged: ClipboardPreferencesChanged,
 clipboardStateChanged: ClipboardStateChanged,
@@ -3053,6 +3217,10 @@ petOpenSettings: PetOpenSettings,
 petSettingsChanged: PetSettingsChanged,
 quitRequested: QuitRequested
 }>({
+cleanupPlanFinished: "cleanup-plan-finished",
+cleanupPlanProgress: "cleanup-plan-progress",
+cleanupScanFinished: "cleanup-scan-finished",
+cleanupScanProgress: "cleanup-scan-progress",
 clipboardHistoryChanged: "clipboard-history-changed",
 clipboardPreferencesChanged: "clipboard-preferences-changed",
 clipboardStateChanged: "clipboard-state-changed",
@@ -3214,8 +3382,12 @@ applied_profile_id: string | null;
  */
 deployment_mode: string | null }
 export type CleanupConfirmRequest = { token: string }
+export type CleanupPlanFinished = { plan_id: string; status: string; freed_bytes: number; skipped_bytes: number; failed_bytes: number; completed_items: number; failed_items: number; cancelled: boolean; history_id: string; history_error: string | null; error_message: string | null }
+export type CleanupPlanProgress = { plan_id: string; done_items: number; total_items: number; completed_items: number; skipped_items: number; failed_items: number; freed_bytes: number; current_project: string | null; current_path: string | null }
 export type CleanupPreview = { token: string; affected_entries: number; affected_favorites: number }
 export type CleanupPreviewRequest = { scope: CleanupScope; include_favorites: boolean }
+export type CleanupScanFinished = { job_id: string; scan_id: string; generation: number; state: string; projects: number; candidates: number; incomplete: boolean; permission_denied: number; errors_total: number; elapsed_ms: number; error_message: string | null }
+export type CleanupScanProgress = { job_id: string; scan_id: string; generation: number; phase: string; entries_scanned: number; projects_found: number; candidates_found: number; permission_denied: number; errors_total: number; elapsed_ms: number }
 export type CleanupScope = "older_than_10m" | "older_than_1h" | "older_than_3h" | "older_than_6h" | "older_than_1d" | "before_today" | "older_than_5d" | "older_than_15d" | "older_than_30d" | "last_10m" | "last_1h" | "today" | "all"
 export type ClientChangePreview = { 
 /**

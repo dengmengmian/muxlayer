@@ -1,0 +1,875 @@
+//! Read-only Git worktree analysis.
+//!
+//! R1 never removes worktrees, prunes registrations or deletes branches. Git
+//! is invoked with explicit argument arrays, a sanitized environment
+//! (`GIT_OPTIONAL_LOCKS=0`, no inherited `GIT_DIR`/`GIT_*` overrides, fsmonitor
+//! disabled), hard timeouts and no shell. Paths outside the authorized dev
+//! roots are never inspected beyond Git's own worktree registry output.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::accounting::summarize_dir;
+use crate::proc::{run_command, CmdOutput};
+use crate::protection::ProtectionPolicy;
+use crate::rustmod::stable_id;
+use crate::types::{
+    BuildState, IgnoredEntry, IntegrationLevel, Project, ProjectKind, WorktreeInfo,
+};
+
+const GIT_TIMEOUT_MS: u64 = 5_000;
+
+fn git_env() -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+    for key in ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME"] {
+        if let Some(value) = std::env::var_os(key) {
+            env.push((OsString::from(key), value));
+        }
+    }
+    env.push((OsString::from("LC_ALL"), OsString::from("C")));
+    env.push((OsString::from("GIT_OPTIONAL_LOCKS"), OsString::from("0")));
+    env.push((OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")));
+    env.push((OsString::from("GIT_PAGER"), OsString::from("cat")));
+    env
+}
+
+fn run_git(args: &[&str], cwd: Option<&Path>, timeout_ms: u64) -> CmdOutput {
+    let mut full: Vec<OsString> = vec![
+        OsString::from("-c"),
+        OsString::from("core.fsmonitor=false"),
+        OsString::from("-c"),
+        OsString::from("core.hooksPath=/dev/null"),
+        OsString::from("-c"),
+        OsString::from("core.quotepath=false"),
+    ];
+    full.extend(args.iter().map(OsString::from));
+    run_command(
+        std::ffi::OsStr::new("/usr/bin/git"),
+        &full,
+        cwd,
+        &git_env(),
+        Duration::from_millis(timeout_ms),
+        8 * 1024 * 1024,
+    )
+}
+
+fn git_ok(args: &[&str], cwd: &Path) -> Option<String> {
+    let out = run_git(args, Some(cwd), GIT_TIMEOUT_MS);
+    if out.ok() {
+        Some(out.stdout_lossy().trim().to_string())
+    } else {
+        None
+    }
+}
+
+fn git_version() -> Option<(u32, u32)> {
+    let out = run_git(&["--version"], None, 3_000);
+    if !out.ok() {
+        return None;
+    }
+    let text = out.stdout_lossy();
+    let mut parts = text.split_whitespace();
+    if parts.next()? != "git" || parts.next()? != "version" {
+        return None;
+    }
+    let version = parts.next()?;
+    let mut nums = version.split('.');
+    let major = nums.next()?.parse::<u32>().ok()?;
+    let minor = nums.next()?.parse::<u32>().ok()?;
+    Some((major, minor))
+}
+
+#[derive(Debug, Clone)]
+pub struct RawWorktree {
+    pub path: PathBuf,
+    pub repo_root: PathBuf,
+    pub repo_name: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub is_main: bool,
+    pub locked: bool,
+    pub locked_reason: Option<String>,
+    pub detached: bool,
+    pub prunable: bool,
+    pub dirty_count: u32,
+    pub staged_count: u32,
+    pub untracked_count: u32,
+    pub conflicted_count: u32,
+    pub ignored_total: usize,
+    pub ignored_regen_count: usize,
+    pub ignored_protected: Vec<IgnoredEntry>,
+    pub integration: IntegrationLevel,
+    pub integration_evidence: String,
+    pub base_ref: Option<String>,
+    pub outside_roots: bool,
+    pub accessible: bool,
+    pub git_status_unknown: bool,
+    pub protected_reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawRepo {
+    pub root: PathBuf,
+    pub name: String,
+    pub worktrees: Vec<RawWorktree>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ParsedWorktree {
+    path: String,
+    head: Option<String>,
+    branch: Option<String>,
+    detached: bool,
+    locked: Option<String>,
+    prunable: Option<String>,
+}
+
+fn parse_worktree_records(bytes: &[u8]) -> Vec<ParsedWorktree> {
+    let mut entries: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    for part in bytes.split(|b| *b == 0) {
+        if part.is_empty() {
+            if !cur.is_empty() {
+                entries.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        cur.push(String::from_utf8_lossy(part).to_string());
+    }
+    if !cur.is_empty() {
+        entries.push(cur);
+    }
+    let mut out = Vec::new();
+    for entry in entries {
+        let mut parsed = ParsedWorktree::default();
+        for line in entry {
+            if let Some(rest) = line.strip_prefix("worktree ") {
+                parsed.path = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("HEAD ") {
+                parsed.head = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("branch ") {
+                parsed.branch = Some(rest.trim().to_string());
+            } else if line == "detached" {
+                parsed.detached = true;
+            } else if let Some(rest) = line.strip_prefix("locked") {
+                parsed.locked = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("prunable") {
+                parsed.prunable = Some(rest.trim().to_string());
+            }
+        }
+        if !parsed.path.is_empty() {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
+fn parse_worktree_records_plain(text: &str) -> Vec<ParsedWorktree> {
+    let mut out = Vec::new();
+    for block in text.split("\n\n") {
+        let mut parsed = ParsedWorktree::default();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("worktree ") {
+                parsed.path = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("HEAD ") {
+                parsed.head = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("branch ") {
+                parsed.branch = Some(rest.trim().to_string());
+            } else if line == "detached" {
+                parsed.detached = true;
+            } else if let Some(rest) = line.strip_prefix("locked") {
+                parsed.locked = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("prunable") {
+                parsed.prunable = Some(rest.trim().to_string());
+            }
+        }
+        if !parsed.path.is_empty() {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
+fn is_regen_ignored(path: &str) -> bool {
+    const REGEN: &[&str] = &[
+        "target",
+        "node_modules",
+        ".build",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        "coverage",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".gradle",
+        ".dart_tool",
+        ".cache",
+        "deriveddata",
+        "bin",
+        "obj",
+    ];
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .any(|seg| REGEN.contains(&seg.to_ascii_lowercase().as_str()))
+}
+
+fn is_safe_relative(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains('\0')
+        && rel.split('/').all(|seg| seg != ".." && seg != ".")
+}
+
+fn protected_entry_size(worktree: &Path, rel: &str) -> (u64, u64) {
+    if !is_safe_relative(rel) {
+        return (0, 0);
+    }
+    let full = worktree.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&full) else {
+        return (0, 0);
+    };
+    if meta.file_type().is_file() {
+        let size = meta.len();
+        let alloc = {
+            use std::os::unix::fs::MetadataExt;
+            meta.blocks().saturating_mul(512)
+        };
+        (alloc, size)
+    } else if meta.file_type().is_dir() {
+        let summary = summarize_dir(&full, &|_| false);
+        (summary.size.allocated_bytes, summary.size.logical_bytes)
+    } else {
+        (0, 0)
+    }
+}
+
+struct StatusSummary {
+    dirty: u32,
+    staged: u32,
+    untracked: u32,
+    conflicted: u32,
+    ignored_total: usize,
+    ignored_regen: usize,
+    ignored_protected: Vec<IgnoredEntry>,
+    status_unknown: bool,
+}
+
+fn parse_status_z(bytes: &[u8], worktree: &Path, policy: &ProtectionPolicy) -> StatusSummary {
+    let mut dirty = 0u32;
+    let mut staged = 0u32;
+    let mut untracked = 0u32;
+    let mut conflicted = 0u32;
+    let mut ignored_total = 0usize;
+    let mut ignored_regen = 0usize;
+    let mut ignored_protected = Vec::new();
+    let mut status_unknown = false;
+    for record in bytes.split(|b| *b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(record);
+        if line.starts_with("# ") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("? ") {
+            untracked += 1;
+            if policy.is_protected(&worktree.join(rest)).is_some() {
+                let (alloc, size) = protected_entry_size(worktree, rest);
+                let name = rest.rsplit('/').next().unwrap_or(rest).to_string();
+                ignored_protected.push(IgnoredEntry {
+                    path: rest.to_string(),
+                    name,
+                    allocated_bytes: alloc,
+                    size_bytes: size,
+                    protected: true,
+                    reason: Some("受保护的本地文件（未跟踪）".to_string()),
+                });
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("! ") {
+            ignored_total += 1;
+            let trimmed = rest.trim_end_matches('/');
+            // Protection rules always win over the regenerable-name heuristic:
+            // an ignored `target/secret.pem` or `build/.env` is still protected.
+            let rule_reason = is_safe_relative(trimmed)
+                .then(|| policy.is_protected(&worktree.join(trimmed)))
+                .flatten();
+            if rule_reason.is_none() && is_regen_ignored(trimmed) {
+                ignored_regen += 1;
+            } else {
+                let (alloc, size) = protected_entry_size(worktree, trimmed);
+                let name = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
+                ignored_protected.push(IgnoredEntry {
+                    path: trimmed.to_string(),
+                    name,
+                    allocated_bytes: alloc,
+                    size_bytes: size,
+                    protected: true,
+                    reason: Some(match rule_reason {
+                        Some(reason) => format!("命中保护规则：{reason}"),
+                        None => "无法确认是否可再生，按保护处理".to_string(),
+                    }),
+                });
+            }
+            continue;
+        }
+        if line.starts_with('1') || line.starts_with('2') {
+            let mut parts = line.split([' ', '\t']);
+            let _kind = parts.next();
+            let xy = parts.next().unwrap_or("..");
+            let bytes = xy.as_bytes();
+            let x = bytes.first().copied().unwrap_or(b'.');
+            let y = bytes.get(1).copied().unwrap_or(b'.');
+            if x != b'.' {
+                staged += 1;
+            }
+            if y != b'.' {
+                dirty += 1;
+            }
+            continue;
+        }
+        if line.starts_with('u') {
+            conflicted += 1;
+            staged += 1;
+            dirty += 1;
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+    }
+    let _ = &mut status_unknown;
+    StatusSummary {
+        dirty,
+        staged,
+        untracked,
+        conflicted,
+        ignored_total,
+        ignored_regen,
+        ignored_protected,
+        status_unknown,
+    }
+}
+
+struct BaseChoice {
+    rev: String,
+    display: String,
+}
+
+fn pick_base(worktree: &Path) -> Option<BaseChoice> {
+    if let Some(origin_head) = git_ok(
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+        worktree,
+    ) {
+        if !origin_head.is_empty()
+            && git_ok(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{origin_head}^{{commit}}"),
+                ],
+                worktree,
+            )
+            .is_some()
+        {
+            return Some(BaseChoice {
+                rev: origin_head.clone(),
+                display: origin_head,
+            });
+        }
+    }
+    for name in ["main", "master"] {
+        if git_ok(
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
+            worktree,
+        )
+        .is_some()
+        {
+            return Some(BaseChoice {
+                rev: format!("refs/heads/{name}"),
+                display: name.to_string(),
+            });
+        }
+    }
+    None
+}
+
+fn determine_integration(
+    worktree: &Path,
+    branch_full: &Option<String>,
+) -> (IntegrationLevel, String, Option<String>) {
+    let Some(branch) = branch_full else {
+        return (
+            IntegrationLevel::Unknown,
+            "分离 HEAD（detached）或无分支信息".to_string(),
+            None,
+        );
+    };
+    let Some(base) = pick_base(worktree) else {
+        return (
+            IntegrationLevel::Unknown,
+            "无法确定基准分支（无 origin/HEAD、main 或 master）".to_string(),
+            None,
+        );
+    };
+    if branch == &base.rev {
+        return (
+            IntegrationLevel::Integrated,
+            format!("当前分支即基准分支（{}）", base.display),
+            Some(base.display),
+        );
+    }
+    let out = run_git(
+        &["merge-base", "--is-ancestor", branch, &base.rev],
+        Some(worktree),
+        GIT_TIMEOUT_MS,
+    );
+    if out.spawn_error.is_some() || out.timed_out {
+        return (
+            IntegrationLevel::Unknown,
+            "无法确认合并状态（git 命令失败或超时）".to_string(),
+            Some(base.display),
+        );
+    }
+    match out.status {
+        Some(0) => (
+            IntegrationLevel::Integrated,
+            format!("分支尖端是 {} 的祖先（ancestry，明确已集成）", base.display),
+            Some(base.display),
+        ),
+        Some(1) => {
+            // Suspect content-only evidence. Never upgrades to integrated.
+            if let (Some(t1), Some(t2)) = (
+                git_ok(&["rev-parse", &format!("{branch}^{{tree}}")], worktree),
+                git_ok(&["rev-parse", &format!("{}^{{tree}}", base.rev)], worktree),
+            ) {
+                if !t1.is_empty() && t1 == t2 {
+                    return (
+                        IntegrationLevel::Suspect,
+                        format!(
+                            "树对象与 {} 一致（仅内容证据，需人工审查，不自动处理）",
+                            base.display
+                        ),
+                        Some(base.display),
+                    );
+                }
+            }
+            if let Some(cherry) = git_ok(&["cherry", &base.rev, branch], worktree) {
+                let lines: Vec<&str> = cherry
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !lines.is_empty() && lines.iter().all(|l| l.starts_with('-')) {
+                    return (
+                        IntegrationLevel::Suspect,
+                        format!(
+                            "patch-id 与 {} 上的提交等价（仅内容证据，需人工审查，不自动处理）",
+                            base.display
+                        ),
+                        Some(base.display),
+                    );
+                }
+            }
+            (
+                IntegrationLevel::Unmerged,
+                format!("存在未合并到 {} 的提交", base.display),
+                Some(base.display),
+            )
+        }
+        _ => (
+            IntegrationLevel::Unknown,
+            "无法确认合并状态（git merge-base 失败）".to_string(),
+            Some(base.display),
+        ),
+    }
+}
+
+/// Discover repositories and their worktrees from read-only Git queries.
+pub fn discover_worktrees(
+    repo_dirs: &[PathBuf],
+    roots: &[PathBuf],
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    errors: &mut Vec<String>,
+) -> Vec<RawRepo> {
+    let Some((major, minor)) = git_version() else {
+        errors.push("无法读取 git 版本，Worktree 分析标记为未知".to_string());
+        return Vec::new();
+    };
+    if (major, minor) < (2, 43) {
+        errors.push(format!(
+            "git 版本 {major}.{minor} 低于已验证的 2.43，Worktree 只读分析已跳过"
+        ));
+        return Vec::new();
+    }
+    let mut seen_repos: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<RawRepo> = Vec::new();
+    for repo_dir in repo_dirs {
+        if cancel() {
+            break;
+        }
+        let cwd = crate::rustmod::canon_path(repo_dir);
+        if !cwd.is_dir() {
+            continue;
+        }
+        let z_out = run_git(
+            &["worktree", "list", "--porcelain", "-z"],
+            Some(&cwd),
+            GIT_TIMEOUT_MS,
+        );
+        let records = if z_out.ok() {
+            parse_worktree_records(&z_out.stdout)
+        } else if z_out.timed_out || z_out.spawn_error.is_some() {
+            errors.push(format!(
+                "git worktree list 失败（{}）：{:.200}",
+                cwd.display(),
+                z_out.stderr_lossy().trim()
+            ));
+            continue;
+        } else {
+            let plain = run_git(
+                &["worktree", "list", "--porcelain"],
+                Some(&cwd),
+                GIT_TIMEOUT_MS,
+            );
+            if plain.ok() {
+                parse_worktree_records_plain(&plain.stdout_lossy())
+            } else {
+                errors.push(format!(
+                    "git worktree list 失败（{}）：{:.200}",
+                    cwd.display(),
+                    plain.stderr_lossy().trim()
+                ));
+                continue;
+            }
+        };
+        if records.is_empty() {
+            continue;
+        }
+        let main_path = crate::rustmod::canon_path(Path::new(&records[0].path));
+        let key = main_path.to_string_lossy().to_string();
+        if !seen_repos.insert(key) {
+            continue;
+        }
+        let repo_name = main_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| main_path.to_string_lossy().to_string());
+        let mut worktrees: Vec<RawWorktree> = Vec::new();
+        for (idx, rec) in records.iter().enumerate() {
+            if cancel() {
+                break;
+            }
+            let path = crate::rustmod::canon_path(Path::new(&rec.path));
+            let is_main = idx == 0 || path == main_path;
+            let outside_roots = !crate::rustmod::path_within_roots(&path, roots);
+            let accessible = if outside_roots {
+                false
+            } else {
+                match fs::metadata(&path) {
+                    Ok(meta) => meta.is_dir() && fs::read_dir(&path).is_ok(),
+                    Err(_) => false,
+                }
+            };
+            let branch_full = rec.branch.clone();
+            let branch_short = branch_full
+                .as_deref()
+                .and_then(|b| b.strip_prefix("refs/heads/"))
+                .map(|s| s.to_string());
+            let mut protected_reasons: Vec<String> = Vec::new();
+            if is_main {
+                protected_reasons.push("主工作树，不移除".to_string());
+            }
+            if rec.locked.is_some() {
+                protected_reasons.push("已锁定".to_string());
+            }
+            if rec.detached || branch_full.is_none() {
+                protected_reasons.push("分离 HEAD（detached）".to_string());
+            }
+            if rec.prunable.is_some() {
+                protected_reasons.push("失效的 Worktree 注册记录（不自动 prune）".to_string());
+            }
+            if let Some(reason) = policy.is_protected(&path) {
+                protected_reasons.push(format!("命中保护规则：{reason}"));
+            }
+            if outside_roots {
+                protected_reasons.push("工作树路径不在授权扫描范围内，未读取内容".to_string());
+            }
+            let mut status_unknown = false;
+            let mut status = StatusSummary {
+                dirty: 0,
+                staged: 0,
+                untracked: 0,
+                conflicted: 0,
+                ignored_total: 0,
+                ignored_regen: 0,
+                ignored_protected: Vec::new(),
+                status_unknown: true,
+            };
+            let (integration, integration_evidence, base_ref) = if accessible {
+                let st_out = run_git(
+                    &[
+                        "status",
+                        "--porcelain=v2",
+                        "--branch",
+                        "--ignored=matching",
+                        "--untracked-files=all",
+                        "--no-renames",
+                        "-z",
+                    ],
+                    Some(&path),
+                    GIT_TIMEOUT_MS,
+                );
+                if st_out.ok() {
+                    status = parse_status_z(&st_out.stdout, &path, policy);
+                    status.status_unknown = false;
+                } else {
+                    status_unknown = true;
+                    protected_reasons.push("Git 状态无法确认".to_string());
+                }
+                determine_integration(&path, &branch_full)
+            } else {
+                status_unknown = true;
+                (
+                    IntegrationLevel::Unknown,
+                    "工作树不可访问或不在授权扫描范围，状态未知".to_string(),
+                    None,
+                )
+            };
+            if status.dirty > 0 {
+                protected_reasons.push(format!("未提交修改 {} 处", status.dirty));
+            }
+            if status.staged > 0 {
+                protected_reasons.push(format!("暂存区修改 {} 处", status.staged));
+            }
+            if status.untracked > 0 {
+                protected_reasons.push(format!("未跟踪文件 {} 个", status.untracked));
+            }
+            if status.conflicted > 0 {
+                protected_reasons.push(format!("冲突 {} 处", status.conflicted));
+            }
+            if !status.ignored_protected.is_empty() {
+                let names: Vec<String> = status
+                    .ignored_protected
+                    .iter()
+                    .take(6)
+                    .map(|e| e.path.clone())
+                    .collect();
+                protected_reasons.push(format!(
+                    "含受保护本地文件（{}）：{}",
+                    status.ignored_protected.len(),
+                    names.join(", ")
+                ));
+            }
+            match integration {
+                IntegrationLevel::Suspect => protected_reasons
+                    .push("疑似已集成（仅内容证据，需人工审查，不移除）".to_string()),
+                IntegrationLevel::Unmerged => {
+                    protected_reasons.push("存在未合并提交，不移除".to_string())
+                }
+                IntegrationLevel::Unknown => protected_reasons.push("合并状态无法确认".to_string()),
+                IntegrationLevel::Integrated => {}
+            }
+            if !accessible {
+                protected_reasons.push("目录不可访问".to_string());
+            }
+            worktrees.push(RawWorktree {
+                path,
+                repo_root: main_path.clone(),
+                repo_name: repo_name.clone(),
+                name: Path::new(&rec.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| rec.path.clone()),
+                branch: branch_short,
+                head: rec.head.clone(),
+                is_main,
+                locked: rec.locked.is_some(),
+                locked_reason: rec.locked.clone().filter(|s| !s.is_empty()),
+                detached: rec.detached || branch_full.is_none(),
+                prunable: rec.prunable.is_some(),
+                dirty_count: status.dirty,
+                staged_count: status.staged,
+                untracked_count: status.untracked,
+                conflicted_count: status.conflicted,
+                ignored_total: status.ignored_total,
+                ignored_regen_count: status.ignored_regen,
+                ignored_protected: status.ignored_protected,
+                integration,
+                integration_evidence,
+                base_ref,
+                outside_roots,
+                accessible,
+                git_status_unknown: status_unknown,
+                protected_reasons,
+            });
+        }
+        // main worktree first, then deterministic path order
+        worktrees.sort_by(|a, b| b.is_main.cmp(&a.is_main).then_with(|| a.path.cmp(&b.path)));
+        out.push(RawRepo {
+            root: main_path,
+            name: repo_name,
+            worktrees,
+        });
+    }
+    out.sort_by(|a, b| a.root.cmp(&b.root));
+    out
+}
+
+/// Attach project sizes/cleanable data to raw worktrees and annotate projects
+/// with repo/branch/worktree identity. Paths outside authorized roots never get
+/// sizes or cleanable candidates.
+pub fn attach_worktrees(
+    raw_repos: Vec<RawRepo>,
+    projects: &mut [Project],
+    policy: &ProtectionPolicy,
+    roots: &[PathBuf],
+) -> Vec<WorktreeInfo> {
+    let mut out = Vec::new();
+    for repo in raw_repos {
+        for raw in repo.worktrees {
+            let path_str = crate::rustmod::display_path(&raw.path);
+            let project_idx = projects.iter().position(|p| p.path == path_str);
+            let project = project_idx.map(|i| &mut projects[i]);
+            let mut protected_reasons = raw.protected_reasons.clone();
+            let (
+                id,
+                project_id,
+                total,
+                build,
+                source,
+                other,
+                cleanable,
+                candidates,
+                is_rust,
+                build_state,
+                building,
+            ) = if let Some(p) = project {
+                p.repo = Some(raw.repo_name.clone());
+                p.branch = raw.branch.clone();
+                p.head = raw.head.clone();
+                p.is_worktree = true;
+                p.main_worktree = raw.is_main;
+                p.is_git = true;
+                if !p.kinds.contains(&ProjectKind::Git) {
+                    p.kinds.push(ProjectKind::Git);
+                }
+                let is_rust = p.kinds.contains(&ProjectKind::Rust);
+                let (build_state, building) = if is_rust {
+                    let st = p
+                        .rust
+                        .as_ref()
+                        .map(|r| r.build_state)
+                        .unwrap_or(BuildState::Unknown);
+                    (st, st == BuildState::Building)
+                } else {
+                    (BuildState::NotApplicable, false)
+                };
+                if building {
+                    protected_reasons.push("正在编译，暂不可清理构建缓存".to_string());
+                }
+                if raw.accessible && !raw.outside_roots && !p.protected_reasons.is_empty() {
+                    // project-level reasons are surfaced on the project card
+                }
+                (
+                    raw_id(&raw.path),
+                    Some(p.id.clone()),
+                    p.total_bytes,
+                    p.build_bytes,
+                    p.source_bytes,
+                    p.other_bytes.saturating_add(p.deps_bytes),
+                    p.cleanable_bytes,
+                    p.cleanable_count,
+                    is_rust,
+                    build_state,
+                    building,
+                )
+            } else {
+                let is_rust = false;
+                (
+                    raw_id(&raw.path),
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    is_rust,
+                    BuildState::Unknown,
+                    false,
+                )
+            };
+            let _ = (policy, roots);
+            out.push(WorktreeInfo {
+                id,
+                project_id,
+                repo_root: crate::rustmod::display_path(&raw.repo_root),
+                repo_name: raw.repo_name,
+                path: path_str,
+                name: raw.name,
+                branch: raw.branch,
+                head: raw.head,
+                is_main: raw.is_main,
+                locked: raw.locked,
+                locked_reason: raw.locked_reason,
+                detached: raw.detached,
+                prunable: raw.prunable,
+                dirty_count: raw.dirty_count,
+                staged_count: raw.staged_count,
+                untracked_count: raw.untracked_count,
+                conflicted_count: raw.conflicted_count,
+                ignored_total: raw.ignored_total,
+                ignored_protected: raw.ignored_protected,
+                ignored_regen_count: raw.ignored_regen_count,
+                integration: raw.integration,
+                integration_evidence: raw.integration_evidence,
+                base_ref: raw.base_ref,
+                git_status_unknown: raw.git_status_unknown,
+                active_agent: "unknown".to_string(),
+                building,
+                build_state,
+                outside_roots: raw.outside_roots,
+                accessible: raw.accessible,
+                total_bytes: total,
+                build_bytes: build,
+                source_bytes: source,
+                other_bytes: other,
+                build_cleanable_bytes: cleanable,
+                build_candidates: candidates,
+                protected_reasons,
+                is_rust,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.repo_name
+            .cmp(&b.repo_name)
+            .then_with(|| b.is_main.cmp(&a.is_main))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    out
+}
+
+fn raw_id(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    stable_id("d", path.as_os_str().as_bytes())
+}

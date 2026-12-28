@@ -10,6 +10,8 @@ pub mod agent_gateway;
 #[cfg(feature = "desktop")]
 mod app;
 #[cfg(feature = "desktop")]
+pub mod cleanup;
+#[cfg(feature = "desktop")]
 pub mod clipboard;
 pub mod compat;
 #[cfg(feature = "desktop")]
@@ -60,6 +62,10 @@ use app::commands;
 use app::events::{PetClickThroughChanged, PetMemoryReset, PetOpenGateway, PetOpenLogs};
 #[cfg(feature = "desktop")]
 use app::state::AppState;
+#[cfg(feature = "desktop")]
+use cleanup::events::{
+    CleanupPlanFinished, CleanupPlanProgress, CleanupScanFinished, CleanupScanProgress,
+};
 #[cfg(feature = "desktop")]
 use models::gateway::GatewayRuntimeState;
 
@@ -498,6 +504,27 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_ai_view,
             commands::network_installed_apps,
             commands::network_app_icon,
+            // Cleanup Center (R1)
+            commands::cleanup_dev_roots_get,
+            commands::cleanup_dev_roots_set,
+            commands::cleanup_settings_get,
+            commands::cleanup_settings_set,
+            commands::cleanup_protections_list,
+            commands::cleanup_protections_add,
+            commands::cleanup_protections_remove,
+            commands::cleanup_scan_start,
+            commands::cleanup_scan_cancel,
+            commands::cleanup_scan_status,
+            commands::cleanup_scan_result,
+            commands::cleanup_rust_probe,
+            commands::cleanup_plan_create,
+            commands::cleanup_plan_execute,
+            commands::cleanup_plan_cancel,
+            commands::cleanup_plan_result,
+            commands::cleanup_history_list,
+            commands::cleanup_history_get,
+            commands::cleanup_pick_folder,
+            commands::cleanup_reveal_in_finder,
         ])
         // tauri-specta removes the placeholder Channel type when registering events.
         .events(collect_events![
@@ -516,6 +543,10 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             ClipboardHistoryChanged,
             ClipboardStateChanged,
             ClipboardPreferencesChanged,
+            CleanupScanProgress,
+            CleanupScanFinished,
+            CleanupPlanProgress,
+            CleanupPlanFinished,
         ])
 }
 
@@ -579,6 +610,8 @@ mod specta_export_tests {
             "Skill",
             "McpServer",
             "AppError",
+            "CleanupScanProgress",
+            "CleanupPlanFinished",
         ] {
             assert!(content.contains(ty), "missing type {ty}");
         }
@@ -604,6 +637,9 @@ mod specta_export_tests {
             "runHealthCheck",
             "listModelPricing",
             "detectCodexConfig",
+            "cleanupScanStart",
+            "cleanupPlanCreate",
+            "cleanupHistoryList",
         ] {
             assert!(content.contains(cmd), "missing command {cmd}");
         }
@@ -860,8 +896,21 @@ pub fn run() {
             }
             let health_probe_db = state.db.clone();
             let cost_alert_db = state.db.clone();
+            let cleanup_pool = state.db.clone();
             app.manage(state);
             app.manage(app::quit::QuitGuard::default());
+            {
+                match cleanup::CleanupManager::new(
+                    app.handle().clone(),
+                    cleanup_pool,
+                    app_data_dir.clone(),
+                ) {
+                    Ok(manager) => {
+                        app.manage(manager);
+                    }
+                    Err(e) => eprintln!("[cleanup] failed to initialize: {}", e.message),
+                }
+            }
 
             // Network Center service. Opening never starts a listener or
             // changes the system network; it only recovers a stale system

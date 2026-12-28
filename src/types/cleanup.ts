@@ -1,0 +1,439 @@
+// Cleanup Center wire types. Mirrors the serde JSON produced by
+// `crates/muxlayer-cleanup` (fields camelCase, enum values snake_case) parsed
+// from JSON-string command payloads in cleanupApi.ts.
+
+export type ProjectKind =
+  | "rust"
+  | "node"
+  | "go"
+  | "python"
+  | "swift"
+  | "git"
+  | "other";
+
+export type BuildState = "idle" | "building" | "unknown" | "not_applicable";
+export type RowStatus =
+  | "cleanable"
+  | "stat"
+  | "protected"
+  | "blocked"
+  | "unknown";
+export type RowKind =
+  | "incremental_unit"
+  | "fingerprint"
+  | "deps"
+  | "build"
+  | "doc"
+  | "examples"
+  | "binary"
+  | "unknown";
+export type ProjectStatus =
+  | "cleanable"
+  | "building"
+  | "protected"
+  | "unknown"
+  | "idle";
+export type ScanState = "running" | "completed" | "cancelled" | "failed";
+export type PlanState =
+  | "pending"
+  | "running"
+  | "completed"
+  | "partially_completed"
+  | "cancelled"
+  | "failed"
+  | "expired"
+  | "recovery_required";
+export type OutcomeStatus =
+  | "completed"
+  | "partially_completed"
+  | "skipped"
+  | "blocked"
+  | "failed"
+  | "cancelled";
+export type IntegrationLevel =
+  | "integrated"
+  | "suspect"
+  | "unmerged"
+  | "unknown";
+
+export interface RustRow {
+  id: string;
+  candidateId: string | null;
+  kind: RowKind;
+  name: string;
+  path: string;
+  profile: string;
+  triple: string | null;
+  status: RowStatus;
+  allocatedBytes: number;
+  reclaimableBytes: number;
+  sharedHardlinkBytes: number;
+  logicalBytes: number;
+  files: number;
+  newestMtimeMs: number | null;
+  reasons: string[];
+  defaultSelected: boolean;
+}
+
+export interface RustProfile {
+  dir: string;
+  label: string;
+  triple: string | null;
+  lockPath: string;
+  targetLockPath: string | null;
+  buildState: BuildState;
+  buildStateReasons: string[];
+  incrementalBytes: number;
+  fingerprintBytes: number;
+  depsBytes: number;
+  buildBytes: number;
+  docBytes: number;
+  examplesBytes: number;
+  binaryBytes: number;
+  unknownBytes: number;
+  cleanableBytes: number;
+  cleanableCount: number;
+  rows: RustRow[];
+}
+
+export interface RustAnalysis {
+  manifestPath: string;
+  workspaceRoot: string;
+  targetDir: string | null;
+  buildDir: string | null;
+  sameDir: boolean;
+  shared: boolean;
+  outsideAuthorized: boolean;
+  buildState: BuildState;
+  buildStateReasons: string[];
+  cargoVersion: string;
+  cargoVersionVerified: boolean;
+  error: string | null;
+  profiles: RustProfile[];
+  cleanableBytes: number;
+  cleanableCount: number;
+  customDir: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  root: string;
+  kind: ProjectKind;
+  kinds: ProjectKind[];
+  isWorkspace: boolean;
+  isGit: boolean;
+  isWorktree: boolean;
+  mainWorktree: boolean;
+  repo: string | null;
+  branch: string | null;
+  head: string | null;
+  totalBytes: number;
+  buildBytes: number;
+  sourceBytes: number;
+  depsBytes: number;
+  otherBytes: number;
+  cleanableBytes: number;
+  cleanableCount: number;
+  protectedBytes: number;
+  activityMs: number | null;
+  status: ProjectStatus;
+  statusReasons: string[];
+  protectedReasons: string[];
+  rust: RustAnalysis | null;
+}
+
+export interface IgnoredEntry {
+  path: string;
+  name: string;
+  allocatedBytes: number;
+  sizeBytes: number;
+  protected: boolean;
+  reason: string | null;
+}
+
+export interface WorktreeInfo {
+  id: string;
+  projectId: string | null;
+  repoRoot: string;
+  repoName: string;
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  isMain: boolean;
+  locked: boolean;
+  lockedReason: string | null;
+  detached: boolean;
+  prunable: boolean;
+  dirtyCount: number;
+  stagedCount: number;
+  untrackedCount: number;
+  conflictedCount: number;
+  ignoredTotal: number;
+  ignoredProtected: IgnoredEntry[];
+  ignoredRegenCount: number;
+  integration: IntegrationLevel;
+  integrationEvidence: string;
+  baseRef: string | null;
+  gitStatusUnknown: boolean;
+  activeAgent: string;
+  building: boolean;
+  buildState: BuildState;
+  outsideRoots: boolean;
+  accessible: boolean;
+  totalBytes: number;
+  buildBytes: number;
+  sourceBytes: number;
+  otherBytes: number;
+  buildCleanableBytes: number;
+  buildCandidates: number;
+  protectedReasons: string[];
+  isRust: boolean;
+}
+
+export interface ScanErrors {
+  permissionDenied: number;
+  notFound: number;
+  other: number;
+  metadataFailed: number;
+  samples: { path: string; kind: string; message: string }[];
+  truncated: boolean;
+}
+
+export interface ScanTotals {
+  projects: number;
+  totalBytes: number;
+  buildBytes: number;
+  cleanableBytes: number;
+  cleanableCandidates: number;
+  buildingProjects: number;
+  protectedProjects: number;
+  worktrees: number;
+}
+
+export interface ScanSnapshot {
+  scanId: string;
+  generation: number;
+  createdAtMs: number;
+  durationMs: number;
+  state: ScanState;
+  roots: string[];
+  projects: Project[];
+  worktrees: WorktreeInfo[];
+  errors: ScanErrors;
+  incomplete: boolean;
+  totals: ScanTotals;
+}
+
+export interface ScanStatusView {
+  scanId: string | null;
+  generation: number;
+  state: ScanState;
+  phase: string;
+  entriesScanned: number;
+  projectsFound: number;
+  candidatesFound: number;
+  permissionDenied: number;
+  errorsTotal: number;
+  startedAtMs: number;
+  finishedAtMs: number | null;
+  elapsedMs: number;
+  incomplete: boolean;
+  errorMessage: string | null;
+}
+
+export interface CleanupSettingsView {
+  devRoots: string[];
+  keepDays: number;
+  scanConcurrency: number;
+  planTtlMinutes: number;
+  lastScanAtMs: number | null;
+  lastScanState: string | null;
+}
+
+export interface CleanupSettingsInput {
+  keepDays?: number;
+  scanConcurrency?: number;
+  planTtlMinutes?: number;
+}
+
+export interface ProtectionRule {
+  id: string;
+  kind: string;
+  value: string;
+  note: string | null;
+}
+
+export interface BuiltinProtectionView {
+  id: string;
+  kind: string;
+  value: string;
+  note: string;
+}
+
+export interface ProtectionsView {
+  user: ProtectionRule[];
+  builtin: BuiltinProtectionView[];
+}
+
+export interface PlanItemView {
+  candidateId: string;
+  projectId: string;
+  projectName: string;
+  profileLabel: string;
+  triple: string | null;
+  unitPath: string;
+  profileDir: string;
+  allocatedBytes: number;
+  reclaimableBytes: number;
+  sharedHardlinkBytes: number;
+  files: number;
+  newestMtimeMs: number;
+  action: string;
+  affected: string;
+}
+
+export interface PlanSkip {
+  candidateId: string;
+  projectName: string;
+  path: string;
+  reasonCode: string;
+  reason: string;
+}
+
+export interface PlanView {
+  id: string;
+  scanId: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  confirmToken: string;
+  items: PlanItemView[];
+  skipped: PlanSkip[];
+  totals: { itemCount: number; freedBytes: number };
+}
+
+export interface ItemOutcome {
+  candidateId: string;
+  projectId: string;
+  projectName: string;
+  profileLabel: string;
+  triple: string | null;
+  unitPath: string;
+  profileDir: string;
+  status: OutcomeStatus;
+  reasonCode: string | null;
+  reason: string | null;
+  freedBytes: number;
+  plannedBytes: number;
+  allocatedBytes: number;
+  filesDeleted: number;
+  filesRemaining: number;
+  sharedHardlinkBytes: number;
+}
+
+export interface ExecTotals {
+  total: number;
+  processed: number;
+  completed: number;
+  partiallyCompleted: number;
+  skipped: number;
+  blocked: number;
+  failed: number;
+  cancelled: number;
+  deletedCount: number;
+  freedBytes: number;
+  plannedBytes: number;
+  skippedBytes: number;
+  failedBytes: number;
+  sharedHardlinkBytes: number;
+  observedVolumeDeltaBytes: number | null;
+  volumeBeforeBytes: number | null;
+  volumeAfterBytes: number | null;
+}
+
+export interface ExecutionResultView {
+  planId: string;
+  status: PlanState;
+  startedAtMs: number;
+  finishedAtMs: number;
+  outcomes: ItemOutcome[];
+  totals: ExecTotals;
+  historyError: string | null;
+  errorMessage: string | null;
+}
+
+export interface HistorySummary {
+  id: string;
+  kind: string;
+  status: string;
+  startedAt: string;
+  finishedAt: string | null;
+  itemsTotal: number;
+  itemsCompleted: number;
+  itemsSkipped: number;
+  itemsFailed: number;
+  freedBytes: number;
+  skippedBytes: number;
+  failedBytes: number;
+  observedVolumeDeltaBytes: number | null;
+  hardlinkSharedBytes: number;
+  summary: string | null;
+}
+
+export interface HistoryItemView {
+  seq: number;
+  candidateId: string;
+  projectName: string;
+  profileLabel: string;
+  path: string;
+  status: string;
+  freedBytes: number;
+  plannedBytes: number;
+  filesDeleted: number;
+  reasonCode: string | null;
+  reason: string | null;
+}
+
+export interface HistoryDetail {
+  summary: HistorySummary;
+  items: HistoryItemView[];
+}
+
+/** Cleanable incremental session rows of a project (single source of truth). */
+export function cleanableRows(project: Project | null | undefined): RustRow[] {
+  if (!project?.rust) return [];
+  return project.rust.profiles.flatMap((profile) =>
+    profile.rows.filter(
+      (row) =>
+        row.kind === "incremental_unit" &&
+        row.status === "cleanable" &&
+        row.candidateId !== null
+    )
+  );
+}
+
+export function candidateIdsForProject(
+  project: Project | null | undefined
+): string[] {
+  return cleanableRows(project).map((row) => row.candidateId as string);
+}
+
+export function findProjectById(
+  scan: ScanSnapshot | null,
+  id: string | null | undefined
+): Project | null {
+  if (!scan || !id) return null;
+  return scan.projects.find((project) => project.id === id) ?? null;
+}
+
+export function candidateRowById(
+  project: Project | null | undefined,
+  candidateId: string
+): RustRow | null {
+  return (
+    cleanableRows(project).find((row) => row.candidateId === candidateId) ??
+    null
+  );
+}

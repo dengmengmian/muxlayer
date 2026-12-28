@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Bot,
+  Brush,
   ChartSpline,
   Cpu,
   Box,
@@ -27,6 +28,7 @@ export const PRIMARY_NAV: readonly NavEntry[] = [
   { to: "/agents", labelKey: "shell.agents", icon: Bot },
   { to: "/extensions", labelKey: "shell.extensions", icon: Blocks },
   { to: "/network/proxy", labelKey: "shell.network", icon: Network },
+  { to: "/cleanup", labelKey: "cleanup.title", icon: Brush },
 ];
 
 export const CLIENTS_NAV = {

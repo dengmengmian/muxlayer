@@ -39,7 +39,7 @@ describe("Sidebar", () => {
     } as never);
   });
 
-  it("keeps seven primary destinations and direct access to tools and settings", () => {
+  it("keeps eight primary destinations and direct access to tools and settings", () => {
     renderWithProviders(<Sidebar />);
     expect(
       screen.getAllByRole("link").map((link) => link.getAttribute("href"))
@@ -51,6 +51,7 @@ describe("Sidebar", () => {
       "/agents",
       "/extensions",
       "/network/proxy",
+      "/cleanup",
       "/clients",
       "/settings",
     ]);

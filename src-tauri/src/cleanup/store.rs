@@ -1,0 +1,782 @@
+//! SQLite persistence for Cleanup Center (settings, protection rules,
+//! operation history). Reuses the existing `agentgate.db` pool and additive
+//! tables created in `storage::migrations`. Only metadata is stored — never
+//! file contents, secrets, `.env` data or agent sessions.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::errors::AppError;
+
+use muxlayer_cleanup::fs_safety::normalize_absolute;
+use muxlayer_cleanup::protection::lexical_normalize;
+use muxlayer_cleanup::types::{ExecReport, Plan, PlanState, ProtectionRule};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSettings {
+    pub dev_roots: Vec<String>,
+    pub keep_days: u32,
+    pub scan_concurrency: u32,
+    pub plan_ttl_minutes: u32,
+}
+
+impl Default for CleanupSettings {
+    fn default() -> Self {
+        Self {
+            dev_roots: Vec::new(),
+            keep_days: 7,
+            scan_concurrency: 2,
+            plan_ttl_minutes: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySummary {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub items_total: u32,
+    pub items_completed: u32,
+    pub items_skipped: u32,
+    pub items_failed: u32,
+    pub freed_bytes: u64,
+    pub skipped_bytes: u64,
+    pub failed_bytes: u64,
+    pub observed_volume_delta_bytes: Option<i64>,
+    pub hardlink_shared_bytes: u64,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItemView {
+    pub seq: u32,
+    pub candidate_id: String,
+    pub project_name: String,
+    pub profile_label: String,
+    pub path: String,
+    pub status: String,
+    pub freed_bytes: u64,
+    pub planned_bytes: u64,
+    pub files_deleted: u64,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDetail {
+    pub summary: HistorySummary,
+    pub items: Vec<HistoryItemView>,
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+fn setting_get(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
+    conn.query_row(
+        "SELECT value FROM cleanup_settings WHERE key = ?1",
+        [key],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(AppError::database)
+}
+
+fn setting_set(conn: &Connection, key: &str, value: &str) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO cleanup_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+        params![key, value, now_rfc3339()],
+    )?;
+    Ok(())
+}
+
+pub fn load_settings(conn: &Connection) -> Result<CleanupSettings, AppError> {
+    let mut settings = CleanupSettings::default();
+    if let Some(raw) = setting_get(conn, "dev_roots")? {
+        match serde_json::from_str::<Vec<String>>(&raw) {
+            Ok(list) => settings.dev_roots = list,
+            Err(e) => {
+                eprintln!("[cleanup] invalid stored dev_roots ignored: {e}");
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "keep_days")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            if value <= 365 {
+                settings.keep_days = value;
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "scan_concurrency")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            if (1..=4).contains(&value) {
+                settings.scan_concurrency = value;
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "plan_ttl_minutes")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            if (5..=60).contains(&value) {
+                settings.plan_ttl_minutes = value;
+            }
+        }
+    }
+    Ok(settings)
+}
+
+pub fn save_dev_roots(conn: &Connection, roots: &[String]) -> Result<(), AppError> {
+    let raw = serde_json::to_string(roots)
+        .map_err(|e| AppError::internal(format!("无法序列化开发目录: {e}")))?;
+    setting_set(conn, "dev_roots", &raw)
+}
+
+pub fn save_settings(conn: &Connection, settings: &CleanupSettings) -> Result<(), AppError> {
+    setting_set(conn, "keep_days", &settings.keep_days.to_string())?;
+    setting_set(
+        conn,
+        "scan_concurrency",
+        &settings.scan_concurrency.to_string(),
+    )?;
+    setting_set(
+        conn,
+        "plan_ttl_minutes",
+        &settings.plan_ttl_minutes.to_string(),
+    )?;
+    Ok(())
+}
+
+pub fn list_protections(conn: &Connection) -> Result<Vec<ProtectionRule>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, value, note FROM cleanup_protections ORDER BY created_at ASC, id ASC",
+        )
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(ProtectionRule {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                value: row.get(2)?,
+                note: row.get(3)?,
+            })
+        })
+        .map_err(AppError::database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(AppError::database)?);
+    }
+    Ok(out)
+}
+
+fn validate_protection(
+    kind: &str,
+    value: &str,
+    note: Option<&str>,
+) -> Result<(String, String, Option<String>), AppError> {
+    let kind = kind.trim();
+    if !matches!(kind, "path" | "pattern" | "exclude") {
+        return Err(AppError::new(
+            "INVALID_INPUT",
+            "规则类型必须是路径、模式或排除路径",
+        ));
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "规则内容不能为空"));
+    }
+    if value.len() > 512 || value.contains('\0') {
+        return Err(AppError::new("INVALID_INPUT", "规则内容无效或过长"));
+    }
+    let normalized = match kind {
+        "path" | "exclude" => {
+            let path = normalize_absolute(std::path::Path::new(value))
+                .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+            if path == std::path::Path::new("/") {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "不能把整个磁盘根目录设为规则",
+                ));
+            }
+            let final_path = if path.exists() {
+                std::fs::canonicalize(&path).unwrap_or_else(|_| lexical_normalize(&path))
+            } else {
+                lexical_normalize(&path)
+            };
+            final_path.to_string_lossy().to_string()
+        }
+        _ => {
+            if value.len() > 200 || value.chars().any(|c| c.is_control()) {
+                return Err(AppError::new("INVALID_INPUT", "保护模式无效或过长"));
+            }
+            value.to_string()
+        }
+    };
+    let note = note
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .map(|n| n.chars().take(200).collect::<String>());
+    Ok((kind.to_string(), normalized, note))
+}
+
+pub fn add_protection(
+    conn: &Connection,
+    kind: &str,
+    value: &str,
+    note: Option<&str>,
+) -> Result<ProtectionRule, AppError> {
+    let (kind, value, note) = validate_protection(kind, value, note)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let created_at = now_rfc3339();
+    let result = conn.execute(
+        "INSERT INTO cleanup_protections (id, kind, value, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, kind, value, note, created_at],
+    );
+    match result {
+        Ok(_) => Ok(ProtectionRule {
+            id,
+            kind,
+            value,
+            note,
+        }),
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Err(AppError::new("INVALID_INPUT", "该保护规则已存在"))
+        }
+        Err(e) => Err(AppError::database(e)),
+    }
+}
+
+pub fn remove_protection(conn: &Connection, id: &str) -> Result<(), AppError> {
+    if id.starts_with("builtin:") {
+        return Err(AppError::new("PROTECTED", "内置保护规则不可移除"));
+    }
+    let changed = conn
+        .execute("DELETE FROM cleanup_protections WHERE id = ?1", [id])
+        .map_err(AppError::database)?;
+    if changed == 0 {
+        return Err(AppError::new("NOT_FOUND", "保护规则不存在"));
+    }
+    Ok(())
+}
+
+/// Mark history rows left `Running` by a previous process as interrupted.
+/// Never resumes any old plan automatically.
+pub fn mark_interrupted_history(conn: &Connection, finished_at: &str) -> Result<usize, AppError> {
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    let rows = tx
+        .execute(
+            "UPDATE cleanup_history SET status = 'RecoveryRequired', finished_at = ?1 WHERE status = 'Running'",
+            [finished_at],
+        )
+        .map_err(AppError::database)?;
+    tx.execute(
+        "UPDATE cleanup_history_items SET status = 'Interrupted', reason_code = 'INTERRUPTED',
+             reason = '应用上次退出时执行被中断；不会自动继续，请重新扫描后处理'
+         WHERE status IN ('Pending', 'Running')",
+        [],
+    )
+    .map_err(AppError::database)?;
+    tx.commit().map_err(AppError::database)?;
+    Ok(rows)
+}
+
+pub fn insert_history_running(
+    conn: &Connection,
+    plan: &Plan,
+    started_at: &str,
+) -> Result<(), AppError> {
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    tx.execute(
+        "INSERT INTO cleanup_history
+            (id, kind, status, items_total, items_completed, items_skipped, items_failed,
+             freed_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes,
+             hardlink_shared_bytes, started_at, finished_at, summary)
+         VALUES (?1, 'rust_incremental', 'Running', ?2, 0, 0, 0, 0, 0, 0, NULL, 0, ?3, NULL, NULL)",
+        params![plan.id, plan.items.len() as i64, started_at],
+    )
+    .map_err(AppError::database)?;
+    for (seq, item) in plan.items.iter().enumerate() {
+        let c = &item.candidate;
+        tx.execute(
+            "INSERT INTO cleanup_history_items
+                (history_id, seq, candidate_id, project_name, profile_label, path, status,
+                 freed_bytes, planned_bytes, files_deleted, reason_code, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'Pending', 0, ?7, 0, NULL, NULL)",
+            params![
+                plan.id,
+                seq as i64,
+                c.id,
+                c.project_name,
+                c.profile_label,
+                c.unit_path,
+                c.reclaimable_bytes as i64
+            ],
+        )
+        .map_err(AppError::database)?;
+    }
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
+fn plan_status_str(status: PlanState) -> &'static str {
+    match status {
+        PlanState::Pending => "Pending",
+        PlanState::Running => "Running",
+        PlanState::Completed => "Completed",
+        PlanState::PartiallyCompleted => "PartiallyCompleted",
+        PlanState::Cancelled => "Cancelled",
+        PlanState::Failed => "Failed",
+        PlanState::Expired => "Expired",
+        PlanState::RecoveryRequired => "RecoveryRequired",
+    }
+}
+
+pub fn finish_history(
+    conn: &Connection,
+    report: &ExecReport,
+    finished_at: &str,
+) -> Result<(), AppError> {
+    let totals = &report.totals;
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    let changed = tx
+        .execute(
+            "UPDATE cleanup_history SET
+                status = ?2,
+                items_completed = ?3,
+                items_skipped = ?4,
+                items_failed = ?5,
+                freed_bytes = ?6,
+                skipped_bytes = ?7,
+                failed_bytes = ?8,
+                observed_volume_delta_bytes = ?9,
+                hardlink_shared_bytes = ?10,
+                finished_at = ?11
+             WHERE id = ?1",
+            params![
+                report.plan_id,
+                plan_status_str(report.status),
+                (totals.completed + totals.partially_completed) as i64,
+                (totals.skipped + totals.blocked + totals.cancelled) as i64,
+                totals.failed as i64,
+                totals.freed_bytes as i64,
+                totals.skipped_bytes as i64,
+                totals.failed_bytes as i64,
+                totals.observed_volume_delta_bytes,
+                totals.shared_hardlink_bytes as i64,
+                finished_at,
+            ],
+        )
+        .map_err(AppError::database)?;
+    if changed == 0 {
+        return Err(AppError::new("NOT_FOUND", "清理历史记录不存在"));
+    }
+    for (seq, outcome) in report.outcomes.iter().enumerate() {
+        let changed = tx
+            .execute(
+                "UPDATE cleanup_history_items SET
+                    status = ?3,
+                    freed_bytes = ?4,
+                    files_deleted = ?5,
+                    reason_code = ?6,
+                    reason = ?7
+                 WHERE history_id = ?1 AND seq = ?2",
+                params![
+                    report.plan_id,
+                    seq as i64,
+                    outcome.status.as_str(),
+                    outcome.freed_bytes as i64,
+                    outcome.files_deleted as i64,
+                    outcome.reason_code,
+                    outcome.reason,
+                ],
+            )
+            .map_err(AppError::database)?;
+        if changed == 0 {
+            return Err(AppError::internal(format!(
+                "历史明细缺失：{} #{}",
+                report.plan_id, seq
+            )));
+        }
+    }
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn fail_history(
+    conn: &Connection,
+    plan: &Plan,
+    code: &str,
+    message: &str,
+    finished_at: &str,
+) -> Result<(), AppError> {
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    tx.execute(
+        "UPDATE cleanup_history SET status = 'Failed', items_completed = 0, items_skipped = 0,
+             items_failed = ?2, freed_bytes = 0, skipped_bytes = 0, failed_bytes = ?3,
+             finished_at = ?4
+         WHERE id = ?1",
+        params![
+            plan.id,
+            plan.items.len() as i64,
+            plan.items
+                .iter()
+                .map(|i| i.candidate.reclaimable_bytes)
+                .sum::<u64>() as i64,
+            finished_at
+        ],
+    )
+    .map_err(AppError::database)?;
+    tx.execute(
+        "UPDATE cleanup_history_items SET status = 'Failed', reason_code = ?2, reason = ?3
+         WHERE history_id = ?1",
+        params![plan.id, code, message],
+    )
+    .map_err(AppError::database)?;
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
+fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistorySummary> {
+    let freed: i64 = row.get(9)?;
+    let skipped: i64 = row.get(10)?;
+    let failed: i64 = row.get(11)?;
+    let hardlink: i64 = row.get(13)?;
+    Ok(HistorySummary {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        status: row.get(2)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+        items_total: row.get::<_, i64>(3)?.max(0) as u32,
+        items_completed: row.get::<_, i64>(4)?.max(0) as u32,
+        items_skipped: row.get::<_, i64>(5)?.max(0) as u32,
+        items_failed: row.get::<_, i64>(6)?.max(0) as u32,
+        freed_bytes: freed.max(0) as u64,
+        skipped_bytes: skipped.max(0) as u64,
+        failed_bytes: failed.max(0) as u64,
+        observed_volume_delta_bytes: row.get(12)?,
+        hardlink_shared_bytes: hardlink.max(0) as u64,
+        summary: row.get(14)?,
+    })
+}
+
+const SUMMARY_COLS: &str = "id, kind, status, items_total, items_completed, items_skipped, items_failed, \
+    started_at, finished_at, freed_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes, \
+    hardlink_shared_bytes, summary";
+
+pub fn list_history(conn: &Connection, limit: u32) -> Result<Vec<HistorySummary>, AppError> {
+    let limit = limit.clamp(1, 200) as i64;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {SUMMARY_COLS} FROM cleanup_history ORDER BY started_at DESC LIMIT ?1"
+        ))
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([limit], row_to_summary)
+        .map_err(AppError::database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(AppError::database)?);
+    }
+    Ok(out)
+}
+
+pub fn history_detail(conn: &Connection, id: &str) -> Result<Option<HistoryDetail>, AppError> {
+    let summary = conn
+        .query_row(
+            &format!("SELECT {SUMMARY_COLS} FROM cleanup_history WHERE id = ?1"),
+            [id],
+            row_to_summary,
+        )
+        .optional()
+        .map_err(AppError::database)?;
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, candidate_id, project_name, profile_label, path, status,
+                    freed_bytes, planned_bytes, files_deleted, reason_code, reason
+             FROM cleanup_history_items WHERE history_id = ?1 ORDER BY seq ASC",
+        )
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([id], |row| {
+            let seq: i64 = row.get(0)?;
+            let freed: i64 = row.get(6)?;
+            let planned: i64 = row.get(7)?;
+            let deleted: i64 = row.get(8)?;
+            Ok(HistoryItemView {
+                seq: seq.max(0) as u32,
+                candidate_id: row.get(1)?,
+                project_name: row.get(2)?,
+                profile_label: row.get(3)?,
+                path: row.get(4)?,
+                status: row.get(5)?,
+                freed_bytes: freed.max(0) as u64,
+                planned_bytes: planned.max(0) as u64,
+                files_deleted: deleted.max(0) as u64,
+                reason_code: row.get(9)?,
+                reason: row.get(10)?,
+            })
+        })
+        .map_err(AppError::database)?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row.map_err(AppError::database)?);
+    }
+    Ok(Some(HistoryDetail { summary, items }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use muxlayer_cleanup::types::{
+        Candidate, ExecReport, ExecTotals, FileIdentity, ItemOutcome, LockSnapshot, OutcomeStatus,
+        PlanItem, PlanState, PlanTotals, UnitFile, UnitSnapshot,
+    };
+    use rusqlite::Connection;
+
+    fn temp_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    fn candidate(id: &str, bytes: u64) -> Candidate {
+        Candidate {
+            id: id.into(),
+            project_id: "p1".into(),
+            project_name: "demo".into(),
+            root: "/tmp".into(),
+            manifest_path: "/tmp/demo/Cargo.toml".into(),
+            workspace_root: "/tmp/demo".into(),
+            target_dir: "/tmp/demo/target".into(),
+            build_dir: "/tmp/demo/target".into(),
+            profile_dir: "/tmp/demo/target/debug".into(),
+            profile_label: "debug".into(),
+            triple: None,
+            unit_path: format!("/tmp/demo/target/debug/incremental/c-1/s-{id}"),
+            unit_name: format!("s-{id}"),
+            crate_unit_name: "c-1".into(),
+            snapshot: UnitSnapshot {
+                dev: 1,
+                ino: 2,
+                dir_mtime_ns: 3,
+                files: vec![UnitFile {
+                    name: "a.o".into(),
+                    dev: 1,
+                    ino: 9,
+                    size: bytes,
+                    mtime_ns: 1,
+                    nlink: 1,
+                    blocks: bytes / 512,
+                }],
+                allocated_bytes: bytes,
+                logical_bytes: bytes,
+                newest_mtime_ms: 1,
+            },
+            lock: LockSnapshot {
+                path: "/tmp/demo/target/debug/.cargo-lock".into(),
+                identity: FileIdentity {
+                    dev: 1,
+                    ino: 1,
+                    size: 0,
+                    mtime_ns: 0,
+                    nlink: 1,
+                    blocks: 0,
+                    regular: true,
+                },
+            },
+            target_lock: None,
+            allocated_bytes: bytes,
+            reclaimable_bytes: bytes,
+            shared_hardlink_bytes: 0,
+            logical_bytes: bytes,
+            files: 1,
+            newest_mtime_ms: 1,
+            default_selected: true,
+            evidence_level: "RUNTIME_VERIFIED".into(),
+            cargo_version: "1.95.0".into(),
+        }
+    }
+
+    fn test_plan() -> Plan {
+        Plan {
+            id: "plan-1".into(),
+            scan_id: "scan-1".into(),
+            generation: 1,
+            created_at_ms: 1,
+            expires_at_ms: 1000,
+            confirm_token: "token".into(),
+            items: vec![PlanItem {
+                candidate: candidate("s-abc", 4096),
+            }],
+            skipped: Vec::new(),
+            totals: PlanTotals {
+                item_count: 1,
+                freed_bytes: 4096,
+            },
+            state: PlanState::Pending,
+        }
+    }
+
+    #[test]
+    fn additive_tables_created_without_touching_existing_data() {
+        let conn = temp_db();
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('lang', 'zh', 'now')",
+            [],
+        )
+        .unwrap();
+        crate::storage::migrations::run_migrations(&conn).unwrap();
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'lang'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "zh");
+        for table in [
+            "cleanup_settings",
+            "cleanup_protections",
+            "cleanup_history",
+            "cleanup_history_items",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+    }
+
+    #[test]
+    fn settings_roundtrip_and_ranges() {
+        let conn = temp_db();
+        let defaults = load_settings(&conn).unwrap();
+        assert_eq!(defaults, CleanupSettings::default());
+        save_dev_roots(&conn, &["/tmp/a".into(), "/tmp/b".into()]).unwrap();
+        let mut next = CleanupSettings {
+            dev_roots: vec!["/tmp/a".into(), "/tmp/b".into()],
+            keep_days: 0,
+            scan_concurrency: 4,
+            plan_ttl_minutes: 30,
+        };
+        save_settings(&conn, &next).unwrap();
+        let loaded = load_settings(&conn).unwrap();
+        assert_eq!(loaded, next);
+        // Out-of-range stored values fall back to defaults instead of misbehaving.
+        conn.execute(
+            "UPDATE cleanup_settings SET value='999' WHERE key='keep_days'",
+            [],
+        )
+        .unwrap();
+        next.keep_days = 7;
+        assert_eq!(load_settings(&conn).unwrap(), next);
+    }
+
+    #[test]
+    fn protections_validate_dedupe_and_never_remove_builtin() {
+        let conn = temp_db();
+        let rule = add_protection(&conn, "path", "/tmp/project/target", Some("keep")).unwrap();
+        assert_eq!(rule.value, "/tmp/project/target");
+        assert!(add_protection(&conn, "path", "/tmp/project/target/", None).is_err());
+        assert!(add_protection(&conn, "path", "relative/path", None).is_err());
+        assert!(add_protection(&conn, "pattern", "", None).is_err());
+        assert!(add_protection(&conn, "unknown", "/tmp/x", None).is_err());
+        let exclude = add_protection(&conn, "exclude", "/tmp/old", None).unwrap();
+        assert_eq!(list_protections(&conn).unwrap().len(), 2);
+        assert_eq!(
+            remove_protection(&conn, "builtin:secrets")
+                .unwrap_err()
+                .code,
+            "PROTECTED"
+        );
+        remove_protection(&conn, &rule.id).unwrap();
+        remove_protection(&conn, &exclude.id).unwrap();
+        assert!(list_protections(&conn).unwrap().is_empty());
+        assert_eq!(
+            remove_protection(&conn, "missing").unwrap_err().code,
+            "NOT_FOUND"
+        );
+    }
+
+    #[test]
+    fn history_running_then_finish_and_interrupted_recovery() {
+        let conn = temp_db();
+        let plan = test_plan();
+        insert_history_running(&conn, &plan, "2026-01-01T00:00:00Z").unwrap();
+        let report = ExecReport {
+            plan_id: plan.id.clone(),
+            status: PlanState::PartiallyCompleted,
+            started_at_ms: 1,
+            finished_at_ms: 2,
+            outcomes: vec![ItemOutcome {
+                candidate_id: "s-abc".into(),
+                project_id: "p1".into(),
+                project_name: "demo".into(),
+                profile_label: "debug".into(),
+                triple: None,
+                unit_path: plan.items[0].candidate.unit_path.clone(),
+                profile_dir: plan.items[0].candidate.profile_dir.clone(),
+                status: OutcomeStatus::Skipped,
+                reason_code: Some("DIR_CHANGED".into()),
+                reason: Some("changed".into()),
+                freed_bytes: 0,
+                planned_bytes: 4096,
+                allocated_bytes: 4096,
+                files_deleted: 0,
+                files_remaining: 1,
+                shared_hardlink_bytes: 0,
+            }],
+            totals: ExecTotals {
+                total: 1,
+                processed: 1,
+                skipped: 1,
+                skipped_bytes: 4096,
+                planned_bytes: 4096,
+                observed_volume_delta_bytes: Some(123),
+                ..Default::default()
+            },
+        };
+        finish_history(&conn, &report, "2026-01-01T00:00:01Z").unwrap();
+        let list = list_history(&conn, 10).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, "PartiallyCompleted");
+        assert_eq!(list[0].items_skipped, 1);
+        assert_eq!(list[0].freed_bytes, 0);
+        assert_eq!(list[0].observed_volume_delta_bytes, Some(123));
+        let detail = history_detail(&conn, &plan.id).unwrap().unwrap();
+        assert_eq!(detail.items.len(), 1);
+        assert_eq!(detail.items[0].status, "skipped");
+        assert_eq!(detail.items[0].reason_code.as_deref(), Some("DIR_CHANGED"));
+        assert!(history_detail(&conn, "missing").unwrap().is_none());
+
+        // A second plan left Running is marked interrupted on next startup, never resumed.
+        let mut plan2 = test_plan();
+        plan2.id = "plan-2".into();
+        insert_history_running(&conn, &plan2, "2026-01-02T00:00:00Z").unwrap();
+        let recovered = mark_interrupted_history(&conn, "2026-01-03T00:00:00Z").unwrap();
+        assert_eq!(recovered, 1);
+        let list = list_history(&conn, 10).unwrap();
+        let interrupted = list.iter().find(|h| h.id == "plan-2").unwrap();
+        assert_eq!(interrupted.status, "RecoveryRequired");
+        let detail = history_detail(&conn, "plan-2").unwrap().unwrap();
+        assert_eq!(detail.items[0].status, "Interrupted");
+        assert_eq!(detail.items[0].reason_code.as_deref(), Some("INTERRUPTED"));
+    }
+}

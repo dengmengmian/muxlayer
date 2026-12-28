@@ -253,8 +253,61 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
     // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
     add_column_if_missing(conn, "agent_tasks", "started_at", "TEXT")?;
     add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
+    // Cleanup Center 的增量表（additive，不改既有表 / 不 bump user_version）。
+    conn.execute_batch(CLEANUP_CENTER_DDL)?;
     Ok(())
 }
+
+/// Cleanup Center 私有表。只保存设置、保护规则与操作历史元数据；
+/// 不存文件内容、凭据或 .env 原文。
+pub(crate) const CLEANUP_CENTER_DDL: &str = "
+CREATE TABLE IF NOT EXISTS cleanup_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cleanup_protections (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(kind, value)
+);
+CREATE TABLE IF NOT EXISTS cleanup_history (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    items_total INTEGER NOT NULL,
+    items_completed INTEGER NOT NULL,
+    items_skipped INTEGER NOT NULL,
+    items_failed INTEGER NOT NULL,
+    freed_bytes INTEGER NOT NULL,
+    skipped_bytes INTEGER NOT NULL,
+    failed_bytes INTEGER NOT NULL,
+    observed_volume_delta_bytes INTEGER,
+    hardlink_shared_bytes INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    summary TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cleanup_history_time ON cleanup_history(started_at DESC);
+CREATE TABLE IF NOT EXISTS cleanup_history_items (
+    history_id TEXT NOT NULL REFERENCES cleanup_history(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    candidate_id TEXT NOT NULL,
+    project_name TEXT NOT NULL,
+    profile_label TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    freed_bytes INTEGER NOT NULL DEFAULT 0,
+    planned_bytes INTEGER NOT NULL DEFAULT 0,
+    files_deleted INTEGER NOT NULL DEFAULT 0,
+    reason_code TEXT,
+    reason TEXT,
+    PRIMARY KEY (history_id, seq)
+);
+";
 
 /// 不 bump 版本的纯新增列,每次启动幂等补齐(见 CURRENT_SCHEMA_VERSION 注释)。
 fn ensure_additive_columns(conn: &Connection) -> Result<(), AppError> {

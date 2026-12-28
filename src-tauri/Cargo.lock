@@ -88,6 +88,7 @@ dependencies = [
  "libc",
  "metrics",
  "metrics-exporter-prometheus",
+ "muxlayer-cleanup",
  "muxlayer-network",
  "objc2",
  "objc2-app-kit",
@@ -3972,6 +3973,16 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "muxlayer-cleanup"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "walkdir",
 ]
 
 [[package]]

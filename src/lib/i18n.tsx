@@ -24,6 +24,7 @@ import { settingsPet } from "./i18n/messages/settings-pet";
 import { shell } from "./i18n/messages/shell";
 import { network } from "./i18n/messages/network";
 import { skills } from "./i18n/messages/skills";
+import { cleanup } from "./i18n/messages/cleanup";
 
 export type Locale = "en" | "zh";
 
@@ -43,6 +44,7 @@ const tables = [
   settings,
   settingsData,
   settingsPet,
+  cleanup,
 ];
 
 const translations: Record<Locale, Record<string, string>> = {

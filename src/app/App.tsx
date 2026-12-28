@@ -56,6 +56,27 @@ const Extensions = lazy(() =>
 const NetworkCenter = lazy(() =>
   import("@/pages/network").then((m) => ({ default: m.NetworkCenter }))
 );
+const CleanupLayout = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.CleanupLayout }))
+);
+const CleanupDevPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.DevCleanupPage }))
+);
+const CleanupRustPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.RustArtifactsPage }))
+);
+const CleanupWorktreesPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.WorktreesPage }))
+);
+const CleanupDiskPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.DiskBasicPage }))
+);
+const CleanupHistoryPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.HistoryPage }))
+);
+const CleanupSettingsPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.SettingsPage }))
+);
 const SettingsHome = lazy(() =>
   import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
 );
@@ -131,6 +152,20 @@ export const appRoutes: RouteObject[] = [
             element: <Navigate replace to="/network/proxy" />,
           },
           { path: "/network/:section", element: <NetworkCenter /> },
+          {
+            path: "/cleanup",
+            element: <CleanupLayout />,
+            children: [
+              { index: true, element: <Navigate replace to="/cleanup/dev" /> },
+              { path: "dev", element: <CleanupDevPage /> },
+              { path: "dev/rust", element: <CleanupRustPage /> },
+              { path: "dev/worktrees", element: <CleanupWorktreesPage /> },
+              { path: "disk-basic", element: <CleanupDiskPage /> },
+              { path: "history", element: <CleanupHistoryPage /> },
+              { path: "settings", element: <CleanupSettingsPage /> },
+              { path: "*", element: <Navigate replace to="/cleanup/dev" /> },
+            ],
+          },
           { path: "/settings", element: <SettingsIndex /> },
           {
             path: "/settings/gateway",

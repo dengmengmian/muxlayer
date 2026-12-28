@@ -1,6 +1,8 @@
 use crate::errors::AppError;
 
 pub mod agent_gateway;
+#[cfg(feature = "desktop")]
+pub mod cleanup;
 pub mod clients;
 pub mod clipboard;
 pub mod config;
@@ -19,6 +21,8 @@ pub mod sessions;
 pub mod window;
 
 pub use agent_gateway::*;
+#[cfg(feature = "desktop")]
+pub use cleanup::*;
 pub use clients::*;
 pub use clipboard::*;
 pub use config::*;
