@@ -75,10 +75,11 @@ fn is_directory(stat: &Stat) -> bool {
     fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Directory
 }
 
+#[allow(clippy::unnecessary_cast)]
 fn mtime_ns(stat: &Stat) -> i64 {
     stat.st_mtime
         .saturating_mul(1_000_000_000)
-        .saturating_add(stat.st_mtime_nsec)
+        .saturating_add(stat.st_mtime_nsec as i64)
 }
 
 #[allow(clippy::unnecessary_cast)]
