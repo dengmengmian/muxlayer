@@ -136,11 +136,11 @@ OrcaRouter 是一级 Provider，不需要按自定义端点手动配。
 
 | 平台 | 安装包 |
 |---|---|
-| macOS Apple 芯片 | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_aarch64.dmg) |
-| macOS Intel 芯片 | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_x64.dmg) |
-| Windows 10 / 11 | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_x64-setup.exe) |
-| Debian / Ubuntu | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_amd64.deb) |
-| 其他 Linux 发行版 | [MuxLayer 2.0.22](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.22/MuxLayer_2.0.22_amd64.AppImage) |
+| macOS Apple 芯片 | [MuxLayer 2.0.23](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.23/MuxLayer_2.0.23_aarch64.dmg) |
+| macOS Intel 芯片 | [MuxLayer 2.0.23](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.23/MuxLayer_2.0.23_x64.dmg) |
+| Windows 10 / 11 | [MuxLayer 2.0.23](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.23/MuxLayer_2.0.23_x64-setup.exe) |
+| Debian / Ubuntu | [MuxLayer 2.0.23](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.23/MuxLayer_2.0.23_amd64.deb) |
+| 其他 Linux 发行版 | [MuxLayer 2.0.23](https://github.com/dengmengmian/muxlayer/releases/download/v2.0.23/MuxLayer_2.0.23_amd64.AppImage) |
 
 macOS 也可以用 Homebrew：
 

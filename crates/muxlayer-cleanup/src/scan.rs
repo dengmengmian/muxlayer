@@ -9,7 +9,6 @@
 //! runs project scripts or hooks, and never writes to the scanned tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -18,6 +17,7 @@ use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 use crate::ecosystem::{analyze_project_assets, scan_global_caches, GlobalCacheEnv};
+use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
     analyze_rust, canon_path, cargo_version_cancellable, display_path, is_verified_cargo_version,
@@ -400,11 +400,11 @@ fn size_project(
                 continue;
             }
         };
-        let key = (meta.dev(), meta.ino());
-        if meta.nlink() > 1 && !seen_inodes.insert(key) {
+        let key = (meta_dev(&meta), meta_ino(&meta));
+        if meta_nlink(&meta) > 1 && !seen_inodes.insert(key) {
             continue;
         }
-        let allocated = meta.blocks().saturating_mul(512);
+        let allocated = meta_blocks(&meta).saturating_mul(512);
         let rel = match entry.path().strip_prefix(&seed.dir) {
             Ok(rel) => rel,
             Err(_) => continue,
@@ -428,10 +428,7 @@ fn size_project(
             out.other = out.other.saturating_add(allocated);
         } else {
             out.source = out.source.saturating_add(allocated);
-            let ms = meta
-                .mtime()
-                .saturating_mul(1000)
-                .saturating_add(meta.mtime_nsec() / 1_000_000);
+            let ms = meta_mtime_ms(&meta);
             out.activity_ms = Some(out.activity_ms.map_or(ms, |cur| cur.max(ms)));
         }
     }

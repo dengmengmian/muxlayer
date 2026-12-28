@@ -11,6 +11,7 @@ pub mod ecosystem;
 pub mod execute;
 pub mod fs_safety;
 pub mod plan;
+pub mod platform;
 pub mod proc;
 pub mod protection;
 pub mod rustmod;

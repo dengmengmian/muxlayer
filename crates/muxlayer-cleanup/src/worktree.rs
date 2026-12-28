@@ -270,10 +270,7 @@ fn protected_entry_size(worktree: &Path, rel: &str) -> (u64, u64) {
     };
     if meta.file_type().is_file() {
         let size = meta.len();
-        let alloc = {
-            use std::os::unix::fs::MetadataExt;
-            meta.blocks().saturating_mul(512)
-        };
+        let alloc = crate::platform::meta_blocks(&meta).saturating_mul(512);
         (alloc, size)
     } else if meta.file_type().is_dir() {
         let summary = summarize_dir(&full, &|_| false);
@@ -1344,6 +1341,5 @@ pub fn attach_worktrees(
 }
 
 pub(crate) fn raw_id(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    stable_id("d", path.as_os_str().as_bytes())
+    stable_id("d", crate::platform::os_bytes(path.as_os_str()))
 }

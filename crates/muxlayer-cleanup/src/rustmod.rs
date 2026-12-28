@@ -12,8 +12,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -23,6 +21,7 @@ use crate::ecosystem::asset_stable_id;
 use crate::fs_safety::{
     is_valid_crate_unit_name, is_valid_session_name, probe_lock, unit_snapshot, LockState,
 };
+use crate::platform::{meta_dev, meta_ino, meta_mtime_ms, os_bytes};
 use crate::proc::{run_command_cancellable, CmdOutput};
 use crate::protection::lexical_normalize;
 use crate::protection::ProtectionPolicy;
@@ -98,7 +97,7 @@ pub fn cargo_capability(version: &str) -> CargoCapability {
 pub const METADATA_TIMEOUT_MS: u64 = 10_000;
 
 pub fn candidate_id_for(unit_path: &Path) -> String {
-    format!("u{:016x}", fnv1a(unit_path.as_os_str().as_bytes()))
+    format!("u{:016x}", fnv1a(os_bytes(unit_path.as_os_str())))
 }
 
 pub fn stable_id(prefix: &str, bytes: &[u8]) -> String {
@@ -1031,10 +1030,7 @@ fn dir_stats(path: &Path) -> (u64, u64, u64, Option<i64>, Option<String>) {
 fn file_stats(path: &Path) -> Option<(u64, u64, u64, Option<i64>)> {
     let s: SizeSummary = stat_file(path)?;
     let meta = fs::symlink_metadata(path).ok()?;
-    let ms = meta
-        .mtime()
-        .saturating_mul(1000)
-        .saturating_add(meta.mtime_nsec() / 1_000_000);
+    let ms = meta_mtime_ms(&meta);
     Some((s.allocated_bytes, s.logical_bytes, s.files, Some(ms)))
 }
 
@@ -2585,8 +2581,8 @@ fn is_valid_object_file(path: &Path, entry: &TreeEntry) -> bool {
         return false;
     };
     if !meta.file_type().is_file()
-        || meta.dev() != entry.dev
-        || meta.ino() != entry.ino
+        || meta_dev(&meta) != entry.dev
+        || meta_ino(&meta) != entry.ino
         || meta.len() != entry.size
     {
         return false;

@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use crate::fs_safety::{
 use crate::plan::{
     revalidate_asset, revalidate_candidate, MetadataCache, PlanSkipReason, RevalidateOptions,
 };
+use crate::platform::meta_dev;
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
 use crate::tree::delete_tree;
@@ -648,7 +648,7 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
     }
     for p in sample_paths {
         if let Ok(meta) = std::fs::metadata(&p) {
-            let dev = meta.dev();
+            let dev = meta_dev(&meta);
             if seen_devs.insert(dev) {
                 if let Some(avail) = volume_available_bytes(&p) {
                     volumes.push((p, avail));
