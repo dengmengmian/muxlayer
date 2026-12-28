@@ -20,11 +20,15 @@ fn main() {
             || std::env::var_os("CARGO_FEATURE_CLIPBOARD_HISTORY").is_some()
         {
             println!("cargo:rustc-link-lib=framework=QuartzCore");
+            println!("cargo:rerun-if-changed=src/shortcuts/shortcut.m");
+            println!("cargo:rustc-link-lib=framework=Carbon");
+            cc::Build::new()
+                .file("src/shortcuts/shortcut.m")
+                .flag("-fobjc-arc")
+                .compile("shortcuts");
         }
         if std::env::var_os("CARGO_FEATURE_SCREENSHOT").is_some() {
             println!("cargo:rerun-if-changed=src/screenshot/macos.m");
-            println!("cargo:rerun-if-changed=src/screenshot/shortcut.m");
-            println!("cargo:rustc-link-lib=framework=Carbon");
             println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
             println!("cargo:rustc-link-lib=framework=CoreGraphics");
             // Rust links with -nodefaultlibs. Objective-C @available checks
@@ -43,7 +47,6 @@ fn main() {
             );
             cc::Build::new()
                 .file("src/screenshot/macos.m")
-                .file("src/screenshot/shortcut.m")
                 .flag("-fobjc-arc")
                 .compile("screenshot");
         }

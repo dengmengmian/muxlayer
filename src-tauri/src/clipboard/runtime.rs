@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::shortcuts::{self, Target};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use super::notify;
 use super::paste_session;
@@ -87,7 +87,13 @@ impl ClipboardRuntime {
         if !settings.recording_enabled {
             return Ok(());
         }
-        let registered = self.register_shortcut(app, &settings.invoke_shortcut);
+        let registered = shortcuts::replace(
+            app,
+            Target::Clipboard,
+            active_shortcut(&settings),
+            settings.shortcut_takeover,
+            || Ok(()),
+        );
         self.ensure_poll(app);
         window::prewarm_clipboard_panel(app).map_err(|e| AppError::new("clipboard_window", e))?;
         registered
@@ -154,12 +160,8 @@ impl ClipboardRuntime {
                 "无效的面板尺寸或存储上限",
             ));
         }
-        let previous_key = active_shortcut(&current);
-        let next_key = active_shortcut(&next);
-        if previous_key != next_key {
-            self.register_shortcut(app, next_key)?
-        }
-        let result = (|| {
+        let editing_shortcut = patch.invoke_shortcut.is_some();
+        let persist = || {
             let mut state = self.inner.lock().map_err(lock_err)?;
             if current.revision != state.settings.revision {
                 return Err(AppError::new("clipboard_conflict", "设置已更新，请重试"));
@@ -198,20 +200,25 @@ impl ClipboardRuntime {
             state.mode = mode;
             state.settings = next.clone();
             Ok(())
-        })();
-        if previous_key != next_key {
-            let old = if result.is_ok() {
-                previous_key
-            } else {
-                next_key
-            };
-            if !old.is_empty() {
-                app.global_shortcut()
-                    .unregister(old)
-                    .map_err(|e| AppError::new("clipboard_shortcut", e.to_string()))?;
+        };
+        if clipboard_supported()
+            && (current.recording_enabled != next.recording_enabled
+                || (editing_shortcut && next.recording_enabled))
+        {
+            shortcuts::replace(
+                app,
+                Target::Clipboard,
+                active_shortcut(&next),
+                next.shortcut_takeover,
+                persist,
+            )?;
+        } else {
+            if editing_shortcut {
+                shortcuts::check_inactive(app, &next.invoke_shortcut, next.shortcut_takeover)
+                    .map_err(|e| AppError::new("clipboard_shortcut", e))?;
             }
+            persist()?;
         }
-        result?;
         self.wake.notify_waiters();
         self.ensure_poll(app);
         if current.recording_enabled && !next.recording_enabled {
@@ -645,26 +652,6 @@ impl ClipboardRuntime {
         }
         Ok(store.commit_capture(prepared, &settings)?.is_some())
     }
-
-    fn register_shortcut(self: &Arc<Self>, app: &AppHandle, key: &str) -> Result<(), AppError> {
-        if !clipboard_supported() || key.is_empty() {
-            return Ok(());
-        }
-        let shortcuts = app.global_shortcut();
-        let shortcut: Shortcut = key
-            .parse()
-            .map_err(|e| AppError::new("clipboard_shortcut", format!("快捷键无效: {e}")))?;
-        let runtime = Arc::clone(self);
-        shortcuts
-            .on_shortcut(shortcut, move |app, _shortcut, event| {
-                if event.state != ShortcutState::Pressed {
-                    return;
-                }
-                runtime.toggle_panel(app);
-            })
-            .map_err(|e| AppError::new("clipboard_shortcut", e.to_string()))?;
-        Ok(())
-    }
 }
 
 fn open_store(dir: &std::path::Path) -> Result<Arc<ClipboardStore>, AppError> {
@@ -716,7 +703,10 @@ fn apply_patch(settings: &mut ClipboardSettings, patch: &ClipboardSettingsPatch)
     set!(max_entries);
     set!(max_bytes_mb);
     set!(retention_days);
-    set!(invoke_shortcut, String);
+    if let Some(key) = &patch.invoke_shortcut {
+        settings.invoke_shortcut = key.clone();
+        settings.shortcut_takeover = !key.is_empty() && patch.shortcut_takeover.unwrap_or(false);
+    }
     if let Some(pin) = patch.pinned_panel {
         settings.pinned_panel = pin;
         settings.collapse_after_paste = !pin
@@ -742,7 +732,7 @@ fn lock_err<T: std::fmt::Display>(_e: T) -> AppError {
 }
 
 fn active_shortcut(settings: &ClipboardSettings) -> &str {
-    if settings.recording_enabled {
+    if clipboard_supported() && settings.recording_enabled {
         &settings.invoke_shortcut
     } else {
         ""
@@ -811,6 +801,39 @@ mod tests {
         assert_eq!(saved["card_width"], 214);
         assert_eq!(saved["card_height"], 126);
         assert_eq!(saved["panel_height"], 547);
+    }
+
+    #[test]
+    fn clipboard_takeover_is_saved_only_for_the_selected_shortcut() {
+        let dir = TempDir::new().unwrap();
+        let mut old = serde_json::to_value(ClipboardSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("shortcut_takeover");
+        let mut settings: ClipboardSettings = serde_json::from_value(old).unwrap();
+        for patch in [
+            serde_json::json!({"invoke_shortcut":"Control+Alt+Space","shortcut_takeover":true}),
+            serde_json::json!({"recording_enabled":false}),
+            serde_json::json!({"recording_enabled":true}),
+        ] {
+            apply_patch(&mut settings, &serde_json::from_value(patch).unwrap());
+        }
+        save_settings(dir.path(), &settings).unwrap();
+        let mut saved = load_settings(dir.path()).unwrap();
+        assert_eq!(saved.invoke_shortcut, "Control+Alt+Space");
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["shortcut_takeover"],
+            true
+        );
+        apply_patch(
+            &mut saved,
+            &ClipboardSettingsPatch {
+                invoke_shortcut: Some("Control+Alt+V".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(saved).unwrap()["shortcut_takeover"],
+            false
+        );
     }
 
     #[test]

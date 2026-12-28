@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppWindow, Minus, Plus } from "lucide-react";
+import {
+  ShortcutDialog,
+  shortcutLabel,
+} from "@/components/common/ShortcutDialog";
+import { I18nProvider, useI18n } from "@/lib/i18n";
 import { events } from "@/lib/bindings";
 import { formatInvokeError } from "./errors";
 import { Switch } from "@/components/ui";
@@ -59,7 +64,8 @@ export function SettingsApp() {
   }, [load]);
 
   const patch = async (
-    partial: Parameters<typeof applyClipboardSettings>[0]
+    partial: Parameters<typeof applyClipboardSettings>[0],
+    report: (message: string) => void = setError
   ) => {
     if (!settings) return;
     setError("");
@@ -70,8 +76,9 @@ export function SettingsApp() {
       });
       if (next) setSettings(next);
       await load();
+      return true;
     } catch (e) {
-      setError(formatInvokeError(e));
+      report(formatInvokeError(e));
       await load().catch((err) => setError(formatInvokeError(err)));
     }
   };
@@ -114,7 +121,12 @@ export function SettingsApp() {
         {section === "general" ? (
           <>
             <h1 className="mb-4 text-xl font-medium">通用</h1>
-            <CardSizeSettings settings={settings} patch={patch} />
+            <CardSizeSettings
+              settings={settings}
+              patch={async (change) => {
+                await patch(change);
+              }}
+            />
             <h2 className="mb-2 mt-6 text-base font-medium">记录</h2>
             <div className="rounded-xl border border-border bg-card p-4">
               <Row
@@ -180,10 +192,18 @@ export function SettingsApp() {
         {section === "keys" ? (
           <>
             <h1 className="mb-4 text-xl font-medium">键盘快捷键</h1>
-            <ShortcutEditor
-              value={settings.invoke_shortcut}
-              save={(value) => void patch({ invoke_shortcut: value })}
-            />
+            <I18nProvider>
+              <ShortcutEditor
+                value={settings.invoke_shortcut}
+                enabled={settings.recording_enabled}
+                save={(value, takeover, report) =>
+                  patch(
+                    { invoke_shortcut: value, shortcut_takeover: takeover },
+                    report
+                  )
+                }
+              />
+            </I18nProvider>
             <ShortcutTable />
           </>
         ) : null}
@@ -192,7 +212,9 @@ export function SettingsApp() {
             <h1 className="mb-4 text-xl font-medium">规则</h1>
             <IgnoredApps
               apps={settings.ignored_apps}
-              save={(apps) => patch({ ignored_apps: apps })}
+              save={async (apps) => {
+                await patch({ ignored_apps: apps });
+              }}
             />
             <Row title="忽略瞬时内容">
               <Switch
@@ -374,72 +396,66 @@ function formatBytes(n: number) {
 const windows = /Win/.test(navigator.platform);
 function ShortcutEditor({
   value,
+  enabled,
   save,
 }: {
   value: string;
-  save: (v: string) => void;
+  enabled: boolean;
+  save: (
+    v: string,
+    takeover: boolean,
+    report?: (reason: string) => void
+  ) => Promise<boolean | undefined>;
 }) {
+  const { t } = useI18n();
   const [active, setActive] = useState(false);
+  const [busy, setBusy] = useState(false);
   const defaultKey = windows ? "Control+Alt+V" : "Control+Command+V";
+  const platform = windows ? "windows" : "macos";
+  const commit = async (
+    key: string,
+    takeover: boolean,
+    report?: (reason: string) => void
+  ) => {
+    setBusy(true);
+    try {
+      if (await save(key, takeover, report)) setActive(false);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="clipboard-invoke-key">
       <div>
         <span>唤起或收起</span>
-        <kbd>
-          {windows
-            ? value.replace("Control", "Ctrl")
-            : value
-                .replace("Control", "⌃")
-                .replace("Command", "⌘")
-                .replace("Alt", "⌥")
-                .replace("Shift", "⇧")
-                .replace(/\+/g, "")}
-        </kbd>
+        <kbd>{shortcutLabel(value, platform, t("shot.space"))}</kbd>
       </div>
       <button
         className="clipboard-select"
         type="button"
-        onBlur={() => setActive(false)}
+        disabled={busy}
         onClick={(e) => {
-          // macOS WebKit doesn't focus buttons on mouse clicks.
           e.currentTarget.focus({ preventScroll: true });
           setActive(true);
         }}
-        onKeyDown={(e) => {
-          if (!active) return;
-          e.preventDefault();
-          if (e.key === "Escape") {
-            setActive(false);
-            return;
-          }
-          if (
-            e.repeat ||
-            e.nativeEvent.isComposing ||
-            e.getModifierState("AltGraph") ||
-            (windows && e.metaKey) ||
-            (!e.metaKey && !e.ctrlKey && !e.altKey) ||
-            !/^Key[A-Z]$|^Digit[0-9]$/.test(e.code)
-          )
-            return;
-          const next = [
-            e.ctrlKey && "Control",
-            e.metaKey && "Command",
-            e.altKey && "Alt",
-            e.shiftKey && "Shift",
-            e.code.replace(/Key|Digit/, ""),
-          ]
-            .filter(Boolean)
-            .join("+");
-          setActive(false);
-          if (next !== value) save(next);
-        }}
       >
-        {active ? "按下新组合键，Esc 取消" : "更改唤起快捷键"}
+        更改唤起快捷键
       </button>
+      {active && (
+        <ShortcutDialog
+          feature="clipboard"
+          platform={platform}
+          current={value}
+          enabled={enabled}
+          busy={busy}
+          onClose={() => setActive(false)}
+          onSave={commit}
+        />
+      )}
       <button
         type="button"
-        disabled={value === defaultKey}
-        onClick={() => save(defaultKey)}
+        disabled={busy || value === defaultKey}
+        onClick={() => void commit(defaultKey, false)}
       >
         恢复默认
       </button>

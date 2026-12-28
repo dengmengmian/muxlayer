@@ -66,3 +66,28 @@ fn missing_export_drive_cannot_block_disabling_capture() {
     };
     assert!(validate(&next).is_ok());
 }
+
+#[test]
+fn shortcut_validation_distinguishes_unsupported_keys_from_missing_modifiers() {
+    for key in [
+        "Control+Space",
+        "Command+ArrowUp",
+        "Alt+Comma",
+        "Control+NumpadEnter",
+    ] {
+        assert!(parse_shortcut(key).is_ok(), "{key}");
+    }
+    let error = parse_shortcut("Control+IntlUnsupported").unwrap_err();
+    assert!(error.contains("不支持"), "{error}");
+    assert!(parse_shortcut("Shift+Space").is_err());
+}
+
+#[test]
+fn only_explicit_shortcut_takeover_survives_restart() {
+    let old: ScreenshotSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    let saved: ScreenshotSettings =
+        serde_json::from_str(r#"{"enabled":true,"shortcut":"Command+Shift+A","takeover":true}"#)
+            .unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap()["takeover"], true);
+    assert_eq!(serde_json::to_value(old).unwrap()["takeover"], false);
+}

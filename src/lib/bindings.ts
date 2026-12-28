@@ -1890,6 +1890,30 @@ async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null,
     else return { status: "error", error: e  as any };
 }
 },
+async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_status") };
@@ -3273,8 +3297,8 @@ export type ClipboardMode = "off" | "running" | "paused" | "suspended" | "faulte
  * 剪贴板偏好 revision 变化。
  */
 export type ClipboardPreferencesChanged = { revision: number }
-export type ClipboardSettings = { revision: number; recording_enabled: boolean; panel_rows: number; panel_height?: number; card_size?: number; card_width?: number; card_height?: number; theme: string; show_source: boolean; record_images: boolean; record_file_paths: boolean; dedupe_enabled: boolean; pin_after_use: boolean; collapse_after_paste: boolean; remember_last_group: boolean; plain_text_default: boolean; ignore_concealed: boolean; ignore_transient: boolean; ignored_apps: string[]; max_entries: number; max_bytes_mb: number; retention_days: number; pause_until: string | null; invoke_shortcut: string; pinned_panel: boolean }
-export type ClipboardSettingsPatch = { expected_revision: number | null; recording_enabled: boolean | null; panel_rows: number | null; panel_height: number | null; card_size: number | null; card_width: number | null; card_height: number | null; theme: string | null; show_source: boolean | null; record_images: boolean | null; record_file_paths: boolean | null; dedupe_enabled: boolean | null; pin_after_use: boolean | null; collapse_after_paste: boolean | null; remember_last_group: boolean | null; plain_text_default: boolean | null; ignore_concealed: boolean | null; ignore_transient: boolean | null; ignored_apps: string[] | null; max_entries: number | null; max_bytes_mb: number | null; retention_days: number | null; pause_until: string | null; invoke_shortcut: string | null; pinned_panel: boolean | null }
+export type ClipboardSettings = { revision: number; recording_enabled: boolean; panel_rows: number; panel_height?: number; card_size?: number; card_width?: number; card_height?: number; theme: string; show_source: boolean; record_images: boolean; record_file_paths: boolean; dedupe_enabled: boolean; pin_after_use: boolean; collapse_after_paste: boolean; remember_last_group: boolean; plain_text_default: boolean; ignore_concealed: boolean; ignore_transient: boolean; ignored_apps: string[]; max_entries: number; max_bytes_mb: number; retention_days: number; pause_until: string | null; invoke_shortcut: string; shortcut_takeover?: boolean; pinned_panel: boolean }
+export type ClipboardSettingsPatch = { expected_revision: number | null; recording_enabled: boolean | null; panel_rows: number | null; panel_height: number | null; card_size: number | null; card_width: number | null; card_height: number | null; theme: string | null; show_source: boolean | null; record_images: boolean | null; record_file_paths: boolean | null; dedupe_enabled: boolean | null; pin_after_use: boolean | null; collapse_after_paste: boolean | null; remember_last_group: boolean | null; plain_text_default: boolean | null; ignore_concealed: boolean | null; ignore_transient: boolean | null; ignored_apps: string[] | null; max_entries: number | null; max_bytes_mb: number | null; retention_days: number | null; pause_until: string | null; invoke_shortcut: string | null; shortcut_takeover: boolean | null; pinned_panel: boolean | null }
 /**
  * 剪贴板模块运行态变化(暂停/恢复/停用等)。
  */
@@ -4385,7 +4409,7 @@ total_requests: number; total_tokens: number; total_cost: number; success_rate_l
 export type RuntimeProbe = { socket: string; workspace: string; online: boolean; runtime_id: string; pid: number; version: string; config_fingerprint: string; accepting_work: boolean; active_turns: number; error: string }
 export type ScanReport = { status: string; previous_status: string | null; started_at: string | null; finished_at: string | null; sessions_seen: number; source_errors: SourceError[]; agents: AgentScanNote[] }
 export type ScreenshotAction = "start" | "permission" | "folder"
-export type ScreenshotSettings = { enabled: boolean; shortcut: string; smart_window: boolean; magnifier: boolean; dimensions: boolean; cursor: boolean; remember_style: boolean; copy_on_save: boolean; directory: string; format: string }
+export type ScreenshotSettings = { enabled: boolean; shortcut: string; takeover: boolean; smart_window: boolean; magnifier: boolean; dimensions: boolean; cursor: boolean; remember_style: boolean; copy_on_save: boolean; directory: string; format: string }
 export type ScreenshotStatus = { settings: ScreenshotSettings; platform: string; authorized: boolean | null; shortcut_supported: boolean; error: string | null }
 export type SessionAttention = { agent: string; native_session_id: string; namespace: string; reasons: AttentionReason[] }
 export type SessionCapabilities = { discover: boolean; read_history: boolean; native_resume_supported: boolean; 
@@ -4480,6 +4504,9 @@ id: string;
  * frontmatter 的 name，缺失时回退到目录名。
  */
 name: string; 
+export type ShortcutAction = "recording_permission" | "end_recording"
+export type ShortcutConflict = { owner: string | null; evidence: ShortcutEvidence }
+export type ShortcutEvidence = "registered" | "system" | "configured" | "unknown"
 /**
  * frontmatter 的 description，缺失为空串。
  */

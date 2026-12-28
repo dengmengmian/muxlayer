@@ -83,6 +83,8 @@ pub struct ClipboardSettings {
     pub retention_days: u32,
     pub pause_until: Option<String>,
     pub invoke_shortcut: String,
+    #[serde(default)]
+    pub shortcut_takeover: bool,
     pub pinned_panel: bool,
 }
 
@@ -113,6 +115,7 @@ impl Default for ClipboardSettings {
             retention_days: 7,
             pause_until: None,
             invoke_shortcut: default_invoke_shortcut(),
+            shortcut_takeover: false,
             pinned_panel: false,
         }
     }
@@ -159,6 +162,7 @@ pub struct ClipboardSettingsPatch {
     pub retention_days: Option<u32>,
     pub pause_until: Option<Option<String>>,
     pub invoke_shortcut: Option<String>,
+    pub shortcut_takeover: Option<bool>,
     pub pinned_panel: Option<bool>,
 }
 

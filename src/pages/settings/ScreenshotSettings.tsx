@@ -1,3 +1,7 @@
+import {
+  ShortcutDialog,
+  shortcutLabel,
+} from "@/components/common/ShortcutDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, FolderOpen } from "lucide-react";
 import {
@@ -24,32 +28,39 @@ export function ScreenshotSettings() {
   const [status, setStatus] = useState<ScreenshotStatus>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [editing, setEditing] = useState(false);
   const version = useRef(0);
-  const load = useCallback(async (next: Options | null = null) => {
-    const id = ++version.current;
-    try {
-      if (next) setBusy(true);
-      const res = await commands.screenshotSettings(next);
-      if (id !== version.current) return;
-      if (res.status === "error") throw res.error;
-      setStatus(res.data);
-      setError(res.data.error ?? "");
-    } catch (e) {
-      if (id === version.current) setError(message(e));
-    } finally {
-      if (id === version.current) setBusy(false);
-    }
-  }, []);
+  const load = useCallback(
+    async (
+      next: Options | null = null,
+      report: (reason: string) => void = setError
+    ) => {
+      const id = ++version.current;
+      try {
+        if (next) setBusy(true);
+        const res = await commands.screenshotSettings(next);
+        if (id !== version.current) return;
+        if (res.status === "error") throw res.error;
+        setStatus(res.data);
+        setError(res.data.error ?? "");
+        return true;
+      } catch (e) {
+        if (id === version.current) report(message(e));
+      } finally {
+        if (id === version.current) setBusy(false);
+      }
+    },
+    []
+  );
   useEffect(() => {
     void load();
   }, [load]);
   useEffect(() => {
-    if (status?.platform !== "macos" || busy) return;
+    if (status?.platform !== "macos" || busy || editing) return;
     const focus = () => void load();
     window.addEventListener("focus", focus);
     return () => window.removeEventListener("focus", focus);
-  }, [load, busy, status?.platform]);
+  }, [load, busy, editing, status?.platform]);
   if (!status)
     return error ? (
       <LoadFailed
@@ -116,68 +127,38 @@ export function ScreenshotSettings() {
           <SettingRow
             title={t("shot.shortcut")}
             hint={
-              <>
-                <kbd className="font-mono">
-                  {mac
-                    ? s.shortcut
-                        .replace("Control", "⌃")
-                        .replace("Command", "⌘")
-                        .replace("Alt", "⌥")
-                        .replace("Shift", "⇧")
-                        .replace(/\+/g, "")
-                    : s.shortcut.replace("Control", "Ctrl")}
-                </kbd>
-                {(mac || recording) && (
-                  <span role="status" className="mt-1 block">
-                    {t(recording ? "shot.intercepted" : "shot.shared")}
-                  </span>
-                )}
-              </>
+              <kbd className="font-mono">
+                {shortcutLabel(s.shortcut, status.platform, t("shot.space"))}
+              </kbd>
             }
           >
             <Button
               disabled={busy}
               onClick={(e) => {
                 e.currentTarget.focus();
-                setRecording(true);
-              }}
-              onBlur={() => setRecording(false)}
-              onKeyDown={(e) => {
-                if (!recording) return;
-                e.preventDefault();
-                e.stopPropagation();
-                if (e.key === "Escape") {
-                  setRecording(false);
-                  return;
-                }
-                if (
-                  e.repeat ||
-                  e.nativeEvent.isComposing ||
-                  !(e.ctrlKey || e.altKey || e.metaKey) ||
-                  !/^((Key[A-Z])|(Digit\d)|(F[1-9]|F1[0-9]|F2[0-4]))$/.test(
-                    e.code
-                  )
-                )
-                  return;
-                const shortcut = [
-                  e.ctrlKey && "Control",
-                  e.metaKey && "Command",
-                  e.altKey && "Alt",
-                  e.shiftKey && "Shift",
-                  e.code.replace(/Key|Digit/, ""),
-                ]
-                  .filter(Boolean)
-                  .join("+");
-                setRecording(false);
-                if (shortcut !== s.shortcut) save({ shortcut });
+                setEditing(true);
               }}
             >
-              {t(recording ? "shot.listen" : "shot.change")}
+              {t("shot.change")}
             </Button>
+            {editing && (
+              <ShortcutDialog
+                feature="screenshot"
+                platform={status.platform}
+                current={s.shortcut}
+                enabled={s.enabled}
+                busy={busy}
+                onClose={() => setEditing(false)}
+                onSave={async (shortcut, takeover, report) => {
+                  if (await load({ ...s, shortcut, takeover }, report))
+                    setEditing(false);
+                }}
+              />
+            )}
             {s.shortcut !== defaultKey && (
               <Button
                 disabled={busy}
-                onClick={() => save({ shortcut: defaultKey })}
+                onClick={() => save({ shortcut: defaultKey, takeover: false })}
               >
                 {t("shot.reset")}
               </Button>

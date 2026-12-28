@@ -1,7 +1,7 @@
 use super::{read, validate, ScreenshotAction, ScreenshotSettings, ScreenshotStatus};
+use crate::shortcuts::{self, Target};
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -18,39 +18,6 @@ struct Runtime {
     current: Mutex<ScreenshotStatus>,
 }
 
-fn check_shortcut(app: &AppHandle, combination: &str) -> Result<Shortcut, String> {
-    let key = combination.parse::<Shortcut>().map_err(|e| e.to_string())?;
-    if app.global_shortcut().is_registered(key) {
-        return Err(format!(
-            "{combination} 已被 MuxLayer 的其他功能占用，请换一个组合键"
-        ));
-    }
-    #[cfg(target_os = "macos")]
-    if !platform::available(key)? {
-        return Err(format!(
-            "{combination} 已被占用，请更换组合键，或在其他应用中关闭该快捷键"
-        ));
-    }
-    Ok(key)
-}
-
-fn register(app: &AppHandle, combination: &str) -> Result<(), String> {
-    let key = check_shortcut(app, combination)?;
-    app.global_shortcut()
-        .on_shortcut(key, |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                trigger(app);
-            }
-        })
-        .map_err(|e| format!("无法注册 {combination}，可能已被占用，请换一个组合键（{e}）"))
-}
-
-fn unregister(app: &AppHandle, key: &str) -> Result<(), String> {
-    app.global_shortcut()
-        .unregister(key)
-        .map_err(|e| e.to_string())
-}
-
 pub fn setup(app: &AppHandle, path: PathBuf) {
     let (mut settings, mut error) = match read(&path) {
         Ok(s) => (s, None),
@@ -59,9 +26,15 @@ pub fn setup(app: &AppHandle, path: PathBuf) {
     let shortcut_supported =
         !(cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some());
     if settings.enabled && shortcut_supported {
-        if let Err(e) = register(app, &settings.shortcut) {
+        if let Err(e) = shortcuts::replace(
+            app,
+            Target::Screenshot,
+            &settings.shortcut,
+            settings.takeover,
+            || Ok(()),
+        ) {
             settings.enabled = false;
-            error = Some(e);
+            error = Some(e.message);
         }
     }
     if let Some(e) = &error {
@@ -90,39 +63,21 @@ fn apply(
     next: &ScreenshotSettings,
 ) -> Result<(), String> {
     validate(next)?;
-    let changed = old.shortcut != next.shortcut;
-    let add = shortcut_supported && next.enabled && (!old.enabled || changed);
-    let remove = shortcut_supported && old.enabled && (!next.enabled || changed);
+    let changed = old.shortcut != next.shortcut || old.takeover != next.takeover;
     let bytes = serde_json::to_vec_pretty(next).map_err(|e| e.to_string())?;
-    // Reserve the new key before releasing the existing shortcut.
-    if add {
-        register(app, &next.shortcut)?;
-    } else if shortcut_supported && changed && !old.enabled && !next.enabled {
-        check_shortcut(app, &next.shortcut)?;
+    let save = || {
+        crate::fsutil::atomic_write(&state.path, &bytes, Some(0o600))
+            .map_err(|e| crate::errors::AppError::new("screenshot_settings", e.to_string()))
+    };
+    if shortcut_supported && (old.enabled != next.enabled || (changed && next.enabled)) {
+        let key = if next.enabled { &next.shortcut } else { "" };
+        return shortcuts::replace(app, Target::Screenshot, key, next.takeover, save)
+            .map_err(|e| e.message);
     }
-    let mut removed = false;
-    let result = (|| {
-        if remove {
-            unregister(app, &old.shortcut)?;
-            removed = true;
-        }
-        crate::fsutil::atomic_write(&state.path, &bytes, Some(0o600)).map_err(|e| e.to_string())
-    })();
-    if let Err(cause) = result {
-        let mut errors = vec![cause];
-        if add {
-            if let Err(e) = unregister(app, &next.shortcut) {
-                errors.push(e);
-            }
-        }
-        if removed {
-            if let Err(e) = register(app, &old.shortcut) {
-                errors.push(e);
-            }
-        }
-        return Err(errors.join(" · "));
+    if shortcut_supported && changed {
+        shortcuts::check_inactive(app, &next.shortcut, next.takeover)?;
     }
-    Ok(())
+    save().map_err(|e| e.message)
 }
 
 pub fn settings(

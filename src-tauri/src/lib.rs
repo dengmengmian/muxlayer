@@ -14,6 +14,8 @@ pub mod clipboard;
 pub mod compat;
 #[cfg(feature = "desktop")]
 mod screenshot;
+#[cfg(feature = "desktop")]
+mod shortcuts;
 // diagnostics 里 speedtest / test_failure 被网关和模型层使用(cli 也需要);
 // 自检 / 诊断包 / 后台探测只服务桌面命令,在 diagnostics/mod.rs 内按 desktop 门控。
 mod diagnostics;
@@ -134,23 +136,6 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::{collect_commands, collect_events, Builder};
 
     Builder::<tauri::Wry>::new()
-        .events(collect_events![
-            GatewayActivityChanged,
-            PetBubble,
-            PetGatewayStateChanged,
-            PetSettingsChanged,
-            PetClickThroughChanged,
-            PetMemoryReset,
-            PetChatUpdated,
-            PetMemoryChanged,
-            PetOpenSettings,
-            PetOpenGateway,
-            PetOpenLogs,
-            app::events::QuitRequested,
-            ClipboardHistoryChanged,
-            ClipboardStateChanged,
-            ClipboardPreferencesChanged,
-        ])
         .typ::<storage::pricing::CostBasis>()
         .commands(collect_commands![
             // Providers
@@ -381,6 +366,9 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::clipboard_pick_application,
             commands::clipboard_ignored_app_icons,
             commands::clipboard_source_icons,
+            shortcuts::shortcut_check,
+            shortcuts::shortcut_action,
+            shortcuts::shortcut_record,
             commands::clipboard_settings_apply,
             commands::clipboard_history_page,
             commands::clipboard_perform,
@@ -520,6 +508,24 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
 /// 超过 2^53 的极端情况靠 backend 保证不出现——AgentGate 的 latency/token
 /// count/timestamp 都远小于 2^53)。
 #[cfg(debug_assertions)]
+        // tauri-specta removes the placeholder Channel type when registering events.
+        .events(collect_events![
+            GatewayActivityChanged,
+            PetBubble,
+            PetGatewayStateChanged,
+            PetSettingsChanged,
+            PetClickThroughChanged,
+            PetMemoryReset,
+            PetChatUpdated,
+            PetMemoryChanged,
+            PetOpenSettings,
+            PetOpenGateway,
+            PetOpenLogs,
+            app::events::QuitRequested,
+            ClipboardHistoryChanged,
+            ClipboardStateChanged,
+            ClipboardPreferencesChanged,
+        ])
 #[cfg(feature = "desktop")]
 fn export_ts_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
     use specta_typescript::Typescript;
@@ -556,6 +562,10 @@ mod specta_export_tests {
             "RouteProfileView",
             "RequestLogListItem",
             "SessionListItem",
+        assert!(
+            !content.contains("export type TAURI_CHANNEL"),
+            "recording must use Tauri's Channel, not a null placeholder"
+        );
             "LiveSessionView",
             "CheckReport",
             "ModelPricing",
@@ -1068,6 +1078,19 @@ pub fn run() {
                         api.prevent_close();
                     }
                 }),
+            #[cfg(any(feature = "screenshot", feature = "clipboard-history"))]
+            if matches!(window.label(), "main" | "clipboard-settings")
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Focused(false)
+                        | tauri::WindowEvent::CloseRequested { .. }
+                        | tauri::WindowEvent::Destroyed
+                )
+            {
+                if let Err(e) = shortcuts::end_recording(window.label()) {
+                    eprintln!("[shortcuts] {e}");
+                }
+            }
                 None => eprintln!("[setup] main window not found; close-to-tray handler not installed"),
             }
 

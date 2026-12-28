@@ -16,7 +16,19 @@ const preview = vi.hoisted(() => vi.fn());
 const confirmCleanup = vi.hoisted(() => vi.fn());
 const stats = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/theme", () => ({ applyStoredTheme: vi.fn() }));
+const shortcuts = vi.hoisted(() => ({
+  shortcutRecord: vi.fn(async () => ({ status: "ok", data: true })),
+  shortcutCheck: vi.fn(),
+  shortcutAction: vi.fn(async () => ({ status: "ok", data: null })),
+}));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    constructor(public onmessage: (key: string) => void) {}
+  },
+}));
 vi.mock("@/lib/bindings", () => ({
+  commands: shortcuts,
   events: { clipboardPreferencesChanged: { listen: async () => () => {} } },
 }));
 vi.mock("./api", () => ({
@@ -209,40 +221,107 @@ it("separates group and paste actions and presents a single editable global shor
   ).toHaveLength(1);
 });
 
+async function openShortcut() {
+  patch.mockClear();
+  shortcuts.shortcutCheck.mockResolvedValue({ status: "ok", data: null });
+  localStorage.setItem("agentgate_locale", "zh");
+  render(<SettingsApp />);
+  fireEvent.click(await screen.findByText("键盘快捷键"));
+  fireEvent.click(screen.getByRole("button", { name: "更改唤起快捷键" }));
+  const input = await screen.findByRole("textbox", { name: "录入快捷键" });
+  expect(input).toHaveFocus();
+  expect(shortcuts.shortcutRecord).toHaveBeenCalled();
+  return input;
+}
+
 it.each([
   [{ key: "x", code: "KeyX", ctrlKey: true }, "Control+Command+X"],
   [{ key: "√", code: "KeyV", altKey: true }, "Command+Alt+V"],
-] as const)(
-  "records %o after a mouse click in WebKit",
-  async (key, shortcut) => {
-    patch.mockClear();
-    render(<SettingsApp />);
-    fireEvent.click(await screen.findByText("键盘快捷键"));
-    const record = screen.getByRole("button", { name: "更改唤起快捷键" });
-    fireEvent.click(record);
-    expect(record).toHaveFocus();
-    await act(async () => {
-      fireEvent.keyDown(document.activeElement!, { ...key, metaKey: true });
-    });
-    expect(patch).toHaveBeenCalledWith({
-      expected_revision: 1,
-      invoke_shortcut: shortcut,
-    });
-    expect(record).toHaveTextContent("更改唤起快捷键");
-  }
-);
+] as const)("checks %o before saving it once", async (key, shortcut) => {
+  const input = await openShortcut();
+  fireEvent.keyDown(input, { ...key, metaKey: true });
+  await screen.findByText("未检测到冲突");
+  expect(patch).not.toHaveBeenCalled();
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  );
+  expect(patch).toHaveBeenCalledWith({
+    expected_revision: 1,
+    invoke_shortcut: shortcut,
+    shortcut_takeover: false,
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 
-it("cancels shortcut recording with Escape or when focus moves away", async () => {
-  patch.mockClear();
-  render(<SettingsApp />);
-  fireEvent.click(await screen.findByText("键盘快捷键"));
-  const record = screen.getByRole("button", { name: "更改唤起快捷键" });
-  fireEvent.click(record);
-  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  expect(record).toHaveTextContent("更改唤起快捷键");
-  fireEvent.click(record);
-  act(() => screen.getByRole("button", { name: "规则" }).focus());
-  expect(record).toHaveTextContent("更改唤起快捷键");
+it("can take over the saved key if another app registered it before startup", async () => {
+  const input = await openShortcut();
+  shortcuts.shortcutCheck.mockResolvedValueOnce({
+    status: "ok",
+    data: { owner: null, evidence: "unknown" },
+  });
+  fireEvent.keyDown(input, {
+    key: "v",
+    code: "KeyV",
+    ctrlKey: true,
+    metaKey: true,
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("接管");
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  );
+  expect(patch).toHaveBeenCalledWith({
+    expected_revision: 1,
+    invoke_shortcut: "Control+Command+V",
+    shortcut_takeover: true,
+  });
+});
+
+it("checks Space and takes over an external shortcut with one save, keeping errors in the dialog", async () => {
+  const input = await openShortcut();
+  shortcuts.shortcutCheck.mockResolvedValueOnce({
+    status: "ok",
+    data: { owner: "Example", evidence: "configured" },
+  });
+  fireEvent.keyDown(input, {
+    key: " ",
+    code: "Space",
+    ctrlKey: true,
+    altKey: true,
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /Example.*接管.*剪贴板/
+  );
+  expect(input).toHaveValue("⌃⌥空格");
+  patch.mockRejectedValueOnce(new Error("权限不足"));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(await screen.findByText(/权限不足/)).toBeVisible();
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(patch).toHaveBeenCalledTimes(1);
+  expect(patch).toHaveBeenCalledWith({
+    expected_revision: 1,
+    invoke_shortcut: "Control+Alt+Space",
+    shortcut_takeover: true,
+  });
+});
+
+it("does not steal the screenshot shortcut, and releases the recorder on cancel", async () => {
+  const input = await openShortcut();
+  shortcuts.shortcutCheck.mockResolvedValueOnce({
+    status: "ok",
+    data: { owner: "MuxLayer 截图", evidence: "registered" },
+  });
+  fireEvent.keyDown(input, {
+    key: "a",
+    code: "KeyA",
+    metaKey: true,
+    shiftKey: true,
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("MuxLayer 截图");
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  shortcuts.shortcutAction.mockClear();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(shortcuts.shortcutAction).toHaveBeenCalledWith("end_recording");
   expect(patch).not.toHaveBeenCalled();
 });
 

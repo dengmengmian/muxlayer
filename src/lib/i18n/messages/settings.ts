@@ -10,17 +10,64 @@ export const settings = {
     "使用系统截图工具选择区域，结果复制到剪贴板。",
     "Select an area with the system screenshot tool and copy it to the clipboard.",
   ],
+  "clipboard.shortcut": ["剪贴板快捷键", "Clipboard shortcut"],
   "shot.shortcut": ["截图快捷键", "Screenshot shortcut"],
   "shot.change": ["更改快捷键", "Change shortcut"],
-  "shot.listen": ["按下组合键，Esc 取消", "Press a shortcut, Esc to cancel"],
-  "shot.shared": [
-    "若同时唤起其他应用，请更换快捷键。",
-    "If this also opens another app, change the shortcut.",
+  "shot.listen": ["录入快捷键", "Record shortcut"],
+  "shot.pick": [
+    "按下新的组合键，也可以逐个按键。Esc 取消。",
+    "Press the shortcut together or one key at a time. Esc cancels.",
   ],
-  "shot.intercepted": [
-    "按键无反应时，可能已被其他应用或系统拦截。请换一个组合键。",
-    "If nothing happens, another app or the system may have intercepted the keys. Try another combination.",
+  "shot.paused": ["点按录入框继续录入。", "Click the recorder to resume."],
+  "shot.preparing": ["正在准备录入…", "Preparing to record…"],
+  "shot.separate": [
+    "点选修饰键，再单按主键。请勿同时按下组合键，以免触发其他应用。",
+    "Select modifiers, then press the main key alone. Pressing a combination could trigger another app.",
   ],
+  "shot.access_hint": [
+    "同时按键录入需要辅助功能权限。",
+    "Allow Accessibility to record keys together.",
+  ],
+  "shot.access_record": ["开启组合键录入", "Enable direct recording"],
+  "shot.retry": ["重新录入", "Record again"],
+  "shot.next": ["继续按下一个键，Esc 取消", "Press the next key. Esc cancels."],
+  "shot.space": ["空格", "Space"],
+  "shot.incomplete": [
+    "请先选择一个修饰键，再按主键。",
+    "Choose a modifier before pressing the main key.",
+  ],
+  "shot.current": ["当前快捷键 {key}", "Current shortcut {key}"],
+  "shot.checking": ["正在检查冲突…", "Checking for conflicts…"],
+  "shot.clear": ["未检测到冲突", "No conflict detected"],
+  "shot.conflict_system": [
+    "{owner} 已将这个组合键用于系统功能。",
+    "Reserved by {owner}.",
+  ],
+  "shot.conflict_registered": [
+    "这个组合键已被 {owner} 占用。",
+    "This shortcut is registered by {owner}.",
+  ],
+  "shot.conflict_configured": [
+    "该组合键已被占用。{owner} 的配置中有相同快捷键。",
+    "This shortcut is in use. A matching binding was found in the settings for {owner}.",
+  ],
+  "shot.conflict_unknown": [
+    "该组合键已被占用，无法确定占用它的应用。",
+    "This shortcut is in use. The app could not be identified.",
+  ],
+  "shot.takeover": [
+    "保存后，MuxLayer 只接管这组按键。关闭{feature}或退出后恢复。",
+    "Save to use this shortcut in MuxLayer. Turning off {feature} or quitting releases it.",
+  ],
+  "shot.takeover_later": [
+    "保存后，MuxLayer 会在启用{feature}时接管这组按键。",
+    "Once saved, MuxLayer will take over this shortcut when {feature} is enabled.",
+  ],
+  "shot.no_alternative": [
+    "没有找到可用组合，请换一个主键。",
+    "No available combination found. Try another main key.",
+  ],
+  "shot.suggest": ["换个组合", "Find an alternative"],
   "shot.reset": ["恢复默认", "Reset"],
   "shot.access": ["屏幕录制权限", "Screen recording permission"],
   "shot.granted": [

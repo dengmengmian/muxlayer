@@ -19,6 +19,7 @@ screenshot = [
     "windows-sys/Win32_Graphics_Gdi",
     "windows-sys/Win32_System_LibraryLoader",
     "windows-sys/Win32_System_Com",
+    "windows-sys/Win32_System_SystemInformation",
     "windows-sys/Win32_UI_Shell_Common",
     "windows-sys/Win32_UI_HiDpi",
 ]
@@ -29,6 +30,8 @@ clipboard-history = [
     "dep:image",
     "dep:arboard",
     "dep:hex",
+    "windows-sys/Win32_System_LibraryLoader",
+    "windows-sys/Win32_System_SystemInformation",
 ]
 desktop = [
     "dep:tauri",

@@ -7,6 +7,7 @@ use std::path::Path;
 pub struct ScreenshotSettings {
     pub enabled: bool,
     pub shortcut: String,
+    pub takeover: bool,
     pub smart_window: bool,
     pub magnifier: bool,
     pub dimensions: bool,
@@ -21,6 +22,7 @@ impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            takeover: false,
             shortcut: if cfg!(target_os = "macos") {
                 "Control+Command+A"
             } else {
@@ -62,16 +64,11 @@ mod runtime;
 pub use runtime::{enabled, setup, trigger};
 
 #[cfg(feature = "screenshot")]
+use crate::shortcuts::parse_shortcut;
+
+#[cfg(feature = "screenshot")]
 fn validate(next: &ScreenshotSettings) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::Shortcut;
-    if !next
-        .shortcut
-        .split('+')
-        .any(|k| matches!(k, "Control" | "Command" | "Alt"))
-        || next.shortcut.parse::<Shortcut>().is_err()
-    {
-        return Err("请使用包含 Control、Command 或 Alt 的组合键".into());
-    }
+    parse_shortcut(&next.shortcut)?;
     if !matches!(next.format.as_str(), "png" | "jpg") {
         return Err("不支持的图片格式".into());
     }
@@ -95,7 +92,7 @@ fn read(path: &Path) -> Result<ScreenshotSettings, String> {
 use crate::errors::AppError;
 use tauri::{AppHandle, Webview};
 
-fn check_caller(view: Webview) -> Result<(), AppError> {
+fn check_caller(view: &Webview) -> Result<(), AppError> {
     if view.label() != "main" {
         return Err(AppError::new("screenshot_forbidden", "仅主窗口可操作截图"));
     }
@@ -109,7 +106,7 @@ pub fn screenshot_settings(
     app: AppHandle,
     update: Option<ScreenshotSettings>,
 ) -> Result<ScreenshotStatus, AppError> {
-    check_caller(webview)?;
+    check_caller(&webview)?;
     #[cfg(feature = "screenshot")]
     return runtime::settings(&app, update).map_err(|e| AppError::new("screenshot_settings", e));
     #[cfg(not(feature = "screenshot"))]
@@ -126,7 +123,7 @@ pub fn screenshot_action(
     app: AppHandle,
     action: ScreenshotAction,
 ) -> Result<Option<String>, AppError> {
-    check_caller(webview)?;
+    check_caller(&webview)?;
     #[cfg(feature = "screenshot")]
     return runtime::action(&app, action).map_err(|e| AppError::new("screenshot", e));
     #[cfg(not(feature = "screenshot"))]
