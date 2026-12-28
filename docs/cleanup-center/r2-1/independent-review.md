@@ -1,0 +1,24 @@
+# R2.1 独立审计复核
+
+审计 Agent（未参与实现）对开发提交 `a103ca8` 的完整 R2.1 diff 做了独立代码审计与抽样真实测试；主 Agent 对每项结论复核并修复。审计结论：未发现必然误删用户源码/受保护文件的路径，核心删除门禁成立；发现 1 项高风险、4 项中风险、6 项低风险。
+
+## 发现与处理
+
+| ID | 级别 | 问题 | 根因 | 修复 | 验收 |
+|---|---|---|---|---|---|
+| A-1 | 高 | `rust-toolchain` 解析偏离 rustup 语义：只查项目根目录、同目录优先 `.toml`（rustup 实际优先 legacy `rust-toolchain`）、metadata 探针使用 active 工具链而非 pinned | 静态解析器仅覆盖单文件场景；probe 环境始终固定 active toolchain | `resolve_pinned_toolchain` 按 rustup 语义从项目目录向上逐级查找（子目录 own pin 优先祖先）；同目录两文件并存保守只读；已安装 ping 可用时用其 `resolved_name` 覆盖探针环境并直接执行该工具链 `bin/cargo`；同时执行该二进制的 `cargo --version`，实际版本必须等于目录解析版本才开放清理；pin_key 含声明目录，配置变化计划失效 | `tests/r21_rust_test.rs::ancestor_pin_uses_pinned_cargo_and_coexisting_pin_files_are_readonly`（真实 1.90/1.94/1.95：祖先 pin → probe 由 1.90 产生 `build_directory` 缺失的 legacy layout；child pin 优先；两文件并存 read-only）；旧实现为 RED |
+| A-2 | 中 | 设置/保护规则/目录变更的 stale 失效在并发扫描或局部刷新期间丢失 | 提交时只比较 scan_id/generation，不含配置版本；`start_scan` 未检查 `refreshing`；`dev_roots_set` 未检查 `refreshing`；keep_days 不在快照指纹内 | `ManagerState.config_epoch`：目录/keep_days/保护规则每次成功变更递增并标记当前快照 stale；扫描与局部刷新开始时捕获 epoch，提交时不一致则不安装为 fresh（扫描标注 `stale=true`，刷新拒绝提交为 `PLAN_EXPIRED`）；`start_scan` 拒绝 refreshing；`dev_roots_set` 拒绝 refreshing；`rules_fingerprint` 纳入 keep_days，重启恢复时检测 keep_days 变化 | `cargo check`/`cargo test --manifest-path src-tauri/Cargo.toml cleanup::`（7 项 store 测试）；并发路径无 AppHandle 单元测试覆盖，列入已知限制并由前端 stale 状态与后端提交校验双保险 |
+| A-3 | 中 | “可再生 ignored”范围过宽：无锁 node_modules、`.venv`、Electron node_modules 等需重新安装/联网的项目资产被当作可随工作树直接移除 | scan 与 live 重算都收集所有 `cleanable` project asset targets | 只接纳严格可复现产物（`!requires_reinstall && !requires_network && scope==project && command_action.is_none()`）：Rust 已验证 profile/target 与已知静态缓存（如 `.next/cache`）；node_modules/venv 走各自显式清理计划 → 重扫 → 再移除；DDA Rust profile 清理后仅剩已识别 Cargo 根输出（final binary/.d/rmeta 与已知 build/examples 输出）仍判定为已验证可再生，不会因预清理后残留二进制而变成 unknown；未知/覆盖文件仍 unknown | `tests/worktree_remove_test.rs`：`regenerable_rust_target...`（完整预清理 bundle+incremental → 重扫 → 移除、分支保留）、`proven_regenerable_ignored_artifacts...`（无 lockfile 影响的 node_modules 现以 unknown 阻止直接移除，清理后移除成功）、含 `.env` 保护仍阻止 |
+| A-4 | 中 | `git status`/`worktree list` 输出超过上限被静默截断后仍按完整解析，截断点后的 `.env`/unknown ignored 可能漏掉 | `spawn_reader` 丢弃超限字节无标志，`CmdOutput::ok()` 仍为 true | `CmdOutput.truncated`：读入超 cap 或有剩余字节即标记；`ok()` 对截断返回 false（所有探针 fail closed）；worktree list/status/校对列表显式把截断转为状态未知/错误；新增 `proc::tests::oversized_output_is_flagged_truncated_and_not_ok`，旧 cap 测试更新为 `!ok && truncated` | `cargo test -p muxlayer-cleanup --lib proc::tests` 6 项绿；worktree 状态截断归 `git_status_unknown` 阻止移除 |
+| A-5 | 中 | 并行 worktree 发现按 round-robin 分块前未按仓库去重，同一仓库多个 linked worktree 跨块时重复执行 `git worktree list` + 全量 `git status --ignored` | 串行版 `seen_repos` 去重只在单 worker 内生效 | 分块前用静态 `.git` 解析（main `.git` 目录或 linked `.git` 文件 → 主 `.git` / 通用 git dir）生成 repo key 去重，保持首次出现顺序；真正探测仍由 git 只读完成 | `cargo check`；全面 core 测试通过；未单独计时重复仓库场景（列入已知限制） |
+| A-6 | 低 | 新后端原因文本未本地化、缺 `cleanup.error.IGNORED_PROTECTED/UNKNOWN` 英文 key；historical 文案称可局部刷新但后端拒绝，且刷新按钮在 historical/stale 可点 | 国际化规则仅覆盖旧文本；按钮禁用条件只查 scanning/refreshing | `cleanupFormat.ts` 新增主工作树/正在分析/新 Cargo 归属校验/deps·build·incremental 结构/固定工具链实际版本/pin 解析错误等中→英规则；i18n 增补错误 key；historical/readonly_tip 文案改为“请重新扫描”；DevCleanupPage root 刷新、Worktrees repo 刷新、GlobalCaches 刷新在 historical/stale 时禁用 | `npx tsc --noEmit`、`npx eslint src --max-warnings=0`、`vitest` 1056 项全绿、`cleanupFormat.test.ts` 8 项绿 |
+| A-7 | 低 | 局部刷新合并后 errors/incomplete/stats 不自洽，刷新域新错误未并入 | 合并只替换 scope 数据，errors/incomplete 沿用旧值 | 刷新合并对 errors 各计数取 max、合并去重 samples（≤64）、`incomplete` 逻辑或叠加 scoped incomplete/errors；stats/duration 记录为最近一次 scoped 刷新（`refreshed_at_ms`/`refresh_scope` 标明），不改写 created_at；已知统计口径说明见 performance.md | `cargo check`；局部刷新 E2E 重新验证 |
+| A-8 | 低 | `persist_snapshot` 在持有 manager 状态锁时做深拷贝+serde+SQLite 写，大快照阻塞命令 | run_scan 完成时锁内直接写库 | 锁内仅切换 `Arc<ScanSnapshot>`；锁外执行 persist；refresh 原本已在锁外 | `cargo check`；扫描/刷新/E2E 冒烟通过 |
+| A-9 | 低 | 局部刷新成功后前端未更新 status、未清空旧 plan，旧计划对话框可残留 | store refresh 方法只 set scan | 四个 refresh 方法成功后清空 plan/planDialogOpen/planError 并 `await refreshStatus()` | 前端单测/类型检查/构建通过；lab E2E 局部刷新后状态可再次操作 |
+| A-10 | 低 | 残留死代码与入库基准示例 | `attach_worktrees` 未用 policy/roots；`let _ = &mut r`；`examples/scan_bench.rs` 被误提交 | 移除未用参数与语句；`git rm examples/scan_bench.rs`（性能证据保留在文档与本轮忽略证据目录） | core 全部测试编译无新增警告；`git diff --check` 干净；E2E lab E2E 重新验证 |
+
+## 复核结论
+
+- 所有高/中风险问题已在提交 `f829f57` 中修复并有对应测试或真实验证；低风险除 A-7 的统计展示口径说明与 A-2 并发单元测试缺口外均已代码修复。
+- 核心安全边界（保护规则优先、fingerprint+硬链接+对象头归属证据、实时复核、stale/historical 拒签计划、无 force worktree remove、分支保留、prune 仅仓库全选）复核仍成立。
+- 主 Agent 对审计提出的 A-1 高风险做了额外真实工具链回归（见 rust.md），并在此基础上重新构建最终候选、重跑真实目录只读分析与最终核心测试。
