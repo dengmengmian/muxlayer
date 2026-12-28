@@ -311,7 +311,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - platform: macos-15
             target: aarch64-apple-darwin
             archive: agentgate-serve-aarch64-apple-darwin.tar.gz
             bin: agentgate-serve
