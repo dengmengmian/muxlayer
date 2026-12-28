@@ -27,7 +27,7 @@ members = [
     "services/relay",
     "services/edge",
 ]
-# MeshVia 迁移组件统一工作区（UNLICENSED，非 MIT；来源与许可见 MESHVIA-PROVENANCE.md）。
+# MeshVia 迁移组件统一工作区（UNLICENSED，非 MIT）。
 # MuxLayer 的 Tauri 外壳仍作为独立包保留现有构建路径，待后续单独评估是否并入。
 exclude = ["src-tauri", "apps/client/src-tauri", "fuzz"]
 

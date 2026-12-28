@@ -4,7 +4,7 @@
   Installs the MeshVia Windows VPN host service for the current (elevated) user.
 
 .NOTES
-  - Review native/windows/README.md and ADR-0004 before distributing wintun.dll.
+  - Review the Wintun license before distributing wintun.dll.
   - The service binary and Wintun DLL are not signed in P0.
   - Run from the target user's elevated PowerShell so the user SID is correct.
 #>
