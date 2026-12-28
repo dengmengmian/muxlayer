@@ -465,3 +465,90 @@ fn legacy_190_probe_reports_default_build_dir_without_writes() {
         "isolated HOME was written"
     );
 }
+
+#[test]
+fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    // 1) Legacy Cargo CGU naming (crate-hash.crate.<hex>-cgu.N.rcgu.o) is
+    // owned only when its 16-hex hash matches a fingerprint unit AND the
+    // internal crate name matches; mismatched variants stay blocked.
+    let proj = root.join("legacy");
+    make_project(&proj, "asn1_rs_derive");
+    let out = Command::new("cargo")
+        .arg("build")
+        .current_dir(&proj)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let deps = proj.join("target/debug/deps");
+    fs::write(
+        deps.join("asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
+        b"obj",
+    )
+    .unwrap();
+    // Without a matching fingerprint unit this must be blocked.
+    let snap = scan_root(&root);
+    assert!(!snap
+        .asset_candidates
+        .values()
+        .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable));
+    let fp = proj.join("target/debug/.fingerprint/asn1_rs_derive-cd75144258b3cf23");
+    fs::create_dir_all(&fp).unwrap();
+    fs::write(fp.join("lib-asn1_rs_derive"), b"x").unwrap();
+    let snap = scan_root(&root);
+    assert!(
+        snap.asset_candidates
+            .values()
+            .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable),
+        "legacy rcgu with matching fingerprint+crate name should be owned: {:?}",
+        snap.projects
+            .iter()
+            .find(|p| p.name == "legacy")
+            .and_then(|p| p.rust.as_ref())
+            .map(|r| r
+                .profiles
+                .iter()
+                .flat_map(|pr| pr.rows.clone())
+                .flat_map(|row| row.reasons)
+                .collect::<Vec<_>>())
+    );
+    // Internal crate name mismatch is rejected.
+    fs::remove_file(
+        deps.join("asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
+    )
+    .unwrap();
+    fs::write(
+        deps.join("asn1_rs_derive-cd75144258b3cf23.evil_crate.a8e0f3b8c497fc9b-cgu.0.rcgu.o"),
+        b"obj",
+    )
+    .unwrap();
+    let snap = scan_root(&root);
+    assert!(!snap
+        .asset_candidates
+        .values()
+        .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable));
+
+    // 2) A Rust project that was never built (target dir absent) is idle, not
+    // an unknown/metadata error.
+    let unbuilt = root.join("unbuilt");
+    make_project(&unbuilt, "unbuilt");
+    let snap = scan_root(&root);
+    let p = snap.projects.iter().find(|p| p.name == "unbuilt").unwrap();
+    let r = p.rust.as_ref().unwrap();
+    assert!(
+        r.build_state_reasons
+            .iter()
+            .all(|x| !x.contains("无法读取构建目录")),
+        "{:?}",
+        r.build_state_reasons
+    );
+    assert_eq!(r.build_state, muxlayer_cleanup::types::BuildState::Idle);
+    assert_ne!(p.status, muxlayer_cleanup::types::ProjectStatus::Unknown);
+}

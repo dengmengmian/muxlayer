@@ -772,11 +772,12 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     try {
       const settingsView = await cleanupApi.settingsSet(input);
       const scan = get().scan;
+      const keepDaysChanged =
+        input.keepDays !== undefined &&
+        input.keepDays !== get().settings?.keepDays;
       set({
         settings: settingsView,
-        ...(scan && input.keepDays !== undefined
-          ? { scan: { ...scan, stale: true } }
-          : {}),
+        ...(scan && keepDaysChanged ? { scan: { ...scan, stale: true } } : {}),
       });
       return true;
     } catch (error) {

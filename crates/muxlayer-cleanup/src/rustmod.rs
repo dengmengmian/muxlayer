@@ -999,6 +999,9 @@ fn discover_profile_dirs(build_dir: &Path, target_dir: &Path) -> (Vec<ProfileDir
     let mut found = Vec::new();
     let entries = match fs::read_dir(build_dir) {
         Ok(entries) => entries,
+        // Never built (target dir absent) is a normal idle project, not a
+        // metadata/read failure.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (found, None),
         Err(e) => {
             return (
                 found,
@@ -2403,6 +2406,53 @@ fn dot_rcgu_hash(name: &str) -> Option<(String, String)> {
     Some((crate_name.to_string(), hash16.to_string()))
 }
 
+/// Legacy Cargo incremental CGU objects found in real build trees:
+/// `<crate>-<16hex>.<crate>.<opaque>-cgu.<n>.rcgu.o`. Ownership requires the
+/// 16-hex hash to match a `.fingerprint` unit and the internal crate name to
+/// match the artifact name (normalized for `-`/`_`).
+fn legacy_rcgu_hash(name: &str) -> Option<String> {
+    let rest = name.strip_suffix(".rcgu.o")?;
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let (crate_name, hash16) = parts[0].rsplit_once('-')?;
+    if crate_name.is_empty()
+        || !crate_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || hash16.len() != 16
+        || !hash16
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let inner_crate = parts[1];
+    if inner_crate.is_empty()
+        || !inner_crate
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    if crate_name.replace('-', "_") != inner_crate.replace('-', "_") {
+        return None;
+    }
+    let cgu_hash = parts[2].strip_suffix("-cgu")?;
+    if !(8..=64).contains(&cgu_hash.len())
+        || !cgu_hash
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    if parts[3].is_empty() || !parts[3].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(hash16.to_string())
+}
+
 fn is_cargo_dsym_dir(name: &str) -> bool {
     name.strip_suffix(".dSYM")
         .map(is_cargo_artifact_suffix)
@@ -2475,19 +2525,31 @@ fn validate_profile_artifact_snapshot(
                     continue;
                 }
                 if name.ends_with(".rcgu.o") {
-                    let Some((_, hash)) = dot_rcgu_hash(name) else {
+                    if let Some((_, hash)) = dot_rcgu_hash(name) {
+                        if !fp_hashes.contains(&hash) {
+                            return Err(format!(
+                                "deps 对象 {} 的哈希无法与 .fingerprint 对应",
+                                name
+                            ));
+                        }
+                        if !inc_inodes.contains(&(e.dev, e.ino)) {
+                            return Err(format!(
+                                "deps 对象 {} 未与已验证增量会话硬链接，无法确认归属",
+                                name
+                            ));
+                        }
+                        saw_owned = true;
+                    } else if let Some(hash) = legacy_rcgu_hash(name) {
+                        if !fp_hashes.contains(&hash) {
+                            return Err(format!(
+                                "deps 对象 {} 的哈希无法与 .fingerprint 对应",
+                                name
+                            ));
+                        }
+                        saw_owned = true;
+                    } else {
                         return Err(format!("deps 中出现无法归属的对象 {}", name));
-                    };
-                    if !fp_hashes.contains(&hash) {
-                        return Err(format!("deps 对象 {} 的哈希无法与 .fingerprint 对应", name));
                     }
-                    if !inc_inodes.contains(&(e.dev, e.ino)) {
-                        return Err(format!(
-                            "deps 对象 {} 未与已验证增量会话硬链接，无法确认归属",
-                            name
-                        ));
-                    }
-                    saw_owned = true;
                 } else if let Some(hash) = artifact_hash(name) {
                     if !fp_hashes.contains(hash) {
                         return Err(format!(
