@@ -1,5 +1,25 @@
 # Changelog / 更新日志
 
+## [2.0.23] - 2026-12-28
+
+### Added / 新增
+
+- **网络诊断 / Network diagnosis** —— Added a Diagnosis view in Network Center with checks for Internet, DNS, local proxy, automatic takeover, compatibility, nodes, access and rules, each with evidence and a direct fix action. 网络中心新增「诊断」页，检查互联网、DNS、本地代理、自动接管、兼容性、节点、访问与规则，并给出依据和修复入口。
+- **智能代理扩展引导 / Smart proxy extension setup** —— Added guided installation and update flow for the macOS transparent proxy system extension, including authorization, restart, skip and automatic resume when returning to the app. 新增 macOS 透明代理系统扩展的安装与更新引导，支持前往授权、重启、暂时跳过以及返回应用后自动继续。
+- **代理流量与本地端口 / Proxy traffic and local port** —— The proxy home shows minute-level download/upload traffic and active exits; local proxy port settings can be edited with range and conflict checks. 代理首页展示分钟级上下行流量与当前出口，本地代理端口支持范围与冲突校验。
+- **AI 路径与出口说明 / AI path and exit details** —— Request details show AI routing path and exit evidence; provider views explain network exits with scope, legacy and stale-state handling. 请求详情展示 AI 路由链路与出口依据；供应商页提供网络出口说明并区分作用范围、旧配置与过期状态。
+- **代理节点健康与恢复状态 / Node health and recovery status** —— Node views include health, latency and failure reason; the gateway keeps health and recovery state per applied router and exposes automatic node selection and direct fallback results. 节点视图展示健康状态、延迟与失败原因；网关按当前生效的路由器维护健康与恢复状态，并展示自动选节点与直连回落结果。
+
+### Changed / 变更
+
+- **网络中心交互 / Network Center experience** —— Reorganized proxy, apps, rules, DNS, connections, requests, settings and extension pages with a shared drawer, clearer empty/loading/error states and updated bilingual copy. 重构代理、应用、规则、DNS、连接、请求、设置与扩展页面，统一抽屉交互，完善空态、加载与错误提示及中英文文案。
+- **网关恢复探测 / Gateway recovery probes** —— Recovery probing uses isolated synthetic connections and never retries user traffic; replacing an applied router detaches in-flight health results so stale observations cannot overwrite newer state. 恢复探测仅使用独立合成连接，不重试用户流量；替换生效路由器后旧的探测结果自动失效，不会覆盖新状态。
+
+### Fixed / 修复
+
+- **桌宠启动与显示 / Pet startup and visibility** —— The pet page now subscribes to settings changes before reading its snapshot, avoids stale settings overwriting hide events, greets only once after startup when visible and proactive, and does not replay the greeting after being hidden and shown again. 桌宠页面先订阅设置变更再读取快照，避免旧设置覆盖隐藏事件；可见且开启主动互动时仅在启动后问候一次，重新显示不再补发。
+- **桌宠生成与兜底 / Pet generation and fallback** —— Proactive greetings wait for memory and respect locale, time and gateway state; when the LLM is unavailable the local fallback greeting is shown instead of leaving the bubble empty. 主动问候会等待记忆加载并结合语言、时间与网关状态生成；LLM 不可用时显示本地兜底问候，不再出现空气泡。
+
 ## [2.0.22] - 2026-12-28
 
 ### Added / 新增
