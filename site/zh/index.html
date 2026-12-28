@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MuxLayer — Coding Agent 的本地模型控制层</title>
+    <title>MuxLayer — 本地 AI 网关、网络中心与桌面工具箱</title>
     <meta
       name="description"
-      content="MuxLayer 是 Coding Agent 的本地模型控制层，在本地完成模型请求的路由、协议转换、故障转移和追踪。"
+      content="MuxLayer 是桌面端的本地 AI 网关、网络中心与桌面工具箱：在本地路由 25+ 家模型供应商的请求、接管并观测网络流量、标注截屏并固定到屏幕，以及管理剪贴板历史。"
     />
     <meta
       name="keywords"
-      content="MuxLayer, agentgate, dengmengmian/muxlayer, Coding Agent 本地模型控制层, AI 本地网关, AI 模型请求, Codex DeepSeek, Claude Code DeepSeek, Claude Code Copilot, 本地 LLM 代理, Codex MiMo, Gemini CLI, OpenAI Responses API, Anthropic Messages API"
+      content="MuxLayer, agentgate, dengmengmian/muxlayer, 本地 AI 网关, 网络中心, 本地代理, 原生 TUN, 透明代理, 桌面截图, 剪贴板历史, AI 模型网关, AI 模型请求, Codex DeepSeek, Claude Code DeepSeek, Claude Code Copilot, 本地 LLM 代理, Codex MiMo, Gemini CLI, OpenAI Responses API, Anthropic Messages API"
     />
     <meta name="author" content="dengmengmian" />
     <meta
@@ -51,11 +51,11 @@
     />
     <meta
       property="og:title"
-      content="MuxLayer — Coding Agent 的本地模型控制层"
+      content="MuxLayer — 本地 AI 网关、网络中心与桌面工具箱"
     />
     <meta
       property="og:description"
-      content="Coding Agent 的本地模型控制层：在本地完成模型请求的路由、协议转换、故障转移和追踪。"
+      content="本地 AI 网关、网络中心与桌面工具箱：在本地路由 25+ 家模型供应商的请求、接管并观测网络流量、标注截屏并固定到屏幕，以及管理剪贴板历史。"
     />
     <meta
       property="og:image"
@@ -68,11 +68,11 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="MuxLayer — Coding Agent 的本地模型控制层"
+      content="MuxLayer — 本地 AI 网关、网络中心与桌面工具箱"
     />
     <meta
       name="twitter:description"
-      content="Coding Agent 的本地模型控制层：在本地完成模型请求的路由、协议转换、故障转移和追踪。"
+      content="本地 AI 网关、网络中心与桌面工具箱：在本地路由 25+ 家模型供应商的请求、接管并观测网络流量、标注截屏并固定到屏幕，以及管理剪贴板历史。"
     />
     <meta
       name="twitter:image"
@@ -89,7 +89,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "MuxLayer",
-        "description": "MuxLayer 是 Coding Agent 的本地模型控制层，在本地完成模型请求的路由、协议转换、故障转移和追踪。",
+        "description": "MuxLayer 是桌面端的本地 AI 网关、网络中心与桌面工具箱：在本地路由 25+ 家模型供应商的请求、接管并观测网络流量、标注截屏并固定到屏幕，以及管理剪贴板历史。",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
         "offers": {
@@ -177,20 +177,20 @@
 
         <!-- hero title -->
         <h1 class="h-display zh mt-16 text-ink">
-          Coding Agent 的本地<br />
-          <span class="text-ink-soft">模型控制层</span><span
+          本地 AI 与网络的<br />
+          <span class="text-ink-soft">桌面控制层</span><span
             class="cursor"
           ></span>。
         </h1>
 
         <p class="comment-zh zh mt-6 max-w-2xl">
-          // The local model control layer for coding agents.
+          // The local AI and network control layer for your desktop.
         </p>
 
         <p class="mt-4 text-sm text-muted">Formerly AgentGate</p>
 
         <p class="zh mt-8 max-w-2xl text-base leading-relaxed text-ink-soft">
-          MuxLayer 是面向 AI 应用和客户端的本地 AI 网关，支持 Codex、Claude Code、Gemini CLI、OpenCode、AtomCode，也可接入兼容 OpenAI、Anthropic、Gemini 协议的应用。它把每一次请求路由到你选择的模型，在供应商故障时自动切换，本地完整追踪每一次请求，并打通不同协议与任意 OpenAI 兼容供应商之间的差异。在 macOS 和 Windows 上，它还能防止长时间 AI 任务被系统自动休眠打断。
+          MuxLayer 是桌面端的本地 AI 与网络控制层。作为 AI 网关，它支持 Codex、Claude Code、Gemini CLI、OpenCode、AtomCode，以及兼容 OpenAI、Anthropic、Gemini 协议的应用：把每次请求路由到你选择的模型，故障时自动切换，本地完整追踪，并在 25+ 家模型供应商之间打通协议差异。网络中心提供代理配置与订阅、规则分流、DNS 策略、应用级流量控制、连接与进程观测，以及系统代理、透明应用代理或原生 TUN 接管与恢复保护。内置桌面工具还包括剪贴板历史、可标注并固定到屏幕的区域截图，以及防休眠。
         </p>
 
         <!-- clients → providers diagram -->
@@ -208,6 +208,18 @@
             <span class="text-ink">OpenCode</span>
             <span class="text-faint">·</span>
             <span class="text-ink">AtomCode</span>
+          </div>
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span class="text-faint">$</span>
+            <span class="text-ink-soft zh">网络</span>
+            <span class="text-amber">→</span>
+            <span class="text-ink">系统代理</span>
+            <span class="text-faint">·</span>
+            <span class="text-ink">透明应用代理</span>
+            <span class="text-faint">·</span>
+            <span class="text-ink">原生 TUN</span>
+            <span class="text-faint">·</span>
+            <span class="text-ink">规则与 DNS</span>
           </div>
           <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span class="text-faint">$</span>
@@ -275,53 +287,53 @@
       <div class="mx-auto max-w-4xl px-6 py-24">
         <div class="reveal">
           <div class="prompt text-sm text-ink-soft">muxlayer --whats-new</div>
-          <h2 class="h-section zh mt-4">2.0.14 新版说明。</h2>
+          <h2 class="h-section zh mt-4">2.0.22 新版说明。</h2>
           <p class="comment-zh mt-2">
-            // Desktop clipboard history — quick invoke, search, groups and paste.
+            // Network Center and desktop screenshots.
           </p>
         </div>
 
         <div class="reveal mt-12 frame rounded p-6 md:p-8">
           <p class="zh text-base leading-relaxed text-ink">
-            MuxLayer 现在在 macOS 和 Windows 上提供可搜索的剪贴板历史。按
-            <code class="text-cyan">⌃⌘V</code>（macOS）或
-            <code class="text-cyan">Ctrl+Alt+V</code>（Windows）即可在当前应用上方唤起面板：搜索历史内容、整理到分组，并直接粘贴回原来的窗口。记录开关、规则和存储管理都在独立的剪贴板设置窗口里。
+            MuxLayer 2.0.22 新增完整的<strong>网络中心</strong>与可选的<strong>桌面快捷截图</strong>。支持导入订阅、节点链接、Outline 密钥与 Clash YAML，管理节点、策略组、规则、DNS 和配置，按应用设置流量策略，并对照查看系统观测与已接管的连接。可选择本地代理入口、系统代理、macOS 透明应用代理或原生 TUN，网络恢复保护让接管始终可回退。按
+            <code class="text-cyan">⌃⌘A</code>（macOS）或
+            <code class="text-cyan">Ctrl+Alt+A</code>（Windows）框选区域，可标注、复制、另存，或固定到屏幕。
           </p>
           <div class="mt-8 grid gap-4 text-sm text-ink-soft sm:grid-cols-2">
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">快捷唤起</span>
+                <span class="zh">网络中心</span>
               </div>
               <p class="zh mt-2">
-                全局快捷键在当前应用上方打开卡片面板，按 Enter 粘贴回去；无法自动粘贴时仍可只复制。
+                导入订阅链接、节点链接、Outline 密钥、Clash YAML 与 MuxLayer 链接；管理节点、策略组、规则、DNS 策略和配置。可按应用设置智能分流、直连、固定出口、自定义规则、阻止、限速、并发或流量配额。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">搜索、筛选与分组</span>
+                <span class="zh">流量接管与恢复</span>
               </div>
               <p class="zh mt-2">
-                按文本、富文本、代码、链接、颜色、图片或文件路径筛选；支持搜索历史、收藏，并用带颜色的分组整理内容。
+                支持本地代理入口、系统代理、macOS 透明应用代理与原生 TUN。网络恢复保护会在接管失败后按日志恢复自有设置，并保留第三方 VPN 与路由。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">记录由你掌控</span>
+                <span class="zh">桌面快捷截图</span>
               </div>
               <p class="zh mt-2">
-                可从托盘暂停记录、排除应用、忽略瞬时或机密内容，并设置数量、容量和保留天数。内容以明文保存在本机。
+                默认关闭。在「设置 → 截图」启用后框选区域，可标注、复制、另存或固定到屏幕；可配置自动识别窗口、放大镜、截入指针、记住标注样式和保存选项。
               </p>
             </div>
             <div class="border-l-2 border-amber/40 pl-4">
               <div class="text-xs uppercase tracking-wider text-amber">
                 <span class="text-faint">#</span>
-                <span class="zh">安心粘贴</span>
+                <span class="zh">快捷键与剪贴板</span>
               </div>
               <p class="zh mt-2">
-                自动粘贴会发回原来的应用；macOS 需要辅助功能权限，没有权限时仍会复制到剪贴板，可手动粘贴。
+                截图与剪贴板快捷键录入共用冲突检测与替代组合推荐，并在关闭功能或退出 MuxLayer 时释放快捷键。
               </p>
             </div>
           </div>
@@ -331,8 +343,8 @@
           <span class="zh">完整更新说明：</span>
           <a
             class="text-cyan hover:text-amber"
-            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.14"
-            >MuxLayer 2.0.14 ↗</a
+            href="https://github.com/dengmengmian/muxlayer/releases/tag/v2.0.22"
+            >MuxLayer 2.0.22 ↗</a
           >
         </p>
       </div>
@@ -410,6 +422,36 @@
           <article class="reveal frame rounded p-6 md:p-8">
             <div class="text-xs uppercase tracking-wider text-amber">
               <span class="text-faint">#</span>
+              <span class="zh">网络中心</span>
+            </div>
+            <p class="zh mt-4 text-base text-ink">
+              导入订阅、节点链接、Outline 密钥、Clash YAML 或 MuxLayer 链接；管理节点、策略组、规则、DNS 和配置。可为每个应用设置智能分流、直连、固定出口、自定义规则、阻止，以及限速、并发和流量配额；连接、进程、HTTP 请求和 AI 链路在同一处观测。支持本地代理入口、系统代理、macOS 透明应用代理和原生 TUN 接管，并提供网络恢复保护与托盘控制。
+            </p>
+            <p class="comment-zh mt-3">
+              // Subscriptions, rules, DNS, per-app policies, capture modes and recovery protection.
+            </p>
+          </article>
+
+          <!-- card 6 -->
+          <article class="reveal frame rounded p-6 md:p-8">
+            <div class="text-xs uppercase tracking-wider text-amber">
+              <span class="text-faint">#</span>
+              <span class="zh">桌面快捷截图</span>
+            </div>
+            <p class="zh mt-4 text-base text-ink">
+              截图默认关闭。在「设置 → 截图」启用后，按
+              <code class="text-cyan">⌃⌘A</code>（macOS）或
+              <code class="text-cyan">Ctrl+Alt+A</code>（Windows）框选区域，可标注、复制、另存或固定到屏幕。可配置自动识别窗口、放大镜、截入指针、记住标注样式、保存格式与目录；快捷键冲突检查会提供替代组合。macOS 需要屏幕录制权限；Linux 使用系统截图工具。
+            </p>
+            <p class="comment-zh mt-3">
+              // Off by default — capture, annotate, save or pin to screen.
+            </p>
+          </article>
+
+          <!-- card 7 -->
+          <article class="reveal frame rounded p-6 md:p-8">
+            <div class="text-xs uppercase tracking-wider text-amber">
+              <span class="text-faint">#</span>
               <span class="zh">剪贴板历史</span>
             </div>
             <p class="zh mt-4 text-base text-ink">
@@ -421,7 +463,7 @@
             </p>
           </article>
 
-          <!-- card 6 -->
+          <!-- card 8 -->
           <article class="reveal frame rounded p-6 md:p-8">
             <div class="text-xs uppercase tracking-wider text-amber">
               <span class="text-faint">#</span>
@@ -447,11 +489,10 @@
         <!-- positioning blurb -->
         <div class="reveal mt-16 border-l-2 border-amber/40 pl-4 text-sm">
           <p class="zh text-ink-soft">
-            MuxLayer 不是托管 API 分发平台,而是 AI 模型请求的本地桌面入口。
-            要 provider 自由,又不愿客户端原有能力被破坏。
+            MuxLayer 不是托管 API 分发平台或普通代理，而是 AI 模型请求与网络流量的本地桌面控制层，内置剪贴板历史与截图等常用工具。
           </p>
           <p class="comment-zh mt-2">
-            // Not a hosted API reseller — a local-first desktop workbench.
+            // Not a hosted API reseller or a generic proxy — a local-first desktop control layer for AI and network traffic.
           </p>
         </div>
       </div>

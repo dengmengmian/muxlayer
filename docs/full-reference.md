@@ -5,8 +5,8 @@
 <h1 align="center">MuxLayer</h1>
 
 <p align="center">
-  <b>One local gateway for your AI model requests.</b><br>
-  Official client requests enter a local gateway first: protocol conversion, native pass-through, provider routing, failover, cost tracking, and request tracing.
+  <b>A local control layer for AI requests and network traffic.</b><br>
+  Route model requests through a local gateway with protocol conversion, native pass-through, provider routing, failover, cost tracking, and request tracing. The Network Center adds proxy profiles, subscriptions, rules, DNS, per-app policies, connection and process observation, and system proxy, transparent app proxy, or native TUN takeover with recovery protection. Built-in desktop tools include clipboard history, annotated screenshots with pin-to-screen, and keep-awake.
 </p>
 
 <p align="center">

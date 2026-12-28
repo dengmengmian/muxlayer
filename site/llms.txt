@@ -1,6 +1,6 @@
 # MuxLayer
 
-> MuxLayer is a local AI gateway for model requests from AI apps and clients. It runs on the user's machine and helps route requests to upstream model providers, trace requests locally, fail over between providers, keep client configuration reversible, and prevent long-running AI tasks from being interrupted by automatic sleep on macOS and Windows.
+> MuxLayer is a local AI gateway, network center, and desktop toolkit. It runs on the user's machine: it routes model requests to upstream providers, traces and fails over locally, keeps client configuration reversible, and includes a Network Center for proxy profiles, subscriptions, rule-based routing, DNS policy, per-app traffic controls, connection and process observation, system proxy, transparent app proxy, and native TUN takeover with recovery protection. Built-in desktop tools add clipboard history, annotated region screenshots with pin-to-screen, and keep-awake on macOS and Windows.
 
 Website: https://dengmengmian.github.io/muxlayer/
 Repository: https://github.com/dengmengmian/muxlayer
@@ -9,7 +9,7 @@ Sitemap: https://dengmengmian.github.io/muxlayer/sitemap.xml
 
 ## Core Pages
 
-- [MuxLayer homepage](https://dengmengmian.github.io/muxlayer/): Local AI gateway for AI model requests.
+- [MuxLayer homepage](https://dengmengmian.github.io/muxlayer/): Local AI gateway, network center, and desktop toolkit.
 - [中文首页](https://dengmengmian.github.io/muxlayer/zh/): MuxLayer 中文介绍页。
 - [Use Codex with DeepSeek](https://dengmengmian.github.io/muxlayer/guides/use-codex-with-deepseek/): Full guide: route Codex requests to DeepSeek through MuxLayer, with setup steps, model mapping, and troubleshooting.
 - [Use Claude Code with DeepSeek](https://dengmengmian.github.io/muxlayer/guides/use-claude-code-with-deepseek/): Full guide: route Claude Code requests to DeepSeek through MuxLayer, with setup steps and troubleshooting.
@@ -58,3 +58,5 @@ Sitemap: https://dengmengmian.github.io/muxlayer/sitemap.xml
 - Supported workflows include Codex, Claude Code, Gemini CLI, OpenCode, AtomCode, and OpenAI-compatible, Anthropic-compatible, or Gemini-compatible model requests.
 - Keep-awake is supported on macOS and Windows. Linux desktop and tray controls are available, but keep-awake is not supported in v1.5.0.
 - Clipboard history is supported on macOS and Windows. Press ⌃⌘V on macOS or Ctrl+Alt+V on Windows to search, favorite, group and paste clips; recording, app exclusions and storage controls are in the clipboard settings window.
+- Screenshots are optional and off by default. Enable them in Settings → Screenshot, then press ⌃⌘A on macOS or Ctrl+Alt+A on Windows to select a region, annotate, copy, save, or pin it to the screen. macOS requires Screen Recording permission; Linux uses the desktop screenshot tool.
+- The Network Center imports subscription links, node links, Outline keys, Clash YAML, and MuxLayer links; manages nodes, policy groups, rules, DNS policy and profiles; sets per-app policies (smart routing, direct, fixed exit, custom rules, block, rate, concurrency, quota); and observes connections, processes, HTTP requests, and AI paths. Traffic capture supports local proxy entry points, system proxy, the macOS transparent app proxy, and native TUN, with network recovery protection.
