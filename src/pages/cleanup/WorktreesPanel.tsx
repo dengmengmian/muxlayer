@@ -47,7 +47,18 @@ function worktreeRemovalBlocker(
   if (w.conflictedCount > 0) return t("cleanup.wt.block.conflict");
   if (w.dirtyCount > 0 || w.stagedCount > 0) return t("cleanup.wt.block.dirty");
   if (w.untrackedCount > 0) return t("cleanup.wt.block.untracked");
-  if (w.ignoredTotal > 0) return t("cleanup.wt.block.ignored");
+  const ignoredProtectedCount = w.ignoredProtected.filter(
+    (e) => (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
+  ).length;
+  const ignoredUnknownCount =
+    w.ignoredUnknownCount ??
+    w.ignoredProtected.filter((e) => (e.class ?? "unknown") === "unknown")
+      .length;
+  if (ignoredProtectedCount > 0) return t("cleanup.wt.block.ignored_protected");
+  if (ignoredUnknownCount > 0) return t("cleanup.wt.block.ignored_unknown");
+  // Verified regenerable ignored build outputs (e.g. fully verified Cargo
+  // target tree / node_modules) no longer block after revalidation; the UI
+  // still recommends cleaning them first.
   if (w.integration === "suspect") return t("cleanup.wt.block.suspect");
   if (w.integration !== "integrated")
     return t("cleanup.wt.block.not_integrated");
@@ -103,9 +114,26 @@ function gitStateTags(
       label: t("cleanup.wt.git.conflict", { n: w.conflictedCount }),
       tone: "bad",
     });
-  if (w.ignoredProtected.length > 0)
+  const ignoredProtectedCount = w.ignoredProtected.filter(
+    (e) => (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
+  ).length;
+  const ignoredUnknownCount =
+    w.ignoredUnknownCount ??
+    w.ignoredProtected.filter((e) => (e.class ?? "unknown") === "unknown")
+      .length;
+  if (w.ignoredRegenCount > 0)
     tags.push({
-      label: t("cleanup.wt.git.protected", { n: w.ignoredProtected.length }),
+      label: t("cleanup.wt.git.regen", { n: w.ignoredRegenCount }),
+      tone: "neutral",
+    });
+  if (ignoredProtectedCount > 0)
+    tags.push({
+      label: t("cleanup.wt.git.protected", { n: ignoredProtectedCount }),
+      tone: "warn",
+    });
+  if (ignoredUnknownCount > 0)
+    tags.push({
+      label: t("cleanup.wt.git.unknown_ignored", { n: ignoredUnknownCount }),
       tone: "warn",
     });
   if (w.building)
@@ -140,9 +168,24 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
   const setInspector = useCleanup((s) => s.setInspectorWorktree);
   const mode = useCleanup((s) => s.worktreeMode);
   const setMode = useCleanup((s) => s.setWorktreeMode);
+  const refreshRepo = useCleanup((s) => s.refreshRepo);
+  const refreshProject = useCleanup((s) => s.refreshProject);
+  const refreshing = useCleanup((s) => s.refreshing);
+  const scanning = useCleanup((s) => s.status?.state === "running");
 
   const [revealError, setRevealError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const snapshotUsable =
+    !!scan && !scan.historical && !scan.stale && !refreshing && !scanning;
   const worktrees = useMemo(() => scan?.worktrees ?? [], [scan]);
+  const linkedWorktrees = useMemo(
+    () => worktrees.filter((w) => !w.isMain),
+    [worktrees]
+  );
+  const mainWorktrees = useMemo(
+    () => worktrees.filter((w) => w.isMain),
+    [worktrees]
+  );
   const candidateBytes = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of scan?.projects ?? []) {
@@ -160,7 +203,8 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = worktrees.filter((w) => {
+    const base = showAll ? worktrees : linkedWorktrees;
+    let list = base.filter((w) => {
       if (q) {
         const hay =
           `${w.name} ${w.path} ${w.branch ?? ""} ${w.repoName}`.toLowerCase();
@@ -171,6 +215,25 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
         return w.protectedReasons.length > 0 || w.outsideRoots || !w.accessible;
       if (statusFilter === "building") return w.building;
       if (statusFilter === "cleanable") return w.buildCandidates > 0;
+      if (statusFilter === "removable")
+        return !w.isMain && !worktreeRemovalBlocker(w, t);
+      if (statusFilter === "preclean") {
+        const protectedCount = w.ignoredProtected.filter(
+          (e) =>
+            (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
+        ).length;
+        return (
+          w.ignoredRegenCount > 0 &&
+          protectedCount === 0 &&
+          (w.ignoredUnknownCount ?? 0) === 0 &&
+          w.buildCandidates > 0
+        );
+      }
+      if (statusFilter === "unknown_ignored")
+        return (
+          (w.ignoredUnknownCount ?? 0) > 0 ||
+          w.ignoredProtected.some((e) => e.class === "unknown")
+        );
       return w.integration === statusFilter;
     });
     if (sort === "name") {
@@ -181,7 +244,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       );
     }
     return list;
-  }, [worktrees, query, statusFilter, sort]);
+  }, [worktrees, linkedWorktrees, showAll, query, statusFilter, sort, t]);
 
   const groups = useMemo(() => {
     const map = new Map<
@@ -203,6 +266,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
   }, [filtered]);
 
   const selectableIdsFor = (w: WorktreeInfo): string[] => {
+    if (!snapshotUsable) return [];
     if (mode === "clean") {
       const p = findProjectById(scan, w.projectId);
       return candidateIdsForProject(p);
@@ -308,6 +372,15 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 className="h-8 rounded-md border border-border-strong bg-card px-2 text-sm"
               >
                 <option value="all">{t("cleanup.wt.status.all")}</option>
+                <option value="removable">
+                  {t("cleanup.wt.filter.removable")}
+                </option>
+                <option value="preclean">
+                  {t("cleanup.wt.filter.preclean")}
+                </option>
+                <option value="unknown_ignored">
+                  {t("cleanup.wt.filter.unknown_ignored")}
+                </option>
                 <option value="integrated">
                   {t("cleanup.wt.status.integrated")}
                 </option>
@@ -399,18 +472,112 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 <span className="text-xs">{t("cleanup.wt.prune_warning")}</span>
               </Notice>
             )}
-            <p className="mt-2 text-xs text-text-secondary">
-              {t("cleanup.wt.summary", {
-                count: worktrees.length,
-                total: formatBytes(
-                  worktrees.reduce((s, w) => s + w.totalBytes, 0)
-                ),
-                cleanable: formatBytes(
-                  worktrees.reduce((s, w) => s + w.buildCleanableBytes, 0)
-                ),
-                repos: new Set(worktrees.map((w) => w.repoRoot)).size,
-              })}
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                aria-pressed={!showAll}
+                onClick={() => setShowAll((v) => !v)}
+                className={cn(
+                  "rounded-md border px-2 py-1",
+                  !showAll
+                    ? "border-accent bg-selected font-medium"
+                    : "border-border bg-card text-text-secondary hover:bg-hover"
+                )}
+              >
+                {t("cleanup.wt.scope.linked", { n: linkedWorktrees.length })}
+              </button>
+              <button
+                type="button"
+                aria-pressed={showAll}
+                onClick={() => setShowAll((v) => !v)}
+                className={cn(
+                  "rounded-md border px-2 py-1",
+                  showAll
+                    ? "border-accent bg-selected font-medium"
+                    : "border-border bg-card text-text-secondary hover:bg-hover"
+                )}
+              >
+                {t("cleanup.wt.scope.all", {
+                  linked: linkedWorktrees.length,
+                  main: mainWorktrees.length,
+                })}
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
+              <span>
+                {t("cleanup.wt.metrics.repos", {
+                  n: new Set(worktrees.map((w) => w.repositoryId || w.repoRoot))
+                    .size,
+                })}
+              </span>
+              <span>
+                {t("cleanup.wt.metrics.linked", { n: linkedWorktrees.length })}
+              </span>
+              <span className="text-text-primary">
+                {t("cleanup.wt.metrics.removable", {
+                  n: linkedWorktrees.filter(
+                    (w) => !worktreeRemovalBlocker(w, t)
+                  ).length,
+                })}
+              </span>
+              <span>
+                {t("cleanup.wt.metrics.preclean", {
+                  n: linkedWorktrees.filter(
+                    (w) =>
+                      w.ignoredRegenCount > 0 &&
+                      w.ignoredProtected.every(
+                        (e) =>
+                          (e.class ??
+                            (e.protected ? "protected" : "unknown")) !==
+                          "protected"
+                      ) &&
+                      (w.ignoredUnknownCount ?? 0) === 0 &&
+                      w.buildCandidates > 0
+                  ).length,
+                })}
+              </span>
+              <span>
+                {t("cleanup.wt.metrics.protected", {
+                  n: linkedWorktrees.filter(
+                    (w) =>
+                      w.ignoredProtected.some(
+                        (e) =>
+                          (e.class ??
+                            (e.protected ? "protected" : "unknown")) ===
+                          "protected"
+                      ) || w.locked
+                  ).length,
+                })}
+              </span>
+              <span>
+                {t("cleanup.wt.metrics.review", {
+                  n: linkedWorktrees.filter(
+                    (w) =>
+                      (w.ignoredUnknownCount ?? 0) > 0 ||
+                      w.integration === "unknown" ||
+                      w.integration === "suspect"
+                  ).length,
+                })}
+              </span>
+              <span>
+                {t("cleanup.wt.metrics.prunable", {
+                  n: worktrees.filter((w) => w.prunable).length,
+                })}
+              </span>
+              <span className="text-text-muted">
+                {t("cleanup.wt.metrics.size", {
+                  total: formatBytes(
+                    linkedWorktrees.reduce((s, w) => s + w.totalBytes, 0)
+                  ),
+                  cleanable: formatBytes(
+                    linkedWorktrees.reduce(
+                      (s, w) => s + w.buildCleanableBytes,
+                      0
+                    )
+                  ),
+                })}
+              </span>
+            </div>
             <div className="mt-3 overflow-x-auto rounded-lg border border-border bg-card">
               <table className="w-full min-w-[820px] border-collapse text-sm">
                 <thead>
@@ -481,6 +648,9 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                         onToggleGroup={(checked) =>
                           setSelection(groupIds, checked)
                         }
+                        onRefresh={() => void refreshRepo(group.repoRoot)}
+                        refreshBusy={refreshing === "repo"}
+                        refreshDisabled={!scan || scanning || !!refreshing}
                       >
                         {group.items.map((w) => {
                           const ids = selectableIdsFor(w);
@@ -534,13 +704,48 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                                 />
                               </td>
                               <td className="px-2 py-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setInspector(w.id)}
-                                  className="text-left font-medium hover:underline"
-                                >
-                                  {w.name}
-                                </button>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspector(w.id)}
+                                    className="text-left font-medium hover:underline"
+                                  >
+                                    {w.name}
+                                  </button>
+                                  {!w.isMain && w.projectId && (
+                                    <button
+                                      type="button"
+                                      aria-label={t(
+                                        "cleanup.wt.refresh_worktree",
+                                        { name: w.name }
+                                      )}
+                                      title={
+                                        snapshotUsable
+                                          ? t("cleanup.wt.refresh_worktree", {
+                                              name: w.name,
+                                            })
+                                          : t("cleanup.snapshot.readonly_tip")
+                                      }
+                                      disabled={!snapshotUsable || !w.projectId}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (w.projectId) {
+                                          void refreshProject(w.projectId);
+                                        }
+                                      }}
+                                      className="rounded p-0.5 text-text-muted hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                                    >
+                                      <RefreshCw
+                                        className={cn(
+                                          "size-3",
+                                          refreshing === "project" &&
+                                            "animate-spin"
+                                        )}
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                  )}
+                                </div>
                                 <div className="break-all font-mono text-[11px] text-text-muted">
                                   {w.branch ??
                                     (w.detached ? "detached HEAD" : "—")}
@@ -641,7 +846,9 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
             <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-2">
               {hiddenSelected.length > 0 && (
                 <span className="text-xs text-warning">
-                  {t("cleanup.wt.hidden_selected", { n: hiddenSelected.length })}{" "}
+                  {t("cleanup.wt.hidden_selected", {
+                    n: hiddenSelected.length,
+                  })}{" "}
                   <button
                     type="button"
                     className="underline"
@@ -693,7 +900,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 <Button
                   kind="primary"
                   busy={planBusy}
-                  disabled={selected.size === 0}
+                  disabled={selected.size === 0 || !snapshotUsable}
                   onClick={() => void createPlan()}
                 >
                   {mode === "remove"
@@ -800,27 +1007,59 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
             </dl>
           </InspectorSection>
           <InspectorSection title={t("cleanup.wt.detail.protected_files")}>
+            {inspector.ignoredRegenCount > 0 && (
+              <div className="mb-2 flex items-start gap-2 text-xs">
+                <RefreshCw
+                  className="mt-0.5 size-3.5 flex-none text-text-secondary"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">
+                    {t("cleanup.wt.detail.regen_ignored", {
+                      n: inspector.ignoredRegenCount,
+                    })}
+                  </div>
+                  <div className="text-text-muted">
+                    {t("cleanup.wt.detail.regen_ignored_desc")}
+                  </div>
+                </div>
+              </div>
+            )}
             {inspector.ignoredProtected.length === 0 ? (
-              <span className="text-xs text-text-muted">
-                {t("cleanup.wt.detail.protected_none")}
-              </span>
+              inspector.ignoredRegenCount === 0 ? (
+                <span className="text-xs text-text-muted">
+                  {t("cleanup.wt.detail.protected_none")}
+                </span>
+              ) : null
             ) : (
               <ul className="space-y-1 text-xs">
-                {inspector.ignoredProtected.map((entry) => (
-                  <li key={entry.path} className="flex items-start gap-2">
-                    <Shield
-                      className="mt-0.5 size-3.5 flex-none text-warning"
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="break-all font-mono">{entry.path}</div>
-                      <div className="text-text-muted">
-                        {localizeBackendText(entry.reason ?? "", locale)} ·{" "}
-                        {formatBytes(entry.allocatedBytes)}
+                {inspector.ignoredProtected.map((entry) => {
+                  const cls =
+                    entry.class ?? (entry.protected ? "protected" : "unknown");
+                  return (
+                    <li key={entry.path} className="flex items-start gap-2">
+                      <Shield
+                        className={cn(
+                          "mt-0.5 size-3.5 flex-none",
+                          cls === "protected" ? "text-warning" : "text-error"
+                        )}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all font-mono">{entry.path}</div>
+                        <div className="text-text-muted">
+                          {t(
+                            cls === "protected"
+                              ? "cleanup.wt.class.protected"
+                              : "cleanup.wt.class.unknown"
+                          )}{" "}
+                          · {localizeBackendText(entry.reason ?? "", locale)} ·{" "}
+                          {formatBytes(entry.allocatedBytes)}
+                        </div>
                       </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </InspectorSection>
@@ -839,11 +1078,26 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
               {t("cleanup.wt.detail.r2_note")}
             </p>
           </InspectorSection>
+          {mode === "remove" && inspector.ignoredRegenCount > 0 && (
+            <div className="px-5 pb-3">
+              <Notice tone="warn">
+                {t("cleanup.wt.remove_preclean_hint")}
+              </Notice>
+            </div>
+          )}
+          {mode === "remove" && worktreeRemovalBlocker(inspector, t) && (
+            <div className="px-5 pb-3">
+              <Notice tone="warn">
+                {worktreeRemovalBlocker(inspector, t)}
+              </Notice>
+            </div>
+          )}
           <div className="flex flex-col gap-2 px-5 pb-5">
             {inspector.buildCandidates > 0 && inspector.projectId && (
               <>
                 <Button
                   kind="primary"
+                  disabled={!snapshotUsable}
                   onClick={() => {
                     setMode("clean");
                     const ids = cleanableRows(inspectorProject)
@@ -874,6 +1128,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 return (
                   <Button
                     kind="danger"
+                    disabled={!snapshotUsable}
                     onClick={() => {
                       const id = `wt:${inspector.id}`;
                       clearSelection();
@@ -946,6 +1201,9 @@ function RepoGroup({
   groupSelected,
   onToggleOpen,
   onToggleGroup,
+  onRefresh,
+  refreshBusy,
+  refreshDisabled,
   children,
 }: {
   open: boolean;
@@ -957,6 +1215,9 @@ function RepoGroup({
   groupSelected: string[];
   onToggleOpen: () => void;
   onToggleGroup: (checked: boolean) => void;
+  onRefresh: () => void;
+  refreshBusy: boolean;
+  refreshDisabled: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -996,6 +1257,22 @@ function RepoGroup({
                 cleanable: formatBytes(cleanable),
               })}
             </span>
+            <button
+              type="button"
+              aria-label={t("cleanup.wt.refresh_repo", { name: repoName })}
+              title={t("cleanup.wt.refresh_repo", { name: repoName })}
+              disabled={refreshDisabled || refreshBusy}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRefresh();
+              }}
+              className="rounded p-0.5 text-text-muted hover:bg-hover hover:text-text-primary disabled:opacity-40"
+            >
+              <RefreshCw
+                className={cn("size-3", refreshBusy && "animate-spin")}
+                aria-hidden="true"
+              />
+            </button>
           </div>
         </td>
       </tr>

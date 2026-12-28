@@ -122,4 +122,29 @@ describe("cleanup formatting", () => {
     );
     expect(rowStatusLabelKey("weird")).toBe("cleanup.rust.status.unknown");
   });
+
+  it("localizes new R2.1 backend reasons in English", () => {
+    expect(
+      localizeBackendText(
+        "存在受保护的 Git ignored 内容（.env、密钥或个人文件）；永久阻止移除，不会自动备份或移动",
+        "en"
+      )
+    ).toContain("Protected Git ignored content");
+    expect(
+      localizeBackendText(
+        "含无法确认是否可再生的 ignored 内容（2）：a, b",
+        "en"
+      )
+    ).toBe("2 unverified ignored entries: a, b");
+    expect(
+      localizeBackendText(
+        "Cargo 版本可用性：项目固定工具链 1.96.0 未列入已验证清理能力，仅只读分析",
+        "en"
+      )
+    ).toContain("Pinned toolchain 1.96.0");
+    // Chinese locale keeps the original backend text.
+    expect(localizeBackendText("无法确认是否可再生，按保护处理", "zh")).toBe(
+      "无法确认是否可再生，按保护处理"
+    );
+  });
 });

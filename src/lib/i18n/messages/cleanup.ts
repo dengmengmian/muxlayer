@@ -367,10 +367,6 @@ export const cleanup: MessageTable = {
     "{count} 个 Worktree · 总占用 {total} · 可清理构建产物 {cleanable}",
     "{count} worktrees · {total} total · {cleanable} cleanable build cache",
   ],
-  "cleanup.wt.summary": [
-    "共 {count} 个 Worktree · 总占用 {total} · 可清理构建产物 {cleanable} · 分布在 {repos} 个仓库",
-    "{count} worktrees · {total} total · {cleanable} cleanable build cache · {repos} repos",
-  ],
   "cleanup.wt.col.worktree": ["Worktree / 分支", "Worktree / branch"],
   "cleanup.wt.col.total": ["总占用", "Total"],
   "cleanup.wt.col.build": ["构建产物", "Build output"],
@@ -1128,10 +1124,6 @@ export const cleanup: MessageTable = {
     "Uncommitted or staged changes present",
   ],
   "cleanup.wt.block.untracked": ["存在未跟踪文件", "Untracked files present"],
-  "cleanup.wt.block.ignored": [
-    "存在 ignored 内容（可能含 .env/密钥/个人文件）",
-    "Ignored content present (may include .env/secrets/personal files)",
-  ],
   "cleanup.wt.block.suspect": [
     "疑似已集成，仅人工审查",
     "Likely integrated — requires manual review only",
@@ -1459,4 +1451,98 @@ export const cleanup: MessageTable = {
     "{done} of {total} processed",
   ],
   "cleanup.reason.FAILED": ["执行失败", "Execution failed"],
+
+  "cleanup.scan_phase.analyzing": ["正在分析项目", "Analyzing projects"],
+  "cleanup.scan_partial_ready": [
+    "已有 {n} 个项目可查看",
+    "{n} projects ready to view",
+  ],
+  "cleanup.snapshot.stale": [
+    "扫描结果已过期（开发目录、保护规则或设置已变化），仅用于查看；请重新扫描后再清理。",
+    "This scan result is stale (roots, protection rules or settings changed) and is display-only; rescan before cleaning.",
+  ],
+  "cleanup.snapshot.historical": [
+    "显示的是上次扫描保存的结果（{time}），仅用于查看；请重新扫描或局部刷新后再清理。",
+    "Showing the last saved scan ({time}); display-only. Rescan or refresh locally before cleaning.",
+  ],
+  "cleanup.snapshot.refreshed": [
+    "已于 {time} 局部刷新",
+    "Locally refreshed at {time}",
+  ],
+  "cleanup.snapshot.readonly_tip": [
+    "当前为历史/过期快照，仅可查看；请先重新扫描或刷新",
+    "Historical/stale snapshot is view-only; rescan or refresh first",
+  ],
+  "cleanup.dev.status.analyzing": ["正在分析…", "Analyzing…"],
+  "cleanup.dev.refresh_project": ["刷新项目 {name}", "Refresh project {name}"],
+  "cleanup.dev.refresh_root": ["刷新目录 {path}", "Refresh root {path}"],
+  "cleanup.dev.refresh_root_disabled": [
+    "请先完成扫描后再刷新此目录",
+    "Finish the first scan before refreshing this root",
+  ],
+  "cleanup.cache.refresh": ["刷新全局缓存", "Refresh global caches"],
+  "cleanup.wt.filter.removable": ["明确可推荐移除", "Safe to remove"],
+  "cleanup.wt.filter.preclean": [
+    "可先清理构建产物",
+    "Clean build artifacts first",
+  ],
+  "cleanup.wt.filter.unknown_ignored": [
+    "含未知 ignored 内容",
+    "Unknown ignored content",
+  ],
+  "cleanup.wt.status.not_applicable": ["主工作树", "Main worktree"],
+  "cleanup.wt.git.regen": [
+    "可再生构建产物 {n}",
+    "{n} regenerable build outputs",
+  ],
+  "cleanup.wt.git.unknown_ignored": ["未知 ignored {n}", "{n} unknown ignored"],
+  "cleanup.wt.scope.linked": [
+    "只看额外工作树（{n}）",
+    "Linked worktrees only ({n})",
+  ],
+  "cleanup.wt.scope.all": [
+    "全部工作树（额外 {linked} · 主 {main}）",
+    "All worktrees ({linked} linked · {main} main)",
+  ],
+  "cleanup.wt.metrics.repos": ["仓库 {n}", "{n} repos"],
+  "cleanup.wt.metrics.linked": ["额外工作树 {n}", "{n} linked worktrees"],
+  "cleanup.wt.metrics.removable": ["可推荐移除 {n}", "{n} removable"],
+  "cleanup.wt.metrics.preclean": ["可先清理构建产物 {n}", "{n} clean-first"],
+  "cleanup.wt.metrics.protected": ["受保护 {n}", "{n} protected"],
+  "cleanup.wt.metrics.review": ["需要检查 {n}", "{n} need review"],
+  "cleanup.wt.metrics.prunable": ["失效注册 {n}", "{n} prunable"],
+  "cleanup.wt.metrics.size": [
+    "额外工作树占用 {total} · 可清理构建产物 {cleanable}",
+    "Linked worktrees {total} · cleanable build artifacts {cleanable}",
+  ],
+  "cleanup.wt.block.ignored_protected": [
+    "含受保护的 ignored 文件（.env/密钥/个人文件），永久阻止移除",
+    "Protected ignored files (.env/keys/personal data) permanently block removal",
+  ],
+  "cleanup.wt.block.ignored_unknown": [
+    "含无法确认是否可再生的 ignored 内容，请检查后重新扫描",
+    "Ignored content that cannot be proven regenerable blocks removal; inspect and rescan",
+  ],
+  "cleanup.wt.detail.regen_ignored": [
+    "可再生的 ignored 构建产物：{n} 项",
+    "{n} regenerable ignored build artifacts",
+  ],
+  "cleanup.wt.detail.regen_ignored_desc": [
+    "已通过构建布局/产物归属校验，可先清理或随工作树一并移除；不会删除受保护文件。",
+    "Verified from build layout/ownership evidence; can be pre-cleaned or removed with the worktree. Protected files are never deleted.",
+  ],
+  "cleanup.wt.class.protected": ["永久保护", "Permanently protected"],
+  "cleanup.wt.class.unknown": ["无法确认可再生", "Not proven regenerable"],
+  "cleanup.wt.refresh_repo": [
+    "刷新仓库 {name} 及其工作树",
+    "Refresh repository {name} and its worktrees",
+  ],
+  "cleanup.wt.refresh_worktree": [
+    "刷新工作树 {name}",
+    "Refresh worktree {name}",
+  ],
+  "cleanup.wt.remove_preclean_hint": [
+    "ignored 中仅含已验证可再生的构建产物：建议先在“清理缓存”模式清理构建产物，复核后再移除；移除会删除剩余可再生构建输出并保留分支。",
+    "Ignored content is only verified regenerable build output: clean build artifacts in Clean mode first, recheck, then remove. Removal deletes remaining regenerable outputs and keeps the branch.",
+  ],
 };

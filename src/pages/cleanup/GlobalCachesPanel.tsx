@@ -44,6 +44,11 @@ export function GlobalCachesPanel() {
   const planError = useCleanup((s) => s.planError);
   const planDialogOpen = useCleanup((s) => s.planDialogOpen);
   const startScan = useCleanup((s) => s.startScan);
+  const refreshGlobal = useCleanup((s) => s.refreshGlobal);
+  const refreshing = useCleanup((s) => s.refreshing);
+  const scanning = useCleanup((s) => s.status?.state === "running");
+  const snapshotUsable =
+    !!scan && !scan.historical && !scan.stale && !refreshing && !scanning;
 
   const caches = useMemo(() => scan?.globalCaches ?? [], [scan]);
   const candidateBytes = useMemo(() => {
@@ -127,6 +132,22 @@ export function GlobalCachesPanel() {
             <div className="mt-1 text-text-secondary">
               {t("cleanup.cache.not_auto_note")}
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button
+                kind="ghost"
+                busy={refreshing === "global"}
+                disabled={!scan || scanning || !!refreshing}
+                onClick={() => void refreshGlobal()}
+              >
+                <RefreshCw className="size-3.5" />
+                {t("cleanup.cache.refresh")}
+              </Button>
+              {!snapshotUsable && (
+                <span className="text-text-muted">
+                  {t("cleanup.snapshot.readonly_tip")}
+                </span>
+              )}
+            </div>
           </div>
 
           {grouped.length === 0 && (
@@ -157,7 +178,11 @@ export function GlobalCachesPanel() {
                       <div className="mt-0.5">
                         <Checkbox
                           checked={selectedHere}
-                          disabled={!cache.cleanable || !cache.candidateId}
+                          disabled={
+                            !cache.cleanable ||
+                            !cache.candidateId ||
+                            !snapshotUsable
+                          }
                           label={cache.name}
                           title={
                             cache.cleanable
@@ -274,7 +299,7 @@ export function GlobalCachesPanel() {
           <Button
             kind="primary"
             busy={planBusy}
-            disabled={selected.size === 0}
+            disabled={selected.size === 0 || !snapshotUsable}
             onClick={() => void createPlan()}
           >
             {t("cleanup.cache.generate_plan")}

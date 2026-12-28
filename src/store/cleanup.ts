@@ -13,6 +13,7 @@ import type {
   HistorySummary,
   PlanView,
   ProtectionsView,
+  ScanPartialView,
   ScanSnapshot,
   ScanStatusView,
 } from "@/types/cleanup";
@@ -38,8 +39,10 @@ interface CleanupState {
 
   status: ScanStatusView | null;
   scan: ScanSnapshot | null;
+  partialScan: ScanPartialView | null;
   scanError: string | null;
   scanLoading: boolean;
+  refreshing: string | null;
 
   selected: Set<string>;
 
@@ -107,6 +110,10 @@ interface CleanupState {
     error_message: string | null;
   }): Promise<void>;
   loadScanResult(): Promise<void>;
+  refreshProject(projectId: string): Promise<void>;
+  refreshRepo(repoRoot: string): Promise<void>;
+  refreshRoot(root: string): Promise<void>;
+  refreshGlobal(): Promise<void>;
   clearScanError(): void;
 
   toggleCandidate(id: string): void;
@@ -163,6 +170,93 @@ let settleInFlight: string | null = null;
 // Monotonic guard for scan-result loads: a response that belongs to an older
 // scan/root configuration must never overwrite the current snapshot.
 let scanLoadSeq = 0;
+let partialTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopPartialPolling() {
+  if (partialTimer !== null) {
+    clearInterval(partialTimer);
+    partialTimer = null;
+  }
+}
+
+function startPartialPolling(
+  get: () => CleanupState,
+  set: (patch: Partial<CleanupState>) => void
+) {
+  if (partialTimer !== null) return;
+  const poll = async () => {
+    const status = get().status;
+    if (!status || status.state !== "running") {
+      stopPartialPolling();
+      return;
+    }
+    try {
+      const partial = await cleanupApi.scanPartial();
+      const latest = get().status;
+      if (
+        latest &&
+        latest.state === "running" &&
+        partial.generation === latest.generation
+      ) {
+        set({ partialScan: partial });
+      }
+    } catch {
+      // NOT_FOUND between polls is expected when a scan finishes.
+    }
+  };
+  partialTimer = setInterval(() => {
+    void poll();
+  }, 400);
+  void poll();
+}
+
+function normalizeSnapshot(scan: ScanSnapshot): ScanSnapshot {
+  return {
+    ...scan,
+    historical: scan.historical ?? false,
+    stale: scan.stale ?? false,
+    refreshedAtMs: scan.refreshedAtMs ?? null,
+    refreshScope: scan.refreshScope ?? null,
+    assets: scan.assets ?? [],
+    globalCaches: scan.globalCaches ?? [],
+    worktrees: (scan.worktrees ?? []).map((w) => ({
+      ...w,
+      repositoryId: w.repositoryId ?? "",
+      commonGitDir: w.commonGitDir ?? "",
+      gitDir: w.gitDir ?? "",
+      branchFull: w.branchFull ?? null,
+      activeState: w.activeState ?? "unknown",
+      ignoredUnknownCount: w.ignoredUnknownCount ?? 0,
+      ignoredProtected: (w.ignoredProtected ?? []).map((e) => ({
+        ...e,
+        class: e.class ?? (e.protected ? "protected" : "unknown"),
+      })),
+    })),
+    projects: scan.projects.map((project) => ({
+      ...project,
+      assets: (scan.assets ?? []).filter(
+        (asset) => asset.projectId === project.id
+      ),
+      rust: project.rust
+        ? {
+            ...project.rust,
+            profileCleanableBytes: project.rust.profileCleanableBytes ?? 0,
+            profileCleanableCount: project.rust.profileCleanableCount ?? 0,
+            standardCleanableBytes: project.rust.standardCleanableBytes ?? 0,
+            standardCleanableCount: project.rust.standardCleanableCount ?? 0,
+            profiles: project.rust.profiles.map((profile) => ({
+              ...profile,
+              rows: profile.rows.map((row) => ({
+                ...row,
+                cleanupMode: row.cleanupMode ?? "",
+                requiresRebuild: row.requiresRebuild ?? false,
+              })),
+            })),
+          }
+        : null,
+    })),
+  };
+}
 
 export const useCleanup = create<CleanupState>((set, get) => ({
   settings: null,
@@ -171,8 +265,10 @@ export const useCleanup = create<CleanupState>((set, get) => ({
 
   status: null,
   scan: null,
+  partialScan: null,
   scanError: null,
   scanLoading: false,
+  refreshing: null,
 
   selected: new Set<string>(),
 
@@ -205,6 +301,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   async init() {
     await Promise.all([get().loadSettings(), get().refreshStatus()]);
     const status = get().status;
+    if (status && status.state === "running") {
+      startPartialPolling(get, set);
+    }
     if (status && status.state === "completed" && !get().scan) {
       await get().loadScanResult();
     }
@@ -234,10 +333,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   async startScan() {
     if (get().status?.state === "running") return;
     scanLoadSeq += 1;
-    set({ scanError: null, planError: null });
+    set({ scanError: null, planError: null, partialScan: null });
     try {
       await cleanupApi.scanStart();
       await get().refreshStatus();
+      startPartialPolling(get, set);
     } catch (error) {
       set({
         scanError: cleanupErrorText(error),
@@ -256,6 +356,7 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   handleScanProgress(payload) {
     const current = get().status;
     if (current && payload.generation < current.generation) return;
+    startPartialPolling(get, set);
     set({
       status: {
         scanId: payload.scan_id,
@@ -304,6 +405,8 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       },
       scanError: payload.error_message,
     });
+    stopPartialPolling();
+    set({ partialScan: null });
     if (state === "completed") {
       await get().loadScanResult();
     }
@@ -323,44 +426,7 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         set({ scanLoading: false });
         return;
       }
-      const normalizedScan: ScanSnapshot = {
-        ...scan,
-        assets: scan.assets ?? [],
-        globalCaches: scan.globalCaches ?? [],
-        worktrees: (scan.worktrees ?? []).map((w) => ({
-          ...w,
-          repositoryId: w.repositoryId ?? "",
-          commonGitDir: w.commonGitDir ?? "",
-          gitDir: w.gitDir ?? "",
-          branchFull: w.branchFull ?? null,
-          activeState: w.activeState ?? "unknown",
-        })),
-        projects: scan.projects.map((project) => ({
-          ...project,
-          assets: (scan.assets ?? []).filter(
-            (asset) => asset.projectId === project.id
-          ),
-          rust: project.rust
-            ? {
-                ...project.rust,
-                profileCleanableBytes: project.rust.profileCleanableBytes ?? 0,
-                profileCleanableCount: project.rust.profileCleanableCount ?? 0,
-                standardCleanableBytes:
-                  project.rust.standardCleanableBytes ?? 0,
-                standardCleanableCount:
-                  project.rust.standardCleanableCount ?? 0,
-                profiles: project.rust.profiles.map((profile) => ({
-                  ...profile,
-                  rows: profile.rows.map((row) => ({
-                    ...row,
-                    cleanupMode: row.cleanupMode ?? "",
-                    requiresRebuild: row.requiresRebuild ?? false,
-                  })),
-                })),
-              }
-            : null,
-        })),
-      };
+      const normalizedScan = normalizeSnapshot(scan);
       const previous = get().scan;
       const changed = !previous || previous.scanId !== normalizedScan.scanId;
       set({
@@ -377,6 +443,86 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     } catch (error) {
       if (seq !== scanLoadSeq) return;
       set({ scanLoading: false, scanError: cleanupErrorText(error) });
+    }
+  },
+
+  async refreshProject(projectId) {
+    if (get().status?.state === "running" || get().refreshing) return;
+    set({ refreshing: "project", scanError: null });
+    try {
+      const raw = await cleanupApi.refreshProject(projectId);
+      const scan = normalizeSnapshot(raw);
+      scanLoadSeq += 1;
+      set({
+        scan,
+        scanLoading: false,
+        selected: new Set<string>(),
+        partialScan: null,
+      });
+    } catch (error) {
+      set({ scanError: cleanupErrorText(error) });
+    } finally {
+      set({ refreshing: null });
+    }
+  },
+
+  async refreshRepo(repoRoot) {
+    if (get().status?.state === "running" || get().refreshing) return;
+    set({ refreshing: "repo", scanError: null });
+    try {
+      const raw = await cleanupApi.refreshRepo(repoRoot);
+      const scan = normalizeSnapshot(raw);
+      scanLoadSeq += 1;
+      set({
+        scan,
+        scanLoading: false,
+        selected: new Set<string>(),
+        partialScan: null,
+      });
+    } catch (error) {
+      set({ scanError: cleanupErrorText(error) });
+    } finally {
+      set({ refreshing: null });
+    }
+  },
+
+  async refreshRoot(root) {
+    if (get().status?.state === "running" || get().refreshing) return;
+    set({ refreshing: "root", scanError: null });
+    try {
+      const raw = await cleanupApi.refreshRoot(root);
+      const scan = normalizeSnapshot(raw);
+      scanLoadSeq += 1;
+      set({
+        scan,
+        scanLoading: false,
+        selected: new Set<string>(),
+        partialScan: null,
+      });
+    } catch (error) {
+      set({ scanError: cleanupErrorText(error) });
+    } finally {
+      set({ refreshing: null });
+    }
+  },
+
+  async refreshGlobal() {
+    if (get().status?.state === "running" || get().refreshing) return;
+    set({ refreshing: "global", scanError: null });
+    try {
+      const raw = await cleanupApi.refreshGlobal();
+      const scan = normalizeSnapshot(raw);
+      scanLoadSeq += 1;
+      set({
+        scan,
+        scanLoading: false,
+        selected: new Set<string>(),
+        partialScan: null,
+      });
+    } catch (error) {
+      set({ scanError: cleanupErrorText(error) });
+    } finally {
+      set({ refreshing: null });
     }
   },
 
@@ -600,10 +746,12 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     try {
       const effective = await cleanupApi.devRootsSet(roots);
       scanLoadSeq += 1;
+      stopPartialPolling();
       const settings = await cleanupApi.settingsGet();
       set({
         settings,
         scan: null,
+        partialScan: null,
         status: null,
         scanLoading: false,
         selected: new Set<string>(),
@@ -623,7 +771,13 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     set({ settingsError: null });
     try {
       const settingsView = await cleanupApi.settingsSet(input);
-      set({ settings: settingsView });
+      const scan = get().scan;
+      set({
+        settings: settingsView,
+        ...(scan && input.keepDays !== undefined
+          ? { scan: { ...scan, stale: true } }
+          : {}),
+      });
       return true;
     } catch (error) {
       set({ settingsError: cleanupErrorText(error) });
@@ -636,7 +790,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     try {
       await cleanupApi.protectionsAdd(kind, value, note);
       const protections = await cleanupApi.protectionsList();
-      set({ protections });
+      const scan = get().scan;
+      set({
+        protections,
+        ...(scan ? { scan: { ...scan, stale: true } } : {}),
+      });
       return true;
     } catch (error) {
       set({ settingsError: cleanupErrorText(error) });
@@ -649,7 +807,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     try {
       await cleanupApi.protectionsRemove(id);
       const protections = await cleanupApi.protectionsList();
-      set({ protections });
+      const scan = get().scan;
+      set({
+        protections,
+        ...(scan ? { scan: { ...scan, stale: true } } : {}),
+      });
     } catch (error) {
       set({ settingsError: cleanupErrorText(error) });
     }

@@ -563,6 +563,65 @@ export function localizeBackendText(text: string, locale: string): string {
       "Patch-id matches commits on $1 (content evidence only; manual review)",
     ],
     [/^存在未合并到 (.*) 的提交$/, "Has commits not merged into $1"],
+    [
+      /^存在受保护的 Git ignored 内容.*$/,
+      "Protected Git ignored content present (.env, keys or personal files); removal is permanently blocked",
+    ],
+    [
+      /^存在无法确认是否可再生的 Git ignored 内容；请检查这些文件后重新扫描$/,
+      "Git ignored content that cannot be proven regenerable; inspect the files and rescan",
+    ],
+    [
+      /^含受保护的 ignored 本地文件（(\d+)）：(.*)$/,
+      "$1 protected ignored local files: $2",
+    ],
+    [
+      /^含无法确认是否可再生的 ignored 内容（(\d+)）：(.*)$/,
+      "$1 unverified ignored entries: $2",
+    ],
+    [
+      /^无法确认是否可再生，按保护处理$/,
+      "Cannot prove regenerable — treated as protected",
+    ],
+    [/^已验证可再生的构建产物$/, "Verified regenerable build artifacts"],
+    [/^项目通过 (.+) 固定工具链$/, "Toolchain pinned via $1"],
+    [
+      /^Cargo 版本可用性：未验证的 Cargo 版本（(.*)），仅支持已验证的能力组合（.*）；暂不开放清理$/,
+      "Unverified Cargo version ($1); verified capability combinations only; cleanup disabled",
+    ],
+    [
+      /^Cargo 版本可用性：当前扫描工具链 (.*) 未验证，无法确认项目固定工具链 (.*) 的探测结果$/,
+      "Active scan toolchain $1 is unverified; cannot confirm pinned toolchain $2 probe",
+    ],
+    [
+      /^Cargo 版本可用性：项目固定工具链 (.*) 未列入已验证清理能力，仅只读分析$/,
+      "Pinned toolchain $1 is not in the verified capability matrix; read-only",
+    ],
+    [
+      /^Cargo 版本可用性：项目固定工具链 (.*) 不支持拆分 build-dir 布局，无法安全确认产物归属，仅只读分析$/,
+      "Pinned toolchain $1 does not support split build-dir layout; read-only",
+    ],
+    [
+      /^Cargo 版本可用性：项目指定的工具链 (.*) 未在本机已安装工具链中找到；扫描不会安装或切换工具链，仅只读分析$/,
+      "Pinned toolchain $1 is not installed locally; scan never installs or switches toolchains; read-only",
+    ],
+    [
+      /^Cargo 版本可用性：项目声明了自定义路径工具链（path），无法安全确认构建布局，仅只读$/,
+      "Project declares a custom toolchain path; build layout cannot be verified; read-only",
+    ],
+    [/^Cargo 版本可用性：(.*)$/, "Cargo capability: $1"],
+    [
+      /^Cargo 根输出（库\/依赖信息），保留、可由源码重新构建$/,
+      "Cargo root output (library/dep-info) — kept, rebuildable from source",
+    ],
+    [
+      /^deps 产物哈希与 \.fingerprint 构建单元逐一交叉校验$/,
+      "deps artifact hashes cross-checked against .fingerprint units",
+    ],
+    [
+      /^项目包含 rust-toolchain 配置，但无法确认当前固定工具链；为避免触发工具链切换\/安装，跳过探测$/,
+      "Project has rust-toolchain config but the pinned toolchain cannot be confirmed; probe skipped to avoid toolchain switching/installation",
+    ],
   ];
   for (const [re, rep] of rules) {
     if (re.test(s)) {

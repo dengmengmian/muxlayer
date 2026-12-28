@@ -33,7 +33,8 @@ export type ProjectStatus =
   | "building"
   | "protected"
   | "unknown"
-  | "idle";
+  | "idle"
+  | "analyzing";
 export type ScanState = "running" | "completed" | "cancelled" | "failed";
 export type PlanState =
   | "pending"
@@ -56,7 +57,8 @@ export type IntegrationLevel =
   | "integrated"
   | "suspect"
   | "unmerged"
-  | "unknown";
+  | "unknown"
+  | "not_applicable";
 
 export interface RustRow {
   id: string;
@@ -121,6 +123,9 @@ export interface RustAnalysis {
   standardCleanableBytes: number;
   standardCleanableCount: number;
   customDir: boolean;
+  effectiveCargoVersion?: string;
+  toolchainPin?: string | null;
+  fullyRegenerableDirs?: string[];
 }
 
 export interface AssetView {
@@ -207,6 +212,8 @@ export interface IgnoredEntry {
   sizeBytes: number;
   protected: boolean;
   reason: string | null;
+  /** protected | unknown | regenerable */
+  class?: string;
 }
 
 export interface WorktreeInfo {
@@ -233,6 +240,7 @@ export interface WorktreeInfo {
   ignoredTotal: number;
   ignoredProtected: IgnoredEntry[];
   ignoredRegenCount: number;
+  ignoredUnknownCount?: number;
   integration: IntegrationLevel;
   integrationEvidence: string;
   baseRef: string | null;
@@ -272,6 +280,35 @@ export interface ScanTotals {
   buildingProjects: number;
   protectedProjects: number;
   worktrees: number;
+  repositories?: number;
+  mainWorktrees?: number;
+  linkedWorktrees?: number;
+  linkedIntegrated?: number;
+  linkedRemovable?: number;
+}
+
+export interface ScanStats {
+  discoveryMs: number;
+  metadataMs: number;
+  sizingMs: number;
+  worktreesMs: number;
+  analysisMs: number;
+  globalMs: number;
+  finalizeMs: number;
+  totalMs: number;
+  entriesDiscovered: number;
+  entriesSized: number;
+  metadataProbes: number;
+  metadataFailures: number;
+  rustProjects: number;
+  subprocessCommands: number;
+}
+
+export interface ScanPartialView {
+  scanId: string;
+  generation: number;
+  phase: string;
+  projects: Project[];
 }
 
 export interface ScanSnapshot {
@@ -279,6 +316,13 @@ export interface ScanSnapshot {
   generation: number;
   createdAtMs: number;
   durationMs: number;
+  refreshedAtMs?: number | null;
+  refreshScope?: string | null;
+  /** Restored from local persistence after restart; display-only. */
+  historical?: boolean;
+  /** No longer matches current roots/rules/version; display-only. */
+  stale?: boolean;
+  stats?: ScanStats;
   state: ScanState;
   roots: string[];
   projects: Project[];

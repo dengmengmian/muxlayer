@@ -47,8 +47,12 @@ export function DevCleanupPage() {
   const settingsError = useCleanup((s) => s.settingsError);
   const status = useCleanup((s) => s.status);
   const scan = useCleanup((s) => s.scan);
+  const partialScan = useCleanup((s) => s.partialScan);
   const scanError = useCleanup((s) => s.scanError);
   const scanLoading = useCleanup((s) => s.scanLoading);
+  const refreshing = useCleanup((s) => s.refreshing);
+  const refreshProject = useCleanup((s) => s.refreshProject);
+  const refreshRoot = useCleanup((s) => s.refreshRoot);
   const selected = useCleanup((s) => s.selected);
   const devFilters = useCleanup((s) => s.devFilters);
   const setDevFilters = useCleanup((s) => s.setDevFilters);
@@ -80,7 +84,14 @@ export function DevCleanupPage() {
   const roots = settings?.devRoots ?? [];
   const hasRoots = roots.length > 0;
   const scanning = status?.state === "running";
-  const projects = useMemo(() => scan?.projects ?? [], [scan]);
+  const viewingPartial =
+    scanning && partialScan !== null && partialScan.projects.length > 0;
+  const projects = useMemo(
+    () => (viewingPartial ? partialScan.projects : (scan?.projects ?? [])),
+    [viewingPartial, partialScan, scan]
+  );
+  const snapshotUsable =
+    !scanning && !scan?.historical && !scan?.stale && !refreshing;
 
   useEffect(() => {
     if (scanning) setCancelRequested(false);
@@ -300,6 +311,8 @@ export function DevCleanupPage() {
         <span className="text-xs text-text-secondary">
           {t("cleanup.scan_entries", { n: status?.entriesScanned ?? 0 })} ·{" "}
           {t("cleanup.scan_projects", { n: status?.projectsFound ?? 0 })}
+          {viewingPartial &&
+            ` · ${t("cleanup.scan_partial_ready", { n: projects.length })}`}
           {(status?.permissionDenied ?? 0) > 0 &&
             ` · ${t("cleanup.scan_denied", { n: status?.permissionDenied ?? 0 })}`}
         </span>
@@ -386,6 +399,23 @@ export function DevCleanupPage() {
           </span>
           <button
             type="button"
+            aria-label={t("cleanup.dev.refresh_root", { path: root })}
+            title={
+              scanning || refreshing || !scan
+                ? t("cleanup.dev.refresh_root_disabled")
+                : t("cleanup.dev.refresh_root", { path: root })
+            }
+            disabled={scanning || rootBusy || !!refreshing || !scan}
+            onClick={() => void refreshRoot(root)}
+            className="flex-none rounded p-0.5 text-text-muted hover:bg-hover hover:text-text-primary disabled:opacity-40"
+          >
+            <RefreshCw
+              className={cn("size-3", refreshing === "root" && "animate-spin")}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
             aria-label={t("cleanup.dev.remove_root", { path: root })}
             title={t("cleanup.dev.remove_root", { path: root })}
             disabled={rootBusy || scanning}
@@ -448,6 +478,30 @@ export function DevCleanupPage() {
       )}
     </div>
   );
+
+  const snapshotNotice =
+    scan && (scan.historical || scan.stale) ? (
+      <Notice
+        tone="warn"
+        action={
+          <Button
+            kind="primary"
+            busy={scanning}
+            disabled={scanning}
+            onClick={() => void startScan()}
+          >
+            <RefreshCw className="size-3.5" />
+            {t("cleanup.refresh")}
+          </Button>
+        }
+      >
+        {scan.stale
+          ? t("cleanup.snapshot.stale")
+          : t("cleanup.snapshot.historical", {
+              time: formatDateTime(scan.createdAtMs, locale),
+            })}
+      </Notice>
+    ) : null;
 
   const summaryCards = (
     <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -587,6 +641,8 @@ export function DevCleanupPage() {
               </div>
             </div>
 
+            {snapshotNotice && <div className="mt-3">{snapshotNotice}</div>}
+
             <div className="mt-3">
               <Segmented
                 label={t("cleanup.tab.dev")}
@@ -629,6 +685,13 @@ export function DevCleanupPage() {
                 </div>
 
                 <div className="mt-3">{summaryCards}</div>
+                {scan?.refreshedAtMs && (
+                  <div className="mt-1.5 text-[11px] text-text-muted">
+                    {t("cleanup.snapshot.refreshed", {
+                      time: formatDateTime(scan.refreshedAtMs, locale),
+                    })}
+                  </div>
+                )}
 
                 {!scan && !scanning && !scanLoading && (
                   <div className="mt-6 flex flex-col items-center gap-3 rounded-lg border border-border bg-card px-6 py-10 text-center">
@@ -646,7 +709,7 @@ export function DevCleanupPage() {
                 )}
                 {scanLoading && <Loading />}
 
-                {scan && (
+                {(scan || (scanning && partialScan)) && (
                   <>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <div className="relative min-w-[200px] flex-1">
@@ -805,7 +868,9 @@ export function DevCleanupPage() {
                                     );
                                   })
                                 }
-                                disabled={eligibleCount === 0}
+                                disabled={
+                                  eligibleCount === 0 || !snapshotUsable
+                                }
                                 label={t("cleanup.dev.select_all_projects")}
                                 onChange={(next) => {
                                   for (const project of filtered) {
@@ -869,28 +934,67 @@ export function DevCleanupPage() {
                                   <Checkbox
                                     checked={checked}
                                     indeterminate={indeterminate}
-                                    disabled={!eligible}
+                                    disabled={!eligible || !snapshotUsable}
                                     label={t("cleanup.dev.select_project", {
                                       name: project.name,
                                     })}
                                     title={
-                                      eligible ? project.name : disabledReason
+                                      snapshotUsable
+                                        ? eligible
+                                          ? project.name
+                                          : disabledReason
+                                        : t("cleanup.snapshot.readonly_tip")
                                     }
                                     onChange={(next) => setSelection(ids, next)}
                                   />
                                 </td>
                                 <td className="max-w-[260px] px-2 py-2.5">
-                                  <button
-                                    type="button"
-                                    className="max-w-full truncate text-left font-medium hover:underline"
-                                    title={project.name}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setInspector(project.id);
-                                    }}
-                                  >
-                                    {project.name}
-                                  </button>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      className="max-w-[200px] truncate text-left font-medium hover:underline"
+                                      title={project.name}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setInspector(project.id);
+                                      }}
+                                    >
+                                      {project.name}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={t(
+                                        "cleanup.dev.refresh_project",
+                                        { name: project.name }
+                                      )}
+                                      title={
+                                        snapshotUsable && scan
+                                          ? t("cleanup.dev.refresh_project", {
+                                              name: project.name,
+                                            })
+                                          : t("cleanup.snapshot.readonly_tip")
+                                      }
+                                      disabled={
+                                        !snapshotUsable ||
+                                        !scan ||
+                                        project.status === "analyzing"
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void refreshProject(project.id);
+                                      }}
+                                      className="flex-none rounded p-0.5 text-text-muted hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                                    >
+                                      <RefreshCw
+                                        className={cn(
+                                          "size-3",
+                                          refreshing === "project" &&
+                                            "animate-spin"
+                                        )}
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                  </div>
                                   <div
                                     className="max-w-[240px] truncate font-mono text-[11px] text-text-muted"
                                     title={project.path}
@@ -1039,7 +1143,7 @@ export function DevCleanupPage() {
           </div>
         </div>
 
-        {devTab === "projects" && scan && (
+        {devTab === "projects" && scan && !scanning && (
           <div className="flex-none border-t border-border bg-bg px-5 py-2.5">
             <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-3 gap-y-2">
               <div className="min-w-0 flex-1">
@@ -1105,7 +1209,7 @@ export function DevCleanupPage() {
                 <Button
                   kind="primary"
                   busy={planBusy}
-                  disabled={selected.size === 0}
+                  disabled={selected.size === 0 || !snapshotUsable}
                   onClick={() => void createPlan()}
                 >
                   {t("cleanup.dev.view_plan")}

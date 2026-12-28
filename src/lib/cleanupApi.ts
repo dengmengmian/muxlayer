@@ -15,6 +15,7 @@ import type {
   Project,
   ProtectionRule,
   ProtectionsView,
+  ScanPartialView,
   ScanSnapshot,
   ScanStatusView,
   CleanupSettingsView as SettingsView,
@@ -88,6 +89,15 @@ export const cleanupApi = {
   scanStatus: () =>
     unwrapJson<ScanStatusView | null>(commands.cleanupScanStatus()),
   scanResult: () => unwrapJson<ScanSnapshot>(commands.cleanupScanResult()),
+  scanPartial: () => unwrapJson<ScanPartialView>(commands.cleanupScanPartial()),
+  refreshProject: (projectId: string) =>
+    unwrapJson<ScanSnapshot>(commands.cleanupRefreshProject(projectId)),
+  refreshRepo: (repoRoot: string) =>
+    unwrapJson<ScanSnapshot>(commands.cleanupRefreshRepo(repoRoot)),
+  refreshRoot: (root: string) =>
+    unwrapJson<ScanSnapshot>(commands.cleanupRefreshRoot(root)),
+  refreshGlobal: () =>
+    unwrapJson<ScanSnapshot>(commands.cleanupRefreshGlobal()),
   rustProbe: (projectId: string) =>
     unwrapJson<Project>(commands.cleanupRustProbe(projectId)),
   planCreate: (selectedIds: string[]) =>
