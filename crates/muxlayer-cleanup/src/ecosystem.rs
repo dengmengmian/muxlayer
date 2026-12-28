@@ -597,6 +597,7 @@ fn make_tree_asset(
         build_dir: None,
         command_action: None,
         command_cache_path: None,
+        toolchain_pin: None,
     }
 }
 
@@ -1229,6 +1230,7 @@ fn global_asset(
         build_dir: None,
         command_action: (action != "tree_delete").then(|| action.to_string()),
         command_cache_path: (action != "tree_delete").then(|| display_path(path)),
+        toolchain_pin: None,
     }
 }
 

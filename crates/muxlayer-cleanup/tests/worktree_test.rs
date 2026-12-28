@@ -279,6 +279,8 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
         .any(|r| r.contains("主工作树")));
     assert_eq!(main.branch.as_deref(), Some("main"));
     assert!(main.head.is_some());
+    assert_eq!(main.integration, IntegrationLevel::NotApplicable);
+    assert!(main.integration_evidence.contains("主工作树"));
     assert!(!main.outside_roots && main.accessible);
     assert_eq!(main.active_agent, "unknown");
     assert!(
@@ -356,11 +358,16 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
     assert!(dirty_w
         .ignored_protected
         .iter()
-        .any(|e| e.path == "secret.pem" && e.protected));
-    assert!(
-        dirty_w.ignored_regen_count >= 1,
-        "target/ ignored dir is regen"
-    );
+        .any(|e| e.path == "secret.pem" && e.protected && e.class == "protected"));
+    // target/ contains a manual user file (target/manual/ignored.bin), so the
+    // whole ignored directory is NOT proven regenerable: it is classified
+    // unknown and blocks removal (name-only heuristics are no longer trusted).
+    assert_eq!(dirty_w.ignored_regen_count, 0);
+    assert!(dirty_w.ignored_unknown_count >= 1);
+    assert!(dirty_w
+        .ignored_protected
+        .iter()
+        .any(|e| e.path == "target" && e.class == "unknown"));
     assert!(dirty_w.ignored_total >= 3);
     assert!(dirty_w.protected_reasons.iter().any(|r| r.contains(".env")));
     assert!(dirty_w.build_cleanable_bytes > 0);

@@ -126,6 +126,16 @@ fn git_version() -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+/// One raw `git status --ignored` entry (directories collapsed by Git are
+/// kept as a single path; classification against verified regenerable roots
+/// happens after project analysis).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawIgnored {
+    pub path: String,
+    /// Protection-policy hit on the path itself (permanent protection).
+    pub rule_reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RawWorktree {
     pub path: PathBuf,
@@ -147,9 +157,8 @@ pub struct RawWorktree {
     pub staged_count: u32,
     pub untracked_count: u32,
     pub conflicted_count: u32,
-    pub ignored_total: usize,
-    pub ignored_regen_count: usize,
-    pub ignored_protected: Vec<IgnoredEntry>,
+    pub ignored_items: Vec<RawIgnored>,
+    pub untracked_protected: Vec<IgnoredEntry>,
     pub integration: IntegrationLevel,
     pub integration_evidence: String,
     pub base_ref: Option<String>,
@@ -244,36 +253,6 @@ fn parse_worktree_records_plain(text: &str) -> Vec<ParsedWorktree> {
     out
 }
 
-fn is_regen_ignored(path: &str) -> bool {
-    const REGEN: &[&str] = &[
-        "target",
-        "node_modules",
-        ".build",
-        ".venv",
-        "venv",
-        "dist",
-        "build",
-        ".next",
-        ".nuxt",
-        ".turbo",
-        "coverage",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".gradle",
-        ".dart_tool",
-        ".cache",
-        "deriveddata",
-        "bin",
-        "obj",
-    ];
-    path.split('/')
-        .filter(|s| !s.is_empty())
-        .any(|seg| REGEN.contains(&seg.to_ascii_lowercase().as_str()))
-}
-
 fn is_safe_relative(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.starts_with('/')
@@ -309,10 +288,8 @@ struct StatusSummary {
     staged: u32,
     untracked: u32,
     conflicted: u32,
-    ignored_total: usize,
-    ignored_regen: usize,
-    ignored_protected: Vec<IgnoredEntry>,
-    status_unknown: bool,
+    ignored_items: Vec<RawIgnored>,
+    untracked_protected: Vec<IgnoredEntry>,
 }
 
 fn parse_status_z(bytes: &[u8], worktree: &Path, policy: &ProtectionPolicy) -> StatusSummary {
@@ -320,10 +297,8 @@ fn parse_status_z(bytes: &[u8], worktree: &Path, policy: &ProtectionPolicy) -> S
     let mut staged = 0u32;
     let mut untracked = 0u32;
     let mut conflicted = 0u32;
-    let mut ignored_total = 0usize;
-    let mut ignored_regen = 0usize;
-    let mut ignored_protected = Vec::new();
-    let mut status_unknown = false;
+    let mut ignored_items: Vec<RawIgnored> = Vec::new();
+    let mut untracked_protected: Vec<IgnoredEntry> = Vec::new();
     for record in bytes.split(|b| *b == 0) {
         if record.is_empty() {
             continue;
@@ -337,40 +312,27 @@ fn parse_status_z(bytes: &[u8], worktree: &Path, policy: &ProtectionPolicy) -> S
             if policy.is_protected(&worktree.join(rest)).is_some() {
                 let (alloc, size) = protected_entry_size(worktree, rest);
                 let name = rest.rsplit('/').next().unwrap_or(rest).to_string();
-                ignored_protected.push(IgnoredEntry {
+                untracked_protected.push(IgnoredEntry {
                     path: rest.to_string(),
                     name,
                     allocated_bytes: alloc,
                     size_bytes: size,
                     protected: true,
                     reason: Some("受保护的本地文件（未跟踪）".to_string()),
+                    class: "protected".to_string(),
                 });
             }
             continue;
         }
         if let Some(rest) = line.strip_prefix("! ") {
-            ignored_total += 1;
             let trimmed = rest.trim_end_matches('/');
-            // Protection rules always win over the regenerable-name heuristic:
-            // an ignored `target/secret.pem` or `build/.env` is still protected.
             let rule_reason = is_safe_relative(trimmed)
                 .then(|| policy.is_protected(&worktree.join(trimmed)))
                 .flatten();
-            if rule_reason.is_none() && is_regen_ignored(trimmed) {
-                ignored_regen += 1;
-            } else {
-                let (alloc, size) = protected_entry_size(worktree, trimmed);
-                let name = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
-                ignored_protected.push(IgnoredEntry {
+            if !trimmed.is_empty() {
+                ignored_items.push(RawIgnored {
                     path: trimmed.to_string(),
-                    name,
-                    allocated_bytes: alloc,
-                    size_bytes: size,
-                    protected: true,
-                    reason: Some(match rule_reason {
-                        Some(reason) => format!("命中保护规则：{reason}"),
-                        None => "无法确认是否可再生，按保护处理".to_string(),
-                    }),
+                    rule_reason,
                 });
             }
             continue;
@@ -400,19 +362,17 @@ fn parse_status_z(bytes: &[u8], worktree: &Path, policy: &ProtectionPolicy) -> S
             continue;
         }
     }
-    let _ = &mut status_unknown;
     StatusSummary {
         dirty,
         staged,
         untracked,
         conflicted,
-        ignored_total,
-        ignored_regen,
-        ignored_protected,
-        status_unknown,
+        ignored_items,
+        untracked_protected,
     }
 }
 
+#[derive(Clone)]
 struct BaseChoice {
     rev: String,
     display: String,
@@ -468,6 +428,7 @@ fn pick_base(worktree: &Path, cancel: &dyn Fn() -> bool) -> Option<BaseChoice> {
 fn determine_integration(
     worktree: &Path,
     branch_full: &Option<String>,
+    base_choice: Option<BaseChoice>,
     cancel: &dyn Fn() -> bool,
 ) -> (IntegrationLevel, String, Option<String>) {
     let Some(branch) = branch_full else {
@@ -477,7 +438,7 @@ fn determine_integration(
             None,
         );
     };
-    let Some(base) = pick_base(worktree, cancel) else {
+    let Some(base) = base_choice else {
         return (
             IntegrationLevel::Unknown,
             "无法确定基准分支（无 origin/HEAD、main 或 master）".to_string(),
@@ -576,27 +537,22 @@ fn resolve_path(cwd: &Path, raw: &str) -> PathBuf {
     crate::rustmod::canon_path(&joined)
 }
 
-fn worktree_git_dir(path: &Path, common_git_dir: &Path, cancel: &dyn Fn() -> bool) -> String {
-    if let Some(g) = git_ok_cancel(&["rev-parse", "--git-dir"], path, cancel) {
-        if !g.is_empty() {
-            return crate::rustmod::display_path(&resolve_path(
-                path,
-                g.lines().next().unwrap_or(""),
-            ));
-        }
+/// Resolve the worktree git dir from the `.git` file without spawning git.
+fn worktree_git_dir(path: &Path, common_git_dir: &Path, is_main: bool) -> String {
+    if is_main {
+        return crate::rustmod::display_path(common_git_dir);
     }
-    // Linked worktree: `.git` is a small file containing `gitdir: <path>`.
     let dot_git = path.join(".git");
-    if let Some(text) = fs::read_to_string(&dot_git).ok().filter(|t| t.len() < 4096) {
-        if let Some(rest) = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
-            return crate::rustmod::display_path(&resolve_path(path, rest.trim()));
+    if let Ok(meta) = fs::symlink_metadata(&dot_git) {
+        if meta.file_type().is_file() && meta.len() <= 4096 {
+            if let Ok(text) = fs::read_to_string(&dot_git) {
+                if let Some(rest) = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+                    return crate::rustmod::display_path(&resolve_path(path, rest.trim()));
+                }
+            }
         }
     }
-    if path == common_git_dir {
-        crate::rustmod::display_path(common_git_dir)
-    } else {
-        String::new()
-    }
+    String::new()
 }
 
 fn active_task_for(path: &str, tasks: &[(PathBuf, String)]) -> Option<String> {
@@ -696,6 +652,13 @@ pub fn discover_worktrees(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| main_path.to_string_lossy().to_string());
         let mut worktrees: Vec<RawWorktree> = Vec::new();
+        // Base branch resolution only depends on repository refs; compute once
+        // per repository and reuse for every linked worktree.
+        let base_choice = if records.len() > 1 {
+            pick_base(&main_path, cancel)
+        } else {
+            None
+        };
         for (idx, rec) in records.iter().enumerate() {
             if cancel() {
                 break;
@@ -711,10 +674,12 @@ pub fn discover_worktrees(
                     Err(_) => false,
                 }
             };
-            let git_dir = if accessible {
-                worktree_git_dir(&path, &common_git_dir, cancel)
-            } else {
+            let git_dir = if !accessible {
                 String::new()
+            } else if is_main && !outside_roots {
+                common_git_str.clone()
+            } else {
+                worktree_git_dir(&path, &common_git_dir, false)
             };
             let active_state = if let Some(agent) = active_task_for(&rec.path, active_tasks) {
                 ("active".to_string(), format!("active:{}", agent))
@@ -762,12 +727,19 @@ pub fn discover_worktrees(
                 staged: 0,
                 untracked: 0,
                 conflicted: 0,
-                ignored_total: 0,
-                ignored_regen: 0,
-                ignored_protected: Vec::new(),
-                status_unknown: true,
+                ignored_items: Vec::new(),
+                untracked_protected: Vec::new(),
             };
-            let (integration, integration_evidence, base_ref) = if accessible {
+            let (integration, integration_evidence, base_ref) = if accessible && is_main {
+                // Main worktrees never take part in removal decisions. Their
+                // status/ignored/merge probes are skipped (large speed win and
+                // no misleading "unknown merge" classification).
+                (
+                    IntegrationLevel::NotApplicable,
+                    "主工作树（不参与移除判断）".to_string(),
+                    None,
+                )
+            } else if accessible {
                 let st_out = run_git_c(
                     &[
                         "status",
@@ -784,12 +756,17 @@ pub fn discover_worktrees(
                 );
                 if st_out.ok() {
                     status = parse_status_z(&st_out.stdout, &path, policy);
-                    status.status_unknown = false;
                 } else {
                     status_unknown = true;
                     protected_reasons.push("Git 状态无法确认".to_string());
                 }
-                determine_integration(&path, &branch_full, cancel)
+                determine_integration(&path, &branch_full, base_choice.clone(), cancel)
+            } else if is_main {
+                (
+                    IntegrationLevel::NotApplicable,
+                    "主工作树（不参与移除判断，目录不可访问）".to_string(),
+                    None,
+                )
             } else {
                 status_unknown = true;
                 (
@@ -810,19 +787,6 @@ pub fn discover_worktrees(
             if status.conflicted > 0 {
                 protected_reasons.push(format!("冲突 {} 处", status.conflicted));
             }
-            if !status.ignored_protected.is_empty() {
-                let names: Vec<String> = status
-                    .ignored_protected
-                    .iter()
-                    .take(6)
-                    .map(|e| e.path.clone())
-                    .collect();
-                protected_reasons.push(format!(
-                    "含受保护本地文件（{}）：{}",
-                    status.ignored_protected.len(),
-                    names.join(", ")
-                ));
-            }
             match integration {
                 IntegrationLevel::Suspect => protected_reasons
                     .push("疑似已集成（仅内容证据，需人工审查，不移除）".to_string()),
@@ -830,7 +794,7 @@ pub fn discover_worktrees(
                     protected_reasons.push("存在未合并提交，不移除".to_string())
                 }
                 IntegrationLevel::Unknown => protected_reasons.push("合并状态无法确认".to_string()),
-                IntegrationLevel::Integrated => {}
+                IntegrationLevel::Integrated | IntegrationLevel::NotApplicable => {}
             }
             if !accessible {
                 protected_reasons.push("目录不可访问".to_string());
@@ -858,9 +822,8 @@ pub fn discover_worktrees(
                 staged_count: status.staged,
                 untracked_count: status.untracked,
                 conflicted_count: status.conflicted,
-                ignored_total: status.ignored_total,
-                ignored_regen_count: status.ignored_regen,
-                ignored_protected: status.ignored_protected,
+                ignored_items: status.ignored_items,
+                untracked_protected: status.untracked_protected,
                 integration,
                 integration_evidence,
                 base_ref,
@@ -884,23 +847,244 @@ pub fn discover_worktrees(
     out
 }
 
+/// Classification of one raw ignored entry against verified regenerable roots.
+pub struct ClassifiedIgnored {
+    pub entries: Vec<IgnoredEntry>,
+    pub regen_count: usize,
+    pub protected_count: usize,
+    pub unknown_count: usize,
+}
+
+/// Classify Git-ignored entries into three classes:
+/// - `protected`: protection policy hit (.env/keys/user data) -> permanent block.
+/// - `regenerable`: the path equals or lies inside a directory whose full
+///   content was verified as regenerable build output (cleanable ecosystem
+///   asset target, or fully verified Cargo profile/target tree).
+/// - `unknown`: everything else -> blocks removal until the user resolves it.
+pub fn classify_ignored(
+    worktree: &Path,
+    items: &[RawIgnored],
+    regen_roots: &[PathBuf],
+) -> ClassifiedIgnored {
+    let mut entries = Vec::new();
+    let mut regen = 0usize;
+    let mut protected = 0usize;
+    let mut unknown = 0usize;
+    for item in items {
+        let rel = item.path.trim_end_matches('/');
+        if !is_safe_relative(rel) {
+            unknown += 1;
+            entries.push(IgnoredEntry {
+                path: item.path.clone(),
+                name: item.path.clone(),
+                allocated_bytes: 0,
+                size_bytes: 0,
+                protected: true,
+                reason: Some("ignored 路径无法安全解析，按保护处理".to_string()),
+                class: "unknown".to_string(),
+            });
+            continue;
+        }
+        let full = crate::protection::lexical_normalize(&worktree.join(rel));
+        if let Some(reason) = &item.rule_reason {
+            protected += 1;
+            let (alloc, size) = protected_entry_size(worktree, rel);
+            let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+            entries.push(IgnoredEntry {
+                path: rel.to_string(),
+                name,
+                allocated_bytes: alloc,
+                size_bytes: size,
+                protected: true,
+                reason: Some(format!("命中保护规则：{reason}")),
+                class: "protected".to_string(),
+            });
+        } else if regen_roots
+            .iter()
+            .any(|root| full == *root || full.starts_with(root))
+        {
+            regen += 1;
+            let (alloc, size) = protected_entry_size(worktree, rel);
+            let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+            entries.push(IgnoredEntry {
+                path: rel.to_string(),
+                name,
+                allocated_bytes: alloc,
+                size_bytes: size,
+                protected: false,
+                reason: Some("已验证可再生的构建产物".to_string()),
+                class: "regenerable".to_string(),
+            });
+        } else {
+            unknown += 1;
+            let (alloc, size) = protected_entry_size(worktree, rel);
+            let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+            entries.push(IgnoredEntry {
+                path: rel.to_string(),
+                name,
+                allocated_bytes: alloc,
+                size_bytes: size,
+                protected: true,
+                reason: Some("无法确认是否可再生，按保护处理".to_string()),
+                class: "unknown".to_string(),
+            });
+        }
+    }
+    ClassifiedIgnored {
+        entries,
+        regen_count: regen,
+        protected_count: protected,
+        unknown_count: unknown,
+    }
+}
+
+/// Compute the fresh set of verified regenerable directories inside one
+/// worktree. Used at removal revalidation time so a stale scan cannot authorize
+/// removal of ignored content. Returns `None` when analysis was cancelled or
+/// could not be trusted (callers must then treat ignored content as unknown).
+pub fn regen_roots_for_worktree(
+    worktree: &Path,
+    policy: &ProtectionPolicy,
+    roots: &[PathBuf],
+    cancel: &dyn Fn() -> bool,
+) -> Option<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if cancel() {
+        return None;
+    }
+    if let Ok(meta) = fs::symlink_metadata(worktree.join("Cargo.toml")) {
+        if meta.file_type().is_file() {
+            let manifest = worktree.join("Cargo.toml");
+            let base = crate::rustmod::probe_project_cancellable(worktree, &manifest, Some(cancel));
+            if base.error.is_none() {
+                let cargo_version =
+                    crate::rustmod::cargo_version_cancellable(Some(cancel)).unwrap_or_default();
+                let verified = crate::rustmod::is_verified_cargo_version(&cargo_version);
+                let ctx = crate::rustmod::AnalyzeContext {
+                    project_id: "worktree-live",
+                    project_name: "worktree",
+                    root: roots.first().map(|p| p.as_path()).unwrap_or(worktree),
+                    policy,
+                    authorized_roots: roots,
+                    shared: false,
+                    keep_days: 0,
+                    now_ms: 0,
+                    cargo_version: &cargo_version,
+                    cargo_verified: verified,
+                };
+                let (analysis, _c, _a) = crate::rustmod::analyze_rust(&base, &ctx);
+                for dir in &analysis.fully_regenerable_dirs {
+                    out.push(PathBuf::from(dir));
+                }
+            }
+        }
+    }
+    if cancel() {
+        return None;
+    }
+    let mut kinds: Vec<crate::types::ProjectKind> = Vec::new();
+    if fs::symlink_metadata(worktree.join("package.json")).is_ok() {
+        kinds.push(crate::types::ProjectKind::Node);
+    }
+    if ["pyproject.toml", "requirements.txt", "setup.py"]
+        .iter()
+        .any(|m| fs::symlink_metadata(worktree.join(m)).is_ok())
+    {
+        kinds.push(crate::types::ProjectKind::Python);
+    }
+    for asset in crate::ecosystem::analyze_project_assets(
+        "worktree-live",
+        "worktree",
+        worktree,
+        root_or(roots, worktree),
+        &kinds,
+        &[],
+        policy,
+        roots,
+        0,
+        0,
+    ) {
+        if asset.cleanable && asset.scope == "project" && asset.command_action.is_none() {
+            for t in &asset.targets {
+                out.push(PathBuf::from(&t.path));
+            }
+        }
+    }
+    if cancel() {
+        return None;
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+fn root_or<'a>(roots: &'a [PathBuf], fallback: &'a Path) -> &'a Path {
+    roots.first().map(|p| p.as_path()).unwrap_or(fallback)
+}
+
 /// Attach project sizes/cleanable data to raw worktrees and annotate projects
 /// with repo/branch/worktree identity. Paths outside authorized roots never get
 /// sizes or cleanable candidates.
+#[allow(clippy::too_many_arguments)]
 pub fn attach_worktrees(
     raw_repos: Vec<RawRepo>,
     projects: &mut [Project],
     policy: &ProtectionPolicy,
     roots: &[PathBuf],
     active_tasks: &[(PathBuf, String)],
+    regen_roots_by_project: &std::collections::HashMap<String, Vec<PathBuf>>,
 ) -> Vec<WorktreeInfo> {
+    let _ = (policy, roots);
     let mut out = Vec::new();
     for repo in raw_repos {
         for raw in repo.worktrees {
             let path_str = crate::rustmod::display_path(&raw.path);
             let project_idx = projects.iter().position(|p| p.path == path_str);
+            let project_id_for_regen = project_idx.map(|i| projects[i].id.clone());
+            let empty_regens: Vec<PathBuf> = Vec::new();
+            let regen_roots = project_id_for_regen
+                .as_ref()
+                .and_then(|id| regen_roots_by_project.get(id))
+                .unwrap_or(&empty_regens);
+            let classified = classify_ignored(&raw.path, &raw.ignored_items, regen_roots);
+            let mut ignored_entries = classified.entries;
+            ignored_entries.extend(raw.untracked_protected.clone());
+            let ignored_total = raw.ignored_items.len();
+            let ignored_regen_count = classified.regen_count;
+            let ignored_unknown_count = classified.unknown_count;
+            let ignored_protected_entries: Vec<IgnoredEntry> = ignored_entries
+                .iter()
+                .filter(|e| e.class != "regenerable")
+                .cloned()
+                .collect();
             let project = project_idx.map(|i| &mut projects[i]);
             let mut protected_reasons = raw.protected_reasons.clone();
+            if classified.protected_count > 0 {
+                let names: Vec<String> = ignored_entries
+                    .iter()
+                    .filter(|e| e.class == "protected")
+                    .take(6)
+                    .map(|e| e.path.clone())
+                    .collect();
+                protected_reasons.push(format!(
+                    "含受保护的 ignored 本地文件（{}）：{}",
+                    classified.protected_count,
+                    names.join(", ")
+                ));
+            }
+            if classified.unknown_count > 0 {
+                let names: Vec<String> = ignored_entries
+                    .iter()
+                    .filter(|e| e.class == "unknown")
+                    .take(6)
+                    .map(|e| e.path.clone())
+                    .collect();
+                protected_reasons.push(format!(
+                    "含无法确认是否可再生的 ignored 内容（{}）：{}",
+                    classified.unknown_count,
+                    names.join(", ")
+                ));
+            }
             let (active_agent, active_state) = if raw.active_state == "active" {
                 (raw.active_agent.clone(), "active".to_string())
             } else if active_tasks
@@ -934,7 +1118,7 @@ pub fn attach_worktrees(
                     p.kinds.push(ProjectKind::Git);
                 }
                 let is_rust = p.kinds.contains(&ProjectKind::Rust);
-                let (build_state, building) = if is_rust {
+                let (build_state, building) = if is_rust && !raw.is_main {
                     let st = p
                         .rust
                         .as_ref()
@@ -947,11 +1131,6 @@ pub fn attach_worktrees(
                 if building {
                     protected_reasons.push("正在编译，暂不可清理构建缓存".to_string());
                 }
-                if raw.accessible && !raw.outside_roots && !p.protected_reasons.is_empty() {
-                    // project-level reasons are surfaced on the project card
-                }
-                // scan already folds Rust incremental/profile artifacts and
-                // ecosystem assets into the project totals; reuse them once.
                 let (rust_cleanable, rust_candidates) = (p.cleanable_bytes, p.cleanable_count);
                 (
                     raw_id(&raw.path),
@@ -978,11 +1157,10 @@ pub fn attach_worktrees(
                     0,
                     0,
                     is_rust,
-                    BuildState::Unknown,
+                    BuildState::NotApplicable,
                     false,
                 )
             };
-            let _ = (policy, roots);
             out.push(WorktreeInfo {
                 id,
                 project_id,
@@ -1004,9 +1182,10 @@ pub fn attach_worktrees(
                 staged_count: raw.staged_count,
                 untracked_count: raw.untracked_count,
                 conflicted_count: raw.conflicted_count,
-                ignored_total: raw.ignored_total,
-                ignored_protected: raw.ignored_protected,
-                ignored_regen_count: raw.ignored_regen_count,
+                ignored_total,
+                ignored_protected: ignored_protected_entries,
+                ignored_regen_count,
+                ignored_unknown_count,
                 integration: raw.integration,
                 integration_evidence: raw.integration_evidence,
                 base_ref: raw.base_ref,

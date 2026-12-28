@@ -289,49 +289,86 @@ name = \"plain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     assert!(!asset.targets.iter().any(|t| t.path.ends_with("/build")));
 }
 
+fn shapes_cleanable(snap: &muxlayer_cleanup::types::ScanSnapshot) -> bool {
+    snap.asset_candidates.values().any(|a| {
+        a.kind == "rust_profile_artifacts"
+            && a.cleanable
+            && a.path.ends_with("/shapes/target/debug")
+    })
+}
+
+fn shapes_block_reasons(snap: &muxlayer_cleanup::types::ScanSnapshot) -> String {
+    snap.projects
+        .iter()
+        .find(|p| p.name == "shapes")
+        .and_then(|p| p.rust.as_ref())
+        .map(|r| {
+            r.profiles
+                .iter()
+                .flat_map(|pr| pr.rows.clone())
+                .flat_map(|row| row.reasons)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .unwrap_or_default()
+}
+
 #[test]
-fn real_cargo_artifact_shapes_are_recognized_in_deps_and_fingerprint() {
+fn deps_artifacts_require_fingerprint_and_hardlink_ownership_evidence() {
     let tmp = TempDir::new().unwrap();
     let root = base(&tmp);
     let proj = root.join("shapes");
     make_project(&proj, "shapes");
     build(&proj);
     let deps = proj.join("target/debug/deps");
-    // Cargo 1.95 macOS incremental objects hardlinked into deps, cdylib/staticlib
-    // root outputs, and linker dSYM bundles observed in real targets.
-    fs::write(
-        deps.join("shapes.00ct18dpd8ipeud0tzyup01ni.0qqfkx0.rcgu.o"),
-        b"o",
-    )
-    .unwrap();
-    fs::write(deps.join("libshapes.a"), b"a").unwrap();
-    fs::write(deps.join("libshapes.dylib"), b"d").unwrap();
-    fs::write(deps.join("shapes.d"), b"d").unwrap();
-    let dsym = deps.join("shapes-aaaaaaaaaaaaaaaa.dSYM/Contents/Resources/DWARF");
-    fs::create_dir_all(&dsym).unwrap();
-    fs::write(dsym.join("shapes"), b"dwarf").unwrap();
+
+    // A real Cargo 1.95 macOS build (dot rcgu objects hardlinked into deps,
+    // root outputs, fingerprint dirs) is recognized from real evidence.
+    let snap = scan_root(&root);
+    assert!(
+        shapes_cleanable(&snap),
+        "real build must be cleanable: {}",
+        shapes_block_reasons(&snap)
+    );
+
+    // A file that only looks like an artifact (matching name shape, unknown
+    // hash not present in any .fingerprint unit) must NOT be trusted.
+    fs::write(deps.join("shapes-bbbbbbbbbbbbbbbb.rlib"), b"fake").unwrap();
+    let snap = scan_root(&root);
+    let reasons = shapes_block_reasons(&snap);
+    assert!(!shapes_cleanable(&snap));
+    assert!(
+        reasons.contains("哈希无法与 .fingerprint"),
+        "unexpected reasons: {reasons}"
+    );
+    fs::remove_file(deps.join("shapes-bbbbbbbbbbbbbbbb.rlib")).unwrap();
+
+    // A dSYM bundle whose crate-hash matches a real fingerprint unit is accepted.
     let fp = proj.join("target/debug/.fingerprint/shapes-aaaaaaaaaaaaaaaa");
     fs::create_dir_all(&fp).unwrap();
     fs::write(fp.join("output-lib-shapes"), b"diag").unwrap();
-
+    let dsym = deps.join("shapes-aaaaaaaaaaaaaaaa.dSYM/Contents/Resources/DWARF");
+    fs::create_dir_all(&dsym).unwrap();
+    fs::write(dsym.join("shapes"), b"dwarf").unwrap();
     let snap = scan_root(&root);
-    let asset = snap
-        .asset_candidates
-        .values()
-        .find(|a| a.kind == "rust_profile_artifacts" && a.cleanable)
-        .unwrap_or_else(|| {
-            panic!(
-                "expected cleanable profile bundle; rows/reasons: {:?}",
-                snap.projects
-                    .iter()
-                    .find(|p| p.name == "shapes")
-                    .and_then(|p| p.rust.as_ref())
-                    .map(|r| r
-                        .profiles
-                        .iter()
-                        .flat_map(|pr| pr.rows.clone())
-                        .collect::<Vec<_>>())
-            )
-        });
-    assert!(asset.targets.iter().any(|t| t.path.ends_with("/deps")));
+    assert!(
+        shapes_cleanable(&snap),
+        "matched dSYM should not block: {}",
+        shapes_block_reasons(&snap)
+    );
+
+    // A dot rcgu object with a matching hash but without a hardlink into a
+    // verified incremental session has no ownership evidence and is rejected.
+    fs::write(
+        deps.join("shapes-aaaaaaaaaaaaaaaa.00ct18dpd8ipeud0tzyup01ni.0qqfkx0.rcgu.o"),
+        b"o",
+    )
+    .unwrap();
+    let snap = scan_root(&root);
+    let reasons = shapes_block_reasons(&snap);
+    assert!(!shapes_cleanable(&snap));
+    assert!(
+        reasons.contains("未与已验证增量会话硬链接"),
+        "unexpected reasons: {reasons}"
+    );
 }

@@ -228,6 +228,10 @@ pub struct Candidate {
     pub default_selected: bool,
     pub evidence_level: String,
     pub cargo_version: String,
+    /// Canonical pinned-toolchain descriptor observed at scan time (None when
+    /// the project has no rust-toolchain config). Revalidated before cleanup.
+    #[serde(default)]
+    pub toolchain_pin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +313,18 @@ pub struct RustAnalysis {
     pub standard_cleanable_count: usize,
     /// True when the project was analyzed from a non-default target/build-dir.
     pub custom_dir: bool,
+    /// Cargo version that determines the build layout capability for this
+    /// project (pinned toolchain version when a verified pinned toolchain is
+    /// configured, otherwise the active toolchain).
+    #[serde(default)]
+    pub effective_cargo_version: String,
+    /// Canonical pinned-toolchain descriptor observed statically.
+    #[serde(default)]
+    pub toolchain_pin: Option<String>,
+    /// Directory paths (profile dirs, or the whole target dir when every child
+    /// is verified) whose entire content is verified regenerable Cargo output.
+    #[serde(default)]
+    pub fully_regenerable_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +390,9 @@ pub struct AssetCandidate {
     /// The exact cache directory resolved during scan; command actions re-resolve
     /// and must match this path before running.
     pub command_cache_path: Option<String>,
+    /// Pinned rust-toolchain descriptor for Rust profile assets (None otherwise).
+    #[serde(default)]
+    pub toolchain_pin: Option<String>,
 }
 
 /// Serialized (lightweight) asset view for the UI; full snapshots stay backend-only.
@@ -573,6 +592,10 @@ pub struct IgnoredEntry {
     pub size_bytes: u64,
     pub protected: bool,
     pub reason: Option<String>,
+    /// `protected` (permanent user/secret data), `unknown` (cannot prove
+    /// regenerable) or `regenerable` (verified build output of a known unit).
+    #[serde(default)]
+    pub class: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -582,6 +605,8 @@ pub enum IntegrationLevel {
     Suspect,
     Unmerged,
     Unknown,
+    /// Main worktree: removal decisions do not apply.
+    NotApplicable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,6 +638,10 @@ pub struct WorktreeInfo {
     pub ignored_total: usize,
     pub ignored_protected: Vec<IgnoredEntry>,
     pub ignored_regen_count: usize,
+    /// Ignored entries that are neither verified regenerable nor permanently
+    /// protected (block removal until resolved).
+    #[serde(default)]
+    pub ignored_unknown_count: usize,
     pub integration: IntegrationLevel,
     pub integration_evidence: String,
     pub base_ref: Option<String>,
@@ -667,6 +696,16 @@ pub struct ScanTotals {
     pub building_projects: usize,
     pub protected_projects: usize,
     pub worktrees: usize,
+    #[serde(default)]
+    pub repositories: usize,
+    #[serde(default)]
+    pub main_worktrees: usize,
+    #[serde(default)]
+    pub linked_worktrees: usize,
+    #[serde(default)]
+    pub linked_integrated: usize,
+    #[serde(default)]
+    pub linked_removable: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -90,6 +90,8 @@ fn code_or(code: &str, fallback: &'static str) -> &'static str {
         "DIRTY" => "DIRTY",
         "UNTRACKED" => "UNTRACKED",
         "IGNORED_PRESENT" => "IGNORED_PRESENT",
+        "IGNORED_PROTECTED" => "IGNORED_PROTECTED",
+        "IGNORED_UNKNOWN" => "IGNORED_UNKNOWN",
         "ACTIVE_TASK" => "ACTIVE_TASK",
         "ACTIVE_UNKNOWN" => "ACTIVE_UNKNOWN",
         "SUSPECT_INTEGRATION" => "SUSPECT_INTEGRATION",

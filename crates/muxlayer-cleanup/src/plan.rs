@@ -67,6 +67,8 @@ fn static_code(code: &str) -> &'static str {
         "DIRTY" => "DIRTY",
         "UNTRACKED" => "UNTRACKED",
         "IGNORED_PRESENT" => "IGNORED_PRESENT",
+        "IGNORED_PROTECTED" => "IGNORED_PROTECTED",
+        "IGNORED_UNKNOWN" => "IGNORED_UNKNOWN",
         "ACTIVE_TASK" => "ACTIVE_TASK",
         "ACTIVE_UNKNOWN" => "ACTIVE_UNKNOWN",
         "SUSPECT_INTEGRATION" => "SUSPECT_INTEGRATION",
@@ -97,6 +99,7 @@ fn metadata_check_paths(
     workspace_root: &str,
     target_dir: &str,
     build_dir: &str,
+    expected_pin: Option<&str>,
     cache: &mut MetadataCache,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Result<(), PlanSkipReason> {
@@ -135,6 +138,12 @@ fn metadata_check_paths(
             "Cargo 配置的构建目录已变化，需要重新扫描",
         ));
     }
+    if base.pin_key.as_deref() != expected_pin {
+        return Err(PlanSkipReason::new(
+            "DIR_CHANGED",
+            "项目工具链配置（rust-toolchain）或本机可用工具链已变化，需要重新扫描",
+        ));
+    }
     Ok(())
 }
 
@@ -148,6 +157,7 @@ fn metadata_check(
         &candidate.workspace_root,
         &candidate.target_dir,
         &candidate.build_dir,
+        candidate.toolchain_pin.as_deref(),
         cache,
         opts.cancel,
     )
@@ -381,6 +391,7 @@ pub fn revalidate_asset(
             workspace_root,
             target_dir,
             build_dir,
+            candidate.toolchain_pin.as_deref(),
             cache,
             opts.cancel,
         )?;

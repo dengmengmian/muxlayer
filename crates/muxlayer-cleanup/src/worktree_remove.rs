@@ -111,7 +111,8 @@ pub fn check_removable_info(
     staged: u32,
     untracked: u32,
     conflicted: u32,
-    ignored_total: usize,
+    ignored_protected_count: usize,
+    ignored_unknown_count: usize,
     integration: crate::types::IntegrationLevel,
     active_state: &str,
     building: bool,
@@ -184,12 +185,21 @@ pub fn check_removable_info(
     if untracked > 0 {
         return Err(RemovalCheck::block("UNTRACKED", "存在未跟踪文件"));
     }
-    if ignored_total > 0 {
+    if ignored_protected_count > 0 {
         return Err(RemovalCheck::block(
-            "IGNORED_PRESENT",
-            "存在 Git ignored 内容（可能包含 .env、密钥或个人文件）；请先仅清理构建产物或保留",
+            "IGNORED_PROTECTED",
+            "存在受保护的 Git ignored 内容（.env、密钥或个人文件）；永久阻止移除，不会自动备份或移动",
         ));
     }
+    if ignored_unknown_count > 0 {
+        return Err(RemovalCheck::block(
+            "IGNORED_UNKNOWN",
+            "存在无法确认是否可再生的 Git ignored 内容；请检查这些文件后重新扫描",
+        ));
+    }
+    // Verified regenerable ignored content (e.g. cleanable build artifacts or a
+    // fully verified Cargo target tree) does not block removal; the UI offers
+    // a separate pre-clean step first.
     if building {
         return Err(RemovalCheck::block("BUILD_IN_PROGRESS", "工作树正在构建"));
     }
@@ -220,6 +230,7 @@ pub fn check_removable_info(
                 "合并状态无法确认",
             ))
         }
+        NotApplicable => return Err(RemovalCheck::block("PROTECTED", "主工作树不参与移除判断")),
     }
     Ok(())
 }
@@ -247,7 +258,11 @@ pub fn removal_item_from_info(
         info.staged_count,
         info.untracked_count,
         info.conflicted_count,
-        info.ignored_total,
+        info.ignored_protected
+            .iter()
+            .filter(|e| e.class == "protected")
+            .count(),
+        info.ignored_unknown_count,
         info.integration,
         &info.active_state,
         info.building,
@@ -475,6 +490,12 @@ pub fn revalidate_removal(
     }
     let (active_state, _active_agent) = active_state_for(&raw.path, active_tasks);
     let building = worktree_building(&raw.path);
+    // Recompute ignored classification live: verified regenerable roots are
+    // re-derived from the current tree; if analysis cannot be trusted every
+    // ignored entry stays unknown (blocks removal).
+    let regen_roots = crate::worktree::regen_roots_for_worktree(&raw.path, policy, roots, cancel)
+        .unwrap_or_default();
+    let classified = crate::worktree::classify_ignored(&raw.path, &raw.ignored_items, &regen_roots);
     check_removable_info(
         &raw.path,
         &raw.repo_root,
@@ -491,7 +512,8 @@ pub fn revalidate_removal(
         raw.staged_count,
         raw.untracked_count,
         raw.conflicted_count,
-        raw.ignored_total,
+        classified.protected_count,
+        classified.unknown_count,
         raw.integration,
         &active_state,
         building,

@@ -26,7 +26,7 @@ use crate::fs_safety::{
 use crate::proc::{run_command_cancellable, CmdOutput};
 use crate::protection::lexical_normalize;
 use crate::protection::ProtectionPolicy;
-use crate::tree::tree_snapshot;
+use crate::tree::{tree_snapshot, TreeSnapshot};
 use crate::types::{
     AssetCandidate, BuildState, Candidate, FileIdentity, LockSnapshot, Millis, ProjectKind,
     RowKind, RowStatus, RustAnalysis, RustProfile, RustRow, TreeTarget, UnitSnapshot,
@@ -47,10 +47,18 @@ pub struct CargoCapability {
 
 pub const CAPABILITY_PROFILE_TARGET_BUILD_DIR: &str = "cargo_target_and_build_dir_lock_v1";
 
-/// Capability matrix from real builds on 2026-12-28: Cargo 1.90 lacks
-/// `build_directory` in metadata (read-only); 1.94/1.95/1.98 expose identical
-/// target/build-dir metadata, `metadata.rmeta`, incremental `.bin` names and
-/// `.cargo-lock` protocol. Other versions remain read-only.
+pub const CAPABILITY_PROFILE_LEGACY_TARGET: &str = "cargo_legacy_target_layout_v1";
+
+/// Capability matrix from real isolated builds (2026-12-28, verified on this
+/// machine with toolchains 1.90.0 / 1.94.0 / 1.95.0 / 1.98.0):
+/// - 1.90: metadata lacks `build_directory` (build-dir was unstable), but the
+///   default target layout, `.cargo-lock`, incremental dirs, fingerprint dirs,
+///   `deps` artifacts and dot rcgu objects are identical to 1.94+. Cleanup is
+///   only allowed when build_dir == target_dir (no unsupported build-dir split
+///   configured).
+/// - 1.94 / 1.95 / 1.98: metadata exposes identical `build_directory`, lock
+///   files, fingerprint/deps naming and incremental sessions.
+/// - Other versions remain read-only until re-verified.
 pub fn cargo_capability(version: &str) -> CargoCapability {
     let mut parts = version.split('.');
     let major = parts.next().and_then(|s| s.parse::<u32>().ok());
@@ -68,11 +76,12 @@ pub fn cargo_capability(version: &str) -> CargoCapability {
     } else if matches!((major, minor), (Some(1), Some(90))) {
         CargoCapability {
             version: version.to_string(),
-            profile: "cargo_legacy_no_build_dir",
-            cleanup_enabled: false,
-            profile_artifacts_enabled: false,
-            incremental_enabled: false,
-            reason: "Cargo 1.90 metadata 缺少 build_directory，仅只读分析".to_string(),
+            profile: CAPABILITY_PROFILE_LEGACY_TARGET,
+            cleanup_enabled: true,
+            profile_artifacts_enabled: true,
+            incremental_enabled: true,
+            reason: "已验证 Cargo 1.90 默认 target 布局/构建锁/产物结构（不支持拆分 build-dir）"
+                .to_string(),
         }
     } else {
         CargoCapability {
@@ -378,6 +387,45 @@ pub fn is_verified_cargo_version(version: &str) -> bool {
     cargo_capability(version).cleanup_enabled
 }
 
+/// Statically parsed `rust-toolchain(.toml)` declaration. The file is never
+/// handed to rustup for implicit installation; resolution only matches an
+/// already-installed toolchain directory under `RUSTUP_HOME/toolchains`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedToolchain {
+    pub file: String,
+    /// Raw channel string (e.g. `1.90.0`, `stable`) or custom path.
+    pub channel: Option<String>,
+    pub custom_path: Option<String>,
+    /// Name of the matched installed toolchain directory.
+    pub resolved_name: Option<String>,
+    /// Version parsed from the installed toolchain directory (e.g. `1.95.0`).
+    pub resolved_version: Option<String>,
+    pub installed: bool,
+    /// Parse / resolution failure reason (read-only in that case).
+    pub error: Option<String>,
+}
+
+impl PinnedToolchain {
+    /// Canonical descriptor for change detection during plan revalidation.
+    pub fn pin_key(&self) -> String {
+        format!(
+            "file={};channel={};path={};resolved={};version={}",
+            self.file,
+            self.channel.as_deref().unwrap_or(""),
+            self.custom_path.as_deref().unwrap_or(""),
+            self.resolved_name.as_deref().unwrap_or(""),
+            self.resolved_version.as_deref().unwrap_or("")
+        )
+    }
+    pub fn is_usable(&self) -> Option<&str> {
+        if self.error.is_some() || self.custom_path.is_some() || !self.installed {
+            None
+        } else {
+            self.resolved_version.as_deref()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RustBase {
     pub manifest_path: PathBuf,
@@ -385,12 +433,315 @@ pub struct RustBase {
     pub workspace_root: PathBuf,
     pub target_dir: Option<PathBuf>,
     pub build_dir: Option<PathBuf>,
+    /// Metadata had no `build_directory` field (Cargo <= 1.90 legacy layout):
+    /// build_dir was derived as target_dir.
+    pub build_dir_from_legacy_default: bool,
     pub bin_names: Vec<String>,
     pub is_workspace: bool,
-    /// Project contains rust-toolchain(.toml): it may build with another
-    /// toolchain; probes stay pinned to active rustup and cleanup is read-only.
+    /// Project contains rust-toolchain(.toml): cleanup requires the declared
+    /// toolchain to be installed & verified; scanning never switches/installs.
     pub toolchain_pinned: bool,
+    pub pinned: Option<PinnedToolchain>,
+    pub pin_key: Option<String>,
     pub error: Option<String>,
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut prev_backslash = false;
+    for (i, ch) in line.char_indices() {
+        match ch {
+            '"' if !in_single && !prev_backslash => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..i],
+            _ => {}
+        }
+        prev_backslash = ch == '\\' && !prev_backslash;
+    }
+    line
+}
+
+fn parse_toml_string_value(raw: &str) -> Option<String> {
+    let v = raw.trim();
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        let inner = &v[1..v.len() - 1];
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => return None,
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Some(out)
+    } else if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+        Some(v[1..v.len() - 1].to_string())
+    } else if !v.is_empty()
+        && v.len() <= 128
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+    {
+        Some(v.to_string())
+    } else {
+        None
+    }
+}
+
+fn valid_channel_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn parse_toolchain_content(
+    text: &str,
+    is_toml_file: bool,
+) -> Result<(Option<String>, Option<String>), String> {
+    let looks_toml = is_toml_file || text.contains("[toolchain]");
+    if !looks_toml {
+        let mut lines = text
+            .lines()
+            .map(|l| strip_toml_comment(l).trim())
+            .filter(|l| !l.is_empty());
+        let first = lines
+            .next()
+            .ok_or_else(|| "rust-toolchain 文件为空".to_string())?;
+        if first.contains('=') {
+            return Err("rust-toolchain 格式无法解析".to_string());
+        }
+        if lines.next().is_some() {
+            return Err("rust-toolchain 包含多行非标准内容".to_string());
+        }
+        if !valid_channel_token(first) {
+            return Err("rust-toolchain 指定的通道名无效".to_string());
+        }
+        return Ok((Some(first.to_string()), None));
+    }
+    let mut section = String::new();
+    let mut channel: Option<String> = None;
+    let mut path: Option<String> = None;
+    for raw in text.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err("rust-toolchain.toml 段落格式无效".to_string());
+            }
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        if section != "toolchain" {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err("rust-toolchain.toml 存在无法解析的行".to_string());
+        };
+        let key = key.trim();
+        if key != "channel" && key != "path" {
+            // components / targets / profile / other keys are irrelevant for
+            // layout resolution and may use array syntax.
+            continue;
+        }
+        let Some(parsed) = parse_toml_string_value(value) else {
+            return Err(format!("rust-toolchain.toml 字段 {key} 的值无法解析"));
+        };
+        match key {
+            "channel" => channel = Some(parsed),
+            "path" => path = Some(parsed),
+            _ => {}
+        }
+    }
+    if channel.is_none() && path.is_none() {
+        return Err("rust-toolchain.toml 未声明 channel 或 path".to_string());
+    }
+    if let Some(ch) = &channel {
+        if !valid_channel_token(ch) {
+            return Err("rust-toolchain.toml 的 channel 无效".to_string());
+        }
+    }
+    if let Some(p) = &path {
+        if p.is_empty() || p.contains('\0') || p.len() > 1024 {
+            return Err("rust-toolchain.toml 的 path 无效".to_string());
+        }
+    }
+    Ok((channel, path))
+}
+
+fn version_from_toolchain_dir(name: &str) -> Option<String> {
+    let first = name.split('-').next()?;
+    let parts: Vec<&str> = first.split('.').collect();
+    if parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        Some(first.to_string())
+    } else {
+        None
+    }
+}
+
+fn installed_toolchain_entries(rustup_home: &Path) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(rustup_home.join("toolchains")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let real = fs::canonicalize(entry.path()).unwrap_or_else(|_| entry.path());
+        let canonical_name = real
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        out.push((name, version_from_toolchain_dir(&canonical_name)));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn rustup_home_dir() -> Option<PathBuf> {
+    std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")))
+}
+
+/// Parse and resolve a project `rust-toolchain(.toml)` declaration statically
+/// against already-installed toolchains. Never calls rustup and never installs.
+pub fn resolve_pinned_toolchain(
+    project_dir: &Path,
+    rustup_home: Option<&Path>,
+) -> Option<PinnedToolchain> {
+    let mut file_name: Option<&'static str> = None;
+    for candidate in ["rust-toolchain.toml", "rust-toolchain"] {
+        if fs::symlink_metadata(project_dir.join(candidate)).is_ok() {
+            file_name = Some(candidate);
+            break;
+        }
+    }
+    let file = file_name?;
+    let mut pin = PinnedToolchain {
+        file: file.to_string(),
+        channel: None,
+        custom_path: None,
+        resolved_name: None,
+        resolved_version: None,
+        installed: false,
+        error: None,
+    };
+    let path = project_dir.join(file);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        pin.error = Some("无法读取工具链配置文件".to_string());
+        return Some(pin);
+    };
+    if !meta.file_type().is_file() {
+        pin.error = Some("工具链配置不是普通文件（符号链接等），仅为只读".to_string());
+        return Some(pin);
+    }
+    if meta.len() > 64 * 1024 {
+        pin.error = Some("工具链配置文件过大".to_string());
+        return Some(pin);
+    }
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            pin.error = Some("工具链配置文件无法读取".to_string());
+            return Some(pin);
+        }
+    };
+    let (channel, custom_path) = match parse_toolchain_content(&text, file == "rust-toolchain.toml")
+    {
+        Ok(v) => v,
+        Err(e) => {
+            pin.error = Some(e);
+            return Some(pin);
+        }
+    };
+    pin.channel = channel.clone();
+    pin.custom_path = custom_path.clone();
+    if custom_path.is_some() {
+        pin.error =
+            Some("项目声明了自定义路径工具链（path），无法安全确认构建布局，仅只读".to_string());
+        return Some(pin);
+    }
+    let Some(channel) = channel else {
+        pin.error = Some("未声明工具链通道".to_string());
+        return Some(pin);
+    };
+    let home = match rustup_home
+        .map(|p| p.to_path_buf())
+        .or_else(rustup_home_dir)
+    {
+        Some(h) => h,
+        None => {
+            pin.error = Some("无法确定 RUSTUP_HOME，仅只读".to_string());
+            return Some(pin);
+        }
+    };
+    let entries = installed_toolchain_entries(&home);
+    let version_like = channel
+        .bytes()
+        .next()
+        .map(|b| b.is_ascii_digit())
+        .unwrap_or(false);
+    let mut matched: Option<(String, Option<String>)> = None;
+    for exact in [true, false] {
+        for (name, version) in &entries {
+            let hit = if exact {
+                name == &channel
+            } else if version_like {
+                name.starts_with(&format!("{channel}-")) || name.starts_with(&format!("{channel}."))
+            } else {
+                name.starts_with(&format!("{channel}-"))
+            };
+            if hit && version.is_some() {
+                matched = Some((name.clone(), version.clone()));
+                break;
+            }
+        }
+        if matched.is_some() {
+            break;
+        }
+    }
+    match matched {
+        Some((name, version)) => {
+            pin.installed = true;
+            pin.resolved_name = Some(name);
+            pin.resolved_version = version;
+        }
+        None => {
+            pin.error = Some(format!(
+                "项目指定的工具链 {channel} 未在本机已安装工具链中找到；扫描不会安装或切换工具链，仅只读分析"
+            ));
+        }
+    }
+    Some(pin)
+}
+
+fn resolve_pin_for_base(base: &mut RustBase) {
+    let pin = resolve_pinned_toolchain(&base.project_dir, None);
+    match pin {
+        Some(p) => {
+            base.toolchain_pinned = true;
+            base.pin_key = Some(p.pin_key());
+            base.pinned = Some(p);
+        }
+        None => {
+            base.toolchain_pinned = false;
+            base.pin_key = None;
+            base.pinned = None;
+        }
+    }
 }
 
 fn metadata_error(out: &CmdOutput) -> String {
@@ -437,12 +788,16 @@ pub fn probe_project_cancellable(
         workspace_root: project_dir.to_path_buf(),
         target_dir: None,
         build_dir: None,
+        build_dir_from_legacy_default: false,
         bin_names: Vec::new(),
         is_workspace: false,
         toolchain_pinned: fs::symlink_metadata(project_dir.join("rust-toolchain")).is_ok()
             || fs::symlink_metadata(project_dir.join("rust-toolchain.toml")).is_ok(),
         error: None,
+        pinned: None,
+        pin_key: None,
     };
+    resolve_pin_for_base(&mut base);
     let env = sanitized_env();
     probe_project_into(&mut base, project_dir, manifest_path, &env, cancel);
     base
@@ -463,12 +818,16 @@ pub fn probe_project_with_env(
         workspace_root: project_dir.to_path_buf(),
         target_dir: None,
         build_dir: None,
+        build_dir_from_legacy_default: false,
         bin_names: Vec::new(),
         is_workspace: false,
         toolchain_pinned: fs::symlink_metadata(project_dir.join("rust-toolchain")).is_ok()
             || fs::symlink_metadata(project_dir.join("rust-toolchain.toml")).is_ok(),
         error: None,
+        pinned: None,
+        pin_key: None,
     };
+    resolve_pin_for_base(&mut base);
     probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
     base
 }
@@ -530,17 +889,23 @@ fn probe_project_into(
     let workspace_root = json.get("workspace_root").and_then(|v| v.as_str());
     let target_directory = json.get("target_directory").and_then(|v| v.as_str());
     let build_directory = json.get("build_directory").and_then(|v| v.as_str());
-    let (Some(workspace_root), Some(target_directory), Some(build_directory)) =
-        (workspace_root, target_directory, build_directory)
-    else {
-        base.error = Some(
-            "cargo metadata 未提供 workspace_root / target_directory / build_directory".to_string(),
-        );
+    let (Some(workspace_root), Some(target_directory)) = (workspace_root, target_directory) else {
+        base.error = Some("cargo metadata 未提供 workspace_root / target_directory".to_string());
         return;
     };
     base.workspace_root = canon_path(Path::new(workspace_root));
     base.target_dir = Some(canon_path(Path::new(target_directory)));
-    base.build_dir = Some(canon_path(Path::new(build_directory)));
+    match build_directory {
+        Some(build) => {
+            base.build_dir = Some(canon_path(Path::new(build)));
+        }
+        None => {
+            // Cargo 1.90 and earlier: no build_directory field; the legacy
+            // layout builds directly inside target_directory.
+            base.build_dir = base.target_dir.clone();
+            base.build_dir_from_legacy_default = true;
+        }
+    }
     if let Some(packages) = json.get("packages").and_then(|v| v.as_array()) {
         let mut bins = HashSet::new();
         for pkg in packages {
@@ -784,6 +1149,7 @@ pub fn analyze_rust(
     base: &RustBase,
     ctx: &AnalyzeContext<'_>,
 ) -> (RustAnalysis, Vec<Candidate>, Vec<AssetCandidate>) {
+    let pin_key = base.pin_key.clone();
     let mut analysis = RustAnalysis {
         manifest_path: display_path(&base.manifest_path),
         workspace_root: display_path(&base.workspace_root),
@@ -795,7 +1161,7 @@ pub fn analyze_rust(
         build_state: BuildState::Unknown,
         build_state_reasons: Vec::new(),
         cargo_version: ctx.cargo_version.to_string(),
-        cargo_version_verified: ctx.cargo_verified,
+        cargo_version_verified: false,
         error: base.error.clone(),
         profiles: Vec::new(),
         cleanable_bytes: 0,
@@ -805,6 +1171,9 @@ pub fn analyze_rust(
         standard_cleanable_bytes: 0,
         standard_cleanable_count: 0,
         custom_dir: false,
+        effective_cargo_version: String::new(),
+        toolchain_pin: pin_key.clone(),
+        fully_regenerable_dirs: Vec::new(),
     };
     let (Some(target_dir), Some(build_dir)) = (&base.target_dir, &base.build_dir) else {
         if base.error.is_none() {
@@ -827,15 +1196,60 @@ pub fn analyze_rust(
             .push("构建目录位于授权扫描范围之外，不自动扩大扫描范围".to_string());
         return (analysis, Vec::new(), Vec::new());
     }
-    if base.toolchain_pinned {
-        analysis.build_state_reasons.push(
-            "项目包含 rust-toolchain 配置，可能使用其他工具链；已固定使用当前工具链只读分析，不自动切换/安装工具链，也不开放清理".to_string(),
-        );
-    }
-    let cleanup_cargo_verified = ctx.cargo_verified && !base.toolchain_pinned;
-    if !ctx.cargo_verified {
+
+    // ---- effective capability (active vs statically resolved pinned toolchain) ----
+    let active_cap = cargo_capability(ctx.cargo_version);
+    let active_ok = ctx.cargo_verified && active_cap.cleanup_enabled;
+    let mut effective_version = ctx.cargo_version.to_string();
+    let mut capability_ok = active_ok;
+    let mut capability_profile = active_cap.profile;
+    if let Some(pin) = &base.pinned {
+        analysis
+            .build_state_reasons
+            .push(format!("项目通过 {} 固定工具链", pin.file));
+        match pin.is_usable() {
+            Some(version) => {
+                effective_version = version.to_string();
+                let cap = cargo_capability(version);
+                capability_profile = cap.profile;
+                if !ctx.cargo_verified {
+                    capability_ok = false;
+                    analysis.build_state_reasons.push(format!(
+                        "Cargo 版本可用性：当前扫描工具链 {} 未验证，无法确认项目固定工具链 {} 的探测结果",
+                        if ctx.cargo_version.is_empty() {
+                            "未知"
+                        } else {
+                            ctx.cargo_version
+                        },
+                        version
+                    ));
+                } else if !cap.cleanup_enabled {
+                    capability_ok = false;
+                    analysis.build_state_reasons.push(format!(
+                        "Cargo 版本可用性：项目固定工具链 {version} 未列入已验证清理能力，仅只读分析"
+                    ));
+                } else if cap.profile == CAPABILITY_PROFILE_LEGACY_TARGET && !same_dir {
+                    capability_ok = false;
+                    analysis.build_state_reasons.push(format!(
+                        "Cargo 版本可用性：项目固定工具链 {version} 不支持拆分 build-dir 布局，无法安全确认产物归属，仅只读分析"
+                    ));
+                } else {
+                    capability_ok = true;
+                }
+            }
+            None => {
+                capability_ok = false;
+                analysis.build_state_reasons.push(format!(
+                    "Cargo 版本可用性：{}",
+                    pin.error
+                        .clone()
+                        .unwrap_or_else(|| "项目固定工具链不可用，仅只读分析".to_string())
+                ));
+            }
+        }
+    } else if !ctx.cargo_verified {
         analysis.build_state_reasons.push(format!(
-            "未验证的 Cargo 版本（{}），仅支持已验证的能力组合（Cargo 1.94.x / 1.95.x / 1.98.x）；暂不开放清理",
+            "Cargo 版本可用性：未验证的 Cargo 版本（{}），仅支持已验证的能力组合（Cargo 1.90.x / 1.94.x / 1.95.x / 1.98.x）；暂不开放清理",
             if ctx.cargo_version.is_empty() {
                 "未知"
             } else {
@@ -843,6 +1257,10 @@ pub fn analyze_rust(
             }
         ));
     }
+    analysis.effective_cargo_version = effective_version.clone();
+    let cleanup_cargo_verified = capability_ok && base.error.is_none();
+    analysis.cargo_version_verified = cleanup_cargo_verified;
+    let _ = capability_profile;
     if ctx.shared {
         analysis
             .build_state_reasons
@@ -936,6 +1354,10 @@ pub fn analyze_rust(
         };
 
         // ---- incremental dir (verified session units only) ----
+        // Inodes of every verified session file; used by the profile bundle
+        // validator to prove that deps/*.rcgu.o objects are Cargo hardlinks.
+        let mut inc_inodes: HashSet<(u64, u64)> = HashSet::new();
+        let mut incremental_all_cleanable = true;
         let incremental = p.build_profile.join("incremental");
         match fs::symlink_metadata(&incremental) {
             Ok(meta) if meta.file_type().is_dir() => {
@@ -944,6 +1366,7 @@ pub fn analyze_rust(
                 let mut lock_bytes = 0u64;
                 match fs::read_dir(&incremental) {
                     Err(e) => {
+                        incremental_all_cleanable = false;
                         let (a, l, f, newest, _) = dir_stats(&incremental);
                         let reason = format!(
                             "无法读取 incremental 目录（{}），占用统计可能不完整，保留",
@@ -969,6 +1392,7 @@ pub fn analyze_rust(
                             let crate_path = entry.path();
                             let crate_name = entry.file_name().to_string_lossy().to_string();
                             let Ok(ft) = entry.file_type() else {
+                                incremental_all_cleanable = false;
                                 continue;
                             };
                             if !ft.is_dir() {
@@ -978,6 +1402,7 @@ pub fn analyze_rust(
                                     lock_bytes = lock_bytes.saturating_add(a);
                                     continue;
                                 }
+                                incremental_all_cleanable = false;
                                 unknown_rows.push(row(
                                     RowKind::IncrementalUnit,
                                     crate_name.clone(),
@@ -994,6 +1419,7 @@ pub fn analyze_rust(
                                 continue;
                             }
                             if !is_valid_crate_unit_name(&crate_name) {
+                                incremental_all_cleanable = false;
                                 let (a, l, f, newest, _) = dir_stats(&crate_path);
                                 unknown_rows.push(row(
                                     RowKind::IncrementalUnit,
@@ -1011,6 +1437,7 @@ pub fn analyze_rust(
                                 continue;
                             }
                             let Ok(children) = fs::read_dir(&crate_path) else {
+                                incremental_all_cleanable = false;
                                 unknown_rows.push(row(
                                     RowKind::IncrementalUnit,
                                     crate_name.clone(),
@@ -1030,6 +1457,7 @@ pub fn analyze_rust(
                                 let unit_path = child.path();
                                 let unit_name = child.file_name().to_string_lossy().to_string();
                                 let Ok(cft) = child.file_type() else {
+                                    incremental_all_cleanable = false;
                                     continue;
                                 };
                                 if cft.is_file()
@@ -1043,6 +1471,7 @@ pub fn analyze_rust(
                                 }
                                 let full_name = format!("{crate_name}/{unit_name}");
                                 if !cft.is_dir() || !is_valid_session_name(&unit_name) {
+                                    incremental_all_cleanable = false;
                                     let (a, l, f, newest, _) = if cft.is_dir() {
                                         dir_stats(&unit_path)
                                     } else {
@@ -1067,6 +1496,7 @@ pub fn analyze_rust(
                                 }
                                 match unit_snapshot(&unit_path) {
                                     Err(e) => {
+                                        incremental_all_cleanable = false;
                                         let (a, l, f, newest, _) = dir_stats(&unit_path);
                                         unknown_rows.push(row(
                                             RowKind::IncrementalUnit,
@@ -1086,6 +1516,9 @@ pub fn analyze_rust(
                                         ));
                                     }
                                     Ok(snapshot) => {
+                                        for f in &snapshot.files {
+                                            inc_inodes.insert((f.dev, f.ino));
+                                        }
                                         let mut blockers: Vec<String> = Vec::new();
                                         let mut status = RowStatus::Cleanable;
                                         if ctx.shared {
@@ -1128,6 +1561,9 @@ pub fn analyze_rust(
                                                 }
                                                 BuildState::NotApplicable => {}
                                             }
+                                        }
+                                        if status != RowStatus::Cleanable {
+                                            incremental_all_cleanable = false;
                                         }
                                         let newest_ms = snapshot.newest_mtime_ms;
                                         let keep_cutoff =
@@ -1178,6 +1614,7 @@ pub fn analyze_rust(
                                                         "目标目录构建锁缺失，状态未知".to_string(),
                                                     );
                                                     r.default_selected = false;
+                                                    incremental_all_cleanable = false;
                                                     cleanable_rows.push(r);
                                                     continue;
                                                 }
@@ -1206,6 +1643,7 @@ pub fn analyze_rust(
                                                         "路径不是有效 UTF-8，暂不清理".to_string(),
                                                     );
                                                     r.default_selected = false;
+                                                    incremental_all_cleanable = false;
                                                     cleanable_rows.push(r);
                                                     continue;
                                                 }
@@ -1243,7 +1681,8 @@ pub fn analyze_rust(
                                                     newest_mtime_ms: snapshot.newest_mtime_ms,
                                                     default_selected,
                                                     evidence_level: "RUNTIME_VERIFIED".to_string(),
-                                                    cargo_version: ctx.cargo_version.to_string(),
+                                                    cargo_version: effective_version.clone(),
+                                                    toolchain_pin: pin_key.clone(),
                                                 };
                                                 r.candidate_id = Some(cid.clone());
                                                 cleanable_rows.push(r);
@@ -1277,12 +1716,11 @@ pub fn analyze_rust(
                         .map(|r| r.allocated_bytes)
                         .sum::<u64>(),
                 );
-                // Only rows of Cleanable status count into incremental_bytes? total incremental
-                // dir size includes every entry (cleanable + protected + unknown).
                 prof.rows.extend(cleanable_rows);
                 prof.rows.extend(unknown_rows);
             }
             Ok(_) => {
+                incremental_all_cleanable = false;
                 let (a, l, f, newest, _) = dir_stats(&incremental);
                 prof.rows.push(row(
                     RowKind::IncrementalUnit,
@@ -1302,20 +1740,168 @@ pub fn analyze_rust(
             Err(_) => {}
         }
 
-        // ---- stat-only known artifact dirs ----
+        // ---- profile-level generated artifact bundle (single snapshot pass) ----
+        // deps/.fingerprint/build are snapshotted exactly once; the same
+        // snapshot serves display statistics, structural validation and the
+        // deletion evidence (no second traversal).
+        let mut root_unknown_count = 0u64;
+        let mut bundle_targets: Vec<TreeTarget> = Vec::new();
+        let mut bundle_blockers: Vec<String> = Vec::new();
+        let mut bundle_alloc = 0u64;
+        let mut bundle_reclaim = 0u64;
+        let mut bundle_shared = 0u64;
+        let mut bundle_files = 0u64;
+        let mut bundle_newest: Option<i64> = None;
+        let mut bundle_snapshots: Vec<(String, PathBuf, TreeSnapshot)> = Vec::new();
+        // 1) fingerprint first (provides the authoritative hash set), then deps
+        //    and build; each directory is traversed once.
+        let mut stat_dir_rows: Vec<RustRow> = Vec::new();
         for (dir_name, kind, label) in [
-            (".fingerprint", RowKind::Fingerprint, "fingerprint"),
             ("deps", RowKind::Deps, "deps"),
+            (".fingerprint", RowKind::Fingerprint, "fingerprint"),
             ("build", RowKind::Build, "build"),
+        ] {
+            let dir = p.build_profile.join(dir_name);
+            let meta = match fs::symlink_metadata(&dir) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                bundle_blockers.push(format!("{dir_name} 不是普通目录，保留"));
+                if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                    match kind {
+                        RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
+                        RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
+                        RowKind::Build => prof.build_bytes = r.allocated_bytes,
+                        _ => {}
+                    }
+                    stat_dir_rows.push(r);
+                }
+                continue;
+            }
+            let is_empty = fs::read_dir(&dir)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if let Some(reason) = ctx.policy.is_protected(&dir) {
+                bundle_blockers.push(format!("{dir_name} 命中保护规则：{reason}"));
+            } else if ctx.policy.is_excluded(&dir) {
+                bundle_blockers.push(format!("{dir_name} 已被排除"));
+            }
+            if is_empty {
+                // Cargo creates empty build/ examples/ dirs for packages without
+                // build scripts. An empty directory has nothing to delete and
+                // must not block the rest of the profile bundle.
+                if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                    match kind {
+                        RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
+                        RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
+                        RowKind::Build => prof.build_bytes = r.allocated_bytes,
+                        _ => {}
+                    }
+                    stat_dir_rows.push(r);
+                }
+                continue;
+            }
+            match tree_snapshot(&dir) {
+                Ok(snap) => {
+                    let mut r = row(
+                        kind,
+                        label,
+                        &dir,
+                        &p.relative,
+                        &p.triple,
+                        RowStatus::Stat,
+                        snap.allocated_bytes,
+                        snap.logical_bytes,
+                        snap.files + snap.symlinks,
+                        (snap.newest_mtime_ms > 0).then_some(snap.newest_mtime_ms),
+                        vec!["仅统计，当前版本不清理".to_string()],
+                    );
+                    let _ = &mut r;
+                    match kind {
+                        RowKind::Fingerprint => prof.fingerprint_bytes = snap.allocated_bytes,
+                        RowKind::Deps => prof.deps_bytes = snap.allocated_bytes,
+                        RowKind::Build => prof.build_bytes = snap.allocated_bytes,
+                        _ => {}
+                    }
+                    stat_dir_rows.push(r);
+                    bundle_snapshots.push((kind_profile_name(kind).to_string(), dir.clone(), snap));
+                }
+                Err(e) => {
+                    bundle_blockers.push(format!("{dir_name} 无法验证：{}", e.message));
+                    if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                        match kind {
+                            RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
+                            RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
+                            RowKind::Build => prof.build_bytes = r.allocated_bytes,
+                            _ => {}
+                        }
+                        stat_dir_rows.push(r);
+                    }
+                }
+            }
+        }
+        // Authoritative fingerprint hash set for this profile.
+        let fp_hashes: HashSet<String> = bundle_snapshots
+            .iter()
+            .filter(|(kind, _, _)| kind == "fingerprint")
+            .flat_map(|(_, _, snap)| {
+                snap.entries.iter().filter_map(|e| {
+                    if e.rel_path.contains('/') {
+                        None
+                    } else {
+                        let stem = e.rel_path.split('.').next().unwrap_or(&e.rel_path);
+                        stem.rsplit_once('-')
+                            .filter(|(name, hash)| {
+                                !name.is_empty()
+                                    && hash.len() == 16
+                                    && hash
+                                        .bytes()
+                                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                            })
+                            .map(|(_, h)| h.to_string())
+                    }
+                })
+            })
+            .collect();
+        for (kind, dir, snap) in &bundle_snapshots {
+            if let Err(reason) =
+                validate_profile_artifact_snapshot(kind, snap, &fp_hashes, &inc_inodes)
+            {
+                bundle_blockers.push(format!("{} 结构无法确认：{}", dir_name_of(dir), reason));
+                continue;
+            }
+            if let Some(hit) = protected_tree_entry(dir, snap, ctx.policy) {
+                bundle_blockers.push(format!("{} 包含受保护内容：{}", dir_name_of(dir), hit));
+                continue;
+            }
+            bundle_alloc = bundle_alloc.saturating_add(snap.allocated_bytes);
+            bundle_reclaim = bundle_reclaim.saturating_add(snap.reclaimable_bytes);
+            bundle_shared = bundle_shared.saturating_add(snap.shared_hardlink_bytes);
+            bundle_files = bundle_files
+                .saturating_add(snap.files)
+                .saturating_add(snap.symlinks);
+            if snap.newest_mtime_ms > 0 {
+                bundle_newest = Some(
+                    bundle_newest.map_or(snap.newest_mtime_ms, |n| n.max(snap.newest_mtime_ms)),
+                );
+            }
+            bundle_targets.push(TreeTarget {
+                path: display_path(dir),
+                snapshot: snap.clone(),
+            });
+        }
+        for r in stat_dir_rows {
+            prof.rows.push(r);
+        }
+        // doc / examples remain stat-only (not part of the verified bundle).
+        for (dir_name, kind, label) in [
             ("doc", RowKind::Doc, "doc"),
             ("examples", RowKind::Examples, "examples"),
         ] {
             let dir = p.build_profile.join(dir_name);
             if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
                 match kind {
-                    RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
-                    RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
-                    RowKind::Build => prof.build_bytes = r.allocated_bytes,
                     RowKind::Doc => prof.doc_bytes = r.allocated_bytes,
                     RowKind::Examples => prof.examples_bytes = r.allocated_bytes,
                     _ => {}
@@ -1323,86 +1909,14 @@ pub fn analyze_rust(
                 prof.rows.push(r);
             }
         }
-
-        // ---- profile-level generated artifact bundle (R2) ----
-        // Excludes root binaries, root .d files, unknown entries, doc/examples
-        // and incremental sessions (which have their own R1 candidates).
         {
-            let mut bundle_paths: Vec<PathBuf> = Vec::new();
-            let mut bundle_blockers: Vec<String> = Vec::new();
-            let mut bundle_targets: Vec<TreeTarget> = Vec::new();
-            let mut bundle_alloc = 0u64;
-            let mut bundle_reclaim = 0u64;
-            let mut bundle_shared = 0u64;
-            let mut bundle_files = 0u64;
-            let mut bundle_newest: Option<i64> = None;
-            for (dir_name, kind) in [
-                ("deps", "deps"),
-                (".fingerprint", "fingerprint"),
-                ("build", "build"),
-            ] {
-                let dir = p.build_profile.join(dir_name);
-                let Ok(meta) = fs::symlink_metadata(&dir) else {
-                    continue;
-                };
-                if !meta.file_type().is_dir() {
-                    bundle_blockers.push(format!("{} 不是普通目录，保留", dir_name));
-                    continue;
-                }
-                if let Some(reason) = ctx.policy.is_protected(&dir) {
-                    bundle_blockers.push(format!("{} 命中保护规则：{}", dir_name, reason));
-                    continue;
-                }
-                if ctx.policy.is_excluded(&dir) {
-                    bundle_blockers.push(format!("{} 已被排除", dir_name));
-                    continue;
-                }
-                // Cargo creates empty build/ examples/ dirs for packages without
-                // build scripts. An empty directory has nothing to delete and
-                // must not block the rest of the profile bundle.
-                let is_empty = fs::read_dir(&dir)
-                    .map(|mut it| it.next().is_none())
-                    .unwrap_or(false);
-                if is_empty {
-                    continue;
-                }
-                if let Err(reason) = validate_profile_artifact_dir(&dir, kind) {
-                    bundle_blockers.push(format!("{} 结构无法确认：{}", dir_name, reason));
-                    continue;
-                }
-                match tree_snapshot(&dir) {
-                    Ok(snap) => {
-                        // Protected files inside generated dirs always block the bundle.
-                        if let Some(hit) = protected_tree_entry(&dir, &snap, ctx.policy) {
-                            bundle_blockers.push(format!("{} 包含受保护内容：{}", dir_name, hit));
-                            continue;
-                        }
-                        bundle_alloc = bundle_alloc.saturating_add(snap.allocated_bytes);
-                        bundle_reclaim = bundle_reclaim.saturating_add(snap.reclaimable_bytes);
-                        bundle_shared = bundle_shared.saturating_add(snap.shared_hardlink_bytes);
-                        bundle_files = bundle_files.saturating_add(snap.files + snap.symlinks);
-                        if snap.newest_mtime_ms > 0 {
-                            bundle_newest = Some(
-                                bundle_newest
-                                    .map_or(snap.newest_mtime_ms, |n| n.max(snap.newest_mtime_ms)),
-                            );
-                        }
-                        bundle_paths.push(dir.clone());
-                        bundle_targets.push(TreeTarget {
-                            path: display_path(&dir),
-                            snapshot: snap,
-                        });
-                    }
-                    Err(e) => bundle_blockers.push(format!("{} 无法验证：{}", dir_name, e.message)),
-                }
-            }
             let profile_has_blocks = !bundle_blockers.is_empty();
             let mut blockers = bundle_blockers;
             if ctx.shared {
                 blockers.push("共享构建目录，默认保护".to_string());
             }
             if let Some(reason) = ctx.policy.is_protected(&p.build_profile) {
-                blockers.push(format!("Profile 目录命中保护规则：{}", reason));
+                blockers.push(format!("Profile 目录命中保护规则：{reason}"));
             }
             if !cleanup_cargo_verified {
                 blockers.push(
@@ -1417,7 +1931,7 @@ pub fn analyze_rust(
                 BuildState::NotApplicable => {}
             }
             if let Some(reason) = ctx.policy.is_protected(&base.project_dir) {
-                blockers.push(format!("项目命中保护规则：{}", reason));
+                blockers.push(format!("项目命中保护规则：{reason}"));
             }
             if !bundle_targets.is_empty() {
                 let newest_ms = bundle_newest.unwrap_or(0);
@@ -1455,6 +1969,7 @@ pub fn analyze_rust(
                         asset_stable_id("rust_profile_artifacts", &display_path(&p.build_profile));
                     let mut evidence = vec![
                         "Cargo Profile 生成的 deps/.fingerprint/build 目录".to_string(),
+                        "deps 产物哈希与 .fingerprint 构建单元逐一交叉校验".to_string(),
                         format!("构建目录：{}", display_path(&p.build_profile)),
                     ];
                     if ctx.keep_days > 0 {
@@ -1503,13 +2018,14 @@ pub fn analyze_rust(
                                 identity: id,
                             })
                         },
-                        cargo_version: Some(ctx.cargo_version.to_string()),
+                        cargo_version: Some(effective_version.clone()),
                         manifest_path: Some(display_path(&base.manifest_path)),
                         workspace_root: Some(display_path(&base.workspace_root)),
                         target_dir: Some(display_path(target_dir)),
                         build_dir: Some(display_path(build_dir)),
                         command_action: None,
                         command_cache_path: None,
+                        toolchain_pin: pin_key.clone(),
                     };
                     if !same_dir && asset.target_lock.is_none() {
                         r.status = RowStatus::Unknown;
@@ -1543,8 +2059,12 @@ pub fn analyze_rust(
         }
 
         // ---- root-level files: final binaries, dep-info, unknown -> protected ----
-        let add_root_files = |dir: &Path, prof: &mut RustProfile, is_target_root: bool| {
+        let add_root_files = |dir: &Path,
+                              prof: &mut RustProfile,
+                              is_target_root: bool,
+                              root_unknown_count: &mut u64| {
             let Ok(entries) = fs::read_dir(dir) else {
+                *root_unknown_count += 1;
                 return;
             };
             let mut file_rows = Vec::new();
@@ -1552,14 +2072,36 @@ pub fn analyze_rust(
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name == ".cargo-lock" || name == "CACHEDIR.TAG" {
+                if matches!(
+                    name.as_str(),
+                    ".cargo-lock" | ".cargo-artifact-lock" | ".cargo-build-lock" | "CACHEDIR.TAG"
+                ) {
                     continue;
                 }
                 let Ok(ft) = entry.file_type() else {
+                    *root_unknown_count += 1;
                     continue;
                 };
+                let protected_reason = ctx.policy.is_protected(&path);
                 if ft.is_file() {
-                    if !is_target_root && base.bin_names.contains(&name) {
+                    if let Some(reason) = protected_reason {
+                        let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        *root_unknown_count += 1;
+                        prof.unknown_bytes = prof.unknown_bytes.saturating_add(a);
+                        file_rows.push(row(
+                            RowKind::Unknown,
+                            name.clone(),
+                            &path,
+                            &p.relative,
+                            &p.triple,
+                            RowStatus::Protected,
+                            a,
+                            l,
+                            f,
+                            newest,
+                            vec![format!("命中保护规则：{reason}")],
+                        ));
+                    } else if !is_target_root && base.bin_names.contains(&name) {
                         let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
                         let r = row(
                             RowKind::Binary,
@@ -1576,7 +2118,7 @@ pub fn analyze_rust(
                         );
                         prof.binary_bytes = prof.binary_bytes.saturating_add(a);
                         file_rows.push(r);
-                    } else if name.ends_with(".d") {
+                    } else if is_cargo_root_output(&name) {
                         let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
                         let r = row(
                             RowKind::Binary,
@@ -1589,12 +2131,13 @@ pub fn analyze_rust(
                             l,
                             f,
                             newest,
-                            vec!["构建产物附随文件，保留（不清理根目录 .d 文件）".to_string()],
+                            vec!["Cargo 根输出（库/依赖信息），保留、可由源码重新构建".to_string()],
                         );
                         prof.binary_bytes = prof.binary_bytes.saturating_add(a);
                         file_rows.push(r);
                     } else {
                         let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        *root_unknown_count += 1;
                         let r = row(
                             RowKind::Unknown,
                             name.clone(),
@@ -1619,6 +2162,7 @@ pub fn analyze_rust(
                         continue;
                     }
                     let (a, l, f, newest, _) = dir_stats(&path);
+                    *root_unknown_count += 1;
                     let r = row(
                         RowKind::Unknown,
                         name.clone(),
@@ -1635,6 +2179,7 @@ pub fn analyze_rust(
                     prof.unknown_bytes = prof.unknown_bytes.saturating_add(a);
                     dir_rows.push(r);
                 } else {
+                    *root_unknown_count += 1;
                     let r = row(
                         RowKind::Unknown,
                         name.clone(),
@@ -1656,9 +2201,31 @@ pub fn analyze_rust(
             prof.rows.extend(file_rows);
             prof.rows.extend(dir_rows);
         };
-        add_root_files(&p.build_profile, &mut prof, false);
+        add_root_files(&p.build_profile, &mut prof, false, &mut root_unknown_count);
         if !same_dir {
-            add_root_files(&p.target_profile, &mut prof, true);
+            add_root_files(&p.target_profile, &mut prof, true, &mut root_unknown_count);
+        }
+
+        // ---- full-regenerability verdict for ignored worktree classification ----
+        {
+            let bundle_cleanable = prof
+                .rows
+                .iter()
+                .any(|r| r.kind == RowKind::ProfileArtifacts && r.status == RowStatus::Cleanable);
+            let incremental_cleanable = incremental_all_cleanable
+                && prof.rows.iter().all(|r| {
+                    r.kind != RowKind::IncrementalUnit || r.status == RowStatus::Cleanable
+                });
+            let doc_examples_empty = prof.doc_bytes == 0 && prof.examples_bytes == 0;
+            if bundle_cleanable
+                && incremental_cleanable
+                && doc_examples_empty
+                && root_unknown_count == 0
+            {
+                analysis
+                    .fully_regenerable_dirs
+                    .push(display_path(&p.build_profile));
+            }
         }
 
         analysis.cleanable_bytes = analysis
@@ -1666,6 +2233,53 @@ pub fn analyze_rust(
             .saturating_add(prof.cleanable_bytes);
         analysis.cleanable_count += prof.cleanable_count;
         analysis.profiles.push(prof);
+    }
+
+    // Whole target dir is fully regenerable when every top-level entry is a
+    // verified profile dir (or CACHEDIR.TAG) and the build dir is the target dir.
+    if same_dir && !analysis.fully_regenerable_dirs.is_empty() {
+        let regen_set: HashSet<&str> = analysis
+            .fully_regenerable_dirs
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
+        let all_ok = match fs::read_dir(build_dir) {
+            Ok(entries) => {
+                let mut any = false;
+                let mut ok = true;
+                for entry in entries.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        ok = false;
+                        break;
+                    };
+                    any = true;
+                    if ft.is_file() {
+                        let name = entry.file_name();
+                        let meta_ok = entry.metadata().map(|m| m.len() <= 65_536).unwrap_or(false);
+                        // Cargo writes CACHEDIR.TAG and .rustc_info.json at the
+                        // target root; both are regenerable metadata.
+                        if (name == "CACHEDIR.TAG" || name == ".rustc_info.json") && meta_ok {
+                            continue;
+                        }
+                    }
+                    if ft.is_dir() {
+                        let path = display_path(&entry.path());
+                        if regen_set.contains(path.as_str()) {
+                            continue;
+                        }
+                    }
+                    ok = false;
+                    break;
+                }
+                any && ok
+            }
+            Err(_) => false,
+        };
+        if all_ok {
+            analysis
+                .fully_regenerable_dirs
+                .push(display_path(build_dir));
+        }
     }
 
     // Sum profile-level bundle candidates and stale (standard-mode) subset.
@@ -1708,70 +2322,76 @@ pub fn analyze_rust(
                 .push("正在编译（Cargo 构建锁被占用），暂不可清理".to_string());
         }
     }
-    if ctx.shared {
-        // shared dirs are protected regardless of lock state; keep project status accurate
-    }
     (analysis, candidates, profile_assets)
 }
 
-fn is_cargo_artifact_suffix(name: &str) -> bool {
-    // Cargo artifact names are `<crate>-<16 lower hex>` before the first dot
-    // (crate names may themselves contain hyphens).
-    let stem = name.split('.').next().unwrap_or(name);
-    let Some((_, hash)) = stem.rsplit_once('-') else {
-        return false;
-    };
-    hash.len() == 16
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn kind_profile_name(kind: RowKind) -> &'static str {
+    match kind {
+        RowKind::Deps => "deps",
+        RowKind::Fingerprint => "fingerprint",
+        RowKind::Build => "build",
+        _ => "unknown",
+    }
 }
 
-/// Cargo 1.95 macOS incremental CGU objects hardlinked into deps/ use
-/// `<crate>.<opaque-hash>.<cgu>.rcgu.o` (no hyphen before the first hash).
-fn is_dot_rcgu_object(name: &str) -> bool {
-    let Some(rest) = name.strip_suffix(".rcgu.o") else {
-        return false;
-    };
+fn dir_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| display_path(path))
+}
+
+/// `<name>-<16 lower hex>` prefix used by Cargo for deps/fingerprint/build
+/// artifact directories and files.
+fn artifact_hash(name: &str) -> Option<&str> {
+    let stem = name.split('.').next().unwrap_or(name);
+    let (front, hash) = stem.rsplit_once('-')?;
+    if front.is_empty()
+        || !front
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || hash.len() != 16
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    Some(hash)
+}
+
+fn is_cargo_artifact_suffix(name: &str) -> bool {
+    artifact_hash(name).is_some()
+}
+
+/// Cargo 1.90 / 1.94 / 1.95 / 1.98 incremental CGU objects hardlinked into
+/// deps/ are named `<crate>-<16hex>.<opaque-hash>.<cgu>.rcgu.o`.
+fn dot_rcgu_hash(name: &str) -> Option<(String, String)> {
+    let rest = name.strip_suffix(".rcgu.o")?;
     let parts: Vec<&str> = rest.split('.').collect();
     if parts.len() != 3 {
-        return false;
+        return None;
     }
+    let (crate_name, hash16) = parts[0].rsplit_once('-')?;
+    if crate_name.is_empty()
+        || !crate_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let hex_ok = hash16.len() == 16
+        && hash16
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     let valid = |s: &str, min: usize, max: usize| {
         (min..=max).contains(&s.len())
             && s.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     };
-    !parts[0].is_empty()
-        && parts[0]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && valid(parts[1], 8, 64)
-        && valid(parts[2], 4, 16)
-}
-
-/// Cargo places root library outputs in deps/ as `lib<crate>.{rlib,dylib,so,a,d}`.
-fn is_cargo_library_output(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("lib") else {
-        return false;
-    };
-    let Some((stem, ext)) = rest.rsplit_once('.') else {
-        return false;
-    };
-    !stem.is_empty()
-        && stem.len() <= 200
-        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && matches!(ext, "rlib" | "dylib" | "so" | "a" | "d")
-}
-
-/// Cargo dependency-info sidecar (`<crate>.d`) in deps/.
-fn is_cargo_dep_info(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".d") else {
-        return false;
-    };
-    !stem.is_empty()
-        && stem.len() <= 200
-        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    if !hex_ok || !valid(parts[1], 8, 64) || !valid(parts[2], 4, 16) {
+        return None;
+    }
+    Some((crate_name.to_string(), hash16.to_string()))
 }
 
 fn is_cargo_dsym_dir(name: &str) -> bool {
@@ -1780,67 +2400,112 @@ fn is_cargo_dsym_dir(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_profile_artifact_dir(dir: &Path, kind: &str) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
-    let mut top = 0usize;
-    for entry in entries.flatten() {
-        top += 1;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let Ok(ft) = entry.file_type() else {
-            return Err(format!("无法读取 {}", path.display()));
-        };
-        if ft.is_symlink() {
-            return Err(format!("包含符号链接 {}", name));
+/// Root-level Cargo outputs that are recognized and protected (never deleted),
+/// but do not make a target directory unrecognizable for worktree analysis:
+/// `.d` dep-info sidecars and root library outputs (`lib<name>.<ext>`).
+fn is_cargo_root_output(name: &str) -> bool {
+    if let Some(stem) = name.strip_suffix(".d") {
+        return !stem.is_empty()
+            && stem.len() <= 200
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    }
+    if let Some(rest) = name.strip_prefix("lib") {
+        if let Some((stem, ext)) = rest.rsplit_once('.') {
+            return !stem.is_empty()
+                && stem.len() <= 200
+                && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && matches!(ext, "rlib" | "rmeta" | "dylib" | "so" | "a");
         }
-        match kind {
-            "deps" => {
-                if ft.is_dir() {
-                    if !is_cargo_dsym_dir(&name) {
-                        return Err(format!("deps 中出现无法归属的目录 {}", name));
-                    }
-                    for child in walkdir::WalkDir::new(&path).follow_links(false) {
-                        let child = child.map_err(|e| e.to_string())?;
-                        let cft = child.file_type();
-                        if cft.is_symlink() {
-                            return Err(format!("dSYM 包含符号链接 {}", child.path().display()));
-                        }
-                        if !cft.is_file() && !cft.is_dir() {
-                            return Err(format!("dSYM 包含特殊文件 {}", child.path().display()));
-                        }
+    }
+    false
+}
+
+/// Validate a profile artifact directory from its exact snapshot.
+///
+/// `deps` artifacts must carry a 16-hex hash that exists in the profile's
+/// `.fingerprint` directory set; dot rcgu objects must in addition share an
+/// inode with a verified incremental session file in the same profile. This
+/// replaces the R2 name-only whitelist with cross-unit ownership evidence.
+fn validate_profile_artifact_snapshot(
+    kind: &str,
+    snap: &TreeSnapshot,
+    fp_hashes: &HashSet<String>,
+    inc_inodes: &HashSet<(u64, u64)>,
+) -> Result<(), String> {
+    if snap.entries.is_empty() {
+        return Err("目录为空，无法确认构建产物归属".to_string());
+    }
+    for e in &snap.entries {
+        if e.kind == "symlink" {
+            return Err(format!("包含符号链接 {}", e.rel_path));
+        }
+        if e.kind != "file" && e.kind != "dir" {
+            return Err(format!("包含特殊文件 {}", e.rel_path));
+        }
+    }
+    match kind {
+        "deps" => {
+            let mut saw_owned = false;
+            for e in &snap.entries {
+                if let Some((top, _rest)) = e.rel_path.split_once('/') {
+                    if !is_cargo_dsym_dir(top) {
+                        return Err(format!("deps 中出现无法归属的目录 {}", top));
                     }
                     continue;
                 }
-                if !ft.is_file() {
-                    return Err(format!("deps 中出现非常规条目 {}", name));
+                let name = e.rel_path.as_str();
+                if e.kind == "dir" {
+                    if !is_cargo_dsym_dir(name) {
+                        return Err(format!("deps 中出现无法归属的目录 {}", name));
+                    }
+                    continue;
                 }
                 if name == "CACHEDIR.TAG" {
                     continue;
                 }
-                if !is_cargo_artifact_suffix(&name)
-                    && !is_dot_rcgu_object(&name)
-                    && !is_cargo_library_output(&name)
-                    && !is_cargo_dep_info(&name)
-                {
+                if name.ends_with(".rcgu.o") {
+                    let Some((_, hash)) = dot_rcgu_hash(name) else {
+                        return Err(format!("deps 中出现无法归属的对象 {}", name));
+                    };
+                    if !fp_hashes.contains(&hash) {
+                        return Err(format!("deps 对象 {} 的哈希无法与 .fingerprint 对应", name));
+                    }
+                    if !inc_inodes.contains(&(e.dev, e.ino)) {
+                        return Err(format!(
+                            "deps 对象 {} 未与已验证增量会话硬链接，无法确认归属",
+                            name
+                        ));
+                    }
+                    saw_owned = true;
+                } else if let Some(hash) = artifact_hash(name) {
+                    if !fp_hashes.contains(hash) {
+                        return Err(format!(
+                            "deps 条目 {} 的哈希无法与 .fingerprint 构建单元对应",
+                            name
+                        ));
+                    }
+                    saw_owned = true;
+                } else {
                     return Err(format!("deps 中出现无法归属的文件 {}", name));
                 }
             }
-            "fingerprint" => {
-                if !ft.is_dir() || !is_cargo_artifact_suffix(&name) {
-                    return Err(format!("fingerprint 中出现无法归属的条目 {}", name));
-                }
-                let inner = fs::read_dir(&path).map_err(|e| e.to_string())?;
-                for child in inner.flatten() {
-                    let cft = match child.file_type() {
-                        Ok(t) => t,
-                        Err(_) => return Err("无法读取 fingerprint 子条目".to_string()),
-                    };
-                    let cname = child.file_name().to_string_lossy().to_string();
-                    if cft.is_dir() || cft.is_symlink() {
-                        return Err(format!("fingerprint 子条目类型异常 {}", cname));
+            if !saw_owned {
+                return Err("deps 中没有可归属的 Cargo 产物".to_string());
+            }
+        }
+        "fingerprint" => {
+            for e in &snap.entries {
+                if let Some((top, rest)) = e.rel_path.split_once('/') {
+                    if !is_cargo_artifact_suffix(top) {
+                        return Err(format!("fingerprint 中出现无法归属的目录 {}", top));
                     }
-                    let allowed = cname == "invoked.timestamp"
-                        || cname.ends_with(".json")
+                    if e.kind != "file" || rest.contains('/') {
+                        return Err(format!("fingerprint 子条目类型异常 {}", rest));
+                    }
+                    let allowed = rest == "invoked.timestamp"
+                        || rest.ends_with(".json")
                         || [
                             "lib-",
                             "bin-",
@@ -1852,35 +2517,27 @@ fn validate_profile_artifact_dir(dir: &Path, kind: &str) -> Result<(), String> {
                             "dep-",
                         ]
                         .iter()
-                        .any(|p| cname.starts_with(p));
+                        .any(|p| rest.starts_with(p));
                     if !allowed {
-                        return Err(format!("fingerprint 中出现未知文件 {}", cname));
+                        return Err(format!("fingerprint 中出现未知文件 {}", rest));
                     }
+                } else if e.kind != "dir" || !is_cargo_artifact_suffix(&e.rel_path) {
+                    return Err(format!("fingerprint 中出现无法归属的条目 {}", e.rel_path));
                 }
             }
-            "build" => {
-                if !ft.is_dir() || !is_cargo_artifact_suffix(&name) {
-                    return Err(format!("build 中出现无法归属的条目 {}", name));
-                }
-                // Files inside build/<crate>-<hash>/ are outputs of that package's
-                // build script; reject symlinks/special files but allow arbitrary
-                // generated file names. Protected names still block via policy.
-                for entry in walkdir::WalkDir::new(&path).follow_links(false) {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    let ft = entry.file_type();
-                    if ft.is_symlink() {
-                        return Err(format!("build 包含符号链接 {}", entry.path().display()));
-                    }
-                    if !ft.is_file() && !ft.is_dir() {
-                        return Err(format!("build 包含特殊文件 {}", entry.path().display()));
-                    }
-                }
-            }
-            _ => return Err("未知构建产物类别".to_string()),
         }
-    }
-    if top == 0 {
-        return Err("目录为空，无法确认构建产物归属".to_string());
+        "build" => {
+            for e in &snap.entries {
+                if let Some((top, _rest)) = e.rel_path.split_once('/') {
+                    if !is_cargo_artifact_suffix(top) {
+                        return Err(format!("build 中出现无法归属的目录 {}", top));
+                    }
+                } else if e.kind != "dir" || !is_cargo_artifact_suffix(&e.rel_path) {
+                    return Err(format!("build 中出现无法归属的条目 {}", e.rel_path));
+                }
+            }
+        }
+        _ => return Err("未知构建产物类别".to_string()),
     }
     Ok(())
 }
@@ -1963,8 +2620,14 @@ mod capability_tests {
             assert!(c.profile_artifacts_enabled && c.incremental_enabled);
             assert_eq!(c.profile, CAPABILITY_PROFILE_TARGET_BUILD_DIR);
         }
+        // Cargo 1.90 was verified with real isolated builds (legacy target
+        // layout, no build_directory metadata) — enabled for default layout.
+        let legacy = cargo_capability("1.90.0");
+        assert!(legacy.cleanup_enabled);
+        assert!(legacy.profile_artifacts_enabled && legacy.incremental_enabled);
+        assert_eq!(legacy.profile, CAPABILITY_PROFILE_LEGACY_TARGET);
         for v in [
-            "1.90.0",
+            "1.91.0",
             "1.96.0",
             "1.99.0",
             "1.100.0",
@@ -1976,9 +2639,103 @@ mod capability_tests {
             assert!(!c.cleanup_enabled, "{v}: {c:?}");
             assert!(!c.incremental_enabled && !c.profile_artifacts_enabled);
         }
-        assert_eq!(
-            cargo_capability("1.90.0").profile,
-            "cargo_legacy_no_build_dir"
+    }
+
+    #[test]
+    fn toolchain_file_parser_handles_toml_legacy_and_malformed_inputs() {
+        let (ch, path) = parse_toolchain_content(
+            "[toolchain]\nchannel = \"1.90.0\"\ncomponents=[\"rustfmt\"]\n",
+            true,
+        )
+        .unwrap();
+        assert_eq!(ch.as_deref(), Some("1.90.0"));
+        assert!(path.is_none());
+        let (ch, path) =
+            parse_toolchain_content("[toolchain]\n# comment\npath = \"../custom\"\n", true)
+                .unwrap();
+        assert!(ch.is_none());
+        assert_eq!(path.as_deref(), Some("../custom"));
+        let (ch, _) = parse_toolchain_content("1.95.0\n", false).unwrap();
+        assert_eq!(ch.as_deref(), Some("1.95.0"));
+        let (ch, _) = parse_toolchain_content("stable\n", false).unwrap();
+        assert_eq!(ch.as_deref(), Some("stable"));
+        assert!(parse_toolchain_content("", true).is_err());
+        assert!(
+            parse_toolchain_content("[toolchain]\nchannel = \"bad channel!\"\n", true).is_err()
         );
+        assert!(parse_toolchain_content("[toolchain]\nprofile = \"minimal\"\n", true).is_err());
+        assert!(parse_toolchain_content("1.95.0\nnightly\n", false).is_err());
+    }
+
+    #[test]
+    fn pinned_toolchain_resolution_matches_installed_dirs_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let rustup = root.join("rustup-home");
+        let tc = rustup.join("toolchains");
+        std::fs::create_dir_all(tc.join("1.90.0-aarch64-apple-darwin/bin")).unwrap();
+        std::fs::write(tc.join("1.90.0-aarch64-apple-darwin/bin/cargo"), "x").unwrap();
+        std::fs::create_dir_all(tc.join("1.95.0-aarch64-apple-darwin/bin")).unwrap();
+        let link = tc.join("stable-aarch64-apple-darwin");
+        std::os::unix::fs::symlink("1.95.0-aarch64-apple-darwin", &link).unwrap();
+        std::fs::write(
+            proj.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.90\"\n",
+        )
+        .unwrap();
+        let pin = resolve_pinned_toolchain(&proj, Some(&rustup)).unwrap();
+        assert!(pin.installed, "{pin:?}");
+        assert_eq!(pin.resolved_version.as_deref(), Some("1.90.0"));
+        assert_eq!(pin.is_usable(), Some("1.90.0"));
+        std::fs::write(
+            proj.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )
+        .unwrap();
+        let pin = resolve_pinned_toolchain(&proj, Some(&rustup)).unwrap();
+        assert_eq!(pin.resolved_version.as_deref(), Some("1.95.0"));
+        std::fs::write(
+            proj.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.99.0\"\n",
+        )
+        .unwrap();
+        let pin = resolve_pinned_toolchain(&proj, Some(&rustup)).unwrap();
+        assert!(!pin.installed);
+        assert!(pin.is_usable().is_none());
+        std::fs::write(
+            proj.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"../tc\"\n",
+        )
+        .unwrap();
+        let pin = resolve_pinned_toolchain(&proj, Some(&rustup)).unwrap();
+        assert!(pin.custom_path.is_some());
+        assert!(pin.is_usable().is_none());
+    }
+
+    #[test]
+    fn regex_style_artifact_names_are_owned_only_with_matching_evidence() {
+        assert_eq!(
+            artifact_hash("hello-958c5ebbce688271"),
+            Some("958c5ebbce688271")
+        );
+        assert_eq!(
+            artifact_hash("libhello_lib-d4aaf63bd60d43fd.rlib"),
+            Some("d4aaf63bd60d43fd")
+        );
+        assert_eq!(
+            artifact_hash("hello-a32a19c94229ec1d.d"),
+            Some("a32a19c94229ec1d")
+        );
+        assert!(artifact_hash("hello-ZZZZ19c94229ec1d.rlib").is_none());
+        assert!(artifact_hash("my-notes.rlib").is_none());
+        let (crate_name, hash) =
+            dot_rcgu_hash("hello-a32a19c94229ec1d.336ezshhbyscrz4s9jrvygcqv.1jam0uk.rcgu.o")
+                .unwrap();
+        assert_eq!(crate_name, "hello");
+        assert_eq!(hash, "a32a19c94229ec1d");
+        assert!(dot_rcgu_hash("hello-a32a19c94229ec1d.336ezshhbyscrz4s9jrvygcqv.rcgu.o").is_none());
+        assert!(dot_rcgu_hash("random.rcgu.o").is_none());
     }
 }

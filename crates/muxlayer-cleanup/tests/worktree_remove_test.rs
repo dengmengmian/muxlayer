@@ -57,7 +57,11 @@ fn init_repo(root: &Path) -> PathBuf {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.email", "r2@example.invalid"]);
     git(&repo, &["config", "user.name", "R2 Test"]);
-    fs::write(repo.join(".gitignore"), ".env\ntarget/\nsecret.txt\n").unwrap();
+    fs::write(
+        repo.join(".gitignore"),
+        ".env\ntarget/\nsecret.txt\nnode_modules/\n",
+    )
+    .unwrap();
     fs::write(repo.join("readme.txt"), "base\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "base"]);
@@ -96,6 +100,50 @@ fn scan_root(root: &Path, active: &Path) -> ScanSnapshot {
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, muxlayer_cleanup::types::ScanState::Completed);
     snap
+}
+
+fn cargo_build(dir: &Path) {
+    let out = Command::new("cargo")
+        .arg("build")
+        .current_dir(dir)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cargo build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn write_rust_project(dir: &Path) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"wt-clean\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() { println!(\"ok\"); }\n").unwrap();
+}
+
+fn commit_and_merge(repo: &Path, wt: &Path, branch: &str, message: &str) -> String {
+    git(wt, &["add", "."]);
+    git(wt, &["commit", "-q", "-m", message]);
+    let head = git(wt, &["rev-parse", "HEAD"]);
+    git(
+        repo,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            branch,
+            "-m",
+            &format!("merge {branch}"),
+        ],
+    );
+    head
 }
 
 fn make_plan(
@@ -219,9 +267,32 @@ fn ignored_env_and_unknown_ignored_block_worktree_removal() {
         .find(|w| w.path == wt.to_string_lossy())
         .unwrap();
     assert!(info.ignored_total >= 2);
+    assert!(info
+        .ignored_protected
+        .iter()
+        .any(|e| e.path == ".env" && e.class == "protected"));
     let err = make_plan_result(&snap, &[format!("wt:{}", info.id)], &root).unwrap_err();
-    assert_eq!(err.code, "IGNORED_PRESENT", "{err:?}");
+    assert_eq!(err.code, "IGNORED_PROTECTED", "{err:?}");
     assert!(wt.join(".env").exists());
+    assert!(wt.join("secret.txt").exists());
+
+    // Unknown ignored content (not a verified regenerable artifact) blocks with
+    // its own reason code and is never reclassified as regenerable.
+    fs::remove_file(wt.join(".env")).unwrap();
+    let snap = scan_root(&root, &repo);
+    let info = snap
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    assert_eq!(info.ignored_regen_count, 0);
+    assert!(info.ignored_unknown_count >= 1);
+    assert!(info
+        .ignored_protected
+        .iter()
+        .any(|e| e.path == "secret.txt" && e.class == "unknown"));
+    let err = make_plan_result(&snap, &[format!("wt:{}", info.id)], &root).unwrap_err();
+    assert_eq!(err.code, "IGNORED_UNKNOWN", "{err:?}");
     assert!(wt.join("secret.txt").exists());
 }
 
@@ -437,4 +508,229 @@ fn worktree_removal_cannot_mix_with_file_cleanup() {
     }
     let err = make_plan_result(&snap, &selected, &root).unwrap_err();
     assert_eq!(err.code, "MIXED_HIGH_RISK_PLAN");
+}
+
+#[test]
+fn regenerable_rust_target_is_removable_and_branch_is_preserved() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = init_repo(&root);
+    let wt = root.join("rust-wt");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            wt.to_str().unwrap(),
+            "-b",
+            "rustwt",
+        ],
+    );
+    write_rust_project(&wt);
+    // Build first so Cargo.lock exists and is committed with the branch; a
+    // tracked clean worktree is required for removal.
+    cargo_build(&wt);
+    let head = commit_and_merge(&repo, &wt, "rustwt", "rust project");
+    cargo_build(&wt);
+
+    let snap = scan_root(&root, &repo);
+    let info = snap
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .expect("worktree discovered");
+    assert_eq!(
+        info.integration,
+        muxlayer_cleanup::types::IntegrationLevel::Integrated
+    );
+    assert_eq!(info.ignored_total, 1, "{:?}", info.ignored_protected);
+    assert_eq!(info.ignored_regen_count, 1, "{:?}", info.ignored_protected);
+    assert_eq!(info.ignored_unknown_count, 0);
+    assert!(info.ignored_protected.is_empty());
+
+    let plan = make_plan(&snap, &[format!("wt:{}", info.id)], &root);
+    assert_eq!(plan.worktree_items.len(), 1);
+    let report = execute(&snap, &plan, &root, &repo);
+    assert_eq!(report.status, PlanState::Completed, "{report:?}");
+    assert_eq!(
+        report.outcomes[0].reason_code.as_deref(),
+        Some("WORKTREE_REMOVED")
+    );
+    assert!(!wt.exists());
+    assert_eq!(
+        git(&repo, &["rev-parse", "rustwt"]),
+        head,
+        "branch preserved"
+    );
+}
+
+#[test]
+fn proven_regenerable_ignored_artifacts_allow_clean_then_remove_flow() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = init_repo(&root);
+    let wt = root.join("node-wt");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            wt.to_str().unwrap(),
+            "-b",
+            "nodewt",
+        ],
+    );
+    fs::write(
+        wt.join("package.json"),
+        "{\"name\":\"n\",\"version\":\"1.0.0\"}\n",
+    )
+    .unwrap();
+    fs::write(wt.join("package-lock.json"), "{}\n").unwrap();
+    let head = commit_and_merge(&repo, &wt, "nodewt", "node project");
+    fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
+    fs::write(wt.join("node_modules/pkg/index.js"), "module.exports=1\n").unwrap();
+
+    let snap = scan_root(&root, &repo);
+    let info = snap
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    assert_eq!(info.ignored_total, 1);
+    assert_eq!(info.ignored_regen_count, 1);
+    assert_eq!(info.ignored_unknown_count, 0);
+    assert!(
+        info.ignored_protected
+            .iter()
+            .all(|e| e.class != "protected"),
+        "{:?}",
+        info.ignored_protected
+    );
+
+    // Step 1: clean the verified regenerable build artifact via its own plan.
+    let project = snap
+        .projects
+        .iter()
+        .find(|p| p.path == wt.to_string_lossy())
+        .unwrap();
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| {
+            a.kind == "node_modules"
+                && a.cleanable
+                && a.project_id.as_deref() == Some(project.id.as_str())
+        })
+        .expect("node_modules asset");
+    let clean_plan = make_plan(&snap, &[asset.id.clone()], &root);
+    let clean_report = execute(&snap, &clean_plan, &root, &repo);
+    assert_eq!(
+        clean_report.status,
+        PlanState::Completed,
+        "{clean_report:?}"
+    );
+    assert!(!wt.join("node_modules").exists());
+    assert!(wt.join("package.json").exists());
+    assert!(wt.join("package-lock.json").exists());
+
+    // Step 2: re-read Git state; ignored content is gone, removal is allowed.
+    let snap2 = scan_root(&root, &repo);
+    let info2 = snap2
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    assert_eq!(info2.ignored_total, 0);
+    assert!(info2
+        .protected_reasons
+        .iter()
+        .all(|r| !r.contains("ignored")));
+    let remove_plan = make_plan(&snap2, &[format!("wt:{}", info2.id)], &root);
+    assert_eq!(remove_plan.worktree_items.len(), 1);
+    let remove_report = execute(&snap2, &remove_plan, &root, &repo);
+    assert_eq!(
+        remove_report.status,
+        PlanState::Completed,
+        "{remove_report:?}"
+    );
+    assert!(!wt.exists());
+    assert_eq!(git(&repo, &["rev-parse", "nodewt"]), head);
+}
+
+#[test]
+fn protected_env_survives_artifact_cleanup_and_still_blocks_removal() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = init_repo(&root);
+    let wt = root.join("env-wt");
+    git(
+        &repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "envwt"],
+    );
+    write_rust_project(&wt);
+    cargo_build(&wt);
+    commit_and_merge(&repo, &wt, "envwt", "rust with env");
+    cargo_build(&wt);
+    fs::write(wt.join(".env"), "SECRET=keep-me\n").unwrap();
+
+    let snap = scan_root(&root, &repo);
+    let info = snap
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    assert_eq!(info.ignored_total, 2);
+    assert_eq!(info.ignored_regen_count, 1);
+    assert_eq!(info.ignored_unknown_count, 0);
+    assert!(info
+        .ignored_protected
+        .iter()
+        .any(|e| e.path == ".env" && e.class == "protected"));
+    let err = make_plan_result(&snap, &[format!("wt:{}", info.id)], &root).unwrap_err();
+    assert_eq!(err.code, "IGNORED_PROTECTED", "{err:?}");
+
+    // Independent cleanup of the verified profile bundle is still allowed.
+    let project = snap
+        .projects
+        .iter()
+        .find(|p| p.path == wt.to_string_lossy())
+        .unwrap();
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| {
+            a.kind == "rust_profile_artifacts"
+                && a.cleanable
+                && a.project_id.as_deref() == Some(project.id.as_str())
+        })
+        .expect("profile bundle asset");
+    let clean_plan = make_plan(&snap, &[asset.id.clone()], &root);
+    let clean_report = execute(&snap, &clean_plan, &root, &repo);
+    assert_eq!(
+        clean_report.status,
+        PlanState::Completed,
+        "{clean_report:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join(".env")).unwrap(),
+        "SECRET=keep-me\n"
+    );
+    assert!(!wt.join("target/debug/deps").exists());
+
+    // Even after cleaning, the protected .env still blocks removal.
+    let snap2 = scan_root(&root, &repo);
+    let info2 = snap2
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .unwrap();
+    let err2 = make_plan_result(&snap2, &[format!("wt:{}", info2.id)], &root).unwrap_err();
+    assert_eq!(err2.code, "IGNORED_PROTECTED", "{err2:?}");
+    assert!(wt.exists());
+    assert_eq!(
+        fs::read_to_string(wt.join(".env")).unwrap(),
+        "SECRET=keep-me\n"
+    );
 }

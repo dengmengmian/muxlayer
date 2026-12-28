@@ -494,6 +494,26 @@ pub fn scan(
             }
         }
         totals.worktrees = worktrees.len();
+        {
+            let mut repos: HashSet<&str> = HashSet::new();
+            for w in &worktrees {
+                if !w.repository_id.is_empty() {
+                    repos.insert(w.repository_id.as_str());
+                }
+                if w.is_main {
+                    totals.main_worktrees += 1;
+                } else {
+                    totals.linked_worktrees += 1;
+                    if matches!(w.integration, crate::types::IntegrationLevel::Integrated) {
+                        totals.linked_integrated += 1;
+                    }
+                    if crate::worktree_remove::removal_item_from_info(w, &roots, &policy).is_ok() {
+                        totals.linked_removable += 1;
+                    }
+                }
+            }
+            totals.repositories = repos.len();
+        }
         let incomplete = errors.total() > 0;
         ScanSnapshot {
             scan_id: options.scan_id.clone(),
@@ -1043,12 +1063,42 @@ pub fn scan(
     }
 
     // ---- Phase 7: attach worktree sizes / identity ----
+    let mut regen_roots_by_project: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for asset in asset_candidates.values() {
+        if asset.cleanable
+            && asset.scope == "project"
+            && asset.command_action.is_none()
+            && !asset.targets.is_empty()
+        {
+            if let Some(pid) = &asset.project_id {
+                let entry = regen_roots_by_project.entry(pid.clone()).or_default();
+                for t in &asset.targets {
+                    entry.push(PathBuf::from(&t.path));
+                }
+            }
+        }
+    }
+    for p in &projects {
+        if let Some(rust) = &p.rust {
+            if !rust.fully_regenerable_dirs.is_empty() {
+                let entry = regen_roots_by_project.entry(p.id.clone()).or_default();
+                for dir in &rust.fully_regenerable_dirs {
+                    entry.push(PathBuf::from(dir));
+                }
+            }
+        }
+    }
+    for roots_list in regen_roots_by_project.values_mut() {
+        roots_list.sort();
+        roots_list.dedup();
+    }
     let worktrees = attach_worktrees(
         raw_repos,
         &mut projects,
         &policy,
         &roots,
         &options.active_tasks,
+        &regen_roots_by_project,
     );
 
     progress(ScanProgress {
