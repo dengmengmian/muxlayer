@@ -1,5 +1,15 @@
 *
 !Dockerfile
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!native/
+!native/**
+!services/
+!services/**
 !src-tauri/
 !src-tauri/**
-src-tauri/target/
+**/target/
+native/apple/build/
+native/macos/**/build/

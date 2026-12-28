@@ -9,10 +9,14 @@ RUN apt-get update && apt-get install -y \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY src-tauri/ ./
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ ./crates/
+COPY native/ ./native/
+COPY services/ ./services/
+COPY src-tauri/ ./src-tauri/
 
 # --no-default-features 去掉 desktop(tauri/webkit),只编 headless 网关
-RUN cargo build --release --no-default-features --features cli --bin agentgate-serve
+RUN cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features cli --bin agentgate-serve
 
 # Runtime stage — slim,无 GUI 库,非 root
 FROM debian:bookworm-slim
@@ -23,7 +27,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /build/target/release/agentgate-serve /usr/local/bin/agentgate-serve
+COPY --from=builder /build/src-tauri/target/release/agentgate-serve /usr/local/bin/agentgate-serve
 
 # 非 root 运行;数据目录归该用户所有(token + DB 都落在这里,随 volume 持久化)
 RUN useradd --system --uid 10001 --home-dir /data agentgate \
