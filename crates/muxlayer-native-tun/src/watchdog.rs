@@ -8,6 +8,7 @@
 //! route change is reported as a conflict rather than overwritten.
 
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -84,15 +85,53 @@ pub fn signal_owner(owner_pid: u32, owner_started: &str, signal: i32) -> Result<
             "owner pid {owner_pid} identity does not match journal; refusing to signal"
         ));
     }
-    let result = unsafe { libc::kill(owner_pid as i32, signal) };
-    if result == 0 {
-        Ok(())
-    } else {
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(owner_pid as i32, signal) };
+        if result == 0 {
+            return Ok(());
+        }
         Err(format!(
             "signal {signal} to helper pid {owner_pid} failed: {}",
             std::io::Error::last_os_error()
         ))
     }
+    #[cfg(not(unix))]
+    {
+        let _ = (owner_pid, signal);
+        Err("signalling helper processes is not supported on this platform".to_owned())
+    }
+}
+
+#[cfg(unix)]
+fn terminate_owner(owner_pid: u32, owner_started: &str) -> bool {
+    if !process_matches_started(owner_pid, owner_started) {
+        eprintln!(
+            "muxlayer-tun-watchdog: deadline owner pid {owner_pid} identity does not match journal; refusing to signal"
+        );
+        return false;
+    }
+    let result = unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) };
+    if result == 0 {
+        eprintln!(
+            "muxlayer-tun-watchdog: test window deadline reached; signalled helper pid {owner_pid}"
+        );
+        true
+    } else {
+        eprintln!(
+            "muxlayer-tun-watchdog: deadline SIGTERM to pid {owner_pid} failed: {}",
+            std::io::Error::last_os_error()
+        );
+        false
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_owner(owner_pid: u32, _owner_started: &str) -> bool {
+    eprintln!(
+        "muxlayer-tun-watchdog: deadline termination for pid {owner_pid} is not supported on this platform"
+    );
+    false
 }
 
 /// Enforces an optional deadline. Returns true when it signalled the recorded
@@ -119,22 +158,8 @@ pub fn enforce_deadline(
         guard.is_none(),
     ) {
         DeadlineAction::ForceStopOwner { owner_pid } => {
-            if process_matches_started(owner_pid, &journal.owner_started) {
-                let result = unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) };
-                if result == 0 {
-                    eprintln!(
-                        "muxlayer-tun-watchdog: test window deadline reached; signalled helper pid {owner_pid}"
-                    );
-                    return Ok(true);
-                }
-                eprintln!(
-                    "muxlayer-tun-watchdog: deadline SIGTERM to pid {owner_pid} failed: {}",
-                    std::io::Error::last_os_error()
-                );
-            } else {
-                eprintln!(
-                    "muxlayer-tun-watchdog: deadline owner pid {owner_pid} identity does not match journal; refusing to signal"
-                );
+            if terminate_owner(owner_pid, &journal.owner_started) {
+                return Ok(true);
             }
             Ok(false)
         }
@@ -178,22 +203,33 @@ pub fn try_acquire_journal_lock(journal: &Path) -> Result<Option<JournalLock>, M
             ))
         }
     };
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        return Ok(Some(JournalLock { _file: file }));
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(Some(JournalLock { _file: file }));
+        }
+        let error = std::io::Error::last_os_error();
+        let would_block = error.raw_os_error() == Some(libc::EWOULDBLOCK)
+            || error.raw_os_error() == Some(libc::EAGAIN);
+        if would_block {
+            Ok(None)
+        } else {
+            Err(MeshError::with_context(
+                ErrorCode::PlatformIo,
+                format!(
+                    "locking watchdog lock {} failed: {error}",
+                    lock_path.display()
+                ),
+            ))
+        }
     }
-    let error = std::io::Error::last_os_error();
-    let would_block = error.raw_os_error() == Some(libc::EWOULDBLOCK)
-        || error.raw_os_error() == Some(libc::EAGAIN);
-    if would_block {
-        Ok(None)
-    } else {
+    #[cfg(not(unix))]
+    {
+        let _ = (file, lock_path);
         Err(MeshError::with_context(
-            ErrorCode::PlatformIo,
-            format!(
-                "locking watchdog lock {} failed: {error}",
-                lock_path.display()
-            ),
+            ErrorCode::PlatformUnsupported,
+            "watchdog file locking is not supported on this platform",
         ))
     }
 }

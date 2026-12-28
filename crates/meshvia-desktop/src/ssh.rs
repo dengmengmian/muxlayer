@@ -225,6 +225,23 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+async fn ssh_agent_available() -> bool {
+    #[cfg(unix)]
+    {
+        AgentClient::connect_env().await.is_ok()
+    }
+    #[cfg(windows)]
+    {
+        AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
+            .await
+            .is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 impl From<russh::Error> for ClientError {
     fn from(error: russh::Error) -> Self {
         Self(format!("ssh: {error}"))
@@ -917,9 +934,42 @@ impl SshManager {
     }
 
     async fn authenticate_agent(&self, handle: &mut Handle<ClientHandler>, username: &str) -> bool {
-        let Ok(mut agent) = AgentClient::connect_env().await else {
-            return false;
-        };
+        #[cfg(unix)]
+        {
+            let Ok(mut agent) = AgentClient::connect_env().await else {
+                return false;
+            };
+            return self
+                .authenticate_agent_stream(handle, username, &mut agent)
+                .await;
+        }
+        #[cfg(windows)]
+        {
+            let Ok(mut agent) =
+                AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await
+            else {
+                return false;
+            };
+            return self
+                .authenticate_agent_stream(handle, username, &mut agent)
+                .await;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (handle, username);
+            false
+        }
+    }
+
+    async fn authenticate_agent_stream<S>(
+        &self,
+        handle: &mut Handle<ClientHandler>,
+        username: &str,
+        agent: &mut AgentClient<S>,
+    ) -> bool
+    where
+        S: russh::keys::agent::client::AgentStream + Send + Unpin,
+    {
         let Ok(identities) = agent.request_identities().await else {
             return false;
         };
@@ -928,7 +978,7 @@ impl SshManager {
                 continue;
             };
             if let Ok(AuthResult::Success) = handle
-                .authenticate_publickey_with(username, key, None, &mut agent)
+                .authenticate_publickey_with(username, key, None, agent)
                 .await
             {
                 return true;
@@ -982,7 +1032,7 @@ impl SshManager {
                 return Ok(());
             }
         }
-        let agent_attempted = AgentClient::connect_env().await.is_ok();
+        let agent_attempted = ssh_agent_available().await;
         if self.authenticate_agent(handle, username).await {
             return Ok(());
         }
@@ -1017,7 +1067,7 @@ impl SshManager {
         username: &str,
         password: Option<&Zeroizing<String>>,
     ) -> Result<(), SshError> {
-        let agent_attempted = AgentClient::connect_env().await.is_ok();
+        let agent_attempted = ssh_agent_available().await;
         if self.authenticate_agent(handle, username).await {
             return Ok(());
         }

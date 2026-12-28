@@ -215,6 +215,7 @@ pub fn clear_outbound_bypass_interface() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bind_fd_to_interface(
     fd: std::os::unix::io::RawFd,
     ipv6: bool,
@@ -337,6 +338,7 @@ pub async fn connect_tcp_addr(address: SocketAddr) -> std::io::Result<tokio::net
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn connect_tcp_bound(
     address: SocketAddr,
     interface: &str,
@@ -352,17 +354,39 @@ async fn connect_tcp_bound(
     socket.connect(address).await
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+async fn connect_tcp_bound(
+    _address: SocketAddr,
+    _interface: &str,
+) -> std::io::Result<tokio::net::TcpStream> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "outbound interface binding is not supported on this platform",
+    ))
+}
+
 /// Binds a UDP socket with the active TUN outbound bypass applied.
 pub async fn bind_udp(address: SocketAddr) -> std::io::Result<tokio::net::UdpSocket> {
-    use std::os::unix::io::AsRawFd;
     let socket = tokio::net::UdpSocket::bind(address).await?;
     if let Some(interface) = outbound_bypass_interface() {
-        let is_ipv6 = socket
-            .local_addr()
-            .map(|local| local.is_ipv6())
-            .unwrap_or(false);
-        bind_fd_to_interface(socket.as_raw_fd(), is_ipv6, &interface)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::unix::io::AsRawFd;
+            let is_ipv6 = socket
+                .local_addr()
+                .map(|local| local.is_ipv6())
+                .unwrap_or(false);
+            bind_fd_to_interface(socket.as_raw_fd(), is_ipv6, &interface)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = interface;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "outbound interface binding is not supported on this platform",
+            ));
+        }
     }
     Ok(socket)
 }

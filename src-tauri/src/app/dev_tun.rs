@@ -15,36 +15,36 @@
 //!
 //! Release builds compile only the fail-closed stubs at the bottom of this
 //! file: the simulator implementation and the local-bridge code-signature
-//! downgrade are excluded with `#[cfg(debug_assertions)]` at compile time,
+//! downgrade are excluded with `#[cfg(all(debug_assertions, unix))]` at compile time,
 //! not merely disabled by a runtime check.
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use serde_json::{json, Value};
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use tokio::net::UnixStream;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use tokio::sync::oneshot;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 use tokio::time::{timeout, Duration};
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 struct Active {
     cancel: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn slot() -> &'static Mutex<Option<Active>> {
     static SLOT: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn flag(name: &str) -> bool {
     std::env::var(name)
         .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
@@ -52,19 +52,19 @@ fn flag(name: &str) -> bool {
 }
 
 /// True only in debug builds explicitly opted into the local simulator.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub fn enabled() -> bool {
     flag("MUXLAYER_DEV_TUN_SIM")
 }
 
 /// Whether the local bridge should drop its code-signature peer requirement
 /// for same-UID development clients. Never true in release builds.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub fn local_bridge_auth_enabled() -> bool {
     flag("MUXLAYER_DEV_TUN_SIM") || flag("MUXLAYER_DEV_LOCAL_BRIDGE_AUTH")
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub fn status() -> Value {
     if !enabled() {
         return json!({
@@ -100,7 +100,7 @@ pub fn status() -> Value {
     })
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[allow(dead_code)]
 pub async fn activate() -> Value {
     if !enabled() {
@@ -114,7 +114,7 @@ pub async fn activate() -> Value {
     })
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 async fn read_json_line(stream: &mut UnixStream) -> Result<Value, String> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
@@ -134,7 +134,7 @@ async fn read_json_line(stream: &mut UnixStream) -> Result<Value, String> {
     serde_json::from_slice(&line).map_err(|error| format!("bridge_invalid_json: {error}"))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 async fn write_json_line(stream: &mut UnixStream, value: &Value) -> Result<(), String> {
     let mut bytes =
         serde_json::to_vec(value).map_err(|error| format!("bridge_encode_failed: {error}"))?;
@@ -145,7 +145,7 @@ async fn write_json_line(stream: &mut UnixStream, value: &Value) -> Result<(), S
         .map_err(|error| format!("bridge_write_failed: {error}"))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, String> {
     let mut stream = UnixStream::connect(socket_path)
         .await
@@ -184,7 +184,7 @@ async fn connect_session(socket_path: &str, token: &str) -> Result<UnixStream, S
     Ok(stream)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 async fn stop_existing() {
     let active = slot()
         .lock()
@@ -204,7 +204,7 @@ async fn stop_existing() {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub async fn start(options: &Value) -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -267,7 +267,7 @@ pub async fn start(options: &Value) -> Value {
     })
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub async fn stop() -> Value {
     if !enabled() {
         return json!({"ok": false, "error": "dev_sim_disabled"});
@@ -281,7 +281,7 @@ pub async fn stop() -> Value {
     })
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(all(test, debug_assertions, unix))]
 mod tests {
     use super::*;
     use serial_test::serial;
@@ -410,7 +410,7 @@ mod tests {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(all(debug_assertions, unix)))]
 #[allow(dead_code)]
 mod release {
     use serde_json::{json, Value};
@@ -494,6 +494,6 @@ mod release {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(all(debug_assertions, unix)))]
 #[allow(unused_imports)]
 pub use release::*;

@@ -26,6 +26,11 @@ pub mod secret;
 pub mod service;
 pub mod store;
 pub mod subscription;
+#[cfg(unix)]
+#[path = "transparent.rs"]
+pub mod transparent;
+#[cfg(not(unix))]
+#[path = "transparent_stub.rs"]
 pub mod transparent;
 pub mod util;
 

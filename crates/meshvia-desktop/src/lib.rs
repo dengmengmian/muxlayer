@@ -10,6 +10,11 @@ mod access;
 mod config;
 mod discovery;
 mod exit_node;
+#[cfg(unix)]
+#[path = "exit_platform.rs"]
+mod exit_platform;
+#[cfg(not(unix))]
+#[path = "exit_platform_stub.rs"]
 mod exit_platform;
 mod gateway;
 mod identity;
@@ -25,6 +30,11 @@ mod ssh;
 mod ssh_alias;
 mod supervisor;
 mod system_proxy;
+#[cfg(unix)]
+#[path = "tun_broker.rs"]
+mod tun_broker;
+#[cfg(not(unix))]
+#[path = "tun_broker_windows.rs"]
 mod tun_broker;
 
 pub use access::AccessPolicy;

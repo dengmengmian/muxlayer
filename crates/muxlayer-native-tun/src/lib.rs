@@ -19,6 +19,11 @@
 //! engine: they only transport raw IP packets to the existing
 //! `meshvia-gateway` data plane in the unprivileged MuxLayer process.
 
+#[cfg(unix)]
+#[path = "client.rs"]
+pub mod client;
+#[cfg(not(unix))]
+#[path = "client_windows.rs"]
 pub mod client;
 pub mod config;
 pub mod health;
