@@ -4,13 +4,13 @@
 //! fd-relative safery primitives, and reports honest per-item outcomes.
 
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::fs_safety::{
     acquire_lock, delete_unit, volume_available_bytes, DeleteOutcome, LockError, LockGuard,
 };
 use crate::plan::{revalidate_candidate, MetadataCache, PlanSkipReason, RevalidateOptions};
+use crate::platform::meta_dev;
 use crate::protection::ProtectionPolicy;
 use crate::types::{
     Candidate, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanError,
@@ -190,7 +190,7 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
     for item in &plan.items {
         let p = Path::new(&item.candidate.profile_dir);
         if let Ok(meta) = std::fs::metadata(p) {
-            let dev = meta.dev();
+            let dev = meta_dev(&meta);
             if let std::collections::hash_map::Entry::Vacant(entry) = volumes.entry(dev) {
                 if let Some(avail) = volume_available_bytes(p) {
                     entry.insert((p.to_path_buf(), avail));

@@ -6,10 +6,11 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use walkdir::WalkDir;
+
+use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SizeSummary {
@@ -46,15 +47,15 @@ impl SizeAccumulator {
     /// Add a regular file's metadata, deduplicating multi-link inodes so the
     /// same physical blocks are counted once.
     pub fn add_file(&mut self, meta: &fs::Metadata) {
-        let key = (meta.dev(), meta.ino());
-        if meta.nlink() > 1 && !self.seen_inodes.insert(key) {
+        let key = (meta_dev(meta), meta_ino(meta));
+        if meta_nlink(meta) > 1 && !self.seen_inodes.insert(key) {
             self.summary.hardlinks_deduped += 1;
             return;
         }
         self.summary.allocated_bytes = self
             .summary
             .allocated_bytes
-            .saturating_add(meta.blocks().saturating_mul(512));
+            .saturating_add(meta_blocks(meta).saturating_mul(512));
         self.summary.logical_bytes = self.summary.logical_bytes.saturating_add(meta.len());
         self.summary.files += 1;
     }
@@ -110,10 +111,7 @@ pub fn summarize_dir(path: &Path, skip: &dyn Fn(&Path) -> bool) -> DirSummary {
                     match entry.metadata() {
                         Ok(meta) => {
                             acc.add_file(&meta);
-                            let ms = meta
-                                .mtime()
-                                .saturating_mul(1000)
-                                .saturating_add(meta.mtime_nsec() / 1_000_000);
+                            let ms = meta_mtime_ms(&meta);
                             newest_mtime_ms = Some(newest_mtime_ms.map_or(ms, |cur| cur.max(ms)));
                         }
                         Err(e) => {
