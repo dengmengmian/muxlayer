@@ -7,7 +7,7 @@
 //! continue if content changed. Directory removal uses `unlinkat(REMOVEDIR)`
 //! only after re-checking the directory inode and emptiness.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -627,6 +627,390 @@ fn remove_children(
         }
     }
     Ok(())
+}
+
+/// Delete only the selected top-level entries of a root directory while the
+/// root's exact snapshot still matches the plan. Every selected top-level
+/// directory is removed with its entire planned snapshot subtree; unselected
+/// entries (unknown/user files) are left untouched in the root directory.
+pub fn delete_selected_entries(
+    root_path: &Path,
+    snapshot: &TreeSnapshot,
+    selected: &BTreeSet<String>,
+    cancel: &dyn Fn() -> bool,
+) -> DeleteOutcome {
+    let selected_files: u64 = snapshot
+        .entries
+        .iter()
+        .filter(|e| {
+            let top = e.rel_path.split('/').next().unwrap_or("");
+            selected.contains(top) && (e.kind == "file" || e.kind == "symlink")
+        })
+        .count() as u64;
+    let skipped = |code: &str, reason: String, status: OutcomeStatus| DeleteOutcome {
+        status,
+        reason_code: Some(code.to_string()),
+        reason: Some(reason),
+        freed_bytes: 0,
+        shared_hardlink_bytes: 0,
+        files_deleted: 0,
+        files_remaining: selected_files,
+        cancelled: status == OutcomeStatus::Cancelled,
+    };
+    if cancel() {
+        return skipped("CANCELLED", "已取消".to_string(), OutcomeStatus::Cancelled);
+    }
+    if selected.is_empty() {
+        return skipped(
+            "DIR_CHANGED",
+            "没有选择任何条目".to_string(),
+            OutcomeStatus::Skipped,
+        );
+    }
+    for name in selected {
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return skipped(
+                "DIR_CHANGED",
+                "计划条目路径非法".to_string(),
+                OutcomeStatus::Skipped,
+            );
+        }
+        if !snapshot.entries.iter().any(|e| e.rel_path == *name) {
+            return skipped(
+                "DIR_CHANGED",
+                format!("计划条目不在目标快照中: {name}"),
+                OutcomeStatus::Skipped,
+            );
+        }
+    }
+    let (parent_path, leaf) = match split_absolute(root_path) {
+        Ok(v) => v,
+        Err(e) => {
+            return skipped(
+                "DIR_CHANGED",
+                format!("目标路径无效: {}", e.message),
+                OutcomeStatus::Skipped,
+            )
+        }
+    };
+    let parent_fd = match crate::fs_safety::open_dir_chain(&parent_path) {
+        Ok(fd) => fd,
+        Err(e) => {
+            let blocked = e.kind == "permission_denied";
+            return skipped(
+                if blocked {
+                    "PERMISSION_DENIED"
+                } else {
+                    "DIR_CHANGED"
+                },
+                format!("无法打开父目录: {}", e.message),
+                if blocked {
+                    OutcomeStatus::Blocked
+                } else {
+                    OutcomeStatus::Skipped
+                },
+            );
+        }
+    };
+    let leaf_fd = match open_child(&parent_fd, &leaf, true) {
+        Ok(fd) => fd,
+        Err(e) => {
+            let blocked = e.kind == "permission_denied";
+            return skipped(
+                if blocked {
+                    "PERMISSION_DENIED"
+                } else {
+                    "DIR_CHANGED"
+                },
+                format!("目标不存在或类型已变化: {}", e.message),
+                if blocked {
+                    OutcomeStatus::Blocked
+                } else {
+                    OutcomeStatus::Skipped
+                },
+            );
+        }
+    };
+    let current = match snapshot_from_fd(&leaf_fd, None) {
+        Ok(s) => s,
+        Err(e) => {
+            return skipped(
+                "DIR_CHANGED",
+                format!("无法复核目标内容: {}", e.message),
+                OutcomeStatus::Skipped,
+            )
+        }
+    };
+    if !tree_snapshots_match(&current, snapshot) {
+        return skipped(
+            "DIR_CHANGED",
+            "目标内容与计划快照不一致".to_string(),
+            OutcomeStatus::Skipped,
+        );
+    }
+
+    let mut children: BTreeMap<String, Vec<&TreeEntry>> = BTreeMap::new();
+    for entry in &snapshot.entries {
+        let parent = entry
+            .rel_path
+            .rsplit_once('/')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        children.entry(parent).or_default().push(entry);
+    }
+    let mut acc = DeleteAccum {
+        freed: 0,
+        shared: 0,
+        files_deleted: 0,
+        symlinks_deleted: 0,
+    };
+    let mk = |acc: &DeleteAccum,
+              status: OutcomeStatus,
+              code: &str,
+              reason: String,
+              remaining: u64,
+              cancelled: bool|
+     -> DeleteOutcome {
+        DeleteOutcome {
+            status,
+            reason_code: Some(code.to_string()),
+            reason: Some(reason),
+            freed_bytes: acc.freed,
+            shared_hardlink_bytes: acc.shared,
+            files_deleted: acc.files_deleted + acc.symlinks_deleted,
+            files_remaining: remaining,
+            cancelled,
+        }
+    };
+    fn remaining_of(acc: &DeleteAccum, selected_files: u64) -> u64 {
+        selected_files.saturating_sub(acc.files_deleted + acc.symlinks_deleted)
+    }
+    let mut top_entries: Vec<&TreeEntry> = snapshot
+        .entries
+        .iter()
+        .filter(|e| !e.rel_path.contains('/') && selected.contains(&e.rel_path))
+        .collect();
+    top_entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    for entry in top_entries {
+        if cancel() {
+            let status = if acc.files_deleted + acc.symlinks_deleted == 0 {
+                OutcomeStatus::Cancelled
+            } else {
+                OutcomeStatus::PartiallyCompleted
+            };
+            return mk(
+                &acc,
+                status,
+                "CANCELLED",
+                "清理已取消".to_string(),
+                remaining_of(&acc, selected_files),
+                true,
+            );
+        }
+        let name_os = OsStr::new(&entry.rel_path);
+        let st = match fs::statat(&leaf_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(e) => {
+                return mk(
+                    &acc,
+                    OutcomeStatus::PartiallyCompleted,
+                    "DIR_CHANGED",
+                    format!("对象已消失或无法读取: {e}"),
+                    remaining_of(&acc, selected_files),
+                    false,
+                )
+            }
+        };
+        if !identity_matches_entry(entry, &st) {
+            return mk(
+                &acc,
+                OutcomeStatus::PartiallyCompleted,
+                "DIR_CHANGED",
+                "对象在删除前发生变化，已中止".to_string(),
+                remaining_of(&acc, selected_files),
+                false,
+            );
+        }
+        if entry.kind == "dir" {
+            let child_fd = match open_child(&leaf_fd, name_os, true) {
+                Ok(fd) => fd,
+                Err(e) => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::Failed,
+                        "FAILED",
+                        format!("无法打开子目录 {}: {}", entry.rel_path, e.message),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+            };
+            let child_stat = match fs::fstat(&child_fd) {
+                Ok(st) => st,
+                Err(e) => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::Failed,
+                        "FAILED",
+                        format!("无法复核子目录 {}: {e}", entry.rel_path),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+            };
+            if !identity_matches_entry(entry, &child_stat) {
+                return mk(
+                    &acc,
+                    OutcomeStatus::PartiallyCompleted,
+                    "DIR_CHANGED",
+                    "子目录身份已变化".to_string(),
+                    remaining_of(&acc, selected_files),
+                    false,
+                );
+            }
+            let expected_children = children.get(&entry.rel_path).map(|v| v.len()).unwrap_or(0);
+            if count_entries(&child_fd).unwrap_or(usize::MAX) != expected_children {
+                return mk(
+                    &acc,
+                    OutcomeStatus::PartiallyCompleted,
+                    "DIR_CHANGED",
+                    "子目录内容与计划快照不一致".to_string(),
+                    remaining_of(&acc, selected_files),
+                    false,
+                );
+            }
+            if let Err(failure) =
+                remove_children(&child_fd, &entry.rel_path, &children, cancel, &mut acc)
+            {
+                let remaining = remaining_of(&acc, selected_files);
+                return DeleteOutcome {
+                    status: failure.status,
+                    reason_code: failure.reason_code,
+                    reason: failure.reason,
+                    freed_bytes: acc.freed,
+                    shared_hardlink_bytes: acc.shared,
+                    files_deleted: acc.files_deleted + acc.symlinks_deleted,
+                    files_remaining: remaining,
+                    cancelled: failure.cancelled,
+                };
+            }
+            if count_entries(&child_fd).unwrap_or(1) != 0 {
+                return mk(
+                    &acc,
+                    OutcomeStatus::PartiallyCompleted,
+                    "DIR_CHANGED",
+                    "删除期间目录中出现新文件".to_string(),
+                    remaining_of(&acc, selected_files),
+                    false,
+                );
+            }
+            drop(child_fd);
+            match fs::statat(&leaf_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(now)
+                    if is_dir(&now) && dev_of(&now) == entry.dev && ino_of(&now) == entry.ino => {}
+                _ => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "DIR_CHANGED",
+                        "子目录在移除前被替换".to_string(),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+            }
+            match fs::unlinkat(&leaf_fd, name_os, AtFlags::REMOVEDIR) {
+                Ok(()) => {}
+                Err(Errno::NOTEMPTY) | Err(Errno::EXIST) => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "DIR_CHANGED",
+                        "删除期间子目录中出现新文件".to_string(),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+                Err(e) if e == Errno::ACCESS || e == Errno::PERM => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "PERMISSION_DENIED",
+                        "没有权限移除目录".to_string(),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+                Err(e) => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "FAILED",
+                        format!("移除目录失败: {e}"),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+            }
+        } else {
+            match fs::unlinkat(&leaf_fd, name_os, AtFlags::empty()) {
+                Ok(()) => {
+                    if entry.kind == "file" {
+                        acc.files_deleted += 1;
+                        let blocks = entry.blocks.saturating_mul(512);
+                        if nlink_of(&st) <= 1 {
+                            acc.freed = acc.freed.saturating_add(blocks);
+                        } else {
+                            acc.shared = acc.shared.saturating_add(blocks);
+                        }
+                    } else {
+                        acc.symlinks_deleted += 1;
+                    }
+                }
+                Err(e) if e == Errno::NOENT => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "DIR_CHANGED",
+                        "对象在删除时消失".to_string(),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+                Err(e) if e == Errno::ACCESS || e == Errno::PERM => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "PERMISSION_DENIED",
+                        "没有权限删除文件".to_string(),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+                Err(e) => {
+                    return mk(
+                        &acc,
+                        OutcomeStatus::PartiallyCompleted,
+                        "FAILED",
+                        format!("删除文件失败: {e}"),
+                        remaining_of(&acc, selected_files),
+                        false,
+                    )
+                }
+            }
+        }
+    }
+    let deleted = acc.files_deleted + acc.symlinks_deleted;
+    DeleteOutcome {
+        status: OutcomeStatus::Completed,
+        reason_code: Some("COMPLETED".to_string()),
+        reason: Some(format!("已清理 {deleted} 个文件")),
+        freed_bytes: acc.freed,
+        shared_hardlink_bytes: acc.shared,
+        files_deleted: deleted,
+        files_remaining: selected_files.saturating_sub(deleted),
+        cancelled: false,
+    }
 }
 
 /// Delete a tree only if its identity and exact snapshot still match.

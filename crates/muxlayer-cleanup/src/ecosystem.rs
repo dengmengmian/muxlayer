@@ -599,6 +599,12 @@ fn make_tree_asset(
         command_action: None,
         command_cache_path: None,
         toolchain_pin: None,
+        unit_roots: Vec::new(),
+        units: Vec::new(),
+        residual_unknown_bytes: 0,
+        residual_unknown_files: 0,
+        residual_protected_bytes: 0,
+        residual_protected_files: 0,
     }
 }
 
@@ -1242,6 +1248,12 @@ fn global_asset(
         command_action: (action != "tree_delete").then(|| action.to_string()),
         command_cache_path: (action != "tree_delete").then(|| display_path(path)),
         toolchain_pin: None,
+        unit_roots: Vec::new(),
+        units: Vec::new(),
+        residual_unknown_bytes: 0,
+        residual_unknown_files: 0,
+        residual_protected_bytes: 0,
+        residual_protected_files: 0,
     }
 }
 

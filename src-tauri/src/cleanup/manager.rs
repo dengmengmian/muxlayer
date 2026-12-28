@@ -1327,10 +1327,10 @@ impl CleanupManager {
         let live_cargo_verified =
             muxlayer_cleanup::rustmod::is_verified_cargo_version(&live_cargo_version);
         let has_rust_items = !plan.items.is_empty()
-            || plan
-                .asset_items
-                .iter()
-                .any(|i| i.candidate.kind == "rust_profile_artifacts");
+            || plan.asset_items.iter().any(|i| {
+                i.candidate.kind == "rust_profile_artifacts"
+                    || i.candidate.kind == "rust_build_artifacts"
+            });
         let cargo_verified = !has_rust_items
             || (live_cargo_verified
                 && plan
@@ -1340,7 +1340,10 @@ impl CleanupManager {
                 && plan
                     .asset_items
                     .iter()
-                    .filter(|i| i.candidate.kind == "rust_profile_artifacts")
+                    .filter(|i| {
+                        i.candidate.kind == "rust_profile_artifacts"
+                            || i.candidate.kind == "rust_build_artifacts"
+                    })
                     .all(|i| {
                         i.candidate
                             .cargo_version

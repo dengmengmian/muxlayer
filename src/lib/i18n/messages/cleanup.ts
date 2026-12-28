@@ -985,6 +985,14 @@ export const cleanup: MessageTable = {
     "Profile 构建产物（deps / fingerprint / build）",
     "Profile build output (deps / fingerprint / build)",
   ],
+  "cleanup.rust.kind.unit_artifacts": [
+    "已验证的构建单元产物",
+    "Verified build units",
+  ],
+  "cleanup.rust.unit_row_name": [
+    "已验证构建产物 · {n} 个构建单元",
+    "Verified build artifacts · {n} build units",
+  ],
   "cleanup.rust.stale_bundle": ["满足保留期", "Stale"],
   "cleanup.rust.mode_label": ["Rust 清理模式", "Rust cleanup mode"],
   "cleanup.rust.mode.light": ["轻量", "Light"],
@@ -1000,8 +1008,8 @@ export const cleanup: MessageTable = {
     "Selects stale profile build artifacts and incremental caches older than the retention window.",
   ],
   "cleanup.rust.mode_desc.full": [
-    "选择整个 Profile 的可再生构建产物（不含最终二进制、未知文件与用户文件）；下一次构建需要重新编译。",
-    "Selects all regenerable artifacts of the profile (never final binaries, unknown or user files); the next build must recompile.",
+    "选择整个 Profile 中通过归属校验的构建产物（按构建单元逐个校验；未归属文件、受保护内容与最终二进制保持不动）；下一次构建需要重新编译。",
+    "Selects all ownership-verified artifacts of the profile (validated per build unit; unattributed files, protected content and final binaries stay untouched); the next build must recompile.",
   ],
   "cleanup.rust.mode_desc.custom": [
     "手动勾选任意可清理对象；不会自动展开其他候选项。",

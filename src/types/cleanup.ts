@@ -21,6 +21,7 @@ export type RowStatus =
 export type RowKind =
   | "incremental_unit"
   | "profile_artifacts"
+  | "unit_artifacts"
   | "fingerprint"
   | "deps"
   | "build"
@@ -79,6 +80,7 @@ export interface RustRow {
   defaultSelected: boolean;
   cleanupMode: string;
   requiresRebuild: boolean;
+  unitCount?: number;
 }
 
 export interface RustProfile {
@@ -153,6 +155,9 @@ export interface AssetView {
   recovery: string;
   evidence: string[];
   commandAction: string | null;
+  unitCount?: number;
+  residualUnknownBytes?: number;
+  residualProtectedBytes?: number;
 }
 
 export interface GlobalCacheInfo {
@@ -621,6 +626,8 @@ export function formatAssetKindLabel(kind: string): string {
   switch (kind) {
     case "rust_profile_artifacts":
       return "Rust build artifacts";
+    case "rust_build_artifacts":
+      return "Rust verified build units";
     case "node_modules":
       return "Node.js node_modules";
     case "node_cache":

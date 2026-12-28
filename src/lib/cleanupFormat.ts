@@ -438,6 +438,25 @@ export function localizeBackendText(text: string, locale: string): string {
       "Project has rust-toolchain config and may use another toolchain; pinned to the current toolchain for read-only analysis — no auto switch/install, cleanup disabled",
     "Cargo Profile 生成的 deps/.fingerprint/build 目录":
       "Cargo profile-generated deps/.fingerprint/build directories",
+    "Cargo .fingerprint 构建单元：哈希与目标名和 deps 产物交叉校验":
+      "Cargo .fingerprint build units: hash and target name cross-checked against deps artifacts",
+    "deps 产物格式/对象头/dSYM 结构校验；未归属文件逐个保留":
+      "deps format / object header / dSYM structure checks; every unattributed file is kept",
+    "cdylib/staticlib 增量对象须为有效目标文件且包含与文件名一致的内置 CGU 路径标识及项目工作区路径":
+      "cdylib/staticlib incremental objects must be valid relocatable objects carrying an internal CGU path marker matching the filename and the project workspace path",
+    "下一次 Cargo 构建将重新编译已验证构建单元；未归属文件与受保护内容保持不动":
+      "The next Cargo build recompiles verified build units; unattributed and protected content stays untouched",
+    "未归属文件": "Unattributed files",
+    "符号链接/特殊文件": "Symlinks / special files",
+    "子目录": "Subdirectory",
+    "dSYM-无法归属": "dSYM (unattributed)",
+    "哈希未匹配 .fingerprint": "Hash not in .fingerprint",
+    "非目录条目": "Non-directory entry",
+    "无法归属的构建目录": "Unattributed build dir",
+    "符号链接越界的构建目录": "Build dir with escaping symlink",
+    "无法确认的指纹目录": "Unrecognized fingerprint dirs",
+    "指纹目录命中保护规则": "Fingerprint dir matches protection rule",
+    "增量对象命中保护规则": "Incremental object matches protection rule",
     "目录为空，无法确认构建产物归属":
       "Directory is empty — artifact ownership cannot be confirmed",
     "工作树已移除，关联分支已保留":
@@ -661,7 +680,29 @@ export function localizeBackendText(text: string, locale: string): string {
       /^项目包含 rust-toolchain 配置，但无法确认当前固定工具链；为避免触发工具链切换\/安装，跳过探测$/,
       "Project has rust-toolchain config but the pinned toolchain cannot be confirmed; probe skipped to avoid toolchain switching/installation",
     ],
+    [
+      /^已验证 (\d+) 个 Cargo 构建单元（(\d+) 个文件，(.+?)，可按单元清理；未归属内容保持不动）$/,
+      "Verified $1 Cargo build units ($2 files, $3; cleaned per unit, unattributed content kept)",
+    ],
+    [
+      /^(deps|\.fingerprint|build) 中保留未归属内容 (\d+) 个（(.+?)）：?(.*)$/,
+      "$1 keeps $2 unattributed items ($3): $4",
+    ],
+    [
+      /^保留受保护内容 (\d+) 个（(.+?)）$/,
+      "Kept $1 protected items ($2)",
+    ],
+    [
+      /^保留未通过对象内部标识校验的增量对象 (\d+) 个（(.+?)）$/,
+      "Kept $1 incremental objects that failed internal provenance validation ($2)",
+    ],
   ];
+  if (s.startsWith("无法整体清理：")) {
+    return (
+      "Whole-profile cleanup blocked: " +
+      localizeBackendText(s.slice("无法整体清理：".length), locale)
+    );
+  }
   for (const [re, rep] of rules) {
     if (re.test(s)) {
       s = s.replace(re, rep);
