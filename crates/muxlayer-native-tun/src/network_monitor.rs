@@ -36,7 +36,10 @@ impl NativeNetworkMonitor {
             on_change();
         });
         #[cfg(not(target_os = "macos"))]
-        let inner = ();
+        let inner = {
+            let _ = (on_change, counter);
+            ()
+        };
         Self { inner, events }
     }
 

@@ -619,6 +619,7 @@ static void mux_transparent_host_reply_status(MuxTransparentCallback callback,
                                                NETransparentProxyManager * _Nullable manager,
                                                NETunnelProviderSession * _Nullable session,
                                                NSError * _Nullable error) {
+    (void)embeddedTeam;
     NSMutableDictionary *payload = [@{
         @"host_bundle_id": mux_host_bundle_id(),
         @"extension_bundle_id": extensionId,

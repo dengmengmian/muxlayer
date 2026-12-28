@@ -92,6 +92,8 @@ fn sync_parent(path: &Path) {
             let _ = dir.sync_all();
         }
     }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn temp_path(dest: &Path) -> PathBuf {

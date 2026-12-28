@@ -527,10 +527,12 @@ impl SessionManager {
                     ),
                 )
             })?;
+            #[cfg(unix)]
             let nonce = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|value| value.as_nanos())
                 .unwrap_or(0);
+            #[cfg(unix)]
             let probe = parent.join(format!(
                 ".journal-writable-probe-{}-{nonce}",
                 self.owner_pid

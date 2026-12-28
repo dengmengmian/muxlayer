@@ -288,32 +288,6 @@ mod imp {
         json!({"ok": false, "error": "platform_unsupported"})
     }
 
-    fn tun_unsupported_status() -> Value {
-        json!({
-            "ok": false,
-            "error": "platform_unsupported",
-            "provider": "packet_tunnel",
-            "embedded": false,
-            "host_entitlement": false,
-            "activation_state": "unsupported_platform",
-            "configured": false,
-            "enabled": false,
-            "connection_state": "unsupported_platform",
-        })
-    }
-
-    pub async fn tun_status(_extension_id: &str) -> Value {
-        tun_unsupported_status()
-    }
-
-    pub async fn tun_activate(_extension_id: &str) -> Value {
-        json!({"ok": false, "error": "platform_unsupported"})
-    }
-
-    pub async fn tun_start(_extension_id: &str, _options: &Value) -> Value {
-        json!({"ok": false, "error": "platform_unsupported"})
-    }
-
     pub async fn tun_stop(_extension_id: &str) -> Value {
         json!({"ok": false, "error": "platform_unsupported"})
     }

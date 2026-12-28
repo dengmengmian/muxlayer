@@ -254,6 +254,7 @@ impl NetworkSnapshot {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn bounded_push<T>(values: &mut Vec<T>, value: T, limit: usize) {
     if values.len() < limit {
         values.push(value);

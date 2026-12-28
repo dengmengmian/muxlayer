@@ -71,6 +71,8 @@ fn atomic_write(path: &Path, contents: &str, mode: u32) -> Result<(), String> {
     }
     let temporary = target.with_extension(format!("meshvia-tmp-{}", std::process::id()));
     std::fs::write(&temporary, contents).map_err(|error| permission_error(&temporary, error))?;
+    #[cfg(not(unix))]
+    let _ = mode;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

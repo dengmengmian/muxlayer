@@ -15,6 +15,7 @@ use meshvia_types::{ErrorCode, MeshError};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "com.meshvia.app.gateway";
 const MAX_REFERENCE: usize = 256;
 

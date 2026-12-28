@@ -1579,6 +1579,7 @@ fn commit_staged_config(path: &Path, before: Option<&[u8]>, staged: &[u8]) -> Re
         .with_suggestion("Re-open the page and retry after the other change is finished."));
     }
     if let Some(parent) = path.parent() {
+        #[cfg(unix)]
         let created = !parent.exists();
         std::fs::create_dir_all(parent).map_err(|error| {
             AppError::new(

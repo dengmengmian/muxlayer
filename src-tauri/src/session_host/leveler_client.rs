@@ -3,6 +3,8 @@
 //! 一次命令一条连接。Subscribe 在 ack 之后占住连接，只读事件。
 //! 命令是否可以重试由调用方决定：这里不会自动再发一帧。
 
+#![cfg_attr(not(unix), allow(unused_imports))]
+
 use std::path::Path;
 use std::time::Duration;
 

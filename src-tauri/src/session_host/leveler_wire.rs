@@ -4,6 +4,8 @@
 //! 大端 u32 长度 + `{protocol, body, capabilities}`。
 //! 不依赖 CodeLeveler 仓库。未知字段留在 JSON 里，不拒绝。
 
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 

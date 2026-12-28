@@ -15,108 +15,6 @@ pub struct RouteProfile {
     pub updated_at: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_route_profile_serde() {
-        let profile = RouteProfile {
-            id: "rp1".to_string(),
-            name: "Default".to_string(),
-            input_protocol: "openai_responses".to_string(),
-            mode: "manual".to_string(),
-            selection_strategy: "priority".to_string(),
-            active_provider_id: Some("p1".to_string()),
-            enabled: true,
-            is_default: true,
-            created_at: "2024-01-01".to_string(),
-            updated_at: "2024-01-01".to_string(),
-        };
-        let json = serde_json::to_string(&profile).unwrap();
-        assert!(json.contains("Default"));
-        let de: RouteProfile = serde_json::from_str(&json).unwrap();
-        assert_eq!(de.id, "rp1");
-        assert!(de.is_default);
-    }
-
-    #[test]
-    fn test_route_profile_view_serde() {
-        let view = RouteProfileView {
-            id: "rp1".to_string(),
-            name: "Default".to_string(),
-            input_protocol: "openai_responses".to_string(),
-            mode: "manual".to_string(),
-            selection_strategy: "priority".to_string(),
-            active_provider_id: Some("p1".to_string()),
-            active_provider_name: Some("OpenAI".to_string()),
-            enabled: true,
-            is_default: false,
-            providers_count: 2,
-            created_at: "2024-01-01".to_string(),
-            updated_at: "2024-01-01".to_string(),
-            primary_provider_id: Some("p1".to_string()),
-            primary_provider_name: Some("OpenAI".to_string()),
-            in_effect: false,
-            not_in_effect_reason: Some(RouteNotInEffectReason::NotDefault),
-            version: "v".to_string(),
-        };
-        let json = serde_json::to_string(&view).unwrap();
-        let de: RouteProfileView = serde_json::from_str(&json).unwrap();
-        assert_eq!(de.providers_count, 2);
-    }
-
-    #[test]
-    fn test_create_route_profile_input_serde() {
-        let input = CreateRouteProfileInput {
-            name: "New".to_string(),
-            input_protocol: "openai_responses".to_string(),
-            mode: Some("failover".to_string()),
-        };
-        let json = serde_json::to_string(&input).unwrap();
-        let de: CreateRouteProfileInput = serde_json::from_str(&json).unwrap();
-        assert_eq!(de.mode, Some("failover".to_string()));
-    }
-
-    #[test]
-    fn test_add_provider_to_route_input_serde() {
-        let input = AddProviderToRouteInput {
-            priority: Some(1),
-            model_override: Some("gpt-4o".to_string()),
-            cooldown_seconds: Some(300),
-            failover_on_status_codes: Some("[429,500]".to_string()),
-            failover_on_error_keywords: Some("[\"timeout\"]".to_string()),
-            routing_conditions: Some(r#"{"has_images":true}"#.to_string()),
-        };
-        let json = serde_json::to_string(&input).unwrap();
-        let de: AddProviderToRouteInput = serde_json::from_str(&json).unwrap();
-        assert_eq!(de.cooldown_seconds, Some(300));
-    }
-
-    #[test]
-    fn test_provider_runtime_status_serde() {
-        let status = ProviderRuntimeStatus {
-            provider_id: "p1".to_string(),
-            available: true,
-            consecutive_failures: 0,
-            last_error: None,
-            last_error_code: None,
-            last_error_at: None,
-            cooldown_until: None,
-            quota_exhausted: false,
-            last_probe_ok: None,
-            last_probe_at: None,
-            last_probe_latency_ms: None,
-            last_probe_error: None,
-            updated_at: "2024-01-01".to_string(),
-        };
-        let json = serde_json::to_string(&status).unwrap();
-        let de: ProviderRuntimeStatus = serde_json::from_str(&json).unwrap();
-        assert!(de.available);
-        assert!(!de.quota_exhausted);
-    }
-}
-
 /// 线路当前不处理请求的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -310,4 +208,106 @@ pub struct RouteProfileStats {
     /// 用了 Token 但没有价格的次数；大于 0 时 `cost` 只是已知部分。
     #[serde(default)]
     pub unpriced_count: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_route_profile_serde() {
+        let profile = RouteProfile {
+            id: "rp1".to_string(),
+            name: "Default".to_string(),
+            input_protocol: "openai_responses".to_string(),
+            mode: "manual".to_string(),
+            selection_strategy: "priority".to_string(),
+            active_provider_id: Some("p1".to_string()),
+            enabled: true,
+            is_default: true,
+            created_at: "2024-01-01".to_string(),
+            updated_at: "2024-01-01".to_string(),
+        };
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(json.contains("Default"));
+        let de: RouteProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(de.id, "rp1");
+        assert!(de.is_default);
+    }
+
+    #[test]
+    fn test_route_profile_view_serde() {
+        let view = RouteProfileView {
+            id: "rp1".to_string(),
+            name: "Default".to_string(),
+            input_protocol: "openai_responses".to_string(),
+            mode: "manual".to_string(),
+            selection_strategy: "priority".to_string(),
+            active_provider_id: Some("p1".to_string()),
+            active_provider_name: Some("OpenAI".to_string()),
+            enabled: true,
+            is_default: false,
+            providers_count: 2,
+            created_at: "2024-01-01".to_string(),
+            updated_at: "2024-01-01".to_string(),
+            primary_provider_id: Some("p1".to_string()),
+            primary_provider_name: Some("OpenAI".to_string()),
+            in_effect: false,
+            not_in_effect_reason: Some(RouteNotInEffectReason::NotDefault),
+            version: "v".to_string(),
+        };
+        let json = serde_json::to_string(&view).unwrap();
+        let de: RouteProfileView = serde_json::from_str(&json).unwrap();
+        assert_eq!(de.providers_count, 2);
+    }
+
+    #[test]
+    fn test_create_route_profile_input_serde() {
+        let input = CreateRouteProfileInput {
+            name: "New".to_string(),
+            input_protocol: "openai_responses".to_string(),
+            mode: Some("failover".to_string()),
+        };
+        let json = serde_json::to_string(&input).unwrap();
+        let de: CreateRouteProfileInput = serde_json::from_str(&json).unwrap();
+        assert_eq!(de.mode, Some("failover".to_string()));
+    }
+
+    #[test]
+    fn test_add_provider_to_route_input_serde() {
+        let input = AddProviderToRouteInput {
+            priority: Some(1),
+            model_override: Some("gpt-4o".to_string()),
+            cooldown_seconds: Some(300),
+            failover_on_status_codes: Some("[429,500]".to_string()),
+            failover_on_error_keywords: Some("[\"timeout\"]".to_string()),
+            routing_conditions: Some(r#"{"has_images":true}"#.to_string()),
+        };
+        let json = serde_json::to_string(&input).unwrap();
+        let de: AddProviderToRouteInput = serde_json::from_str(&json).unwrap();
+        assert_eq!(de.cooldown_seconds, Some(300));
+    }
+
+    #[test]
+    fn test_provider_runtime_status_serde() {
+        let status = ProviderRuntimeStatus {
+            provider_id: "p1".to_string(),
+            available: true,
+            consecutive_failures: 0,
+            last_error: None,
+            last_error_code: None,
+            last_error_at: None,
+            cooldown_until: None,
+            quota_exhausted: false,
+            last_probe_ok: None,
+            last_probe_at: None,
+            last_probe_latency_ms: None,
+            last_probe_error: None,
+            updated_at: "2024-01-01".to_string(),
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        let de: ProviderRuntimeStatus = serde_json::from_str(&json).unwrap();
+        assert!(de.available);
+        assert!(!de.quota_exhausted);
+    }
 }

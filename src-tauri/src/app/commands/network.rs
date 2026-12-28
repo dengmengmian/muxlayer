@@ -1607,6 +1607,7 @@ async fn tun_host_status() -> serde_json::Value {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn merge_json_fields(payload: &mut serde_json::Value, fields: &serde_json::Value) {
     if let (Some(target), Some(extra)) = (payload.as_object_mut(), fields.as_object()) {
         for (key, value) in extra {

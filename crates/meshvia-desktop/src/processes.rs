@@ -5,6 +5,8 @@
 //! be signalled, PID 0/1 and MeshVia itself are protected, and the caller must
 //! pass the exact PID it confirmed in the UI.
 
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use meshvia_types::{ErrorCode, MeshError};

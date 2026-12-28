@@ -308,6 +308,7 @@ pub fn watchdog_heartbeat_path(journal: &Path) -> PathBuf {
     journal.with_extension("watchdog-heartbeat")
 }
 
+#[cfg(any(unix, test))]
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -322,6 +323,8 @@ pub fn write_watchdog_heartbeat(
     journal: &Path,
     deadline_epoch: Option<u64>,
 ) -> Result<(), MeshError> {
+    #[cfg(not(unix))]
+    let _ = deadline_epoch;
     let path = watchdog_heartbeat_path(journal);
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
@@ -345,10 +348,12 @@ pub fn write_watchdog_heartbeat(
             )
         })?;
     }
+    #[cfg(unix)]
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
+    #[cfg(unix)]
     let tmp = path.with_file_name(format!(
         ".{}.{}.{nonce}.tmp",
         path.file_name()

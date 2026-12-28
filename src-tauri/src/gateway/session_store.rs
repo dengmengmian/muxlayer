@@ -90,6 +90,7 @@ where
 fn open_l2() -> Option<rusqlite::Connection> {
     let path = l2_path();
     let parent = path.parent()?;
+    #[cfg(unix)]
     let dir_created = !parent.exists();
     let _ = std::fs::create_dir_all(parent);
     #[cfg(unix)]

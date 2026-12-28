@@ -6,6 +6,8 @@
 //! 三件事分开：重连只恢复订阅；打开会话可能启动 Runtime，但不执行任务；
 //! 继续任务才会执行。每条会改变会话的命令都先登记进台账再发送。
 
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

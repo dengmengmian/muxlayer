@@ -13,7 +13,9 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+#[cfg(any(unix, test))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use meshvia_types::{ErrorCode, MeshError};
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,7 @@ pub const HEALTH_ROLLBACK_ESCALATION_GRACE_MS: u64 = 6_000;
 const DNS_PORT: u16 = 53;
 const MAX_DNS_RESPONSE: usize = 2_048;
 
+#[cfg(any(unix, test))]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,6 +309,7 @@ fn is_virtual_tun_dns(address: IpAddr) -> bool {
 /// service resolvers listed below it are fallbacks that do not answer the
 /// system path in practice. Probe only the virtual resolver(s) in that case,
 /// otherwise a healthy physical fallback would mask a broken TUN DNS path.
+#[cfg(any(target_os = "macos", test))]
 fn system_dns_servers(servers: &[IpAddr]) -> Vec<IpAddr> {
     let virtual_servers: Vec<IpAddr> = servers
         .iter()
@@ -384,6 +388,7 @@ fn parse_scutil_dns_for_interface(text: &str, physical_interface: Option<&str>) 
     }
 }
 
+#[cfg(target_os = "macos")]
 fn run_bounded_command(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
@@ -562,6 +567,8 @@ pub struct WatchdogHealthStatus {
 }
 
 pub fn write_health_status(journal: &Path, status: &WatchdogHealthStatus) -> Result<(), MeshError> {
+    #[cfg(not(unix))]
+    let _ = status;
     let path = health_state_path(journal);
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
@@ -582,7 +589,9 @@ pub fn write_health_status(journal: &Path, status: &WatchdogHealthStatus) -> Res
             )
         })?;
     }
+    #[cfg(unix)]
     let nonce = now_ms();
+    #[cfg(unix)]
     let tmp = path.with_file_name(format!(
         ".{}.{}.{nonce}.tmp",
         path.file_name()

@@ -6,6 +6,8 @@
 //! the live machine. Observation is read-only: nothing here changes routes,
 //! DNS, proxies, firewalls or other VPN processes.
 
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;

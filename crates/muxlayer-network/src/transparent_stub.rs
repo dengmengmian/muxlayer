@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{NetworkError, NetworkResult};
-use crate::service::{TransparentBridgeHandle, TransparentBridgeInfo, TransparentBridgeSnapshot};
+use crate::service::{TransparentBridgeHandle, TransparentBridgeSnapshot};
 
 pub const TRANSPARENT_IPC_VERSION: u16 = 1;
 pub const DEFAULT_TRANSPARENT_PEER_REQUIREMENT: &str = "identifier \"com.mengmian.agentgate.transparent\" and anchor apple generic and certificate leaf[subject.OU] = \"2X563CM9Y5\"";
@@ -67,6 +67,11 @@ pub(crate) async fn stop_bridge(handle: TransparentBridgeHandle) {
         .is_err()
     {
         task.abort();
+    }
+    let _ = std::fs::remove_file(&handle.socket_path);
+    let _ = std::fs::remove_file(&handle.token_path);
+    if let Some(dir) = handle.cleanup_dir.as_deref() {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 

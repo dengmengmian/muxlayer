@@ -5,6 +5,8 @@
 //! bounded, read-only observation. A missing name is reported as unknown; it
 //! is never guessed from a destination or a rule.
 
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
