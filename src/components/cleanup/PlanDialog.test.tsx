@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderWithProviders } from "@/components/test-utils";
 import type { ExecutionResultView, PlanView } from "@/types/cleanup";
@@ -12,6 +12,8 @@ const plan: PlanView = {
   expiresAtMs: 2,
   confirmToken: "token",
   items: [],
+  assetItems: [],
+  worktreeItems: [],
   skipped: [],
   totals: { itemCount: 2, freedBytes: 8 },
 };
@@ -26,6 +28,7 @@ const result: ExecutionResultView = {
       candidateId: "c1",
       projectId: "p1",
       projectName: "demo",
+      itemKind: "rust_incremental",
       profileLabel: "debug",
       triple: null,
       unitPath: "/tmp/demo/a",
@@ -44,6 +47,7 @@ const result: ExecutionResultView = {
       candidateId: "c2",
       projectId: "p1",
       projectName: "demo",
+      itemKind: "rust_incremental",
       profileLabel: "debug",
       triple: null,
       unitPath: "/tmp/demo/b",
@@ -68,6 +72,7 @@ const result: ExecutionResultView = {
     blocked: 0,
     failed: 0,
     cancelled: 0,
+    interrupted: 0,
     deletedCount: 2,
     freedBytes: 36,
     plannedBytes: 128,
@@ -113,5 +118,96 @@ describe("PlanDialog result", () => {
     const completedCard = screen.getByText("Completed items").parentElement;
     expect(completedCard?.textContent).toContain("1");
     expect(screen.getByText("1 partially completed")).toBeTruthy();
+  });
+});
+
+const worktreePlan: PlanView = {
+  id: "plan-wt",
+  scanId: "scan-1",
+  createdAtMs: 1,
+  expiresAtMs: 2,
+  confirmToken: "token",
+  items: [],
+  assetItems: [
+    {
+      candidateId: "a1",
+      projectId: "p1",
+      projectName: "web",
+      ecosystem: "node",
+      kind: "node_modules",
+      scope: "project",
+      displayName: "node_modules",
+      path: "/tmp/web/node_modules",
+      allocatedBytes: 4096,
+      reclaimableBytes: 4096,
+      sharedHardlinkBytes: 0,
+      files: 10,
+      newestMtimeMs: 1,
+      risk: "medium",
+      requiresRebuild: false,
+      requiresReinstall: true,
+      requiresNetwork: true,
+      recovery: "Need to reinstall dependencies",
+      evidence: ["发现 package.json"],
+    },
+  ],
+  worktreeItems: [
+    {
+      worktreeId: "w1",
+      action: "remove",
+      projectId: "p1",
+      repoRoot: "/tmp/repo",
+      repoName: "repo",
+      path: "/tmp/feature",
+      name: "feature",
+      branch: "feature",
+      head: "1234567890abcdef",
+      baseRef: "main",
+      integrationEvidence: "ancestry integrated",
+      totalBytes: 2048,
+      reclaimableBytes: 2048,
+      activeState: "managed_idle",
+      branchPreserved: true,
+    },
+  ],
+  skipped: [],
+  totals: { itemCount: 2, freedBytes: 6144 },
+};
+
+describe("PlanDialog high-risk worktree confirmation", () => {
+  beforeEach(() => {
+    localStorage.setItem("agentgate_locale", "en");
+    useCleanup.setState({
+      planDialogOpen: true,
+      plan: worktreePlan,
+      result: null,
+      executing: false,
+      planBusy: false,
+      progress: null,
+      planError: null,
+    });
+  });
+  afterEach(() => {
+    useCleanup.setState({
+      planDialogOpen: false,
+      plan: null,
+      result: null,
+      executing: false,
+    });
+    localStorage.removeItem("agentgate_locale");
+  });
+
+  it("shows asset/worktree evidence and requires explicit acknowledgement", () => {
+    renderWithProviders(<PlanDialog />);
+    expect(screen.getByText(/web · node_modules/)).toBeTruthy();
+    expect(screen.getByText(/repo · feature/)).toBeTruthy();
+    expect(screen.getByText(/Branch feature/)).toBeTruthy();
+    const confirm = screen.getByRole("button", {
+      name: "Remove 1 worktrees, keep branches",
+    });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    const ack = screen.getByRole("checkbox");
+    fireEvent.click(ack);
+    expect((confirm as HTMLButtonElement).disabled).toBe(false);
   });
 });

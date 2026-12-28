@@ -252,6 +252,8 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
         keep_days: 0,
         now_ms,
         scan_concurrency: 2,
+        active_tasks: Vec::new(),
+        global_cache_env: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, ScanState::Completed);

@@ -255,16 +255,21 @@ export function localizeBackendText(text: string, locale: string): string {
     "incremental 下的未知文件，保留": "Unknown file under incremental — kept",
     "incremental 不是普通目录（符号链接等），保留":
       "incremental is not a regular directory (symlink etc.) — kept",
+    "最终二进制，保留（不清理候选二进制）":
+      "Final binary — kept (candidate binaries are never deleted)",
     "最终二进制，保留（R1 不清理候选二进制）":
-      "Final binary — kept (R1 never deletes candidate binaries)",
-    "构建产物附随文件，保留（R1 仅清理增量缓存）":
-      "Build metadata file — kept (R1 cleans incremental cache only)",
+      "Final binary — kept (candidate binaries are never deleted)",
+    "构建产物附随文件，保留（不清理根目录 .d 文件）":
+      "Build metadata file — root .d files are kept",
+    "构建产物附随文件，保留（R1 仅清理增量缓存）": "Build metadata file — kept",
     "未知文件，保留": "Unknown file — kept",
     "未知目录，保留": "Unknown directory — kept",
     "符号链接或特殊文件，保留": "Symlink or special file — kept",
-    "仅统计，R1 不清理": "Statistics only — not cleaned in R1",
-    "R1 仅支持 Rust 增量缓存清理，当前项目仅统计占用":
-      "R1 only cleans Rust incremental cache; this project is statistics only",
+    "仅统计，当前版本不清理": "Statistics only — not cleaned in this version",
+    "仅统计，R1 不清理": "Statistics only — not cleaned",
+    "未发现可自动清理的项目级产物（或归属/状态未确认）":
+      "No auto-cleanable project artifacts found (or ownership/state unconfirmed)",
+    "R1 仅支持 Rust 增量缓存清理，当前项目仅统计占用": "Statistics only",
     "部分目录无法访问，占用统计可能不完整":
       "Some directories were inaccessible; usage may be incomplete",
     "路径不是有效 UTF-8，暂不清理":
@@ -296,10 +301,226 @@ export function localizeBackendText(text: string, locale: string): string {
       "Integration unknown (git command failed or timed out)",
     "无法确认合并状态（git merge-base 失败）":
       "Integration unknown (git merge-base failed)",
+    "存在 .yarn 目录；不触碰版本控制的缓存/PnP 文件":
+      "A .yarn directory exists; version-controlled cache/PnP files are never touched",
+    "发现 {}": "Found {}",
+    "包含未知子目录 {}": "Contains unknown subdirectory {}",
+    "包含非字节码文件 {}": "Contains non-bytecode file {}",
+    "项目级已知缓存目录 {}": "Known project cache directory {}",
+    "检测到 {}，保留整个缓存目录":
+      "Detected {} — the whole cache directory is kept",
+    "保留；不直接清空 ~/.cargo，不删除 Cargo 配置、凭据或工具链":
+      "Kept; ~/.cargo is never cleared wholesale, and Cargo config, credentials or toolchains are not deleted",
+    "工具重新构建时自动生成缓存；源代码与 dist/build 不在此范围":
+      "Regenerated automatically on rebuild; source and dist/build are out of scope",
+    "检测到 editable/.pth 安装；重建环境后可能需要重新安装本地项目":
+      "Editable/.pth install detected; local packages may need reinstalling after recreating the environment",
+    "需要联网重新下载 Electron 二进制":
+      "Network access is needed to download Electron binaries again",
+    "重新打包 Electron 项目时会重新下载":
+      "Downloaded again when packaging the Electron project",
+    "检测到 Electron 项目；签名证书与打包产物不在此清理范围":
+      "Electron project detected; signing certificates and packaging outputs are out of scope",
+    "下一次 go build/test 需要重新编译，自动恢复":
+      "Next go build/test recompiles automatically",
+    "官方 go clean -cache；仅编译/测试缓存，不涉及源码与模块缓存":
+      "Official go clean -cache; build/test cache only, not source or module cache",
+    "保留；不执行 go clean -modcache":
+      "Kept; go clean -modcache is not executed",
+    "无法解析 GOCACHE": "Could not resolve GOCACHE",
+    "不会清理 GOMODCACHE、GOPATH/bin 或项目 vendor":
+      "GOMODCACHE, GOPATH/bin and project vendor are not cleaned",
+    "仅删除下载缓存目录本身，不触碰项目 node_modules 与打包输出":
+      "Only the download cache directory itself is deleted; project node_modules and packaging outputs are untouched",
+    "保留；可通过 npm 官方缓存校验/维护命令处理":
+      "Kept; use official npm cache verify/maintenance commands instead",
+    "缺少 package.json，归属不完整":
+      "package.json missing — ownership incomplete",
+    "未发现 package.json，无法确认依赖归属":
+      "No package.json found — dependency ownership cannot be confirmed",
+    "项目含 Package.swift 与 .build": "Project has Package.swift and .build",
+    "官方 pip cache purge；仅 wheel/http 缓存，不涉及虚拟环境":
+      "Official pip cache purge; wheel/http cache only, not virtual environments",
+    "当前默认 pnpm 解析到其他 Store 版本；此目录可能被项目 packageManager 使用，仅只读统计":
+      "The default pnpm resolves to a different store version; this directory may be used by a project's packageManager — read-only statistics",
+    "保留；如需维护请使用对应版本 pnpm 官方命令":
+      "Kept; use the matching pnpm version's official command if maintenance is needed",
+    "无法确认 pnpm Store 路径": "Could not confirm the pnpm store path",
+    "官方 prune 只移除未被引用内容；估算值为整个 Store 上界":
+      "Official prune only removes unreferenced content; the estimate is an upper bound for the whole store",
+    "被 prune 的包在离线安装时需重新下载":
+      "Pruned packages must be re-downloaded for offline installs",
+    "不触碰虚拟环境、系统 Python 与项目源码":
+      "Virtual environments, system Python and project source are untouched",
+    "缺少 pyvenv.cfg，不能确认是 Python 虚拟环境":
+      "pyvenv.cfg missing — cannot confirm this is a Python virtual environment",
+    "缺少 pyvenv.cfg": "pyvenv.cfg missing",
+    "可能包含私有 Registry / 私有 Git 依赖，离线与恢复影响未隔离验证":
+      "May contain private registry or private Git dependencies; offline and recovery impact has not been verified in isolation",
+    "仅执行官方 store prune（删除无用包）；不会删除项目依赖目录":
+      "Runs only official store prune (removes unused packages); project dependency directories are not deleted",
+    "包含 SwiftPM checkouts 依赖，需保留；请使用 SwiftPM 管理":
+      "Contains SwiftPM checkouts dependencies that must be kept; manage with SwiftPM",
+    "包含 SwiftPM repositories 缓存，归属未验证":
+      "Contains SwiftPM repositories cache; ownership unverified",
+    "保留；可通过 uv 官方缓存命令人工维护":
+      "Kept; maintain manually with official uv cache commands",
+    "离线安装需重新下载 wheel": "Offline installs need to re-download wheels",
+    "未检测到 Yarn 或缓存目录":
+      "No Yarn installation or cache directory detected",
+    保留: "Kept",
+    缺少源目录: "Source directory missing",
+    缓存目录不存在: "Cache directory does not exist",
+    无法读取缓存目录: "Cannot read cache directory",
+    目标为空或不可读取: "Target is empty or unreadable",
+    目录中没有字节码缓存: "No bytecode cache in the directory",
+    路径位于已授权范围之外: "Path is outside the authorized scope",
+    "保留；按项目磁盘分析处理": "Kept; inspect via project disk analysis",
+    全局缓存路径由受控探测解析:
+      "Global cache path resolved by a controlled probe",
+    离线安装可能需要重新下载依赖:
+      "Offline installs may need to re-download dependencies",
+    "工具缓存路径已变化，请重新扫描":
+      "Tool cache path changed — rescan required",
+    全局缓存路径不在允许的清洁白名单内:
+      "Global cache path is not on the cleanup allowlist",
+    "当前环境未启用自动清理，保留离线可恢复性":
+      "Automatic cleanup is not enabled in this environment to preserve offline recoverability",
+    "未发现锁文件：重新安装的版本可能与当前不同":
+      "No lockfile found: reinstalling may produce different versions",
+    "仅下载缓存；不触碰签名证书、安装包和正式应用":
+      "Download cache only; signing certificates, installers and released apps are untouched",
+    "含第三方与私有模块；清理后需重新下载，禁止自动清理":
+      "Contains third-party and private modules; re-download required after cleanup — automatic cleanup disabled",
+    "删除后需重新创建虚拟环境并安装依赖；恢复可能依赖网络":
+      "After deletion, recreate the virtual environment and reinstall dependencies; recovery may need network access",
+    "路径已被排除（{}）": "Path excluded ({})",
+    "无法验证目录结构：{}": "Cannot verify directory layout: {}",
+    "包含受保护内容：{hit}": "Contains protected content: {hit}",
+    "包含受保护内容：{reason}": "Contains protected content: {reason}",
+    "需要重新安装依赖；可能访问网络并受离线/私有源影响":
+      "Dependencies must be reinstalled; may need network access and can be affected by offline/private registries",
+    "Conda 环境，不在虚拟环境清理范围":
+      "Conda environment — out of scope for venv cleanup",
+    "Go 不可用或 GOCACHE 目录不存在":
+      "Go unavailable or GOCACHE directory missing",
+    "pip 会按需重新下载": "pip downloads again on demand",
+    "pip 不可用或缓存目录不存在": "pip unavailable or cache directory missing",
+    "pnpm 链接布局（只删除链接与实际目录，不进入 Store）":
+      "pnpm link layout (only links and real directories are deleted; the store is not entered)",
+    "项目缺少依赖恢复依据（pyproject/requirements/lock），不默认清理":
+      "Project lacks a dependency recovery basis (pyproject/requirements/lock) — not selected by default",
+    "Python 工具会自动重建缓存":
+      "Python tools regenerate this cache automatically",
+    "pyvenv.cfg 缺少 home 信息": "pyvenv.cfg has no home entry",
+    "Store 路径不存在或 pnpm 不可用": "Store path missing or pnpm unavailable",
+    "SwiftPM 需重新解析并构建依赖；有 checkouts 时不会开放清理":
+      "SwiftPM must resolve and build dependencies again; unavailable for cleanup when checkouts exist",
+    "Workspace 根依赖：清理后需在根目录重新安装":
+      "Workspace root dependencies: reinstall at the workspace root after cleanup",
+    "Xcode 正在使用/索引状态与项目关联未能可靠确认；本轮只读":
+      "Xcode in-use/indexing state and project association could not be reliably confirmed; read-only in this round",
+    "Yarn Berry 项目内缓存可能受版本控制，不自动删除":
+      "Yarn Berry in-project cache may be version-controlled — never deleted automatically",
+    "Yarn PnP 项目不自动清理 node_modules":
+      "Yarn PnP projects do not auto-clean node_modules",
+    "无法读取 {}": "Cannot read {}",
+    无法确认虚拟环境: "Cannot confirm virtual environment",
+    "下一次 Cargo 构建将重新编译依赖与构建脚本（耗时取决于依赖规模）":
+      "The next Cargo build recompiles dependencies and build scripts (time depends on dependency size)",
+    "已验证的 Cargo 构建目录/构建锁/增量产物能力组合":
+      "Verified Cargo build-dir / build-lock / artifact capability combination",
+    "未验证的 Cargo 版本/能力组合，仅只读分析":
+      "Unverified Cargo version/capability combination — read-only analysis",
+    "未验证的 Cargo 版本或项目工具链配置，暂不开放 Profile 构建产物清理":
+      "Unverified Cargo version or project toolchain config — profile artifact cleanup disabled",
+    "项目包含 rust-toolchain 配置，可能使用其他工具链；已固定使用当前工具链只读分析，不自动切换/安装工具链，也不开放清理":
+      "Project has rust-toolchain config and may use another toolchain; pinned to the current toolchain for read-only analysis — no auto switch/install, cleanup disabled",
+    "Cargo Profile 生成的 deps/.fingerprint/build 目录":
+      "Cargo profile-generated deps/.fingerprint/build directories",
+    "目录为空，无法确认构建产物归属":
+      "Directory is empty — artifact ownership cannot be confirmed",
+    "工作树已移除，关联分支已保留":
+      "Worktree removed; its branch was preserved",
+    "工作树已不在 Git 注册中，请重新扫描":
+      "Worktree is no longer registered in Git — rescan",
+    "存在 Git ignored 内容（可能包含 .env、密钥或个人文件）；请先仅清理构建产物或保留":
+      "Git ignored content present (may include .env, secrets or personal files); clean build artifacts only or keep the worktree",
+    "分离 HEAD 或无分支信息，不能移除":
+      "Detached HEAD or no branch info — cannot remove",
+    "工作树分支或 HEAD 已变化，请重新扫描":
+      "Worktree branch or HEAD changed — rescan",
+    "无法确认 MuxLayer 活跃任务状态，保守跳过":
+      "Cannot confirm MuxLayer active-task state — skipped conservatively",
+    "主工作树注册不能 prune": "Main worktree registration cannot be pruned",
+    "该注册已锁定，不能 prune": "Registration is locked — cannot prune",
+    "已锁定的工作树不会被 prune": "Locked worktrees are never pruned",
+    "上级目录不存在或不在授权范围，可能为卷未挂载，禁止 prune":
+      "Parent missing or outside authorized scope — volume may be unmounted; prune disabled",
+    "失效的 Worktree 注册记录，不适用移除；请使用注册清理":
+      "Stale worktree registration — not removable; use registration cleanup",
+    "已移除失效的 Worktree 注册记录；其他注册与所有分支保持不变":
+      "Stale registration removed; other registrations and all branches are unchanged",
+    存在冲突文件: "Conflicting files present",
+    工作树已被锁定: "Worktree is locked",
+    主工作树不能移除: "Main worktree cannot be removed",
+    工作树目录不可访问: "Worktree directory unavailable",
+    注册路径不在授权范围: "Registration path outside authorized scope",
+    工作树不在授权扫描范围: "Worktree outside authorized scan scope",
+    同一批次只能操作一个仓库: "Only one repository per batch",
+    "失效注册记录（目录不存在）": "Stale registration (directory missing)",
+    "无法确定基准分支，不能自动移除":
+      "Base branch unknown — cannot auto-remove",
+    "目录仍然存在，不能按失效注册清理":
+      "Directory still exists — cannot prune as stale",
+    "目录仍然存在，不能当作失效注册清理":
+      "Directory still exists — cannot treat as stale registration",
+    "存在未选择的失效注册记录，已全部跳过":
+      "Unselected stale registrations exist — all skipped",
+    "上级目录不存在或不在授权范围，可能为卷未挂载":
+      "Parent missing or outside authorized scope — volume may be unmounted",
+    "工作树已移除并保留分支（命令取消发生在完成后）":
+      "Worktree removed and branch preserved (cancel arrived after completion)",
+    "移除命令被取消，目标状态需重新检查；不会自动重试":
+      "Removal cancelled; target state must be rechecked and is not retried automatically",
+    "疑似已集成（仅内容证据），需人工审查，不能自动移除":
+      "Suspected integrated (content evidence only) — manual review required, cannot auto-remove",
+    "工作树已移除且分支存在，但分支指向已被外部修改；请复核":
+      "Worktree removed and branch exists, but its tip was changed externally — review",
+    "命中保护规则：{reason}": "Matches protection rule: {reason}",
+    "主仓库命中保护规则：{reason}":
+      "Main repository matches protection rule: {reason}",
+    "路径位于外部卷/网络挂载，禁止 prune":
+      "Path is on an external volume/network mount — prune disabled",
+    "路径位于外部卷/网络挂载，可能只是暂时不可用，禁止 prune":
+      "Path is on an external volume/network mount that may be temporarily unavailable — prune disabled",
+    "位于外部卷/网络挂载，可能只是暂时不可用":
+      "On an external volume/network mount that may be temporarily unavailable",
+    "git worktree prune 失败：{msg}": "git worktree prune failed: {msg}",
+    "git worktree remove 失败：{msg}": "git worktree remove failed: {msg}",
+    "MuxLayer 已知活跃任务正在使用该工作树":
+      "A known active MuxLayer task is using this worktree",
+    "prune 命令被取消，结果需重新检查":
+      "Prune cancelled — results must be rechecked",
+    "prune 已执行，但移除后复核失败；请重新扫描检查":
+      "Prune ran, but post-check failed — rescan to verify",
+    "仓库中存在未选择的失效注册；prune 只能按仓库整体执行，已全部跳过":
+      "Unselected stale registrations exist; prune is repository-wide only, so all were skipped",
+    "清理已取消，此工作树未处理":
+      "Cleanup cancelled — this worktree was not processed",
+    复核路径与计划不一致: "Recheck path differs from the plan",
   };
   if (s in exact) return exact[s];
   const rules: [RegExp, string][] = [
     [/^命中保护规则：(.+)$/, "Matches protection rule: $1"],
+    [/^路径已被排除（(.+)）$/, "Path excluded ($1)"],
+    [/^无法验证目录结构：(.+)$/, "Cannot verify directory layout: $1"],
+    [/^发现 (.+)$/, "Found $1"],
+    [/^包含未知子目录 (.+)$/, "Contains unknown subdirectory $1"],
+    [/^包含非字节码文件 (.+)$/, "Contains non-bytecode file $1"],
+    [/^项目级已知缓存目录 (.+)$/, "Known project cache directory $1"],
+    [/^无法确认 (.+) 的源文件$/, "Cannot confirm source file for $1"],
+    [/^包含受保护内容：(.+)$/, "Contains protected content: $1"],
     [/^项目命中保护规则：(.+)$/, "Project matches protection rule: $1"],
     [
       /^构建目录命中保护规则：(.+)$/,
@@ -370,6 +591,7 @@ export interface HistoryItemBreakdown {
   cancelled: number;
   skipped: number;
   failed: number;
+  interrupted: number;
 }
 
 /** Split stored summary counters using per-item statuses so partial/cancelled items
@@ -384,10 +606,12 @@ export function historyItemBreakdown(
 ): HistoryItemBreakdown {
   let partial = 0;
   let cancelled = 0;
+  let interrupted = 0;
   for (const item of items) {
     const s = normalizeStatus(item.status);
     if (s === "partially_completed") partial += 1;
     else if (s === "cancelled") cancelled += 1;
+    else if (s === "interrupted") interrupted += 1;
   }
   const completed = Math.max(0, summary.itemsCompleted - partial);
   const skipped = Math.max(0, summary.itemsSkipped - cancelled);
@@ -396,6 +620,7 @@ export function historyItemBreakdown(
     partial,
     cancelled,
     skipped,
-    failed: summary.itemsFailed,
+    failed: Math.max(0, summary.itemsFailed - interrupted),
+    interrupted,
   };
 }

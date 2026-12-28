@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accounting;
+pub mod ecosystem;
 pub mod execute;
 pub mod fs_safety;
 pub mod plan;
@@ -14,5 +15,7 @@ pub mod proc;
 pub mod protection;
 pub mod rustmod;
 pub mod scan;
+pub mod tree;
 pub mod types;
 pub mod worktree;
+pub mod worktree_remove;

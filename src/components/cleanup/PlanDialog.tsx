@@ -35,6 +35,7 @@ export function PlanDialog() {
   const pollPlanResult = useCleanup((s) => s.pollPlanResult);
   const startScan = useCleanup((s) => s.startScan);
   const [cancelRequested, setCancelRequested] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   const reasonText = (code: string | null, raw: string | null | undefined) => {
     if (code) {
       return t(
@@ -47,6 +48,7 @@ export function PlanDialog() {
 
   useEffect(() => {
     setCancelRequested(false);
+    setAcknowledged(false);
   }, [plan?.id]);
 
   // Polling fallback for missed events; stops automatically once the result lands.
@@ -54,13 +56,27 @@ export function PlanDialog() {
     if (!open || !executing || !plan) return;
     let stopped = false;
     let timer: number | undefined;
+    let failures = 0;
     const tick = async () => {
       if (stopped) return;
       try {
         const res = await pollPlanResult(plan.id);
-        if (stopped || res || useCleanup.getState().planError) return;
+        if (stopped || res) return;
+        if (useCleanup.getState().planError) {
+          failures += 1;
+          if (failures >= 10) {
+            useCleanup.setState({ executing: false, planBusy: false });
+            return;
+          }
+        } else {
+          failures = 0;
+        }
       } catch {
-        return;
+        failures += 1;
+        if (failures >= 10) {
+          useCleanup.setState({ executing: false, planBusy: false });
+          return;
+        }
       }
       timer = window.setTimeout(tick, 450);
     };
@@ -81,6 +97,17 @@ export function PlanDialog() {
     }
     return Array.from(groups.entries());
   }, [plan]);
+  const assetItems = plan?.assetItems ?? [];
+  const worktreeItems = plan?.worktreeItems ?? [];
+  const isPrunePlan = worktreeItems.some((w) => w.action === "prune");
+  const isRemovePlan = worktreeItems.some((w) => w.action === "remove");
+  const isWorktreePlan = worktreeItems.length > 0;
+  const hasHighRisk = assetItems.some((a) => a.risk === "high") || isRemovePlan;
+  const hasRecoveryAsset = assetItems.some(
+    (a) => a.requiresReinstall || a.requiresRebuild || a.requiresNetwork
+  );
+  const hasMixedWorktreePlan =
+    isWorktreePlan && (plan?.items.length ?? 0) + assetItems.length > 0;
 
   if (!plan) return null;
 
@@ -112,17 +139,30 @@ export function PlanDialog() {
               {t("cleanup.plan.close")}
             </Button>
             <Button
-              kind="primary"
+              kind={isRemovePlan ? "danger" : "primary"}
               busy={planBusy}
-              disabled={plan.items.length === 0}
+              disabled={
+                plan.items.length + assetItems.length + worktreeItems.length ===
+                  0 ||
+                (isWorktreePlan && !acknowledged)
+              }
               onClick={() => void confirmPlan()}
             >
-              {t("cleanup.plan.confirm")}
+              {isRemovePlan
+                ? t("cleanup.plan.confirm.remove", { n: worktreeItems.length })
+                : isPrunePlan
+                  ? t("cleanup.plan.confirm.prune", { n: worktreeItems.length })
+                  : t("cleanup.plan.confirm.clean", {
+                      n: plan.items.length + assetItems.length,
+                    })}
             </Button>
           </>
         }
       >
         {errorInfo}
+        {hasMixedWorktreePlan && (
+          <Notice tone="bad">{t("cleanup.error.MIXED_HIGH_RISK_PLAN")}</Notice>
+        )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
             <div className="text-xs text-text-secondary">
@@ -136,14 +176,35 @@ export function PlanDialog() {
             <div className="text-xs text-text-secondary">
               {t("cleanup.plan.type")}
             </div>
-            <div className="text-sm">{t("cleanup.plan.type.incremental")}</div>
+            <div className="text-sm">
+              {isRemovePlan
+                ? t("cleanup.plan.type.worktree_remove")
+                : isPrunePlan
+                  ? t("cleanup.plan.type.worktree_prune")
+                  : assetItems.length > 0 &&
+                      assetItems.every((a) => a.ecosystem === "rust")
+                    ? plan.items.length > 0
+                      ? t("cleanup.plan.type.rust_full")
+                      : t("cleanup.plan.type.rust_profile")
+                    : assetItems.length > 0 && plan.items.length === 0
+                      ? t("cleanup.plan.type.ecosystem")
+                      : plan.items.length > 0 && assetItems.length > 0
+                        ? t("cleanup.plan.type.mixed")
+                        : t("cleanup.plan.type.incremental")}
+            </div>
           </div>
           <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
             <div className="text-xs text-text-secondary">
               {t("cleanup.plan.action")}
             </div>
             <div className="text-sm">
-              {t("cleanup.plan.action.direct_delete")}
+              {isRemovePlan
+                ? t("cleanup.plan.action.remove_keep_branch")
+                : isPrunePlan
+                  ? t("cleanup.plan.action.prune_registration")
+                  : hasRecoveryAsset
+                    ? t("cleanup.plan.action.verified_delete")
+                    : t("cleanup.plan.action.direct_delete")}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
@@ -161,11 +222,40 @@ export function PlanDialog() {
           </div>
         </div>
         <ul className="list-disc space-y-1 pl-5 text-xs text-text-secondary">
-          <li>{t("cleanup.plan.warning_irreversible")}</li>
-          <li>{t("cleanup.plan.warning_rebuild")}</li>
-          <li>{t("cleanup.plan.warning_safe")}</li>
-          <li>{t("cleanup.plan.warning_estimate")}</li>
+          {isWorktreePlan ? (
+            <>
+              <li>{t("cleanup.plan.warning_wt_remove")}</li>
+              <li>{t("cleanup.plan.warning_wt_branch")}</li>
+              <li>{t("cleanup.plan.warning_wt_other")}</li>
+              <li>{t("cleanup.plan.warning_wt_revalidate")}</li>
+            </>
+          ) : (
+            <>
+              <li>{t("cleanup.plan.warning_irreversible")}</li>
+              <li>{t("cleanup.plan.warning_rebuild")}</li>
+              <li>{t("cleanup.plan.warning_safe")}</li>
+              <li>{t("cleanup.plan.warning_estimate")}</li>
+            </>
+          )}
         </ul>
+        {isWorktreePlan && (
+          <label className="flex cursor-pointer items-start gap-2 rounded-md border border-warning/40 bg-warning/5 p-2.5 text-xs">
+            <input
+              type="checkbox"
+              checked={acknowledged}
+              onChange={(e) => setAcknowledged(e.target.checked)}
+              className="mt-0.5 size-4 flex-none accent-[var(--color-accent)]"
+            />
+            <span>
+              {isRemovePlan
+                ? t("cleanup.plan.ack.remove")
+                : t("cleanup.plan.ack.prune")}
+            </span>
+          </label>
+        )}
+        {hasHighRisk && !isWorktreePlan && (
+          <Notice tone="warn">{t("cleanup.plan.high_risk_note")}</Notice>
+        )}
         {plan.skipped.length > 0 && (
           <Notice tone="warn">
             <div className="font-medium">
@@ -232,6 +322,147 @@ export function PlanDialog() {
                 </ul>
               </div>
             ))}
+            {assetItems.length > 0 && (
+              <div className="border-t border-border">
+                <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
+                  <span>
+                    {t("cleanup.plan.assets_title", { n: assetItems.length })}
+                  </span>
+                  <span className="text-text-muted">
+                    {formatBytes(
+                      assetItems.reduce((sum, i) => sum + i.reclaimableBytes, 0)
+                    )}
+                  </span>
+                </div>
+                <ul className="pb-1">
+                  {assetItems.map((item) => (
+                    <li
+                      key={item.candidateId}
+                      className="flex items-start gap-2 px-3 py-1 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">
+                            {item.projectName} · {item.displayName}
+                          </span>
+                          <Tag
+                            tone={
+                              item.risk === "high"
+                                ? "bad"
+                                : item.risk === "medium"
+                                  ? "wait"
+                                  : "live"
+                            }
+                          >
+                            {t(`cleanup.asset.risk.${item.risk}`)}
+                          </Tag>
+                          {item.requiresReinstall && (
+                            <Tag tone="wait">
+                              {t("cleanup.asset.reinstall")}
+                            </Tag>
+                          )}
+                          {item.requiresRebuild && (
+                            <Tag>{t("cleanup.asset.rebuild")}</Tag>
+                          )}
+                          {item.requiresNetwork && (
+                            <Tag tone="warn">{t("cleanup.asset.network")}</Tag>
+                          )}
+                        </div>
+                        <div className="break-all font-mono text-text-muted">
+                          {item.path}
+                        </div>
+                        <div className="text-text-secondary">
+                          {localizeBackendText(item.recovery, locale)}
+                        </div>
+                        {item.evidence.slice(0, 3).map((e, i) => (
+                          <div key={i} className="text-text-muted">
+                            {localizeBackendText(e, locale)}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex-none tabular-nums">
+                        {formatBytes(item.reclaimableBytes)}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {worktreeItems.length > 0 && (
+              <div className="border-t border-border">
+                <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
+                  <span>
+                    {t("cleanup.plan.worktrees_title", {
+                      n: worktreeItems.length,
+                    })}
+                  </span>
+                  <span className="text-text-muted">
+                    {formatBytes(
+                      worktreeItems.reduce(
+                        (sum, i) => sum + i.reclaimableBytes,
+                        0
+                      )
+                    )}
+                  </span>
+                </div>
+                <ul className="pb-1">
+                  {worktreeItems.map((item) => (
+                    <li
+                      key={`${item.action}:${item.worktreeId}`}
+                      className="flex items-start gap-2 px-3 py-1 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">
+                            {item.repoName} · {item.name}
+                          </span>
+                          <Tag
+                            tone={item.action === "remove" ? "warn" : "wait"}
+                          >
+                            {item.action === "remove"
+                              ? t("cleanup.plan.wt_remove_tag")
+                              : t("cleanup.plan.wt_prune_tag")}
+                          </Tag>
+                        </div>
+                        <div className="break-all font-mono text-text-muted">
+                          {item.path}
+                        </div>
+                        {item.action === "remove" && (
+                          <>
+                            <div className="text-text-secondary">
+                              {t("cleanup.plan.wt_identity", {
+                                branch: item.branch ?? "—",
+                                head: (item.head ?? "—").slice(0, 12),
+                                base: item.baseRef ?? "—",
+                              })}
+                            </div>
+                            <div className="text-text-secondary">
+                              {localizeBackendText(
+                                item.integrationEvidence,
+                                locale
+                              )}
+                            </div>
+                            <div className="text-text-muted">
+                              {item.branchPreserved
+                                ? t("cleanup.plan.wt_branch_kept")
+                                : t("cleanup.plan.wt_branch_unknown")}
+                            </div>
+                          </>
+                        )}
+                        {item.action === "prune" && (
+                          <div className="text-text-secondary">
+                            {t("cleanup.plan.wt_prune_desc")}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex-none tabular-nums">
+                        {formatBytes(item.reclaimableBytes)}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       </Dialog>
@@ -316,37 +547,46 @@ export function PlanDialog() {
   // ---- result state ----
   if (!result) return null;
   const totals = result.totals;
+  const interrupted = totals.interrupted ?? 0;
   const allSkipped =
     !result.errorMessage &&
     totals.completed + totals.partiallyCompleted === 0 &&
     totals.skipped + totals.blocked > 0 &&
     totals.failed === 0 &&
+    interrupted === 0 &&
     result.status !== "cancelled";
-  const headline = result.errorMessage
-    ? t("cleanup.plan.result.failed")
-    : result.status === "cancelled"
-      ? t("cleanup.plan.result.cancelled")
-      : result.status === "completed"
-        ? t("cleanup.plan.result.completed")
-        : allSkipped
-          ? t("cleanup.plan.result.skipped_all")
-          : result.status === "failed"
-            ? t("cleanup.plan.result.failed")
-            : t("cleanup.plan.result.partially");
-  const headlineTone =
-    result.errorMessage || result.status === "failed"
-      ? "text-error"
-      : result.status === "completed"
-        ? "text-success"
-        : "text-warning";
-  const HeadIcon =
-    result.errorMessage || result.status === "failed"
-      ? XCircle
-      : result.status === "completed"
-        ? CheckCircle2
+  const headline =
+    result.status === "recovery_required"
+      ? t("cleanup.plan.result.interrupted")
+      : result.errorMessage
+        ? t("cleanup.plan.result.failed")
         : result.status === "cancelled"
-          ? ShieldAlert
-          : AlertTriangle;
+          ? t("cleanup.plan.result.cancelled")
+          : result.status === "completed"
+            ? t("cleanup.plan.result.completed")
+            : allSkipped
+              ? t("cleanup.plan.result.skipped_all")
+              : result.status === "failed"
+                ? t("cleanup.plan.result.failed")
+                : t("cleanup.plan.result.partially");
+  const headlineTone =
+    result.status === "recovery_required"
+      ? "text-warning"
+      : result.errorMessage || result.status === "failed"
+        ? "text-error"
+        : result.status === "completed"
+          ? "text-success"
+          : "text-warning";
+  const HeadIcon =
+    result.status === "recovery_required"
+      ? ShieldAlert
+      : result.errorMessage || result.status === "failed"
+        ? XCircle
+        : result.status === "completed"
+          ? CheckCircle2
+          : result.status === "cancelled"
+            ? ShieldAlert
+            : AlertTriangle;
   const delta = totals.observedVolumeDeltaBytes;
 
   return (
@@ -388,9 +628,15 @@ export function PlanDialog() {
         />
         <span className={headlineTone}>{headline}</span>
       </div>
-      {result.errorMessage && <Notice tone="bad">{result.errorMessage}</Notice>}
+      {result.errorMessage && (
+        <Notice tone="bad">
+          {localizeBackendText(result.errorMessage, locale)}
+        </Notice>
+      )}
       {result.historyError && (
-        <Notice tone="warn">{result.historyError}</Notice>
+        <Notice tone="warn">
+          {localizeBackendText(result.historyError, locale)}
+        </Notice>
       )}
       {result.status === "cancelled" && (
         <Notice tone="warn">{t("cleanup.plan.result.cancel_note")}</Notice>
@@ -446,6 +692,11 @@ export function PlanDialog() {
           <div className="text-base font-semibold tabular-nums">
             {totals.skipped + totals.blocked} / {totals.failed}
           </div>
+          {interrupted > 0 && (
+            <div className="text-[11px] text-warning">
+              {t("cleanup.plan.result.interrupted_items", { n: interrupted })}
+            </div>
+          )}
         </div>
       </div>
       <p className="text-xs text-text-muted">

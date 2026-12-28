@@ -12,13 +12,8 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { Checkbox } from "@/components/cleanup/Bits";
-import {
-  candidateIdsForProject,
-  cleanableRows,
-  findProjectById,
-  type RustRow,
-  type RowStatus,
-} from "@/types/cleanup";
+import { cn } from "@/lib/utils";
+import { findProjectById, type RustRow, type RowStatus } from "@/types/cleanup";
 
 function rowTone(status: RowStatus) {
   switch (status) {
@@ -58,15 +53,30 @@ export function RustArtifactsPage() {
   const planDialogOpen = useCleanup((s) => s.planDialogOpen);
   const startScan = useCleanup((s) => s.startScan);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [mode, setMode] = useState<"light" | "standard" | "full" | "custom">(
+    "light"
+  );
 
   const project = findProjectById(scan, projectId);
 
   const candidateMap = useMemo(() => {
-    const map = new Map<string, Row>();
+    const map = new Map<string, { bytes: number; projectId: string }>();
     for (const p of scan?.projects ?? []) {
-      for (const row of cleanableRows(p)) {
-        if (row.candidateId)
-          map.set(row.candidateId, { row, projectName: p.name });
+      for (const row of p.rust?.profiles.flatMap((pr) => pr.rows) ?? []) {
+        if (row.candidateId && row.status === "cleanable") {
+          map.set(row.candidateId, {
+            bytes: row.reclaimableBytes,
+            projectId: p.id,
+          });
+        }
+      }
+      for (const asset of p.assets ?? []) {
+        if (asset.cleanable) {
+          map.set(asset.id, {
+            bytes: asset.reclaimableBytes,
+            projectId: p.id,
+          });
+        }
       }
     }
     return map;
@@ -74,19 +84,16 @@ export function RustArtifactsPage() {
 
   const selectedBytes = useMemo(() => {
     let sum = 0;
-    for (const id of selected)
-      sum += candidateMap.get(id)?.row.reclaimableBytes ?? 0;
+    for (const id of selected) sum += candidateMap.get(id)?.bytes ?? 0;
     return sum;
   }, [selected, candidateMap]);
-  const otherProjectSelected = useMemo(() => {
-    if (!projectId) return 0;
-    let n = 0;
+  let otherProjectSelected = 0;
+  if (projectId) {
     for (const id of selected) {
-      if (candidateMap.has(id) && !candidateIdsForProject(project).includes(id))
-        n += 1;
+      if (candidateMap.has(id) && candidateMap.get(id)?.projectId !== projectId)
+        otherProjectSelected += 1;
     }
-    return n;
-  }, [selected, candidateMap, project, projectId]);
+  }
 
   if (!scan) {
     return (
@@ -137,18 +144,38 @@ export function RustArtifactsPage() {
   const rust = project.rust;
   const rows: RustRow[] = rust ? rust.profiles.flatMap((p) => p.rows) : [];
   const cleanable = rows.filter(
-    (r) =>
-      r.kind === "incremental_unit" && r.status === "cleanable" && r.candidateId
+    (r) => r.status === "cleanable" && r.candidateId
   );
+  const incrementalRows = cleanable.filter(
+    (r) => r.kind === "incremental_unit"
+  );
+  const profileRows = cleanable.filter((r) => r.kind === "profile_artifacts");
+  const standardRows = cleanable.filter((r) => r.defaultSelected);
   const stat = rows.filter((r) => r.status === "stat");
   const protectedRows = rows.filter((r) => r.status === "protected");
   const unknown = rows.filter(
     (r) => r.status === "blocked" || r.status === "unknown"
   );
-  const cleanableIds = cleanable.map((r) => r.candidateId as string);
-  const selectedHere = cleanableIds.filter((id) => selected.has(id));
   const allHereSelected =
-    cleanableIds.length > 0 && selectedHere.length === cleanableIds.length;
+    cleanable.length > 0 &&
+    cleanable.every((r) => r.candidateId && selected.has(r.candidateId));
+
+  const switchMode = (next: "light" | "standard" | "full" | "custom") => {
+    setMode(next);
+    clearSelection();
+    if (next !== "custom") {
+      const ids = (
+        next === "light"
+          ? incrementalRows
+          : next === "standard"
+            ? standardRows
+            : cleanable
+      )
+        .map((r) => r.candidateId)
+        .filter((id): id is string => Boolean(id));
+      if (ids.length > 0) setSelection(ids, true);
+    }
+  };
 
   const renderRow = (row: RustRow) => {
     const isCleanable = row.status === "cleanable" && row.candidateId !== null;
@@ -162,14 +189,17 @@ export function RustArtifactsPage() {
             <Checkbox
               checked={checked}
               disabled={!isCleanable}
-              label={row.name}
+              label={`${row.name} (${row.profile}${row.triple ? ` / ${row.triple}` : ""})`}
               title={
                 isCleanable
                   ? row.name
                   : (row.reasons[0] ?? t("cleanup.rust.mode_suffix"))
               }
               onChange={() => {
-                if (row.candidateId) toggleCandidate(row.candidateId);
+                if (row.candidateId) {
+                  if (mode !== "custom") setMode("custom");
+                  toggleCandidate(row.candidateId);
+                }
               }}
             />
           </div>
@@ -201,6 +231,17 @@ export function RustArtifactsPage() {
                   {relativeTime(row.newestMtimeMs, locale) ??
                     t("cleanup.unknown")}
                 </span>
+              )}
+              {row.kind === "profile_artifacts" && (
+                <>
+                  <Tag>{t("cleanup.rust.kind.profile_artifacts")}</Tag>
+                  {row.requiresRebuild && (
+                    <Tag tone="wait">{t("cleanup.asset.rebuild")}</Tag>
+                  )}
+                  {row.defaultSelected && (
+                    <Tag tone="live">{t("cleanup.rust.stale_bundle")}</Tag>
+                  )}
+                </>
               )}
               {row.reasons.map((reason, i) => (
                 <span key={i} className="text-text-secondary">
@@ -419,12 +460,45 @@ export function RustArtifactsPage() {
                     ))}
                 </div>
 
-                <div className="mt-2">
-                  <Notice tone="neutral">
-                    <span className="text-xs">
-                      {t("cleanup.rust.r1_notice")}
+                <div className="mt-2 rounded-lg border border-border bg-card px-3.5 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium">
+                      {t("cleanup.rust.mode_label")}
                     </span>
-                  </Notice>
+                    {(
+                      [
+                        ["light", "cleanup.rust.mode.light"],
+                        ["standard", "cleanup.rust.mode.standard"],
+                        ["full", "cleanup.rust.mode.full"],
+                        ["custom", "cleanup.rust.mode.custom"],
+                      ] as const
+                    ).map(([value, key]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => switchMode(value)}
+                        aria-pressed={mode === value}
+                        className={cn(
+                          "rounded-md border px-2.5 py-1 text-xs",
+                          mode === value
+                            ? "border-accent bg-selected font-medium text-text-primary"
+                            : "border-border bg-card text-text-secondary hover:bg-hover"
+                        )}
+                      >
+                        {t(key)}
+                      </button>
+                    ))}
+                  </div>
+                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-text-secondary">
+                    <li>{t(`cleanup.rust.mode_desc.${mode}`)}</li>
+                    <li>
+                      {t("cleanup.rust.mode_counts", {
+                        incremental: incrementalRows.length,
+                        profile: profileRows.length,
+                        standard: standardRows.length,
+                      })}
+                    </li>
+                  </ul>
                 </div>
 
                 {rust.profiles.length === 0 && !rust.error && (
@@ -434,7 +508,9 @@ export function RustArtifactsPage() {
                 )}
 
                 {section(
-                  `${t("cleanup.rust.section_cleanable", { n: cleanable.length })} · ${t("cleanup.rust.mode_suffix")}`,
+                  t("cleanup.rust.section_cleanable_r2", {
+                    n: cleanable.length,
+                  }),
                   cleanable
                 )}
                 {section(
@@ -498,8 +574,13 @@ export function RustArtifactsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   kind="default"
-                  disabled={cleanableIds.length === 0 || allHereSelected}
-                  onClick={() => setSelection(cleanableIds, true)}
+                  disabled={cleanable.length === 0 || allHereSelected}
+                  onClick={() => {
+                    const ids = cleanable
+                      .map((r) => r.candidateId)
+                      .filter((id): id is string => Boolean(id));
+                    setSelection(ids, true);
+                  }}
                 >
                   {t("cleanup.rust.select_all")}
                 </Button>
@@ -529,5 +610,3 @@ export function RustArtifactsPage() {
     </div>
   );
 }
-
-type Row = { row: RustRow; projectName: string };

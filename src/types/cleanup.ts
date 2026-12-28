@@ -20,6 +20,7 @@ export type RowStatus =
   | "unknown";
 export type RowKind =
   | "incremental_unit"
+  | "profile_artifacts"
   | "fingerprint"
   | "deps"
   | "build"
@@ -49,7 +50,8 @@ export type OutcomeStatus =
   | "skipped"
   | "blocked"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  | "interrupted";
 export type IntegrationLevel =
   | "integrated"
   | "suspect"
@@ -73,6 +75,8 @@ export interface RustRow {
   newestMtimeMs: number | null;
   reasons: string[];
   defaultSelected: boolean;
+  cleanupMode: string;
+  requiresRebuild: boolean;
 }
 
 export interface RustProfile {
@@ -112,7 +116,57 @@ export interface RustAnalysis {
   profiles: RustProfile[];
   cleanableBytes: number;
   cleanableCount: number;
+  profileCleanableBytes: number;
+  profileCleanableCount: number;
+  standardCleanableBytes: number;
+  standardCleanableCount: number;
   customDir: boolean;
+}
+
+export interface AssetView {
+  id: string;
+  projectId: string | null;
+  projectName: string;
+  root: string;
+  ecosystem: string;
+  kind: string;
+  scope: "project" | "global";
+  displayName: string;
+  path: string;
+  allocatedBytes: number;
+  reclaimableBytes: number;
+  sharedHardlinkBytes: number;
+  files: number;
+  newestMtimeMs: number | null;
+  cleanable: boolean;
+  reasons: string[];
+  defaultSelected: boolean;
+  requiresRebuild: boolean;
+  requiresReinstall: boolean;
+  requiresNetwork: boolean;
+  risk: "low" | "medium" | "high";
+  recovery: string;
+  evidence: string[];
+  commandAction: string | null;
+}
+
+export interface GlobalCacheInfo {
+  id: string;
+  ecosystem: string;
+  name: string;
+  path: string;
+  exists: boolean;
+  state: "available" | "tool_missing" | "unsupported" | "unknown";
+  toolVersion: string | null;
+  allocatedBytes: number;
+  reclaimableBytes: number;
+  files: number;
+  cleanable: boolean;
+  candidateId: string | null;
+  action: "read_only" | "official_command" | "tree_delete";
+  requiresNetwork: boolean;
+  notes: string[];
+  recovery: string;
 }
 
 export interface Project {
@@ -142,6 +196,8 @@ export interface Project {
   statusReasons: string[];
   protectedReasons: string[];
   rust: RustAnalysis | null;
+  /** Populated by the store from ScanSnapshot.assets for UI helpers. */
+  assets?: AssetView[];
 }
 
 export interface IgnoredEntry {
@@ -158,6 +214,9 @@ export interface WorktreeInfo {
   projectId: string | null;
   repoRoot: string;
   repoName: string;
+  repositoryId: string;
+  commonGitDir: string;
+  gitDir: string;
   path: string;
   name: string;
   branch: string | null;
@@ -177,8 +236,10 @@ export interface WorktreeInfo {
   integration: IntegrationLevel;
   integrationEvidence: string;
   baseRef: string | null;
+  branchFull: string | null;
   gitStatusUnknown: boolean;
   activeAgent: string;
+  activeState: "active" | "managed_idle" | "unknown" | string;
   building: boolean;
   buildState: BuildState;
   outsideRoots: boolean;
@@ -222,6 +283,8 @@ export interface ScanSnapshot {
   roots: string[];
   projects: Project[];
   worktrees: WorktreeInfo[];
+  assets: AssetView[];
+  globalCaches: GlobalCacheInfo[];
   errors: ScanErrors;
   incomplete: boolean;
   totals: ScanTotals;
@@ -295,6 +358,46 @@ export interface PlanItemView {
   affected: string;
 }
 
+export interface AssetPlanItemView {
+  candidateId: string;
+  projectId: string | null;
+  projectName: string;
+  ecosystem: string;
+  kind: string;
+  scope: "project" | "global";
+  displayName: string;
+  path: string;
+  allocatedBytes: number;
+  reclaimableBytes: number;
+  sharedHardlinkBytes: number;
+  files: number;
+  newestMtimeMs: number | null;
+  risk: "low" | "medium" | "high";
+  requiresRebuild: boolean;
+  requiresReinstall: boolean;
+  requiresNetwork: boolean;
+  recovery: string;
+  evidence: string[];
+}
+
+export interface WorktreeRemovalItemView {
+  worktreeId: string;
+  action: "remove" | "prune";
+  projectId: string | null;
+  repoRoot: string;
+  repoName: string;
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  baseRef: string | null;
+  integrationEvidence: string;
+  totalBytes: number;
+  reclaimableBytes: number;
+  activeState: string;
+  branchPreserved: boolean;
+}
+
 export interface PlanSkip {
   candidateId: string;
   projectName: string;
@@ -310,6 +413,8 @@ export interface PlanView {
   expiresAtMs: number;
   confirmToken: string;
   items: PlanItemView[];
+  assetItems: AssetPlanItemView[];
+  worktreeItems: WorktreeRemovalItemView[];
   skipped: PlanSkip[];
   totals: { itemCount: number; freedBytes: number };
 }
@@ -318,6 +423,7 @@ export interface ItemOutcome {
   candidateId: string;
   projectId: string;
   projectName: string;
+  itemKind: string;
   profileLabel: string;
   triple: string | null;
   unitPath: string;
@@ -342,6 +448,7 @@ export interface ExecTotals {
   blocked: number;
   failed: number;
   cancelled: number;
+  interrupted: number;
   deletedCount: number;
   freedBytes: number;
   plannedBytes: number;
@@ -417,7 +524,35 @@ export function cleanableRows(project: Project | null | undefined): RustRow[] {
 export function candidateIdsForProject(
   project: Project | null | undefined
 ): string[] {
-  return cleanableRows(project).map((row) => row.candidateId as string);
+  if (!project) return [];
+  const rustIds = cleanableRows(project).map(
+    (row) => row.candidateId as string
+  );
+  const assetIds = (project.assets ?? [])
+    .filter((asset) => asset.cleanable && asset.scope === "project")
+    .map((asset) => asset.id);
+  return [...rustIds, ...assetIds];
+}
+
+export function assetsForProject(
+  project: Project | null | undefined
+): AssetView[] {
+  return project?.assets ?? [];
+}
+
+export function candidateBytesForProject(
+  project: Project
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const row of cleanableRows(project)) {
+    if (row.candidateId) map.set(row.candidateId, row.reclaimableBytes);
+  }
+  for (const asset of project.assets ?? []) {
+    if (asset.cleanable && asset.scope === "project") {
+      map.set(asset.id, asset.reclaimableBytes);
+    }
+  }
+  return map;
 }
 
 export function findProjectById(
@@ -436,4 +571,31 @@ export function candidateRowById(
     cleanableRows(project).find((row) => row.candidateId === candidateId) ??
     null
   );
+}
+
+export function formatAssetKindLabel(kind: string): string {
+  switch (kind) {
+    case "rust_profile_artifacts":
+      return "Rust build artifacts";
+    case "node_modules":
+      return "Node.js node_modules";
+    case "node_cache":
+      return "Node.js tool cache";
+    case "python_venv":
+      return "Python virtualenv";
+    case "python_cache":
+      return "Python cache";
+    case "swift_build":
+      return "SwiftPM .build";
+    case "global_pnpm":
+      return "pnpm Store";
+    case "global_go_build":
+      return "Go Build Cache";
+    case "global_pip":
+      return "pip Cache";
+    case "electron_cache":
+      return "Electron cache";
+    default:
+      return kind.replace(/_/g, " ");
+  }
 }

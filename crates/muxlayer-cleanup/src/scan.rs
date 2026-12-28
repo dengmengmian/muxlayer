@@ -18,14 +18,16 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
+use crate::ecosystem::{analyze_project_assets, scan_global_caches, GlobalCacheEnv};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
-    analyze_rust, canon_path, cargo_version, display_path, is_verified_cargo_version,
-    path_within_roots, probe_project, stable_id, AnalyzeContext, RustBase,
+    analyze_rust, canon_path, cargo_version_cancellable, display_path, is_verified_cargo_version,
+    path_within_roots, probe_project_cancellable, stable_id, AnalyzeContext, RustBase,
 };
 use crate::types::{
-    BuildState, Candidate, Millis, Project, ProjectKind, ProjectStatus, ProtectionRule,
-    ScanErrorSample, ScanErrors, ScanProgress, ScanSnapshot, ScanState, ScanTotals,
+    AssetCandidate, AssetView, BuildState, Candidate, GlobalCacheInfo, Millis, Project,
+    ProjectKind, ProjectStatus, ProtectionRule, ScanErrorSample, ScanErrors, ScanProgress,
+    ScanSnapshot, ScanState, ScanTotals,
 };
 use crate::worktree::{attach_worktrees, discover_worktrees, RawRepo};
 
@@ -39,6 +41,11 @@ pub struct ScanOptions {
     pub keep_days: u32,
     pub now_ms: Millis,
     pub scan_concurrency: usize,
+    /// Worktree paths with confirmed active MuxLayer-managed agent tasks.
+    pub active_tasks: Vec<(PathBuf, String)>,
+    /// Resolved global cache environment; `None` skips global cache probing
+    /// (unit tests / minimal scans).
+    pub global_cache_env: Option<GlobalCacheEnv>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -500,7 +507,10 @@ pub fn scan(
             errors: errors.clone().into_scan_errors(),
             incomplete,
             totals,
+            assets: Vec::new(),
+            global_caches: Vec::new(),
             candidates,
+            asset_candidates: HashMap::new(),
             authorized_roots: roots.clone(),
         }
     };
@@ -571,7 +581,7 @@ pub fn scan(
         }
         if mark.kinds.contains("rust") {
             let manifest = path.join("Cargo.toml");
-            let base = probe_project(path, &manifest);
+            let base = probe_project_cancellable(path, &manifest, Some(cancel));
             if let Some(err) = &base.error {
                 errors.record("metadata_failed", Some(path), err.clone());
             }
@@ -752,8 +762,14 @@ pub fn scan(
         errors_total: errors.total(),
     });
     let mut wt_errors: Vec<String> = Vec::new();
-    let raw_repos: Vec<RawRepo> =
-        discover_worktrees(&repo_dirs, &roots, &policy, cancel, &mut wt_errors);
+    let raw_repos: Vec<RawRepo> = discover_worktrees(
+        &repo_dirs,
+        &roots,
+        &policy,
+        &options.active_tasks,
+        cancel,
+        &mut wt_errors,
+    );
     for msg in wt_errors {
         errors.record("other", None, msg);
     }
@@ -770,7 +786,7 @@ pub fn scan(
     // ---- Phase 6: Rust analysis + project models ----
     let has_rust = !bases.is_empty();
     let cargo_ver = if has_rust {
-        cargo_version().unwrap_or_default()
+        cargo_version_cancellable(Some(cancel)).unwrap_or_default()
     } else {
         String::new()
     };
@@ -791,6 +807,8 @@ pub fn scan(
 
     let mut projects: Vec<Project> = Vec::new();
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
+    let mut asset_candidates: HashMap<String, AssetCandidate> = HashMap::new();
+    let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     for (idx, seed) in seeds.iter().enumerate() {
         if cancel() {
             cancelled = true;
@@ -859,9 +877,11 @@ pub fn scan(
                 cargo_version: &cargo_ver,
                 cargo_verified,
             };
-            let (analysis, cands) = analyze_rust(base, &ctx);
-            project.cleanable_bytes = analysis.cleanable_bytes;
-            project.cleanable_count = analysis.cleanable_count;
+            let (analysis, cands, profile_assets) = analyze_rust(base, &ctx);
+            project.cleanable_bytes = analysis
+                .cleanable_bytes
+                .saturating_add(analysis.profile_cleanable_bytes);
+            project.cleanable_count = analysis.cleanable_count + analysis.profile_cleanable_count;
             for c in cands {
                 if candidates.contains_key(&c.id) {
                     errors.record(
@@ -871,6 +891,17 @@ pub fn scan(
                     );
                 } else {
                     candidates.insert(c.id.clone(), c);
+                }
+            }
+            for a in profile_assets {
+                if asset_candidates.contains_key(&a.id) {
+                    errors.record(
+                        "other",
+                        Some(Path::new(&a.path)),
+                        "重复的资产候选 ID，已跳过".to_string(),
+                    );
+                } else {
+                    asset_candidates.insert(a.id.clone(), a);
                 }
             }
             if let Some(reason) = policy.is_protected(&seed.dir) {
@@ -932,7 +963,7 @@ pub fn scan(
                     }
                 }
                 status = ProjectStatus::Unknown;
-            } else if analysis.cleanable_count > 0 {
+            } else if analysis.cleanable_count + analysis.profile_cleanable_count > 0 {
                 status = ProjectStatus::Cleanable;
             }
             project.rust = Some(analysis);
@@ -943,10 +974,49 @@ pub fn scan(
                     .protected_reasons
                     .push(format!("项目命中保护规则：{reason}"));
                 project.status = ProjectStatus::Protected;
+            }
+        }
+        // Ecosystem assets are discovered for every project (Node / Python /
+        // Swift / Electron). Rust profile assets were already added above.
+        let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
+        let eco_assets = analyze_project_assets(
+            &project.id,
+            &project.name,
+            &seed.dir,
+            &seed_roots[idx],
+            &project.kinds,
+            &nested_list,
+            &policy,
+            &roots,
+            options.keep_days,
+            options.now_ms,
+        );
+        let mut any_eco_cleanable = false;
+        for a in eco_assets {
+            if a.cleanable {
+                any_eco_cleanable = true;
+                project.cleanable_bytes =
+                    project.cleanable_bytes.saturating_add(a.reclaimable_bytes);
+                project.cleanable_count += 1;
+            } else if let Some(first) = a.reasons.first() {
+                if !project.protected_reasons.iter().any(|r| r == first) {
+                    project
+                        .protected_reasons
+                        .push(format!("{}：{}", a.display_name, first));
+                }
+            }
+            asset_candidates.entry(a.id.clone()).or_insert(a);
+        }
+        if base.is_none() && project.status != ProjectStatus::Protected {
+            if any_eco_cleanable {
+                project.status = ProjectStatus::Cleanable;
             } else {
-                status_reasons.push("R1 仅支持 Rust 增量缓存清理，当前项目仅统计占用".to_string());
+                status_reasons
+                    .push("未发现可自动清理的项目级产物（或归属/状态未确认）".to_string());
                 project.status = ProjectStatus::Idle;
             }
+        } else if base.is_some() && any_eco_cleanable && project.status == ProjectStatus::Idle {
+            project.status = ProjectStatus::Cleanable;
         }
         project.status_reasons = status_reasons;
         project.protected_bytes = project.build_bytes.saturating_sub(project.cleanable_bytes);
@@ -962,8 +1032,24 @@ pub fn scan(
         );
     }
 
+    // ---- Phase 6b: global development cache probing (read-only stats + allow-listed actions) ----
+    if let Some(env) = &options.global_cache_env {
+        let (infos, global_assets) =
+            scan_global_caches(env, &policy, options.keep_days, options.now_ms);
+        for a in global_assets {
+            asset_candidates.insert(a.id.clone(), a);
+        }
+        global_caches = infos;
+    }
+
     // ---- Phase 7: attach worktree sizes / identity ----
-    let worktrees = attach_worktrees(raw_repos, &mut projects, &policy, &roots);
+    let worktrees = attach_worktrees(
+        raw_repos,
+        &mut projects,
+        &policy,
+        &roots,
+        &options.active_tasks,
+    );
 
     progress(ScanProgress {
         phase: "finalizing",
@@ -975,11 +1061,22 @@ pub fn scan(
     });
 
     projects.sort_by(|a, b| a.path.cmp(&b.path));
-    build_snapshot(
+    let mut assets: Vec<AssetView> = asset_candidates.values().map(|a| a.to_view()).collect();
+    assets.sort_by(|a, b| {
+        b.scope
+            .cmp(&a.scope)
+            .then_with(|| a.project_name.cmp(&b.project_name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut snap = build_snapshot(
         ScanState::Completed,
         projects,
         worktrees,
         candidates,
         errors,
-    )
+    );
+    snap.asset_candidates = asset_candidates;
+    snap.assets = assets;
+    snap.global_caches = global_caches;
+    snap
 }

@@ -13,16 +13,18 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-use muxlayer_cleanup::execute::{execute_plan, ExecuteOptions};
+use muxlayer_cleanup::ecosystem::{allowlisted_global_tree_paths, resolve_global_cache_env};
+use muxlayer_cleanup::execute::{execute_plan, ExecEvent, ExecuteOptions};
 use muxlayer_cleanup::fs_safety::normalize_absolute;
 use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
 use muxlayer_cleanup::scan::{scan, ScanOptions};
 use muxlayer_cleanup::types::{
-    ExecProgress, ExecReport, ExecTotals, ItemOutcome, Plan, PlanState, PlanView, Project,
-    ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
+    ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState, PlanView,
+    Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
 };
+use muxlayer_cleanup::worktree_remove::MANAGED_QUERY_SENTINEL;
 
 use crate::errors::AppError;
 
@@ -280,6 +282,44 @@ impl CleanupManager {
             }
         }
         kept
+    }
+
+    /// Active MuxLayer-managed agent task working directories. Reads only
+    /// session metadata (cwd + agent, never prompts/messages). Returns a
+    /// sentinel entry when the query succeeded so the scanner can distinguish
+    /// "no managed tasks" from "agent state unknown".
+    fn active_agent_tasks(&self) -> Vec<(PathBuf, String)> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let mut stmt = match conn.prepare(
+            "SELECT DISTINCT s.cwd, s.agent FROM agent_sessions s
+             JOIN agent_tasks t ON t.session_id = s.session_id
+             WHERE t.status IN ('queued', 'running')",
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            Ok(rows) => rows,
+            Err(_) => return Vec::new(),
+        };
+        let mut out: Vec<(PathBuf, String)> = Vec::new();
+        for row in rows.flatten() {
+            let (cwd, agent) = row;
+            let path = PathBuf::from(&cwd);
+            if path.is_absolute() {
+                out.push((path, agent));
+            }
+        }
+        out.push((PathBuf::new(), MANAGED_QUERY_SENTINEL.to_string()));
+        out
+    }
+
+    fn raw_env(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        std::env::vars_os().collect()
     }
 
     // -------- settings / roots / protections --------
@@ -575,6 +615,12 @@ impl CleanupManager {
     ) {
         let started = Instant::now();
         let roots: Vec<PathBuf> = settings.dev_roots.iter().map(PathBuf::from).collect();
+        let raw_env = self.raw_env();
+        let cancel_flag_env = cancel.clone();
+        let global_cache_env = Some(resolve_global_cache_env(&raw_env, &|| {
+            cancel_flag_env.load(Ordering::Relaxed)
+        }));
+        let active_tasks = self.active_agent_tasks();
         let options = ScanOptions {
             scan_id: scan_id.clone(),
             generation,
@@ -584,6 +630,8 @@ impl CleanupManager {
             keep_days: settings.keep_days,
             now_ms: now_ms(),
             scan_concurrency: settings.scan_concurrency as usize,
+            active_tasks,
+            global_cache_env,
         };
         let cancel_for_cb = cancel.clone();
         let cancel_for_scan = cancel.clone();
@@ -836,17 +884,20 @@ impl CleanupManager {
         if authorized_roots.is_empty() {
             return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新扫描"));
         }
-        // Never trust only the scan-time snapshot: if the active toolchain is
-        // no longer a verified Cargo 1.95.x, no plan can be created.
-        let live_cargo_verified = muxlayer_cleanup::rustmod::cargo_version()
-            .map(|v| muxlayer_cleanup::rustmod::is_verified_cargo_version(&v))
-            .unwrap_or(false);
+        // Never trust only the scan-time snapshot: the active toolchain is
+        // re-probed now and every Rust item records its own cargo version.
+        let live_cargo_version = muxlayer_cleanup::rustmod::cargo_version().unwrap_or_default();
+        let live_cargo_verified =
+            muxlayer_cleanup::rustmod::is_verified_cargo_version(&live_cargo_version);
         let cargo_verified = live_cargo_verified
             && snapshot
                 .projects
                 .iter()
                 .filter_map(|p| p.rust.as_ref())
                 .any(|r| r.cargo_version_verified);
+        let raw_env = self.raw_env();
+        let live_global_env = resolve_global_cache_env(&raw_env, &|| false);
+        let allowed_global_trees = allowlisted_global_tree_paths(&live_global_env);
         let plan_id = uuid::Uuid::new_v4().to_string();
         let token = uuid::Uuid::new_v4().simple().to_string();
         let now = now_ms();
@@ -858,11 +909,16 @@ impl CleanupManager {
             confirm_token: &token,
             selected_ids: &selected_ids,
             candidates: &snapshot.candidates,
+            asset_candidates: &snapshot.asset_candidates,
+            worktrees: &snapshot.worktrees,
             policy: &policy,
             authorized_roots: &authorized_roots,
             now_ms: now,
             ttl_ms,
             cargo_verified,
+            live_cargo_version: &live_cargo_version,
+            allowed_global_trees: &allowed_global_trees,
+            live_global_env: Some(&live_global_env),
         })
         .map_err(app_error_from_plan)?;
         let view = plan.to_view();
@@ -981,14 +1037,37 @@ impl CleanupManager {
         cancel: Arc<AtomicBool>,
         started_at_ms: i64,
     ) {
-        let live_cargo_verified = muxlayer_cleanup::rustmod::cargo_version()
-            .map(|v| muxlayer_cleanup::rustmod::is_verified_cargo_version(&v))
-            .unwrap_or(false);
-        let cargo_verified = live_cargo_verified
-            && plan
-                .items
+        let live_cargo_version = muxlayer_cleanup::rustmod::cargo_version().unwrap_or_default();
+        let live_cargo_verified =
+            muxlayer_cleanup::rustmod::is_verified_cargo_version(&live_cargo_version);
+        let has_rust_items = !plan.items.is_empty()
+            || plan
+                .asset_items
                 .iter()
-                .all(|i| is_verified_cargo_version(&i.candidate.cargo_version));
+                .any(|i| i.candidate.kind == "rust_profile_artifacts");
+        let cargo_verified = !has_rust_items
+            || (live_cargo_verified
+                && plan
+                    .items
+                    .iter()
+                    .all(|i| is_verified_cargo_version(&i.candidate.cargo_version))
+                && plan
+                    .asset_items
+                    .iter()
+                    .filter(|i| i.candidate.kind == "rust_profile_artifacts")
+                    .all(|i| {
+                        i.candidate
+                            .cargo_version
+                            .as_deref()
+                            .map(is_verified_cargo_version)
+                            .unwrap_or(false)
+                    }));
+        let cancel_flag = cancel.clone();
+        let raw_env = self.raw_env();
+        let live_global_env =
+            resolve_global_cache_env(&raw_env, &|| cancel_flag.load(Ordering::Relaxed));
+        let allowed_global_trees = allowlisted_global_tree_paths(&live_global_env);
+        let active_tasks = self.active_agent_tasks();
         let app = self.app.clone();
         let mut last_emit = Instant::now() - Duration::from_secs(1);
         let mut progress = |p: ExecProgress| {
@@ -1012,18 +1091,53 @@ impl CleanupManager {
             }
         };
         let cancel_fn = || cancel.load(Ordering::Relaxed);
+        // Persist item intent/outcomes incrementally so a panic leaves accurate
+        // per-item history and does not claim unknown items succeeded.
+        let known_outcomes: Arc<Mutex<HashMap<usize, ItemOutcome>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let known_cb = known_outcomes.clone();
+        let db = self.db.clone();
+        let history_id = plan_id.clone();
+        let mut events = |event: ExecEvent| match event {
+            ExecEvent::Started(idx) => {
+                if let Ok(conn) = db.get() {
+                    if let Err(e) = store::mark_history_item_running(&conn, &history_id, idx) {
+                        eprintln!("[cleanup] mark history item running failed: {}", e.message);
+                    }
+                }
+            }
+            ExecEvent::Outcome(idx, outcome) => {
+                if let Ok(conn) = db.get() {
+                    if let Err(e) =
+                        store::update_history_item_outcome(&conn, &history_id, idx, &outcome)
+                    {
+                        eprintln!("[cleanup] update history item failed: {}", e.message);
+                    }
+                }
+                if let Ok(mut map) = known_cb.lock() {
+                    map.insert(idx, outcome);
+                }
+            }
+        };
         let mut opts = ExecuteOptions {
             policy: &policy,
             authorized_roots: &authorized_roots,
             cancel: &cancel_fn,
             now_ms: started_at_ms,
             cargo_verified,
+            live_cargo_version: &live_cargo_version,
+            allowed_global_trees: &allowed_global_trees,
+            live_global_env: Some(&live_global_env),
+            active_tasks: &active_tasks,
+            events: Some(&mut events),
             progress: &mut progress,
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             execute_plan(&plan, &mut opts)
         }));
         let finished_at_ms = now_ms();
+        let partial_map: HashMap<usize, ItemOutcome> =
+            known_outcomes.lock().map(|m| m.clone()).unwrap_or_default();
         let view = match result {
             Ok(Ok(report)) => {
                 self.finish_success(plan_id.clone(), report, started_at_ms, finished_at_ms)
@@ -1031,6 +1145,7 @@ impl CleanupManager {
             Ok(Err(err)) => self.finish_failure(
                 &plan,
                 plan_id.clone(),
+                &partial_map,
                 err.code,
                 err.message,
                 started_at_ms,
@@ -1044,12 +1159,13 @@ impl CleanupManager {
             Err(_) => self.finish_failure(
                 &plan,
                 plan_id.clone(),
+                &partial_map,
                 "INTERNAL",
-                "清理执行发生内部错误并中断；可能有对象已被部分删除且不会恢复，请重新扫描核对"
+                "清理执行发生内部错误并中断；已完成的逐项记录已保留，未确认对象标记为中断，请重新扫描核对"
                     .to_string(),
                 started_at_ms,
                 finished_at_ms,
-                PlanState::Failed,
+                PlanState::RecoveryRequired,
             ),
         };
         let status = view.status;
@@ -1057,7 +1173,7 @@ impl CleanupManager {
         let history_error = view.history_error.clone();
         let error_message = view.error_message.clone();
         let completed_items = (totals.completed + totals.partially_completed) as u32;
-        let failed_items = totals.failed as u32;
+        let failed_items = (totals.failed + totals.interrupted) as u32;
         {
             if let Ok(mut st) = self.lock() {
                 st.plans.finish(&plan_id, status);
@@ -1083,6 +1199,86 @@ impl CleanupManager {
         };
         if let Err(e) = payload.emit(&self.app) {
             eprintln!("[cleanup] plan finish emit failed: {e}");
+        }
+    }
+
+    fn interrupted_outcome(plan: &Plan, idx: usize) -> ItemOutcome {
+        let item_kind;
+        let candidate_id;
+        let project_id;
+        let project_name;
+        let profile_label;
+        let unit_path;
+        let profile_dir;
+        let planned_bytes;
+        let allocated_bytes;
+        let files_remaining;
+        if idx < plan.items.len() {
+            let c = &plan.items[idx].candidate;
+            item_kind = "rust_incremental".to_string();
+            candidate_id = c.id.clone();
+            project_id = c.project_id.clone();
+            project_name = c.project_name.clone();
+            profile_label = c.profile_label.clone();
+            unit_path = c.unit_path.clone();
+            profile_dir = c.profile_dir.clone();
+            planned_bytes = c.reclaimable_bytes;
+            allocated_bytes = c.allocated_bytes;
+            files_remaining = c.files;
+        } else if idx < plan.items.len() + plan.asset_items.len() {
+            let c = &plan.asset_items[idx - plan.items.len()].candidate;
+            item_kind = c.kind.clone();
+            candidate_id = c.id.clone();
+            project_id = c.project_id.clone().unwrap_or_default();
+            project_name = c.project_name.clone();
+            profile_label = c
+                .command_action
+                .clone()
+                .unwrap_or_else(|| c.ecosystem.clone());
+            unit_path = c.path.clone();
+            profile_dir = c.root.clone();
+            planned_bytes = c.reclaimable_bytes;
+            allocated_bytes = c.allocated_bytes;
+            files_remaining = c.files;
+        } else {
+            let w = &plan.worktree_items[idx - plan.items.len() - plan.asset_items.len()];
+            item_kind = if w.action == "prune" {
+                "worktree_prune".to_string()
+            } else {
+                "worktree_remove".to_string()
+            };
+            candidate_id = if w.action == "prune" {
+                format!("wtp:{}", w.worktree_id)
+            } else {
+                format!("wt:{}", w.worktree_id)
+            };
+            project_id = w.project_id.clone().unwrap_or_default();
+            project_name = w.repo_name.clone();
+            profile_label = w.name.clone();
+            unit_path = w.path.clone();
+            profile_dir = w.repo_root.clone();
+            planned_bytes = w.reclaimable_bytes;
+            allocated_bytes = w.total_bytes;
+            files_remaining = 1;
+        }
+        ItemOutcome {
+            candidate_id,
+            project_id,
+            project_name,
+            item_kind,
+            profile_label,
+            triple: None,
+            unit_path,
+            profile_dir,
+            status: OutcomeStatus::Interrupted,
+            reason_code: Some("INTERRUPTED".to_string()),
+            reason: Some("执行异常中断；实际结果未知，请重新扫描核对，不会自动重放".to_string()),
+            freed_bytes: 0,
+            planned_bytes,
+            allocated_bytes,
+            files_deleted: 0,
+            files_remaining,
+            shared_hardlink_bytes: 0,
         }
     }
 
@@ -1123,36 +1319,70 @@ impl CleanupManager {
         &self,
         plan: &Plan,
         plan_id: String,
-        code: &str,
+        known: &HashMap<usize, ItemOutcome>,
+        _code: &str,
         message: String,
         started_at_ms: i64,
         finished_at_ms: i64,
         status: PlanState,
     ) -> ExecutionResultView {
+        let total = plan.total_item_count();
+        let outcomes: Vec<ItemOutcome> = (0..total)
+            .map(|idx| {
+                known
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| Self::interrupted_outcome(plan, idx))
+            })
+            .collect();
+        let mut totals = ExecTotals {
+            total,
+            processed: outcomes.len(),
+            ..Default::default()
+        };
+        for o in &outcomes {
+            match o.status {
+                OutcomeStatus::Completed => totals.completed += 1,
+                OutcomeStatus::PartiallyCompleted => totals.partially_completed += 1,
+                OutcomeStatus::Skipped => totals.skipped += 1,
+                OutcomeStatus::Blocked => totals.blocked += 1,
+                OutcomeStatus::Failed => totals.failed += 1,
+                OutcomeStatus::Cancelled => totals.cancelled += 1,
+                OutcomeStatus::Interrupted => totals.interrupted += 1,
+            }
+            totals.freed_bytes = totals.freed_bytes.saturating_add(o.freed_bytes);
+            totals.planned_bytes = totals.planned_bytes.saturating_add(o.planned_bytes);
+            if matches!(o.status, OutcomeStatus::Failed | OutcomeStatus::Interrupted) {
+                totals.failed_bytes = totals.failed_bytes.saturating_add(o.planned_bytes);
+            }
+        }
         let finished_rfc = chrono::Utc::now().to_rfc3339();
         let mut history_error = None;
         match self.conn() {
             Ok(conn) => {
-                if let Err(e) = store::fail_history(&conn, plan, code, &message, &finished_rfc) {
+                if let Err(e) = store::fail_history_with_outcomes(
+                    &conn,
+                    plan,
+                    &outcomes,
+                    status,
+                    _code,
+                    &message,
+                    &finished_rfc,
+                ) {
                     history_error = Some(format!("清理历史写入失败：{}", e.message));
-                    eprintln!("[cleanup] fail_history failed: {}", e.message);
+                    eprintln!("[cleanup] fail history failed: {}", e.message);
                 }
             }
             Err(e) => {
                 history_error = Some(format!("清理历史写入失败：{}", e.message));
             }
         }
-        let totals = ExecTotals {
-            total: plan.items.len(),
-            failed: plan.items.len(),
-            ..Default::default()
-        };
         ExecutionResultView {
             plan_id,
             status,
             started_at_ms,
             finished_at_ms,
-            outcomes: Vec::new(),
+            outcomes,
             totals,
             history_error,
             error_message: Some(message),

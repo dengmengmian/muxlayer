@@ -111,6 +111,8 @@ fn scan_root(root: &Path, rules: Vec<ProtectionRule>) -> ScanSnapshot {
         keep_days: 0,
         now_ms: now_ms(),
         scan_concurrency: 2,
+        active_tasks: Vec::new(),
+        global_cache_env: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, muxlayer_cleanup::types::ScanState::Completed);
@@ -160,11 +162,16 @@ fn make_plan(
         confirm_token: "token-123",
         selected_ids: selected,
         candidates: &snap.candidates,
+        asset_candidates: &snap.asset_candidates,
+        worktrees: &snap.worktrees,
         policy: &policy,
         authorized_roots: &resolved_roots,
         now_ms: now,
         ttl_ms: ttl,
         cargo_verified,
+        live_cargo_version: &muxlayer_cleanup::rustmod::cargo_version().unwrap_or_default(),
+        allowed_global_trees: &[],
+        live_global_env: None,
     })
 }
 
@@ -304,12 +311,22 @@ fn exec_options<'a>(
     now: i64,
     progress: &'a mut dyn FnMut(ExecProgress),
 ) -> ExecuteOptions<'a> {
+    let live: &'static str = Box::leak(
+        muxlayer_cleanup::rustmod::cargo_version()
+            .unwrap_or_default()
+            .into_boxed_str(),
+    );
     ExecuteOptions {
         policy,
         authorized_roots: roots,
         cancel,
         now_ms: now,
         cargo_verified: true,
+        live_cargo_version: live,
+        allowed_global_trees: &[],
+        live_global_env: None,
+        active_tasks: &[],
+        events: None,
         progress,
     }
 }

@@ -68,7 +68,8 @@ interface CleanupState {
   historyDetailLoading: boolean;
 
   devFilters: DevFilters;
-  devTab: "projects" | "worktrees";
+  devTab: "projects" | "worktrees" | "caches";
+  worktreeMode: "clean" | "remove" | "prune";
   inspectorProjectId: string | null;
   inspectorWorktreeId: string | null;
   worktreeQuery: string;
@@ -138,7 +139,8 @@ interface CleanupState {
   addProtection(kind: string, value: string, note?: string): Promise<boolean>;
   removeProtection(id: string): Promise<void>;
   setDevFilters(patch: Partial<DevFilters>): void;
-  setDevTab(tab: "projects" | "worktrees"): void;
+  setDevTab(tab: "projects" | "worktrees" | "caches"): void;
+  setWorktreeMode(mode: "clean" | "remove" | "prune"): void;
   setInspectorProject(id: string | null): void;
   setInspectorWorktree(id: string | null): void;
   setWorktreeQuery(query: string): void;
@@ -191,6 +193,7 @@ export const useCleanup = create<CleanupState>((set, get) => ({
 
   devFilters: DEFAULT_FILTERS,
   devTab: "projects",
+  worktreeMode: "clean",
   inspectorProjectId: null,
   inspectorWorktreeId: null,
   worktreeQuery: "",
@@ -320,10 +323,48 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         set({ scanLoading: false });
         return;
       }
+      const normalizedScan: ScanSnapshot = {
+        ...scan,
+        assets: scan.assets ?? [],
+        globalCaches: scan.globalCaches ?? [],
+        worktrees: (scan.worktrees ?? []).map((w) => ({
+          ...w,
+          repositoryId: w.repositoryId ?? "",
+          commonGitDir: w.commonGitDir ?? "",
+          gitDir: w.gitDir ?? "",
+          branchFull: w.branchFull ?? null,
+          activeState: w.activeState ?? "unknown",
+        })),
+        projects: scan.projects.map((project) => ({
+          ...project,
+          assets: (scan.assets ?? []).filter(
+            (asset) => asset.projectId === project.id
+          ),
+          rust: project.rust
+            ? {
+                ...project.rust,
+                profileCleanableBytes: project.rust.profileCleanableBytes ?? 0,
+                profileCleanableCount: project.rust.profileCleanableCount ?? 0,
+                standardCleanableBytes:
+                  project.rust.standardCleanableBytes ?? 0,
+                standardCleanableCount:
+                  project.rust.standardCleanableCount ?? 0,
+                profiles: project.rust.profiles.map((profile) => ({
+                  ...profile,
+                  rows: profile.rows.map((row) => ({
+                    ...row,
+                    cleanupMode: row.cleanupMode ?? "",
+                    requiresRebuild: row.requiresRebuild ?? false,
+                  })),
+                })),
+              }
+            : null,
+        })),
+      };
       const previous = get().scan;
-      const changed = !previous || previous.scanId !== scan.scanId;
+      const changed = !previous || previous.scanId !== normalizedScan.scanId;
       set({
-        scan,
+        scan: normalizedScan,
         scanLoading: false,
         selected: changed ? new Set<string>() : get().selected,
         inspectorProjectId:
@@ -467,11 +508,13 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       }
       return result;
     } catch (error) {
+      const code = cleanupErrorCode(error);
       set({
         planError: {
-          code: cleanupErrorCode(error),
+          code,
           message: cleanupErrorText(error),
         },
+        ...(code === "NOT_FOUND" ? { executing: false, planBusy: false } : {}),
       });
       return null;
     }
@@ -617,7 +660,17 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   },
 
   setDevTab(tab) {
-    set({ devTab: tab });
+    set({
+      devTab: tab,
+      selected: new Set<string>(),
+      planError: null,
+      inspectorProjectId: null,
+      inspectorWorktreeId: null,
+    });
+  },
+
+  setWorktreeMode(mode) {
+    set({ worktreeMode: mode, selected: new Set<string>(), planError: null });
   },
 
   setInspectorProject(id) {

@@ -30,7 +30,7 @@ fn make_unit(tmp: &TempDir) -> (PathBuf, PathBuf) {
     fs::create_dir_all(profile.join("incremental")).unwrap();
     fs::write(profile.join(".cargo-lock"), b"").unwrap();
     let unit = profile.join("incremental/lab_alpha-abc123/s-session-1");
-    write(&unit.join("abc.o"), 4096);
+    write(&unit.join("abcabcabcabcabcabcabcabcaa.o"), 4096);
     write(&unit.join("dep-graph.bin"), 2048);
     (profile, unit)
 }
@@ -61,13 +61,16 @@ fn valid_unit_snapshot_and_delete_only_that_unit() {
     fs::write(profile.join("lab_alpha"), b"binary").unwrap();
     fs::write(crate_dir.join("user-note.txt"), b"keep me").unwrap();
     let other = crate_dir.join("s-session-2");
-    write(&other.join("def.o"), 1024);
+    write(&other.join("defdefdefdefdefdefdefdefaa.o"), 1024);
 
     let snap = unit_snapshot(&unit).expect("valid unit");
     assert_eq!(snap.files.len(), 2);
     assert_eq!(snap.logical_bytes, 4096 + 2048);
     assert!(snap.allocated_bytes > 0);
-    assert!(snap.files.iter().any(|f| f.name == "abc.o"));
+    assert!(snap
+        .files
+        .iter()
+        .any(|f| f.name == "abcabcabcabcabcabcabcabcaa.o"));
     assert!(snap.files.iter().any(|f| f.name == "dep-graph.bin"));
 
     let out = delete_unit(&unit, &snap, &|| false);
@@ -83,7 +86,7 @@ fn valid_unit_snapshot_and_delete_only_that_unit() {
     assert!(profile.join("lab_alpha").exists());
     assert!(crate_dir.join("s-session-1.lock").exists());
     assert!(crate_dir.join("user-note.txt").exists());
-    assert!(other.join("def.o").exists());
+    assert!(other.join("defdefdefdefdefdefdefdefaa.o").exists());
 }
 
 #[test]
@@ -96,6 +99,30 @@ fn snapshot_rejects_unknown_symlink_subdir_and_non_utf8_contents() {
         unit_snapshot(&unit).is_err(),
         "unknown file must reject unit"
     );
+
+    // User `.rmeta` with a non-Cargo name must reject the unit; only exact
+    // `metadata.rmeta` is part of the verified Cargo 1.95 structure.
+    let tmp = TempDir::new().unwrap();
+    let (_p, unit) = make_unit(&tmp);
+    fs::write(unit.join("user-notes.rmeta"), b"user data").unwrap();
+    assert!(
+        unit_snapshot(&unit).is_err(),
+        "non-metadata rmeta must reject"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let (_p, unit) = make_unit(&tmp);
+    fs::write(unit.join("metadata.rmeta"), b"cargo metadata").unwrap();
+    assert!(
+        unit_snapshot(&unit).is_ok(),
+        "exact metadata.rmeta is valid"
+    );
+
+    // Human-readable short .o name must be rejected (not extension-only).
+    let tmp = TempDir::new().unwrap();
+    let (_p, unit) = make_unit(&tmp);
+    fs::write(unit.join("short.o"), b"user object").unwrap();
+    assert!(unit_snapshot(&unit).is_err(), "short .o stem must reject");
 
     // Non-whitelisted .bin name
     let tmp = TempDir::new().unwrap();
@@ -111,7 +138,7 @@ fn snapshot_rejects_unknown_symlink_subdir_and_non_utf8_contents() {
     let (_p, unit) = make_unit(&tmp);
     let secret = base(&tmp).join("secret.txt");
     fs::write(&secret, b"secret").unwrap();
-    symlink(&secret, unit.join("evil.o")).unwrap();
+    symlink(&secret, unit.join("evilbbbbbbbbbbbbbbbbbbbbbb.o")).unwrap();
     assert!(unit_snapshot(&unit).is_err(), "symlink must reject unit");
     assert!(secret.exists());
 
@@ -141,7 +168,7 @@ fn snapshot_rejects_unknown_symlink_subdir_and_non_utf8_contents() {
     // Empty unit
     let tmp = TempDir::new().unwrap();
     let (_p, unit) = make_unit(&tmp);
-    fs::remove_file(unit.join("abc.o")).unwrap();
+    fs::remove_file(unit.join("abcabcabcabcabcabcabcabcaa.o")).unwrap();
     fs::remove_file(unit.join("dep-graph.bin")).unwrap();
     assert!(unit_snapshot(&unit).is_err(), "empty unit must be rejected");
 }
@@ -153,12 +180,12 @@ fn snapshot_rejects_non_session_names_and_unit_symlink() {
     fs::create_dir_all(profile.join("incremental/crate-x")).unwrap();
     fs::write(profile.join(".cargo-lock"), b"").unwrap();
     let bad = profile.join("incremental/crate-x/not-a-session");
-    write(&bad.join("a.o"), 10);
+    write(&bad.join("aaaaaaaaaaaaaaaaaaaaaaaaaa.o"), 10);
     assert!(unit_snapshot(&bad).is_err());
 
     // Unit path replaced by symlink to a real directory
     let real = base(&tmp).join("real-unit");
-    write(&real.join("a.o"), 10);
+    write(&real.join("aaaaaaaaaaaaaaaaaaaaaaaaaa.o"), 10);
     let link = profile.join("incremental/crate-x/s-link");
     symlink(&real, &link).unwrap();
     assert!(unit_snapshot(&link).is_err());
@@ -170,22 +197,26 @@ fn delete_skips_when_snapshot_changed_modified_added_replaced_or_moved() {
     let tmp = TempDir::new().unwrap();
     let (_p, unit) = make_unit(&tmp);
     let snap = unit_snapshot(&unit).unwrap();
-    fs::write(unit.join("abc.o"), b"changed content").unwrap();
+    fs::write(
+        unit.join("abcabcabcabcabcabcabcabcaa.o"),
+        b"changed content",
+    )
+    .unwrap();
     let out = delete_unit(&unit, &snap, &|| false);
     assert_eq!(out.status, OutcomeStatus::Skipped, "{out:?}");
     assert_eq!(out.files_deleted, 0);
     assert!(unit.exists());
-    assert!(unit.join("abc.o").exists());
+    assert!(unit.join("abcabcabcabcabcabcabcabcaa.o").exists());
 
     // New file added after snapshot
     let tmp = TempDir::new().unwrap();
     let (_p, unit) = make_unit(&tmp);
     let snap = unit_snapshot(&unit).unwrap();
-    fs::write(unit.join("new.o"), b"new").unwrap();
+    fs::write(unit.join("newccccccccccccccccccccccc.o"), b"new").unwrap();
     let out = delete_unit(&unit, &snap, &|| false);
     assert_eq!(out.status, OutcomeStatus::Skipped, "{out:?}");
-    assert!(unit.join("new.o").exists());
-    assert!(unit.join("abc.o").exists());
+    assert!(unit.join("newccccccccccccccccccccccc.o").exists());
+    assert!(unit.join("abcabcabcabcabcabcabcabcaa.o").exists());
 
     // Directory removed
     let tmp = TempDir::new().unwrap();
@@ -211,12 +242,12 @@ fn delete_skips_when_snapshot_changed_modified_added_replaced_or_moved() {
     let (_p, unit) = make_unit(&tmp);
     let snap = unit_snapshot(&unit).unwrap();
     fs::remove_dir_all(&unit).unwrap();
-    write(&unit.join("abc.o"), 4096);
+    write(&unit.join("abcabcabcabcabcabcabcabcaa.o"), 4096);
     write(&unit.join("dep-graph.bin"), 2048);
     let out = delete_unit(&unit, &snap, &|| false);
     assert_eq!(out.status, OutcomeStatus::Skipped, "{out:?}");
     assert!(
-        unit.join("abc.o").exists(),
+        unit.join("abcabcabcabcabcabcabcabcaa.o").exists(),
         "replacement directory must not be deleted"
     );
 }
@@ -228,12 +259,12 @@ fn delete_replaces_no_symlink_and_never_follows_escape() {
     let snap = unit_snapshot(&unit).unwrap();
     // Replace the whole unit dir with a symlink to an external directory.
     let victim = base(&tmp).join("victim");
-    write(&victim.join("victim.o"), 100);
+    write(&victim.join("victimdddddddddddddddddddd.o"), 100);
     fs::remove_dir_all(&unit).unwrap();
     symlink(&victim, &unit).unwrap();
     let out = delete_unit(&unit, &snap, &|| false);
     assert_eq!(out.status, OutcomeStatus::Skipped, "{out:?}");
-    assert!(victim.join("victim.o").exists());
+    assert!(victim.join("victimdddddddddddddddddddd.o").exists());
     assert!(unit.symlink_metadata().unwrap().file_type().is_symlink());
 }
 
@@ -242,18 +273,20 @@ fn switching_one_file_to_symlink_after_snapshot_is_not_followed() {
     let tmp = TempDir::new().unwrap();
     let (_p, unit) = make_unit(&tmp);
     let snap = unit_snapshot(&unit).unwrap();
-    let victim = base(&tmp).join("victim.o");
+    let victim = base(&tmp).join("victimdddddddddddddddddddd.o");
     write(&victim, 500);
-    fs::remove_file(unit.join("abc.o")).unwrap();
-    symlink(&victim, unit.join("abc.o")).unwrap();
+    fs::remove_file(unit.join("abcabcabcabcabcabcabcabcaa.o")).unwrap();
+    symlink(&victim, unit.join("abcabcabcabcabcabcabcabcaa.o")).unwrap();
     let out = delete_unit(&unit, &snap, &|| false);
     assert_ne!(out.status, OutcomeStatus::Completed, "{out:?}");
     assert_eq!(out.files_deleted, 0);
     assert!(victim.exists(), "symlink target must never be touched");
-    assert!(fs::symlink_metadata(unit.join("abc.o"))
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(unit.join("abcabcabcabcabcabcabcabcaa.o"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]
@@ -263,9 +296,9 @@ fn hardlinked_file_is_not_counted_as_freed_and_external_link_survives() {
     fs::create_dir_all(profile.join("incremental/crate-x/s-h")).unwrap();
     fs::write(profile.join(".cargo-lock"), b"").unwrap();
     let unit = profile.join("incremental/crate-x/s-h");
-    write(&unit.join("a.o"), 8192);
+    write(&unit.join("aaaaaaaaaaaaaaaaaaaaaaaaaa.o"), 8192);
     let external = base(&tmp).join("external-link");
-    fs::hard_link(unit.join("a.o"), &external).unwrap();
+    fs::hard_link(unit.join("aaaaaaaaaaaaaaaaaaaaaaaaaa.o"), &external).unwrap();
     let snap = unit_snapshot(&unit).unwrap();
     assert_eq!(snap.files[0].nlink, 2);
     let out = delete_unit(&unit, &snap, &|| false);
@@ -284,7 +317,7 @@ fn deletion_stops_when_cancelled_before_start() {
     let out = delete_unit(&unit, &snap, &|| true);
     assert_eq!(out.status, OutcomeStatus::Cancelled, "{out:?}");
     assert_eq!(out.files_deleted, 0);
-    assert!(unit.join("abc.o").exists());
+    assert!(unit.join("abcabcabcabcabcabcabcabcaa.o").exists());
 }
 
 #[test]

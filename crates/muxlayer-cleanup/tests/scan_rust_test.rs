@@ -77,6 +77,8 @@ fn opts(roots: Vec<PathBuf>, rules: Vec<ProtectionRule>, keep_days: u32) -> Scan
         keep_days,
         now_ms: now_ms(),
         scan_concurrency: 2,
+        active_tasks: Vec::new(),
+        global_cache_env: None,
     }
 }
 
@@ -189,11 +191,29 @@ fn workspace_custom_dirs_shared_target_and_nested_projects() {
     }
     let sum_total: u64 = snap.projects.iter().map(|p| p.total_bytes).sum();
     let sum_cleanable: u64 = snap.projects.iter().map(|p| p.cleanable_bytes).sum();
-    let sum_cand: u64 = snap.candidates.values().map(|c| c.reclaimable_bytes).sum();
+    let sum_cand: u64 = snap
+        .candidates
+        .values()
+        .map(|c| c.reclaimable_bytes)
+        .sum::<u64>()
+        + snap
+            .asset_candidates
+            .values()
+            .filter(|a| a.cleanable)
+            .map(|a| a.reclaimable_bytes)
+            .sum::<u64>();
+    let cleanable_assets = snap
+        .asset_candidates
+        .values()
+        .filter(|a| a.cleanable)
+        .count();
     assert_eq!(snap.totals.total_bytes, sum_total);
     assert_eq!(snap.totals.cleanable_bytes, sum_cleanable);
     assert_eq!(sum_cleanable, sum_cand);
-    assert_eq!(snap.totals.cleanable_candidates, snap.candidates.len());
+    assert_eq!(
+        snap.totals.cleanable_candidates,
+        snap.candidates.len() + cleanable_assets
+    );
     assert!(snap.candidates.len() >= 2);
     for c in snap.candidates.values() {
         assert_eq!(c.allocated_bytes, c.snapshot.allocated_bytes);
@@ -538,7 +558,17 @@ fn component_classification_and_hardlink_dedupe() {
         "hardlink duplicate must be counted once: {}",
         p.source_bytes
     );
-    assert_eq!(p.cleanable_count, 0);
+    // R2: a real node_modules with package.json is a project-level candidate
+    // (requires reinstall; never default selected).
+    assert_eq!(p.cleanable_count, 1);
+    assert!(p.cleanable_bytes > 0);
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules")
+        .expect("node_modules asset");
+    assert!(!asset.default_selected);
+    assert!(asset.requires_reinstall);
     assert_eq!(
         p.total_bytes,
         p.build_bytes + p.source_bytes + p.deps_bytes + p.other_bytes
@@ -571,4 +601,36 @@ fn cancellation_is_observed_and_reports_cancelled_state() {
     assert_eq!(snapshot.state, ScanState::Cancelled);
     assert!(snapshot.projects.is_empty());
     assert!(snapshot.candidates.is_empty());
+}
+
+#[test]
+fn project_rust_toolchain_file_never_triggers_install_and_stays_readonly() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let proj = root.join("pinned");
+    make_cargo_project(&proj, "pinned");
+    // A channel that does not exist locally. If probes honored this file,
+    // rustup would attempt to download/switch and corrupt the user toolchain.
+    fs::write(
+        proj.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly-2099-01-01\"\n",
+    )
+    .unwrap();
+    cargo_build(&proj);
+    let snap = run_scan(&opts(vec![root.clone()], vec![], 0));
+    let p = snap.projects.iter().find(|p| p.name == "pinned").unwrap();
+    let rust = p.rust.as_ref().expect("rust analysis present");
+    assert!(
+        rust.error.is_none(),
+        "pinned probe must still use active toolchain: {:?}",
+        rust.error
+    );
+    assert_eq!(rust.cargo_version, "1.95.0");
+    assert_eq!(rust.cleanable_count, 0, "pinned project cleanup disabled");
+    assert_eq!(rust.profile_cleanable_count, 0);
+    assert!(snap.candidates.is_empty());
+    assert!(rust
+        .build_state_reasons
+        .iter()
+        .any(|r| r.contains("rust-toolchain")));
 }

@@ -89,8 +89,8 @@ export function HistoryPage() {
               </div>
             )}
             {history.length > 0 && (
-              <div className="mt-3 overflow-hidden rounded-lg border border-border bg-card">
-                <table className="w-full border-collapse text-sm">
+              <div className="mt-3 overflow-x-auto rounded-lg border border-border bg-card">
+                <table className="w-full min-w-[680px] border-collapse text-sm">
                   <thead>
                     <tr className="border-b border-border bg-card-secondary text-xs text-text-secondary">
                       <th className="px-3 py-2 text-left font-medium">
@@ -138,7 +138,8 @@ export function HistoryPage() {
                               {formatIso(row.startedAt, locale)}
                               <div className="text-text-muted">
                                 {t(
-                                  "cleanup.history.detail.kind.rust_incremental"
+                                  `cleanup.history.detail.kind.${row.kind}`,
+                                  row.kind
                                 )}
                               </div>
                             </button>
@@ -233,7 +234,10 @@ export function HistoryPage() {
                     </Tag>
                   </span>
                   <span className="text-xs text-text-secondary">
-                    {t("cleanup.history.detail.kind.rust_incremental")}
+                    {t(
+                      `cleanup.history.detail.kind.${detail.summary.kind}`,
+                      detail.summary.kind
+                    )}
                   </span>
                 </div>
                 <dl className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
@@ -276,7 +280,15 @@ export function HistoryPage() {
                   <dt className="text-text-secondary">
                     {t("cleanup.history.detail.failed_items")}
                   </dt>
-                  <dd className="tabular-nums">{detail.summary.itemsFailed}</dd>
+                  <dd className="tabular-nums">{breakdown?.failed ?? 0}</dd>
+                  {breakdown && breakdown.interrupted > 0 && (
+                    <>
+                      <dt className="text-text-secondary">
+                        {t("cleanup.history.detail.interrupted_items")}
+                      </dt>
+                      <dd className="tabular-nums">{breakdown.interrupted}</dd>
+                    </>
+                  )}
                   <dt className="text-text-secondary">
                     {t("cleanup.history.detail.freed_bytes")}
                   </dt>

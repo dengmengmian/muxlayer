@@ -23,8 +23,10 @@ import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { cn } from "@/lib/utils";
 import {
+  assetsForProject,
+  candidateBytesForProject,
   candidateIdsForProject,
-  cleanableRows,
+  formatAssetKindLabel,
   type Project,
   type ProjectKind,
 } from "@/types/cleanup";
@@ -34,6 +36,7 @@ import {
   projectStatusTone,
 } from "@/components/cleanup/Bits";
 import { WorktreesPanel } from "./WorktreesPanel";
+import { GlobalCachesPanel } from "./GlobalCachesPanel";
 
 const PAGE_SIZE = 100;
 
@@ -106,8 +109,8 @@ export function DevCleanupPage() {
   const candidateBytes = useMemo(() => {
     const map = new Map<string, number>();
     for (const project of projects) {
-      for (const row of cleanableRows(project)) {
-        if (row.candidateId) map.set(row.candidateId, row.reclaimableBytes);
+      for (const [id, bytes] of candidateBytesForProject(project)) {
+        map.set(id, bytes);
       }
     }
     return map;
@@ -224,6 +227,7 @@ export function DevCleanupPage() {
   );
 
   const inspectorProject = projects.find((p) => p.id === inspectorId) ?? null;
+  const inspectorAssets = assetsForProject(inspectorProject);
 
   const addRootViaPicker = async () => {
     setPickerError(null);
@@ -590,14 +594,21 @@ export function DevCleanupPage() {
                 options={[
                   ["projects", t("cleanup.sub.projects")],
                   ["worktrees", t("cleanup.sub.worktrees")],
+                  ["caches", t("cleanup.sub.caches")],
                 ]}
                 onChange={(value) =>
-                  setDevTab(value as "projects" | "worktrees")
+                  setDevTab(value as "projects" | "worktrees" | "caches")
                 }
               />
             </div>
 
-            {devTab === "worktrees" ? (
+            {devTab === "caches" ? (
+              <div className="mt-3">
+                {scanning && scanningBar}
+                {scanErrorNotice}
+                <GlobalCachesPanel />
+              </div>
+            ) : devTab === "worktrees" ? (
               <div className="mt-3">
                 {scanning && scanningBar}
                 {scanErrorNotice}
@@ -764,8 +775,8 @@ export function DevCleanupPage() {
                       </span>
                     </div>
 
-                    <div className="mt-3 overflow-hidden rounded-lg border border-border bg-card">
-                      <table className="w-full border-collapse text-sm">
+                    <div className="mt-3 overflow-x-auto rounded-lg border border-border bg-card">
+                      <table className="w-full min-w-[760px] border-collapse text-sm">
                         <thead>
                           <tr className="border-b border-border bg-card-secondary text-xs text-text-secondary">
                             <th className="w-9 px-3 py-2 text-left">
@@ -795,7 +806,7 @@ export function DevCleanupPage() {
                                   })
                                 }
                                 disabled={eligibleCount === 0}
-                                label={t("cleanup.sub.projects")}
+                                label={t("cleanup.dev.select_all_projects")}
                                 onChange={(next) => {
                                   for (const project of filtered) {
                                     const ids = candidateIdsForProject(project);
@@ -840,7 +851,7 @@ export function DevCleanupPage() {
                             const disabledReason =
                               project.protectedReasons[0] ??
                               project.statusReasons[0] ??
-                              t("cleanup.dev.only_rust_note");
+                              t("cleanup.dev.no_cleanable_note");
                             const activity = relativeTime(
                               project.activityMs,
                               locale
@@ -937,12 +948,8 @@ export function DevCleanupPage() {
                                         </span>
                                       )}
                                     </span>
-                                  ) : project.kinds.includes("rust") ? (
-                                    <span className="text-text-muted">0 B</span>
                                   ) : (
-                                    <span className="text-text-muted">
-                                      {t("cleanup.dev.tag.later")}
-                                    </span>
+                                    <span className="text-text-muted">0 B</span>
                                   )}
                                 </td>
                                 <td
@@ -1109,7 +1116,7 @@ export function DevCleanupPage() {
         )}
       </div>
 
-      {inspectorProject && (
+      {devTab === "projects" && inspectorProject && (
         <Inspector
           title={inspectorProject.name}
           subtitle={inspectorProject.path}
@@ -1236,6 +1243,81 @@ export function DevCleanupPage() {
                   </li>
                 ))}
               </ul>
+            </InspectorSection>
+          )}
+          {inspectorAssets.length > 0 && (
+            <InspectorSection title={t("cleanup.dev.inspector.assets")}>
+              <div className="space-y-2">
+                {inspectorAssets.map((asset) => {
+                  const selectedHere = selected.has(asset.id);
+                  const tone =
+                    asset.risk === "high"
+                      ? "bad"
+                      : asset.risk === "medium"
+                        ? "wait"
+                        : "live";
+                  return (
+                    <div
+                      key={asset.id}
+                      className="rounded-md border border-border bg-card-secondary p-2.5"
+                    >
+                      <div className="flex items-start gap-2">
+                        <Checkbox
+                          checked={selectedHere}
+                          disabled={!asset.cleanable}
+                          label={asset.displayName}
+                          title={
+                            asset.cleanable
+                              ? asset.displayName
+                              : asset.reasons[0]
+                          }
+                          onChange={(next) => setSelection([asset.id], next)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-medium">
+                              {asset.displayName}
+                            </span>
+                            <Tag tone={tone}>
+                              {t(`cleanup.asset.risk.${asset.risk}`)}
+                            </Tag>
+                            {asset.requiresReinstall && (
+                              <Tag tone="wait">
+                                {t("cleanup.asset.reinstall")}
+                              </Tag>
+                            )}
+                            {asset.requiresRebuild &&
+                              !asset.requiresReinstall && (
+                                <Tag>{t("cleanup.asset.rebuild")}</Tag>
+                              )}
+                          </div>
+                          <div className="mt-0.5 break-all font-mono text-[11px] text-text-muted">
+                            {asset.path}
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-text-secondary">
+                            <span>{formatAssetKindLabel(asset.kind)}</span>
+                            <span>
+                              {formatBytes(asset.allocatedBytes)} ·{" "}
+                              {t("cleanup.dev.inspector.cleanable")}{" "}
+                              {formatBytes(asset.reclaimableBytes)}
+                            </span>
+                          </div>
+                          {(asset.reasons.length > 0 || !asset.cleanable) && (
+                            <div className="mt-1 text-[11px] text-warning">
+                              {asset.reasons
+                                .map((r) => localizeBackendText(r, locale))
+                                .join("；")}
+                            </div>
+                          )}
+                          <div className="mt-1 text-[11px] text-text-muted">
+                            {localizeBackendText(asset.recovery, locale)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </InspectorSection>
           )}
           <InspectorSection title={t("cleanup.dev.inspector.impact")}>

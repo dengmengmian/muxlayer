@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 pub type Millis = i64;
 
+fn default_remove_action() -> String {
+    "remove".to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectKind {
@@ -60,6 +64,7 @@ pub enum RowStatus {
 #[serde(rename_all = "snake_case")]
 pub enum RowKind {
     IncrementalUnit,
+    ProfileArtifacts,
     Fingerprint,
     Deps,
     Build,
@@ -110,6 +115,7 @@ pub enum OutcomeStatus {
     Blocked,
     Failed,
     Cancelled,
+    Interrupted,
 }
 
 impl OutcomeStatus {
@@ -121,6 +127,7 @@ impl OutcomeStatus {
             OutcomeStatus::Blocked => "blocked",
             OutcomeStatus::Failed => "failed",
             OutcomeStatus::Cancelled => "cancelled",
+            OutcomeStatus::Interrupted => "interrupted",
         }
     }
 }
@@ -242,6 +249,11 @@ pub struct RustRow {
     pub newest_mtime_ms: Option<i64>,
     pub reasons: Vec<String>,
     pub default_selected: bool,
+    /// UI grouping / cleanup mode hint: `light`, `standard`, `full`, `custom`, `profile`.
+    #[serde(default)]
+    pub cleanup_mode: String,
+    #[serde(default)]
+    pub requires_rebuild: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,8 +297,240 @@ pub struct RustAnalysis {
     pub profiles: Vec<RustProfile>,
     pub cleanable_bytes: u64,
     pub cleanable_count: usize,
+    /// Profile-level generated artifact candidates (deps/fingerprint/build/...).
+    #[serde(default)]
+    pub profile_cleanable_bytes: u64,
+    #[serde(default)]
+    pub profile_cleanable_count: usize,
+    /// Standard-mode stale generated artifacts (older than keep_days).
+    #[serde(default)]
+    pub standard_cleanable_bytes: u64,
+    #[serde(default)]
+    pub standard_cleanable_count: usize,
     /// True when the project was analyzed from a non-default target/build-dir.
     pub custom_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeTarget {
+    pub path: String,
+    pub snapshot: crate::tree::TreeSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetCandidate {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub project_name: String,
+    pub root: String,
+    /// rust | node | npm | pnpm | yarn | go | python | pip | uv | electron | swift | xcode
+    pub ecosystem: String,
+    /// rust_profile_artifacts | node_modules | node_cache | python_venv | python_cache |
+    /// electron_cache | swift_build | xcode_derived_data | global_cargo | global_npm |
+    /// global_pnpm | global_yarn | global_go_build | global_go_module | global_pip | global_uv
+    pub kind: String,
+    /// project | global
+    pub scope: String,
+    pub display_name: String,
+    pub path: String,
+    pub targets: Vec<TreeTarget>,
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub shared_hardlink_bytes: u64,
+    pub logical_bytes: u64,
+    pub files: u64,
+    pub newest_mtime_ms: Option<i64>,
+    pub cleanable: bool,
+    pub reasons: Vec<String>,
+    pub default_selected: bool,
+    pub requires_rebuild: bool,
+    pub requires_reinstall: bool,
+    pub requires_network: bool,
+    /// low | medium | high
+    pub risk: String,
+    pub recovery: String,
+    pub evidence: Vec<String>,
+    /// Cargo lock snapshots for Rust profile artifact cleanup.
+    #[serde(default)]
+    pub lock: Option<LockSnapshot>,
+    #[serde(default)]
+    pub target_lock: Option<LockSnapshot>,
+    #[serde(default)]
+    pub cargo_version: Option<String>,
+    #[serde(default)]
+    pub manifest_path: Option<String>,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub target_dir: Option<String>,
+    #[serde(default)]
+    pub build_dir: Option<String>,
+    /// Official tool action (`go_clean_cache`, `pnpm_store_prune`, `pip_cache_purge`)
+    /// when the deletion is performed by an allow-listed official command instead
+    /// of the fd-relative tree executor.
+    pub command_action: Option<String>,
+    /// The exact cache directory resolved during scan; command actions re-resolve
+    /// and must match this path before running.
+    pub command_cache_path: Option<String>,
+}
+
+/// Serialized (lightweight) asset view for the UI; full snapshots stay backend-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetView {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub project_name: String,
+    pub root: String,
+    pub ecosystem: String,
+    pub kind: String,
+    pub scope: String,
+    pub display_name: String,
+    pub path: String,
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub shared_hardlink_bytes: u64,
+    pub files: u64,
+    pub newest_mtime_ms: Option<i64>,
+    pub cleanable: bool,
+    pub reasons: Vec<String>,
+    pub default_selected: bool,
+    pub requires_rebuild: bool,
+    pub requires_reinstall: bool,
+    pub requires_network: bool,
+    pub risk: String,
+    pub recovery: String,
+    pub evidence: Vec<String>,
+    pub command_action: Option<String>,
+}
+
+impl AssetCandidate {
+    pub fn to_view(&self) -> AssetView {
+        AssetView {
+            id: self.id.clone(),
+            project_id: self.project_id.clone(),
+            project_name: self.project_name.clone(),
+            root: self.root.clone(),
+            ecosystem: self.ecosystem.clone(),
+            kind: self.kind.clone(),
+            scope: self.scope.clone(),
+            display_name: self.display_name.clone(),
+            path: self.path.clone(),
+            allocated_bytes: self.allocated_bytes,
+            reclaimable_bytes: self.reclaimable_bytes,
+            shared_hardlink_bytes: self.shared_hardlink_bytes,
+            files: self.files,
+            newest_mtime_ms: self.newest_mtime_ms,
+            cleanable: self.cleanable,
+            reasons: self.reasons.clone(),
+            default_selected: self.default_selected,
+            requires_rebuild: self.requires_rebuild,
+            requires_reinstall: self.requires_reinstall,
+            requires_network: self.requires_network,
+            risk: self.risk.clone(),
+            recovery: self.recovery.clone(),
+            evidence: self.evidence.clone(),
+            command_action: self.command_action.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalCacheInfo {
+    pub id: String,
+    pub ecosystem: String,
+    pub name: String,
+    pub path: String,
+    pub exists: bool,
+    /// available | tool_missing | unsupported | unknown
+    pub state: String,
+    pub tool_version: Option<String>,
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub files: u64,
+    pub cleanable: bool,
+    pub candidate_id: Option<String>,
+    /// read_only | official_command | tree_delete
+    pub action: String,
+    pub requires_network: bool,
+    pub notes: Vec<String>,
+    pub recovery: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetPlanItem {
+    pub candidate: AssetCandidate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemovalItem {
+    pub worktree_id: String,
+    /// `remove` (git worktree remove) or `prune` (repo-level stale registration prune).
+    #[serde(default = "default_remove_action")]
+    pub action: String,
+    pub project_id: Option<String>,
+    pub repo_root: String,
+    pub repo_name: String,
+    pub path: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub branch_full: Option<String>,
+    pub head: Option<String>,
+    pub base_ref: Option<String>,
+    pub integration_evidence: String,
+    pub git_dir: String,
+    pub common_git_dir: String,
+    pub total_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub active_state: String,
+    pub branch_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemovalItemView {
+    pub worktree_id: String,
+    pub action: String,
+    pub project_id: Option<String>,
+    pub repo_root: String,
+    pub repo_name: String,
+    pub path: String,
+    pub name: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub base_ref: Option<String>,
+    pub integration_evidence: String,
+    pub total_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub active_state: String,
+    pub branch_preserved: bool,
+}
+
+impl WorktreeRemovalItem {
+    pub fn to_view(&self) -> WorktreeRemovalItemView {
+        WorktreeRemovalItemView {
+            worktree_id: self.worktree_id.clone(),
+            action: self.action.clone(),
+            project_id: self.project_id.clone(),
+            repo_root: self.repo_root.clone(),
+            repo_name: self.repo_name.clone(),
+            path: self.path.clone(),
+            name: self.name.clone(),
+            branch: self.branch.clone(),
+            head: self.head.clone(),
+            base_ref: self.base_ref.clone(),
+            integration_evidence: self.integration_evidence.clone(),
+            total_bytes: self.total_bytes,
+            reclaimable_bytes: self.reclaimable_bytes,
+            active_state: self.active_state.clone(),
+            branch_preserved: self.branch_preserved,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,6 +591,12 @@ pub struct WorktreeInfo {
     pub project_id: Option<String>,
     pub repo_root: String,
     pub repo_name: String,
+    #[serde(default)]
+    pub repository_id: String,
+    #[serde(default)]
+    pub common_git_dir: String,
+    #[serde(default)]
+    pub git_dir: String,
     pub path: String,
     pub name: String,
     pub branch: Option<String>,
@@ -366,8 +616,13 @@ pub struct WorktreeInfo {
     pub integration: IntegrationLevel,
     pub integration_evidence: String,
     pub base_ref: Option<String>,
+    #[serde(default)]
+    pub branch_full: Option<String>,
     pub git_status_unknown: bool,
+    /// active:<agent> | none_managed | unknown
     pub active_agent: String,
+    #[serde(default)]
+    pub active_state: String,
     pub building: bool,
     pub build_state: BuildState,
     pub outside_roots: bool,
@@ -425,11 +680,18 @@ pub struct ScanSnapshot {
     pub roots: Vec<String>,
     pub projects: Vec<Project>,
     pub worktrees: Vec<WorktreeInfo>,
+    #[serde(default)]
+    pub assets: Vec<AssetView>,
+    #[serde(default)]
+    pub global_caches: Vec<GlobalCacheInfo>,
     pub errors: ScanErrors,
     pub incomplete: bool,
     pub totals: ScanTotals,
     #[serde(skip)]
     pub candidates: HashMap<String, Candidate>,
+    /// Full ecosystem/profile asset candidates; snapshots never cross IPC.
+    #[serde(skip)]
+    pub asset_candidates: HashMap<String, AssetCandidate>,
     /// Effective scan options used to evaluate plan-time protection.
     #[serde(skip)]
     pub authorized_roots: Vec<PathBuf>,
@@ -478,6 +740,10 @@ pub struct Plan {
     pub expires_at_ms: Millis,
     pub confirm_token: String,
     pub items: Vec<PlanItem>,
+    #[serde(default)]
+    pub asset_items: Vec<AssetPlanItem>,
+    #[serde(default)]
+    pub worktree_items: Vec<WorktreeRemovalItem>,
     pub skipped: Vec<PlanSkip>,
     pub totals: PlanTotals,
     pub state: PlanState,
@@ -514,9 +780,54 @@ impl Plan {
                     }
                 })
                 .collect(),
+            asset_items: self
+                .asset_items
+                .iter()
+                .map(|item| {
+                    let c = &item.candidate;
+                    AssetPlanItemView {
+                        candidate_id: c.id.clone(),
+                        project_id: c.project_id.clone(),
+                        project_name: c.project_name.clone(),
+                        ecosystem: c.ecosystem.clone(),
+                        kind: c.kind.clone(),
+                        scope: c.scope.clone(),
+                        display_name: c.display_name.clone(),
+                        path: c.path.clone(),
+                        allocated_bytes: c.allocated_bytes,
+                        reclaimable_bytes: c.reclaimable_bytes,
+                        shared_hardlink_bytes: c.shared_hardlink_bytes,
+                        files: c.files,
+                        newest_mtime_ms: c.newest_mtime_ms,
+                        risk: c.risk.clone(),
+                        requires_rebuild: c.requires_rebuild,
+                        requires_reinstall: c.requires_reinstall,
+                        requires_network: c.requires_network,
+                        recovery: c.recovery.clone(),
+                        evidence: c.evidence.clone(),
+                    }
+                })
+                .collect(),
+            worktree_items: self
+                .worktree_items
+                .iter()
+                .map(WorktreeRemovalItem::to_view)
+                .collect(),
             skipped: self.skipped.clone(),
             totals: self.totals.clone(),
         }
+    }
+
+    pub fn total_item_count(&self) -> usize {
+        self.items.len() + self.asset_items.len() + self.worktree_items.len()
+    }
+
+    pub fn has_worktree_removals(&self) -> bool {
+        self.worktree_items.iter().any(|i| i.action == "remove")
+    }
+
+    pub fn has_worktree_prunes(&self) -> bool {
+        self.worktree_items.iter().any(|i| i.action == "prune")
     }
 
     pub fn is_expired(&self, now_ms: Millis) -> bool {
@@ -545,6 +856,30 @@ pub struct PlanItemView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AssetPlanItemView {
+    pub candidate_id: String,
+    pub project_id: Option<String>,
+    pub project_name: String,
+    pub ecosystem: String,
+    pub kind: String,
+    pub scope: String,
+    pub display_name: String,
+    pub path: String,
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub shared_hardlink_bytes: u64,
+    pub files: u64,
+    pub newest_mtime_ms: Option<Millis>,
+    pub risk: String,
+    pub requires_rebuild: bool,
+    pub requires_reinstall: bool,
+    pub requires_network: bool,
+    pub recovery: String,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlanView {
     pub id: String,
     pub scan_id: String,
@@ -552,6 +887,10 @@ pub struct PlanView {
     pub expires_at_ms: Millis,
     pub confirm_token: String,
     pub items: Vec<PlanItemView>,
+    #[serde(default)]
+    pub asset_items: Vec<AssetPlanItemView>,
+    #[serde(default)]
+    pub worktree_items: Vec<WorktreeRemovalItemView>,
     pub skipped: Vec<PlanSkip>,
     pub totals: PlanTotals,
 }
@@ -562,6 +901,8 @@ pub struct ItemOutcome {
     pub candidate_id: String,
     pub project_id: String,
     pub project_name: String,
+    #[serde(default)]
+    pub item_kind: String,
     pub profile_label: String,
     pub triple: Option<String>,
     pub unit_path: String,
@@ -588,6 +929,8 @@ pub struct ExecTotals {
     pub blocked: usize,
     pub failed: usize,
     pub cancelled: usize,
+    #[serde(default)]
+    pub interrupted: usize,
     pub deleted_count: usize,
     pub freed_bytes: u64,
     pub planned_bytes: u64,

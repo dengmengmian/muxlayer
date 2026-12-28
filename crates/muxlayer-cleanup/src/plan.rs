@@ -1,19 +1,28 @@
 //! Immutable cleanup plans and execution-time revalidation.
 //!
-//! A plan is created only from backend-owned scan candidates. Invalid IDs are
-//! rejected, zero selection is rejected, duplicates are deduped, and every
-//! selected candidate is rechecked (protection, authorization, cargo config,
-//! lock identity/state, exact unit snapshot) at plan creation and again right
+//! A plan is created only from backend-owned scan candidates (Rust incremental
+//! units, Rust profile bundles, ecosystem assets and Git worktree actions).
+//! Invalid IDs are rejected, zero selection is rejected, duplicates are deduped,
+//! and every selected object is rechecked at plan creation and again right
 //! before deletion. Revalidation can only shrink or block — it never adds an
-//! item that was not selected.
+//! item that was not selected. Worktree removal/prune cannot be mixed with
+//! file cleanup in the same plan: high-risk operations get an independent
+//! confirmation and an isolated plan.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::fs_safety::{probe_lock, unit_snapshot, LockState};
+use crate::ecosystem::{revalidate_asset_tree, validate_command_path, GlobalCacheEnv};
+use crate::fs_safety::{probe_lock, unit_snapshot, unit_snapshots_match, LockState};
 use crate::protection::ProtectionPolicy;
-use crate::rustmod::{display_path, path_within_roots, probe_project, RustBase};
-use crate::types::{Candidate, Plan, PlanError, PlanItem, PlanSkip, PlanState, PlanTotals};
+use crate::rustmod::{
+    display_path, is_verified_cargo_version, path_within_roots, probe_project_cancellable, RustBase,
+};
+use crate::types::{
+    AssetCandidate, Candidate, LockSnapshot, Plan, PlanError, PlanItem, PlanSkip, PlanState,
+    PlanTotals, WorktreeInfo, WorktreeRemovalItem,
+};
+use crate::worktree_remove::{prune_item_from_info, removal_item_from_info};
 
 pub type MetadataCache = HashMap<String, RustBase>;
 
@@ -24,7 +33,7 @@ pub struct PlanSkipReason {
 }
 
 impl PlanSkipReason {
-    fn new(code: &'static str, reason: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, reason: impl Into<String>) -> Self {
         Self {
             code,
             reason: reason.into(),
@@ -36,17 +45,75 @@ pub struct RevalidateOptions<'a> {
     pub policy: &'a ProtectionPolicy,
     pub authorized_roots: &'a [PathBuf],
     pub cargo_verified: bool,
+    pub live_cargo_version: &'a str,
+    pub allowed_global_trees: &'a [PathBuf],
+    pub live_global_env: Option<&'a GlobalCacheEnv>,
+    pub cancel: Option<&'a dyn Fn() -> bool>,
 }
 
-fn metadata_check(candidate: &Candidate, cache: &mut MetadataCache) -> Result<(), PlanSkipReason> {
-    let key = candidate.manifest_path.clone();
+fn static_code(code: &str) -> &'static str {
+    match code {
+        "PROTECTED" => "PROTECTED",
+        "BUILD_IN_PROGRESS" => "BUILD_IN_PROGRESS",
+        "BUILD_STATE_UNKNOWN" => "BUILD_STATE_UNKNOWN",
+        "DIR_CHANGED" => "DIR_CHANGED",
+        "PATH_NOT_ALLOWED" => "PATH_NOT_ALLOWED",
+        "PERMISSION_DENIED" => "PERMISSION_DENIED",
+        "CLEANUP_PLAN_INVALID_ITEM" => "CLEANUP_PLAN_INVALID_ITEM",
+        "EMPTY_SELECTION" => "EMPTY_SELECTION",
+        "MIXED_HIGH_RISK_PLAN" => "MIXED_HIGH_RISK_PLAN",
+        "MIXED_WORKTREE_ACTIONS" => "MIXED_WORKTREE_ACTIONS",
+        "PRUNE_REQUIRES_REPO_SELECTION" => "PRUNE_REQUIRES_REPO_SELECTION",
+        "DIRTY" => "DIRTY",
+        "UNTRACKED" => "UNTRACKED",
+        "IGNORED_PRESENT" => "IGNORED_PRESENT",
+        "ACTIVE_TASK" => "ACTIVE_TASK",
+        "ACTIVE_UNKNOWN" => "ACTIVE_UNKNOWN",
+        "SUSPECT_INTEGRATION" => "SUSPECT_INTEGRATION",
+        "UNMERGED" => "UNMERGED",
+        "INTEGRATION_UNKNOWN" => "INTEGRATION_UNKNOWN",
+        "BASE_UNKNOWN" => "BASE_UNKNOWN",
+        "HEAD_UNKNOWN" => "HEAD_UNKNOWN",
+        "GIT_STATUS_UNKNOWN" => "GIT_STATUS_UNKNOWN",
+        "COVERED_BY_PARENT" => "COVERED_BY_PARENT",
+        "COMMAND_NOT_ALLOWED" => "COMMAND_NOT_ALLOWED",
+        "COMMAND_FAILED" => "COMMAND_FAILED",
+        "TIMEOUT" => "TIMEOUT",
+        "MOUNT_UNAVAILABLE" => "MOUNT_UNAVAILABLE",
+        "PATH_STILL_EXISTS" => "PATH_STILL_EXISTS",
+        "PARENT_UNAVAILABLE" => "PARENT_UNAVAILABLE",
+        "NOT_PRUNABLE" => "NOT_PRUNABLE",
+        "BRANCH_CHANGED" => "BRANCH_CHANGED",
+        "VERIFY_FAILED" => "VERIFY_FAILED",
+        "GIT_REMOVE_FAILED" => "GIT_REMOVE_FAILED",
+        "GIT_PRUNE_FAILED" => "GIT_PRUNE_FAILED",
+        "CANCELLED_UNCERTAIN" => "CANCELLED_UNCERTAIN",
+        _ => "PROTECTED",
+    }
+}
+
+fn metadata_check_paths(
+    manifest_path: &str,
+    workspace_root: &str,
+    target_dir: &str,
+    build_dir: &str,
+    cache: &mut MetadataCache,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<(), PlanSkipReason> {
+    let key = manifest_path.to_string();
     if !cache.contains_key(&key) {
-        let manifest = Path::new(&candidate.manifest_path);
+        let manifest = Path::new(manifest_path);
+        if !manifest.is_absolute() || !manifest.is_file() {
+            return Err(PlanSkipReason::new(
+                "DIR_CHANGED",
+                "Cargo.toml 不存在或路径无效",
+            ));
+        }
         let cwd = manifest
             .parent()
             .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| Path::new(&candidate.workspace_root).to_path_buf());
-        let base = probe_project(&cwd, manifest);
+            .unwrap_or_else(|| Path::new(workspace_root).to_path_buf());
+        let base = probe_project_cancellable(&cwd, manifest, cancel);
         cache.insert(key.clone(), base);
     }
     let base = &cache[&key];
@@ -59,9 +126,9 @@ fn metadata_check(candidate: &Candidate, cache: &mut MetadataCache) -> Result<()
     let target = base.target_dir.as_ref().map(|p| display_path(p));
     let build = base.build_dir.as_ref().map(|p| display_path(p));
     let workspace = display_path(&base.workspace_root);
-    if target.as_deref() != Some(candidate.target_dir.as_str())
-        || build.as_deref() != Some(candidate.build_dir.as_str())
-        || workspace != candidate.workspace_root
+    if target.as_deref() != Some(target_dir)
+        || build.as_deref() != Some(build_dir)
+        || workspace != workspace_root
     {
         return Err(PlanSkipReason::new(
             "DIR_CHANGED",
@@ -71,17 +138,35 @@ fn metadata_check(candidate: &Candidate, cache: &mut MetadataCache) -> Result<()
     Ok(())
 }
 
-fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), PlanSkipReason> {
-    if Path::new(&candidate.profile_dir).to_str() != Some(expected_profile_dir) {
-        return Err(PlanSkipReason::new("DIR_CHANGED", "Profile 目录不一致"));
-    }
-    let lock_path = Path::new(&candidate.lock.path);
-    if lock_path.parent().map(display_path).as_deref() != Some(expected_profile_dir) {
+fn metadata_check(
+    candidate: &Candidate,
+    opts: &RevalidateOptions<'_>,
+    cache: &mut MetadataCache,
+) -> Result<(), PlanSkipReason> {
+    metadata_check_paths(
+        &candidate.manifest_path,
+        &candidate.workspace_root,
+        &candidate.target_dir,
+        &candidate.build_dir,
+        cache,
+        opts.cancel,
+    )
+}
+
+fn lock_check_generic(
+    profile_dir: &Path,
+    build_dir: &str,
+    target_dir: &str,
+    lock: &LockSnapshot,
+    target_lock: &Option<LockSnapshot>,
+) -> Result<(), PlanSkipReason> {
+    let lock_path = Path::new(&lock.path);
+    if lock_path.parent().map(display_path).as_deref() != Some(&display_path(profile_dir)) {
         return Err(PlanSkipReason::new("DIR_CHANGED", "构建锁路径异常"));
     }
-    match probe_lock(Path::new(&candidate.profile_dir)) {
+    match probe_lock(profile_dir) {
         LockState::Idle(id) => {
-            if id.dev != candidate.lock.identity.dev || id.ino != candidate.lock.identity.ino {
+            if id.dev != lock.identity.dev || id.ino != lock.identity.ino {
                 return Err(PlanSkipReason::new(
                     "BUILD_STATE_UNKNOWN",
                     "Cargo 构建锁已被替换，状态未知",
@@ -98,8 +183,8 @@ fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), P
             ));
         }
     }
-    if candidate.build_dir != candidate.target_dir {
-        let Some(target_lock) = &candidate.target_lock else {
+    if build_dir != target_dir {
+        let Some(target_lock) = target_lock else {
             return Err(PlanSkipReason::new(
                 "BUILD_STATE_UNKNOWN",
                 "缺少目标目录构建锁快照，无法确认状态",
@@ -110,8 +195,7 @@ fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), P
             .map(display_path)
             .unwrap_or_default();
         if target_profile.is_empty()
-            || !Path::new(&target_profile)
-                .starts_with(display_path(Path::new(&candidate.target_dir)))
+            || !Path::new(&target_profile).starts_with(display_path(Path::new(target_dir)))
         {
             return Err(PlanSkipReason::new("DIR_CHANGED", "目标目录构建锁路径异常"));
         }
@@ -138,7 +222,27 @@ fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), P
     Ok(())
 }
 
-/// Full revalidation of one candidate. Used at plan creation and at execute.
+fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), PlanSkipReason> {
+    if Path::new(&candidate.profile_dir).to_str() != Some(expected_profile_dir) {
+        return Err(PlanSkipReason::new("DIR_CHANGED", "Profile 目录不一致"));
+    }
+    lock_check_generic(
+        Path::new(&candidate.profile_dir),
+        &candidate.build_dir,
+        &candidate.target_dir,
+        &candidate.lock,
+        &candidate.target_lock,
+    )
+}
+
+fn live_cargo_ok(opts: &RevalidateOptions<'_>, candidate_version: &str) -> bool {
+    opts.cargo_verified
+        && is_verified_cargo_version(candidate_version)
+        && !opts.live_cargo_version.is_empty()
+        && is_verified_cargo_version(opts.live_cargo_version)
+}
+
+/// Full revalidation of one Rust incremental candidate.
 pub fn revalidate_candidate(
     candidate: &Candidate,
     opts: &RevalidateOptions<'_>,
@@ -178,18 +282,17 @@ pub fn revalidate_candidate(
             ));
         }
     }
-    if !opts.cargo_verified || !crate::rustmod::is_verified_cargo_version(&candidate.cargo_version)
-    {
+    if !live_cargo_ok(opts, &candidate.cargo_version) {
         return Err(PlanSkipReason::new(
             "BUILD_STATE_UNKNOWN",
             "未验证的 Cargo 版本，暂不开放清理",
         ));
     }
-    metadata_check(candidate, cache)?;
+    metadata_check(candidate, opts, cache)?;
     lock_check(candidate, &candidate.profile_dir)?;
     match unit_snapshot(unit_path) {
         Ok(snapshot) => {
-            if snapshot != candidate.snapshot {
+            if !unit_snapshots_match(&snapshot, &candidate.snapshot) {
                 return Err(PlanSkipReason::new(
                     "DIR_CHANGED",
                     "增量缓存内容已变化，需要重新扫描",
@@ -206,6 +309,138 @@ pub fn revalidate_candidate(
     Ok(())
 }
 
+/// Revalidate one ecosystem / Rust profile asset candidate.
+pub fn revalidate_asset(
+    candidate: &AssetCandidate,
+    opts: &RevalidateOptions<'_>,
+    cache: &mut MetadataCache,
+) -> Result<(), PlanSkipReason> {
+    if !candidate.cleanable {
+        return Err(PlanSkipReason::new(
+            "PROTECTED",
+            "该资产在扫描时已被标记为不可清理",
+        ));
+    }
+    if let Some(action) = &candidate.command_action {
+        let Some(cache_path) = &candidate.command_cache_path else {
+            return Err(PlanSkipReason::new("DIR_CHANGED", "官方命令目标路径缺失"));
+        };
+        let Some(env) = opts.live_global_env else {
+            return Err(PlanSkipReason::new(
+                "BUILD_STATE_UNKNOWN",
+                "无法确认工具缓存路径",
+            ));
+        };
+        if let Err(reason) = validate_command_path(action, cache_path, env) {
+            return Err(PlanSkipReason::new("DIR_CHANGED", reason));
+        }
+        return Ok(());
+    }
+    if candidate.kind == "rust_profile_artifacts" {
+        let profile_dir = Path::new(&candidate.path);
+        let (Some(manifest_path), Some(workspace_root), Some(target_dir), Some(build_dir)) = (
+            candidate.manifest_path.as_deref(),
+            candidate.workspace_root.as_deref(),
+            candidate.target_dir.as_deref(),
+            candidate.build_dir.as_deref(),
+        ) else {
+            return Err(PlanSkipReason::new(
+                "DIR_CHANGED",
+                "Rust Profile 资产缺少 Cargo 目录证据",
+            ));
+        };
+        if candidate.scope != "project" {
+            return Err(PlanSkipReason::new(
+                "PATH_NOT_ALLOWED",
+                "Rust Profile 资产范围异常",
+            ));
+        }
+        if !path_within_roots(profile_dir, opts.authorized_roots)
+            || !path_within_roots(Path::new(build_dir), opts.authorized_roots)
+            || !path_within_roots(Path::new(target_dir), opts.authorized_roots)
+        {
+            return Err(PlanSkipReason::new(
+                "PATH_NOT_ALLOWED",
+                "Rust Profile 目录不在授权范围",
+            ));
+        }
+        if !profile_dir.starts_with(Path::new(build_dir)) || profile_dir == Path::new(build_dir) {
+            return Err(PlanSkipReason::new(
+                "DIR_CHANGED",
+                "Profile 目录不在构建目录内",
+            ));
+        }
+        if !live_cargo_ok(opts, candidate.cargo_version.as_deref().unwrap_or("")) {
+            return Err(PlanSkipReason::new(
+                "BUILD_STATE_UNKNOWN",
+                "未验证的 Cargo 版本，暂不开放清理",
+            ));
+        }
+        metadata_check_paths(
+            manifest_path,
+            workspace_root,
+            target_dir,
+            build_dir,
+            cache,
+            opts.cancel,
+        )?;
+        if let Some(reason) = opts.policy.candidate_block_reason(profile_dir, profile_dir) {
+            return Err(PlanSkipReason::new(
+                "PROTECTED",
+                format!("命中保护规则：{reason}"),
+            ));
+        }
+        if let Some(project_dir) = Path::new(manifest_path).parent() {
+            if let Some(reason) = opts.policy.is_protected(project_dir) {
+                return Err(PlanSkipReason::new(
+                    "PROTECTED",
+                    format!("命中保护规则：{reason}"),
+                ));
+            }
+        }
+        let Some(lock) = &candidate.lock else {
+            return Err(PlanSkipReason::new(
+                "BUILD_STATE_UNKNOWN",
+                "缺少 Cargo 构建锁快照",
+            ));
+        };
+        lock_check_generic(
+            profile_dir,
+            build_dir,
+            target_dir,
+            lock,
+            &candidate.target_lock,
+        )?;
+        revalidate_asset_tree(
+            candidate,
+            opts.policy,
+            opts.authorized_roots,
+            opts.allowed_global_trees,
+        )
+        .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
+        return Ok(());
+    }
+    // Tree-based project / global asset.
+    if candidate.scope == "project" {
+        if let Some(pid_root) = candidate.targets.first() {
+            if !path_within_roots(Path::new(&pid_root.path), opts.authorized_roots) {
+                return Err(PlanSkipReason::new(
+                    "PATH_NOT_ALLOWED",
+                    "目标不在授权扫描范围",
+                ));
+            }
+        }
+    }
+    revalidate_asset_tree(
+        candidate,
+        opts.policy,
+        opts.authorized_roots,
+        opts.allowed_global_trees,
+    )
+    .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
+    Ok(())
+}
+
 pub struct CreatePlanInput<'a> {
     pub plan_id: &'a str,
     pub scan_id: &'a str,
@@ -213,73 +448,267 @@ pub struct CreatePlanInput<'a> {
     pub confirm_token: &'a str,
     pub selected_ids: &'a [String],
     pub candidates: &'a HashMap<String, Candidate>,
+    pub asset_candidates: &'a HashMap<String, AssetCandidate>,
+    pub worktrees: &'a [WorktreeInfo],
     pub policy: &'a ProtectionPolicy,
     pub authorized_roots: &'a [PathBuf],
     pub now_ms: i64,
     pub ttl_ms: i64,
     pub cargo_verified: bool,
+    pub live_cargo_version: &'a str,
+    pub allowed_global_trees: &'a [PathBuf],
+    pub live_global_env: Option<&'a GlobalCacheEnv>,
 }
 
-fn static_code(code: &str) -> &'static str {
-    match code {
-        "PROTECTED" => "PROTECTED",
-        "BUILD_IN_PROGRESS" => "BUILD_IN_PROGRESS",
-        "BUILD_STATE_UNKNOWN" => "BUILD_STATE_UNKNOWN",
-        "DIR_CHANGED" => "DIR_CHANGED",
-        "PATH_NOT_ALLOWED" => "PATH_NOT_ALLOWED",
-        "PERMISSION_DENIED" => "PERMISSION_DENIED",
-        "CLEANUP_PLAN_INVALID_ITEM" => "CLEANUP_PLAN_INVALID_ITEM",
-        _ => "BUILD_STATE_UNKNOWN",
+fn check_worktree_prune_selection(
+    worktrees: &[WorktreeInfo],
+    selected_prune: &HashSet<String>,
+) -> HashMap<String, String> {
+    // For every repo with any selected prune id, every prunable registration
+    // in that repo must also be selected (repo-level explicit confirmation).
+    let mut missing_repos: HashMap<String, String> = HashMap::new();
+    for info in worktrees {
+        if !info.prunable {
+            continue;
+        }
+        let selected_repo = selected_prune
+            .iter()
+            .filter_map(|id| worktrees.iter().find(|w| &w.id == id))
+            .any(|w| w.repo_root == info.repo_root);
+        if selected_repo && !selected_prune.contains(&info.id) {
+            missing_repos.insert(
+                info.repo_root.clone(),
+                format!(
+                    "仓库 {} 还有未选择的失效注册（{}），prune 只能按仓库整体确认",
+                    info.repo_name, info.path
+                ),
+            );
+        }
     }
+    missing_repos
 }
 
 pub fn create_plan(input: &CreatePlanInput<'_>) -> Result<Plan, PlanError> {
     if input.selected_ids.is_empty() {
         return Err(PlanError::new("EMPTY_SELECTION", "未选择任何清理对象"));
     }
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut ordered: Vec<&Candidate> = Vec::new();
-    for id in input.selected_ids {
-        if !seen.insert(id.as_str()) {
-            continue;
-        }
-        let Some(candidate) = input.candidates.get(id) else {
-            return Err(PlanError::new(
-                "CLEANUP_PLAN_INVALID_ITEM",
-                format!("候选对象不存在或已失效：{id}"),
-            ));
-        };
-        ordered.push(candidate);
-    }
     let opts = RevalidateOptions {
         policy: input.policy,
         authorized_roots: input.authorized_roots,
         cargo_verified: input.cargo_verified,
+        live_cargo_version: input.live_cargo_version,
+        allowed_global_trees: input.allowed_global_trees,
+        live_global_env: input.live_global_env,
+        cancel: None,
     };
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut rust_ids: Vec<&str> = Vec::new();
+    let mut asset_ids: Vec<&str> = Vec::new();
+    let mut remove_wt_ids: Vec<&str> = Vec::new();
+    let mut prune_wt_ids: Vec<&str> = Vec::new();
+    for raw_id in input.selected_ids {
+        if !seen.insert(raw_id.as_str()) {
+            continue;
+        }
+        if let Some(id) = raw_id.strip_prefix("wt:") {
+            remove_wt_ids.push(id);
+        } else if let Some(id) = raw_id.strip_prefix("wtp:") {
+            prune_wt_ids.push(id);
+        } else if input.candidates.contains_key(raw_id) {
+            rust_ids.push(raw_id);
+        } else if input.asset_candidates.contains_key(raw_id) {
+            asset_ids.push(raw_id);
+        } else {
+            return Err(PlanError::new(
+                "CLEANUP_PLAN_INVALID_ITEM",
+                format!("候选对象不存在或已失效：{raw_id}"),
+            ));
+        }
+    }
+    let has_worktree_actions = !remove_wt_ids.is_empty() || !prune_wt_ids.is_empty();
+    let has_file_actions = !rust_ids.is_empty() || !asset_ids.is_empty();
+    if has_worktree_actions && has_file_actions {
+        return Err(PlanError::new(
+            "MIXED_HIGH_RISK_PLAN",
+            "工作树移除与普通缓存清理必须分开生成计划并分别确认",
+        ));
+    }
+    if !remove_wt_ids.is_empty() && !prune_wt_ids.is_empty() {
+        return Err(PlanError::new(
+            "MIXED_WORKTREE_ACTIONS",
+            "工作树移除与失效注册清理请分开生成计划",
+        ));
+    }
+
     let mut cache: MetadataCache = HashMap::new();
     let mut items: Vec<PlanItem> = Vec::new();
+    let mut asset_items = Vec::new();
+    let mut worktree_items: Vec<WorktreeRemovalItem> = Vec::new();
     let mut skipped: Vec<PlanSkip> = Vec::new();
     let mut freed_bytes = 0u64;
-    for candidate in ordered {
-        match revalidate_candidate(candidate, &opts, &mut cache) {
-            Ok(()) => {
-                freed_bytes = freed_bytes.saturating_add(candidate.reclaimable_bytes);
-                items.push(PlanItem {
-                    candidate: candidate.clone(),
-                });
+
+    let push_skip = |skipped: &mut Vec<PlanSkip>,
+                     id: &str,
+                     project_name: &str,
+                     path: &str,
+                     code: &str,
+                     reason: &str| {
+        skipped.push(PlanSkip {
+            candidate_id: id.to_string(),
+            project_name: project_name.to_string(),
+            path: path.to_string(),
+            reason_code: static_code(code).to_string(),
+            reason: reason.to_string(),
+        });
+    };
+
+    if has_worktree_actions {
+        if !remove_wt_ids.is_empty() {
+            for id in remove_wt_ids {
+                let Some(info) = input.worktrees.iter().find(|w| w.id == id) else {
+                    return Err(PlanError::new(
+                        "CLEANUP_PLAN_INVALID_ITEM",
+                        "工作树不存在或已失效，请重新扫描",
+                    ));
+                };
+                match removal_item_from_info(info, input.authorized_roots, input.policy) {
+                    Ok(item) => {
+                        freed_bytes = freed_bytes.saturating_add(item.reclaimable_bytes);
+                        worktree_items.push(item);
+                    }
+                    Err(check) => {
+                        push_skip(
+                            &mut skipped,
+                            &format!("wt:{id}"),
+                            &info.name,
+                            &info.path,
+                            &check.reason_code,
+                            &check.reason,
+                        );
+                    }
+                }
             }
-            Err(skip) => {
-                skipped.push(PlanSkip {
-                    candidate_id: candidate.id.clone(),
-                    project_name: candidate.project_name.clone(),
-                    path: candidate.unit_path.clone(),
-                    reason_code: skip.code.to_string(),
-                    reason: skip.reason,
-                });
+        } else {
+            let selected: HashSet<String> = prune_wt_ids.iter().map(|s| s.to_string()).collect();
+            let missing_repos = check_worktree_prune_selection(input.worktrees, &selected);
+            for id in prune_wt_ids {
+                let Some(info) = input.worktrees.iter().find(|w| w.id == id) else {
+                    return Err(PlanError::new(
+                        "CLEANUP_PLAN_INVALID_ITEM",
+                        "失效注册记录不存在或已失效，请重新扫描",
+                    ));
+                };
+                if let Some(reason) = missing_repos.get(&info.repo_root) {
+                    push_skip(
+                        &mut skipped,
+                        &format!("wtp:{id}"),
+                        &info.repo_name,
+                        &info.path,
+                        "PRUNE_REQUIRES_REPO_SELECTION",
+                        reason,
+                    );
+                    continue;
+                }
+                match prune_item_from_info(info, input.authorized_roots, input.policy) {
+                    Ok(item) => worktree_items.push(item),
+                    Err(check) => push_skip(
+                        &mut skipped,
+                        &format!("wtp:{id}"),
+                        &info.repo_name,
+                        &info.path,
+                        &check.reason_code,
+                        &check.reason,
+                    ),
+                }
+            }
+        }
+    } else {
+        // ---- file / cache items ----
+        // Overlap resolution against selected asset target paths: selecting a
+        // parent never bypasses protection because each target snapshot was
+        // validated at scan time and is revalidated below; child items are
+        // skipped to avoid double deletion/accounting.
+        let mut selected_target_paths: Vec<PathBuf> = Vec::new();
+        for id in &asset_ids {
+            if let Some(a) = input.asset_candidates.get(*id) {
+                for t in &a.targets {
+                    selected_target_paths.push(PathBuf::from(&t.path));
+                }
+            }
+        }
+        let is_covered = |p: &Path| -> bool {
+            selected_target_paths
+                .iter()
+                .any(|parent| p != parent && p.starts_with(parent))
+        };
+        for id in rust_ids {
+            let candidate = &input.candidates[id];
+            if is_covered(Path::new(&candidate.unit_path)) {
+                push_skip(
+                    &mut skipped,
+                    &candidate.id,
+                    &candidate.project_name,
+                    &candidate.unit_path,
+                    "COVERED_BY_PARENT",
+                    "目标已被更上层所选清理对象覆盖，已跳过以避免重复删除",
+                );
+                continue;
+            }
+            match revalidate_candidate(candidate, &opts, &mut cache) {
+                Ok(()) => {
+                    freed_bytes = freed_bytes.saturating_add(candidate.reclaimable_bytes);
+                    items.push(PlanItem {
+                        candidate: candidate.clone(),
+                    });
+                }
+                Err(skip) => push_skip(
+                    &mut skipped,
+                    &candidate.id,
+                    &candidate.project_name,
+                    &candidate.unit_path,
+                    skip.code,
+                    &skip.reason,
+                ),
+            }
+        }
+        for id in asset_ids {
+            let candidate = &input.asset_candidates[id];
+            let covered = candidate
+                .targets
+                .iter()
+                .all(|t| is_covered(Path::new(&t.path)));
+            if covered && !candidate.targets.is_empty() {
+                push_skip(
+                    &mut skipped,
+                    &candidate.id,
+                    &candidate.project_name,
+                    &candidate.path,
+                    "COVERED_BY_PARENT",
+                    "目标已被更上层所选清理对象覆盖，已跳过以避免重复删除",
+                );
+                continue;
+            }
+            match revalidate_asset(candidate, &opts, &mut cache) {
+                Ok(()) => {
+                    freed_bytes = freed_bytes.saturating_add(candidate.reclaimable_bytes);
+                    asset_items.push(crate::types::AssetPlanItem {
+                        candidate: candidate.clone(),
+                    });
+                }
+                Err(skip) => push_skip(
+                    &mut skipped,
+                    &candidate.id,
+                    &candidate.project_name,
+                    &candidate.path,
+                    skip.code,
+                    &skip.reason,
+                ),
             }
         }
     }
-    if items.is_empty() {
+
+    let item_count = items.len() + asset_items.len() + worktree_items.len();
+    if item_count == 0 {
         let first = skipped
             .first()
             .map(|s| static_code(&s.reason_code))
@@ -290,7 +719,6 @@ pub fn create_plan(input: &CreatePlanInput<'_>) -> Result<Plan, PlanError> {
             .unwrap_or_else(|| "所选对象当前不可清理".to_string());
         return Err(PlanError::new(first, message));
     }
-    let item_count = items.len();
     Ok(Plan {
         id: input.plan_id.to_string(),
         scan_id: input.scan_id.to_string(),
@@ -303,6 +731,8 @@ pub fn create_plan(input: &CreatePlanInput<'_>) -> Result<Plan, PlanError> {
             freed_bytes,
         },
         items,
+        asset_items,
+        worktree_items,
         skipped,
         state: PlanState::Pending,
     })
@@ -350,9 +780,6 @@ impl PlanStore {
         self.plans.remove(id);
     }
 
-    /// CAS Pending -> Running. Returns an immutable snapshot of the plan for
-    /// execution. Missing/expired plans are rejected; a second call for the
-    /// same plan is rejected as already executed.
     pub fn begin_execute(&mut self, id: &str, token: &str, now_ms: i64) -> Result<Plan, PlanError> {
         let Some(plan) = self.plans.get_mut(id) else {
             return Err(PlanError::new(
@@ -392,7 +819,6 @@ impl PlanStore {
         }
     }
 
-    /// Mark plans left Running by an interrupted process as expired.
     pub fn mark_interrupted(&mut self) {
         for plan in self.plans.values_mut() {
             if plan.state == PlanState::Running {

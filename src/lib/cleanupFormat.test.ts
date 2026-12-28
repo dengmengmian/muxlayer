@@ -86,6 +86,7 @@ describe("cleanup formatting", () => {
       cancelled: 1,
       skipped: 0,
       failed: 0,
+      interrupted: 0,
     });
     expect(
       historyItemBreakdown(
@@ -98,6 +99,20 @@ describe("cleanup formatting", () => {
       cancelled: 0,
       skipped: 2,
       failed: 0,
+      interrupted: 0,
+    });
+    expect(
+      historyItemBreakdown(
+        { itemsCompleted: 1, itemsSkipped: 0, itemsFailed: 1 },
+        [{ status: "completed" }, { status: "interrupted" }]
+      )
+    ).toEqual({
+      completed: 1,
+      partial: 0,
+      cancelled: 0,
+      skipped: 0,
+      failed: 0,
+      interrupted: 1,
     });
   });
 

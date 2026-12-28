@@ -49,6 +49,10 @@ describe("cleanup selection helpers", () => {
       error: null,
       cleanableBytes: 1024,
       cleanableCount: 1,
+      profileCleanableBytes: 0,
+      profileCleanableCount: 0,
+      standardCleanableBytes: 0,
+      standardCleanableCount: 0,
       customDir: false,
       profiles: [
         {
@@ -87,6 +91,8 @@ describe("cleanup selection helpers", () => {
               newestMtimeMs: 1,
               reasons: [],
               defaultSelected: true,
+              cleanupMode: "light",
+              requiresRebuild: false,
             },
             {
               id: "r2",
@@ -105,6 +111,8 @@ describe("cleanup selection helpers", () => {
               newestMtimeMs: 1,
               reasons: ["保护"],
               defaultSelected: false,
+              cleanupMode: "light",
+              requiresRebuild: false,
             },
           ],
         },

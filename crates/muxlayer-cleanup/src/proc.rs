@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 pub struct CmdOutput {
     pub status: Option<i32>,
     pub timed_out: bool,
+    pub cancelled: bool,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub spawn_error: Option<String>,
@@ -21,7 +23,7 @@ pub struct CmdOutput {
 
 impl CmdOutput {
     pub fn ok(&self) -> bool {
-        !self.timed_out && self.spawn_error.is_none() && self.status == Some(0)
+        !self.timed_out && !self.cancelled && self.spawn_error.is_none() && self.status == Some(0)
     }
 
     pub fn stdout_lossy(&self) -> String {
@@ -33,27 +35,79 @@ impl CmdOutput {
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
-    mut reader: R,
-    cap: usize,
-) -> thread::JoinHandle<Vec<u8>> {
+fn spawn_reader<R: Read + Send + 'static>(mut reader: R, cap: usize) -> Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut kept = Vec::new();
+        let mut sent = 0usize;
         let mut buf = [0u8; 8192];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if kept.len() < cap {
-                        let take = (cap - kept.len()).min(n);
-                        kept.extend_from_slice(&buf[..take]);
+                    if sent < cap {
+                        let take = (cap - sent).min(n);
+                        if tx.send(buf[..take].to_vec()).is_err() {
+                            break;
+                        }
+                        sent += take;
                     }
                 }
                 Err(_) => break,
             }
         }
-        kept
-    })
+    });
+    rx
+}
+
+/// Collect already-captured chunks without waiting forever for a pipe that
+/// some escaped descendant might still hold open.
+fn collect_reader(rx: Option<Receiver<Vec<u8>>>, grace: Duration) -> Vec<u8> {
+    let Some(rx) = rx else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + grace;
+    let mut out = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(left) {
+            Ok(chunk) => out.extend_from_slice(&chunk),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn place_in_own_process_group(child: &std::process::Child) {
+    // Put only the freshly spawned child in its own group. The pid cannot be
+    // reused while the Child handle still owns the process/zombie.
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::setpgid(Some(pid), Some(pid));
+    }
+}
+
+#[cfg(unix)]
+fn kill_own_process_group(child: &mut std::process::Child) {
+    // Only the child created by this invocation and its descendants are
+    // signalled: the child is in its own process group whose id equals its
+    // pid. Unrelated user processes are never matched.
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(unix))]
+fn place_in_own_process_group(_child: &std::process::Child) {}
+
+#[cfg(not(unix))]
+fn kill_own_process_group(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn run_command(
@@ -63,6 +117,21 @@ pub fn run_command(
     env: &[(OsString, OsString)],
     timeout: Duration,
     max_output: usize,
+) -> CmdOutput {
+    run_command_cancellable(program, args, cwd, env, timeout, max_output, None)
+}
+
+/// Bounded external command runner that also observes a caller-owned
+/// cancellation flag. Only the child created by this invocation is killed;
+/// cancellation never matches other user cargo/git/node processes.
+pub fn run_command_cancellable(
+    program: &OsStr,
+    args: &[OsString],
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+    max_output: usize,
+    cancel: Option<&dyn Fn() -> bool>,
 ) -> CmdOutput {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -85,10 +154,12 @@ pub fn run_command(
             };
         }
     };
+    place_in_own_process_group(&child);
     let stdout_reader = child.stdout.take().map(|p| spawn_reader(p, max_output));
     let stderr_reader = child.stderr.take().map(|p| spawn_reader(p, max_output));
     let start = Instant::now();
     let mut timed_out = false;
+    let mut cancelled = false;
     let mut status: Option<i32> = None;
     loop {
         match child.try_wait() {
@@ -97,32 +168,36 @@ pub fn run_command(
                 break;
             }
             Ok(None) => {
+                if cancel.map(|f| f()).unwrap_or(false) {
+                    kill_own_process_group(&mut child);
+                    cancelled = true;
+                    break;
+                }
                 if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_own_process_group(&mut child);
                     timed_out = true;
                     break;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
+                kill_own_process_group(&mut child);
                 return CmdOutput {
                     spawn_error: Some(e.to_string()),
                     timed_out,
+                    cancelled,
                     ..Default::default()
                 };
             }
         }
     }
-    let stdout = stdout_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let grace = Duration::from_millis(800);
+    let stdout = collect_reader(stdout_reader, grace);
+    let stderr = collect_reader(stderr_reader, grace);
     CmdOutput {
         status,
         timed_out,
+        cancelled,
         stdout,
         stderr,
         spawn_error: None,
@@ -156,6 +231,25 @@ mod tests {
     }
 
     #[test]
+    fn timeout_reaps_grandchildren_holding_stdout_pipe() {
+        let start = Instant::now();
+        let out = run_command(
+            OsStr::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from("sleep 3 & wait")],
+            None,
+            &env_of(&[("PATH", "/usr/bin:/bin")]),
+            Duration::from_millis(150),
+            1024,
+        );
+        let elapsed = start.elapsed();
+        assert!(out.timed_out);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "grandchild kept pipe open for {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn caps_output_without_deadlocking() {
         let out = run_command(
             OsStr::new("/bin/sh"),
@@ -170,6 +264,33 @@ mod tests {
         );
         assert!(out.ok(), "{out:?}");
         assert_eq!(out.stdout.len(), 1024);
+    }
+
+    #[test]
+    fn cancel_kills_own_child_promptly() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag2 = flag.clone();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            flag2.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let out = run_command_cancellable(
+            OsStr::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from("sleep 5")],
+            None,
+            &env_of(&[("PATH", "/usr/bin:/bin")]),
+            Duration::from_secs(10),
+            1024,
+            Some(&|| flag.load(Ordering::Relaxed)),
+        );
+        let elapsed = start.elapsed();
+        handle.join().unwrap();
+        assert!(out.cancelled);
+        assert!(!out.ok());
+        assert!(elapsed < Duration::from_secs(2), "cancel took {elapsed:?}");
     }
 
     #[test]

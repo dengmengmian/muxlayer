@@ -10,7 +10,9 @@ use crate::errors::AppError;
 
 use muxlayer_cleanup::fs_safety::normalize_absolute;
 use muxlayer_cleanup::protection::lexical_normalize;
-use muxlayer_cleanup::types::{ExecReport, Plan, PlanState, ProtectionRule};
+use muxlayer_cleanup::types::{
+    ExecReport, ItemOutcome, OutcomeStatus, Plan, PlanState, ProtectionRule,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -285,8 +287,107 @@ pub fn mark_interrupted_history(conn: &Connection, finished_at: &str) -> Result<
         [],
     )
     .map_err(AppError::database)?;
+    // Per-item outcomes were persisted as they happened; rebuild the top-level
+    // counters from them so already-completed items are not shown as zero.
+    tx.execute(
+        "UPDATE cleanup_history SET
+            items_completed = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('completed', 'partially_completed')),
+            items_skipped = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')),
+            items_failed = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('failed', 'interrupted')),
+            freed_bytes = COALESCE((SELECT SUM(i.freed_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id), 0),
+            skipped_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')), 0),
+            failed_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('failed', 'interrupted')), 0)
+         WHERE status = 'RecoveryRequired' AND finished_at = ?1",
+        [finished_at],
+    )
+    .map_err(AppError::database)?;
     tx.commit().map_err(AppError::database)?;
     Ok(rows)
+}
+
+struct HistoryRow {
+    id: String,
+    project_name: String,
+    profile_label: String,
+    path: String,
+    planned_bytes: u64,
+}
+
+fn plan_history_rows(plan: &Plan) -> Vec<HistoryRow> {
+    let mut rows = Vec::new();
+    for item in &plan.items {
+        let c = &item.candidate;
+        rows.push(HistoryRow {
+            id: c.id.clone(),
+            project_name: c.project_name.clone(),
+            profile_label: c.profile_label.clone(),
+            path: c.unit_path.clone(),
+            planned_bytes: c.reclaimable_bytes,
+        });
+    }
+    for item in &plan.asset_items {
+        let c = &item.candidate;
+        rows.push(HistoryRow {
+            id: c.id.clone(),
+            project_name: c.project_name.clone(),
+            profile_label: format!("{} · {}", c.ecosystem, c.display_name),
+            path: c.path.clone(),
+            planned_bytes: c.reclaimable_bytes,
+        });
+    }
+    for item in &plan.worktree_items {
+        rows.push(HistoryRow {
+            id: if item.action == "prune" {
+                format!("wtp:{}", item.worktree_id)
+            } else {
+                format!("wt:{}", item.worktree_id)
+            },
+            project_name: item.repo_name.clone(),
+            profile_label: if item.action == "prune" {
+                format!("worktree prune · {}", item.name)
+            } else {
+                format!("worktree remove · {}", item.name)
+            },
+            path: item.path.clone(),
+            planned_bytes: item.reclaimable_bytes,
+        });
+    }
+    rows
+}
+
+fn plan_history_kind(plan: &Plan) -> &'static str {
+    if plan.has_worktree_removals() {
+        return "worktree_remove";
+    }
+    if plan.has_worktree_prunes() {
+        return "worktree_prune";
+    }
+    let has_rust = !plan.items.is_empty();
+    let has_assets = !plan.asset_items.is_empty();
+    let assets_all_rust = has_assets
+        && plan
+            .asset_items
+            .iter()
+            .all(|i| i.candidate.ecosystem == "rust");
+    match (has_rust, has_assets, assets_all_rust) {
+        (true, true, true) => "rust_build",
+        (true, true, false) => "mixed_cleanup",
+        (true, false, _) => "rust_incremental",
+        (false, true, true) => "rust_build",
+        (false, true, false) => "ecosystem_cleanup",
+        (false, false, _) => "cleanup",
+    }
 }
 
 pub fn insert_history_running(
@@ -294,18 +395,19 @@ pub fn insert_history_running(
     plan: &Plan,
     started_at: &str,
 ) -> Result<(), AppError> {
+    let rows = plan_history_rows(plan);
+    let kind = plan_history_kind(plan);
     let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
     tx.execute(
         "INSERT INTO cleanup_history
             (id, kind, status, items_total, items_completed, items_skipped, items_failed,
              freed_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes,
              hardlink_shared_bytes, started_at, finished_at, summary)
-         VALUES (?1, 'rust_incremental', 'Running', ?2, 0, 0, 0, 0, 0, 0, NULL, 0, ?3, NULL, NULL)",
-        params![plan.id, plan.items.len() as i64, started_at],
+         VALUES (?1, ?2, 'Running', ?3, 0, 0, 0, 0, 0, 0, NULL, 0, ?4, NULL, NULL)",
+        params![plan.id, kind, rows.len() as i64, started_at],
     )
     .map_err(AppError::database)?;
-    for (seq, item) in plan.items.iter().enumerate() {
-        let c = &item.candidate;
+    for (seq, row) in rows.iter().enumerate() {
         tx.execute(
             "INSERT INTO cleanup_history_items
                 (history_id, seq, candidate_id, project_name, profile_label, path, status,
@@ -314,16 +416,63 @@ pub fn insert_history_running(
             params![
                 plan.id,
                 seq as i64,
-                c.id,
-                c.project_name,
-                c.profile_label,
-                c.unit_path,
-                c.reclaimable_bytes as i64
+                row.id,
+                row.project_name,
+                row.profile_label,
+                row.path,
+                row.planned_bytes as i64
             ],
         )
         .map_err(AppError::database)?;
     }
     tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
+/// Persist per-item progress before/after destructive work so a crash or panic
+/// leaves an honest intermediate record instead of rewriting everything as
+/// failed/completed at the end.
+pub fn mark_history_item_running(
+    conn: &Connection,
+    history_id: &str,
+    seq: usize,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_history_items SET status = 'Running' WHERE history_id = ?1 AND seq = ?2 AND status = 'Pending'",
+        params![history_id, seq as i64],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn update_history_item_outcome(
+    conn: &Connection,
+    history_id: &str,
+    seq: usize,
+    outcome: &ItemOutcome,
+) -> Result<(), AppError> {
+    let changed = conn
+        .execute(
+            "UPDATE cleanup_history_items SET
+                status = ?3, freed_bytes = ?4, files_deleted = ?5, reason_code = ?6, reason = ?7
+             WHERE history_id = ?1 AND seq = ?2",
+            params![
+                history_id,
+                seq as i64,
+                outcome.status.as_str(),
+                outcome.freed_bytes as i64,
+                outcome.files_deleted as i64,
+                outcome.reason_code,
+                outcome.reason,
+            ],
+        )
+        .map_err(AppError::database)?;
+    if changed == 0 {
+        return Err(AppError::internal(format!(
+            "历史明细缺失：{} #{}",
+            history_id, seq
+        )));
+    }
     Ok(())
 }
 
@@ -366,7 +515,7 @@ pub fn finish_history(
                 plan_status_str(report.status),
                 (totals.completed + totals.partially_completed) as i64,
                 (totals.skipped + totals.blocked + totals.cancelled) as i64,
-                totals.failed as i64,
+                (totals.failed + totals.interrupted) as i64,
                 totals.freed_bytes as i64,
                 totals.skipped_bytes as i64,
                 totals.failed_bytes as i64,
@@ -411,6 +560,101 @@ pub fn finish_history(
     Ok(())
 }
 
+/// Record an execution failure/interruption without lying about items whose
+/// outcome was already persisted. Unreported items become `Interrupted` (not
+/// Completed, not silently Failed with 0 bytes).
+pub fn fail_history_with_outcomes(
+    conn: &Connection,
+    plan: &Plan,
+    outcomes: &[ItemOutcome],
+    status: PlanState,
+    _code: &str,
+    message: &str,
+    finished_at: &str,
+) -> Result<(), AppError> {
+    let rows = plan_history_rows(plan);
+    let mut completed = 0u64;
+    let mut skipped = 0u64;
+    let mut failed = 0u64;
+    let mut freed = 0u64;
+    let mut skipped_bytes = 0u64;
+    let mut failed_bytes = 0u64;
+    for (seq, row) in rows.iter().enumerate() {
+        let outcome = outcomes.get(seq);
+        match outcome.map(|o| o.status) {
+            Some(OutcomeStatus::Completed) => completed += 1,
+            Some(OutcomeStatus::PartiallyCompleted) => completed += 1,
+            Some(OutcomeStatus::Skipped)
+            | Some(OutcomeStatus::Blocked)
+            | Some(OutcomeStatus::Cancelled) => {
+                skipped += 1;
+                skipped_bytes = skipped_bytes.saturating_add(row.planned_bytes);
+            }
+            Some(OutcomeStatus::Failed) | Some(OutcomeStatus::Interrupted) | None => {
+                failed += 1;
+                failed_bytes = failed_bytes.saturating_add(row.planned_bytes);
+            }
+        }
+        if let Some(o) = outcome {
+            freed = freed.saturating_add(o.freed_bytes);
+        }
+    }
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    tx.execute(
+        "UPDATE cleanup_history SET status = ?2, items_completed = ?3, items_skipped = ?4,
+             items_failed = ?5, freed_bytes = ?6, skipped_bytes = ?7, failed_bytes = ?8,
+             finished_at = ?9, summary = ?10
+         WHERE id = ?1",
+        params![
+            plan.id,
+            plan_status_str(status),
+            completed as i64,
+            skipped as i64,
+            failed as i64,
+            freed as i64,
+            skipped_bytes as i64,
+            failed_bytes as i64,
+            finished_at,
+            message
+        ],
+    )
+    .map_err(AppError::database)?;
+    for (seq, row) in rows.iter().enumerate() {
+        match outcomes.get(seq) {
+            Some(outcome) => {
+                tx.execute(
+                    "UPDATE cleanup_history_items SET
+                        status = ?3, freed_bytes = ?4, files_deleted = ?5, reason_code = ?6, reason = ?7
+                     WHERE history_id = ?1 AND seq = ?2",
+                    params![
+                        plan.id,
+                        seq as i64,
+                        outcome.status.as_str(),
+                        outcome.freed_bytes as i64,
+                        outcome.files_deleted as i64,
+                        outcome.reason_code,
+                        outcome.reason,
+                    ],
+                )
+                .map_err(AppError::database)?;
+            }
+            None => {
+                tx.execute(
+                    "UPDATE cleanup_history_items SET
+                        status = 'interrupted', reason_code = 'INTERRUPTED',
+                        reason = '执行异常中断；实际结果未知，请重新扫描核对，不会自动重放'
+                     WHERE history_id = ?1 AND seq = ?2",
+                    params![plan.id, seq as i64],
+                )
+                .map_err(AppError::database)?;
+            }
+        }
+        let _ = row;
+    }
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
 pub fn fail_history(
     conn: &Connection,
     plan: &Plan,
@@ -418,31 +662,15 @@ pub fn fail_history(
     message: &str,
     finished_at: &str,
 ) -> Result<(), AppError> {
-    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
-    tx.execute(
-        "UPDATE cleanup_history SET status = 'Failed', items_completed = 0, items_skipped = 0,
-             items_failed = ?2, freed_bytes = 0, skipped_bytes = 0, failed_bytes = ?3,
-             finished_at = ?4
-         WHERE id = ?1",
-        params![
-            plan.id,
-            plan.items.len() as i64,
-            plan.items
-                .iter()
-                .map(|i| i.candidate.reclaimable_bytes)
-                .sum::<u64>() as i64,
-            finished_at
-        ],
+    fail_history_with_outcomes(
+        conn,
+        plan,
+        &[],
+        PlanState::Failed,
+        code,
+        message,
+        finished_at,
     )
-    .map_err(AppError::database)?;
-    tx.execute(
-        "UPDATE cleanup_history_items SET status = 'Failed', reason_code = ?2, reason = ?3
-         WHERE history_id = ?1",
-        params![plan.id, code, message],
-    )
-    .map_err(AppError::database)?;
-    tx.commit().map_err(AppError::database)?;
-    Ok(())
 }
 
 fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistorySummary> {
@@ -621,6 +849,8 @@ mod tests {
             items: vec![PlanItem {
                 candidate: candidate("s-abc", 4096),
             }],
+            asset_items: Vec::new(),
+            worktree_items: Vec::new(),
             skipped: Vec::new(),
             totals: PlanTotals {
                 item_count: 1,
@@ -662,6 +892,123 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 1, "missing table {table}");
         }
+    }
+
+    #[test]
+    fn interrupted_failure_preserves_already_completed_items() {
+        let conn = temp_db();
+        let mut plan = test_plan();
+        plan.items.push(PlanItem {
+            candidate: candidate("s-def", 8192),
+        });
+        plan.totals = PlanTotals {
+            item_count: 2,
+            freed_bytes: 12288,
+        };
+        insert_history_running(&conn, &plan, "2026-01-01T00:00:00Z").unwrap();
+        let completed = ItemOutcome {
+            candidate_id: "s-abc".into(),
+            project_id: "p1".into(),
+            project_name: "demo".into(),
+            item_kind: "rust_incremental".into(),
+            profile_label: "debug".into(),
+            triple: None,
+            unit_path: plan.items[0].candidate.unit_path.clone(),
+            profile_dir: plan.items[0].candidate.profile_dir.clone(),
+            status: OutcomeStatus::Completed,
+            reason_code: Some("COMPLETED".into()),
+            reason: Some("done".into()),
+            freed_bytes: 4096,
+            planned_bytes: 4096,
+            allocated_bytes: 4096,
+            files_deleted: 1,
+            files_remaining: 0,
+            shared_hardlink_bytes: 0,
+        };
+        mark_history_item_running(&conn, &plan.id, 1).unwrap();
+        update_history_item_outcome(&conn, &plan.id, 0, &completed).unwrap();
+        fail_history_with_outcomes(
+            &conn,
+            &plan,
+            &[
+                completed,
+                ItemOutcome {
+                    candidate_id: "s-def".into(),
+                    project_id: "p1".into(),
+                    project_name: "demo".into(),
+                    item_kind: "rust_incremental".into(),
+                    profile_label: "debug".into(),
+                    triple: None,
+                    unit_path: plan.items[1].candidate.unit_path.clone(),
+                    profile_dir: plan.items[1].candidate.profile_dir.clone(),
+                    status: OutcomeStatus::Interrupted,
+                    reason_code: Some("INTERRUPTED".into()),
+                    reason: Some("interrupted".into()),
+                    freed_bytes: 0,
+                    planned_bytes: 8192,
+                    allocated_bytes: 8192,
+                    files_deleted: 0,
+                    files_remaining: 1,
+                    shared_hardlink_bytes: 0,
+                },
+            ],
+            PlanState::RecoveryRequired,
+            "INTERNAL",
+            "panic",
+            "2026-01-01T00:00:01Z",
+        )
+        .unwrap();
+        let detail = history_detail(&conn, &plan.id).unwrap().unwrap();
+        assert_eq!(detail.summary.status, "RecoveryRequired");
+        assert_eq!(detail.summary.items_completed, 1);
+        assert_eq!(detail.summary.items_failed, 1);
+        assert_eq!(detail.items[0].status, "completed");
+        assert_eq!(detail.items[1].status, "interrupted");
+        assert_eq!(detail.items[0].freed_bytes, 4096);
+    }
+
+    #[test]
+    fn interrupted_history_recomputes_summary_from_persisted_items() {
+        let conn = temp_db();
+        let mut plan = test_plan();
+        plan.items.push(PlanItem {
+            candidate: candidate("s-def", 8192),
+        });
+        plan.totals = PlanTotals {
+            item_count: 2,
+            freed_bytes: 12288,
+        };
+        insert_history_running(&conn, &plan, "2026-01-01T00:00:00Z").unwrap();
+        mark_history_item_running(&conn, &plan.id, 0).unwrap();
+        mark_history_item_running(&conn, &plan.id, 1).unwrap();
+        let completed = ItemOutcome {
+            candidate_id: "s-abc".into(),
+            project_id: "p1".into(),
+            project_name: "demo".into(),
+            item_kind: "rust_incremental".into(),
+            profile_label: "debug".into(),
+            triple: None,
+            unit_path: plan.items[0].candidate.unit_path.clone(),
+            profile_dir: plan.items[0].candidate.profile_dir.clone(),
+            status: OutcomeStatus::Completed,
+            reason_code: Some("COMPLETED".into()),
+            reason: Some("done".into()),
+            freed_bytes: 4096,
+            planned_bytes: 4096,
+            allocated_bytes: 4096,
+            files_deleted: 1,
+            files_remaining: 0,
+            shared_hardlink_bytes: 0,
+        };
+        update_history_item_outcome(&conn, &plan.id, 0, &completed).unwrap();
+        crate::cleanup::store::mark_interrupted_history(&conn, "2026-01-01T00:00:09Z").unwrap();
+        let detail = history_detail(&conn, &plan.id).unwrap().unwrap();
+        assert_eq!(detail.summary.status, "RecoveryRequired");
+        assert_eq!(detail.summary.items_completed, 1);
+        assert_eq!(detail.summary.items_failed, 1);
+        assert_eq!(detail.summary.freed_bytes, 4096);
+        assert_eq!(detail.items[0].status, "completed");
+        assert_eq!(detail.items[1].status, "Interrupted");
     }
 
     #[test]
@@ -729,6 +1076,7 @@ mod tests {
                 candidate_id: "s-abc".into(),
                 project_id: "p1".into(),
                 project_name: "demo".into(),
+                item_kind: "rust_incremental".into(),
                 profile_label: "debug".into(),
                 triple: None,
                 unit_path: plan.items[0].candidate.unit_path.clone(),

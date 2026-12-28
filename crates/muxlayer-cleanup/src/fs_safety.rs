@@ -170,6 +170,47 @@ fn open_child_dir(parent: &OwnedFd, name: &OsStr) -> Result<OwnedFd, FsError> {
     open_child_file(parent, name, OFlags::RDONLY | OFlags::DIRECTORY)
 }
 
+/// Compare incremental unit snapshots while tolerating hardlink reference
+/// count changes from deleting another selected unit that shares an inode.
+/// Identity, file set, size, mtime and blocks must still match exactly.
+pub fn unit_snapshots_match(current: &UnitSnapshot, planned: &UnitSnapshot) -> bool {
+    if current.dev != planned.dev
+        || current.ino != planned.ino
+        || current.dir_mtime_ns != planned.dir_mtime_ns
+        || current.files.len() != planned.files.len()
+    {
+        return false;
+    }
+    for (a, b) in current.files.iter().zip(planned.files.iter()) {
+        if a.name != b.name
+            || a.dev != b.dev
+            || a.ino != b.ino
+            || a.size != b.size
+            || a.mtime_ns != b.mtime_ns
+            || a.blocks != b.blocks
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Compare one file identity while tolerating nlink changes only.
+pub fn unit_file_matches(
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_ns_value: i64,
+    blocks: u64,
+    planned: &UnitFile,
+) -> bool {
+    dev == planned.dev
+        && ino == planned.ino
+        && size == planned.size
+        && mtime_ns_value == planned.mtime_ns
+        && blocks == planned.blocks
+}
+
 pub fn is_valid_session_name(name: &str) -> bool {
     if !name.starts_with("s-") || name.len() < 3 || name.len() > 160 {
         return false;
@@ -199,15 +240,19 @@ pub fn is_whitelisted_incremental_file(name: &str) -> bool {
     ) {
         return true;
     }
-    if let Some(stem) = name
-        .strip_suffix(".o")
-        .or_else(|| name.strip_suffix(".rmeta"))
-    {
-        return !stem.is_empty()
-            && !stem.starts_with('.')
+    // Cargo 1.95 emits exactly `metadata.rmeta`; any other `.rmeta` could be a
+    // user file with the same extension and is rejected.
+    if name == "metadata.rmeta" {
+        return true;
+    }
+    // Incremental object files use an opaque lowercase base36 stem (observed
+    // length 26 in Cargo 1.95). Reject short/human-readable names such as
+    // `notes.o` or `short.o` so extension-only user files cannot slip in.
+    if let Some(stem) = name.strip_suffix(".o") {
+        return (8..=64).contains(&stem.len())
             && stem
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
     }
     false
 }
@@ -584,7 +629,7 @@ pub fn delete_unit(
             );
         }
     };
-    if &current != snapshot {
+    if !unit_snapshots_match(&current, snapshot) {
         let mut out = DeleteOutcome::new(
             OutcomeStatus::Skipped,
             "DIR_CHANGED",
@@ -676,12 +721,14 @@ pub fn delete_unit(
             }
         };
         let current_matches = is_regular(&st)
-            && dev_of(&st) == file.dev
-            && ino_of(&st) == file.ino
-            && st.st_size.max(0) as u64 == file.size
-            && mtime_ns(&st) == file.mtime_ns
-            && nlink_of(&st) == file.nlink
-            && blocks_of(&st) == file.blocks;
+            && unit_file_matches(
+                dev_of(&st),
+                ino_of(&st),
+                st.st_size.max(0) as u64,
+                mtime_ns(&st),
+                blocks_of(&st),
+                file,
+            );
         if !current_matches {
             return partial_or_skipped(
                 files_deleted,
@@ -695,7 +742,8 @@ pub fn delete_unit(
         match fs::unlinkat(&leaf_fd, name_os, AtFlags::empty()) {
             Ok(()) => {
                 files_deleted += 1;
-                if file.nlink <= 1 {
+                // Live nlink at unlink time, not the snapshot value.
+                if nlink_of(&st) <= 1 {
                     freed_bytes = freed_bytes.saturating_add(file.blocks.saturating_mul(512));
                 } else {
                     shared_hardlink_bytes =

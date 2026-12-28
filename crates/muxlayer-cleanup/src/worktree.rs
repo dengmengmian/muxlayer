@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::accounting::summarize_dir;
-use crate::proc::{run_command, CmdOutput};
+use crate::proc::CmdOutput;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::stable_id;
 use crate::types::{
@@ -35,7 +35,12 @@ fn git_env() -> Vec<(OsString, OsString)> {
     env
 }
 
-fn run_git(args: &[&str], cwd: Option<&Path>, timeout_ms: u64) -> CmdOutput {
+fn run_git_c(
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout_ms: u64,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> CmdOutput {
     let mut full: Vec<OsString> = vec![
         OsString::from("-c"),
         OsString::from("core.fsmonitor=false"),
@@ -45,18 +50,37 @@ fn run_git(args: &[&str], cwd: Option<&Path>, timeout_ms: u64) -> CmdOutput {
         OsString::from("core.quotepath=false"),
     ];
     full.extend(args.iter().map(OsString::from));
-    run_command(
+    crate::proc::run_command_cancellable(
         std::ffi::OsStr::new("/usr/bin/git"),
         &full,
         cwd,
         &git_env(),
         Duration::from_millis(timeout_ms),
         8 * 1024 * 1024,
+        cancel,
     )
 }
 
-fn git_ok(args: &[&str], cwd: &Path) -> Option<String> {
-    let out = run_git(args, Some(cwd), GIT_TIMEOUT_MS);
+fn run_git(args: &[&str], cwd: Option<&Path>, timeout_ms: u64) -> CmdOutput {
+    run_git_c(args, cwd, timeout_ms, None)
+}
+
+pub(crate) fn run_git_command(
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout_ms: u64,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> CmdOutput {
+    run_git_c(args, cwd, timeout_ms, cancel)
+}
+
+/// Read-only git helper that observes scan cancellation; only kills its own child.
+pub(crate) fn git_ok_cancel(
+    args: &[&str],
+    cwd: &Path,
+    cancel: &dyn Fn() -> bool,
+) -> Option<String> {
+    let out = run_git_c(args, Some(cwd), GIT_TIMEOUT_MS, Some(cancel));
     if out.ok() {
         Some(out.stdout_lossy().trim().to_string())
     } else {
@@ -86,8 +110,12 @@ pub struct RawWorktree {
     pub path: PathBuf,
     pub repo_root: PathBuf,
     pub repo_name: String,
+    pub repository_id: String,
+    pub common_git_dir: String,
+    pub git_dir: String,
     pub name: String,
     pub branch: Option<String>,
+    pub branch_full: Option<String>,
     pub head: Option<String>,
     pub is_main: bool,
     pub locked: bool,
@@ -107,6 +135,8 @@ pub struct RawWorktree {
     pub outside_roots: bool,
     pub accessible: bool,
     pub git_status_unknown: bool,
+    pub active_agent: String,
+    pub active_state: String,
     pub protected_reasons: Vec<String>,
 }
 
@@ -118,16 +148,16 @@ pub struct RawRepo {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ParsedWorktree {
-    path: String,
-    head: Option<String>,
-    branch: Option<String>,
-    detached: bool,
-    locked: Option<String>,
-    prunable: Option<String>,
+pub(crate) struct ParsedWorktree {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub locked: Option<String>,
+    pub prunable: Option<String>,
 }
 
-fn parse_worktree_records(bytes: &[u8]) -> Vec<ParsedWorktree> {
+pub(crate) fn parse_worktree_records(bytes: &[u8]) -> Vec<ParsedWorktree> {
     let mut entries: Vec<Vec<String>> = Vec::new();
     let mut cur: Vec<String> = Vec::new();
     for part in bytes.split(|b| *b == 0) {
@@ -367,13 +397,14 @@ struct BaseChoice {
     display: String,
 }
 
-fn pick_base(worktree: &Path) -> Option<BaseChoice> {
-    if let Some(origin_head) = git_ok(
+fn pick_base(worktree: &Path, cancel: &dyn Fn() -> bool) -> Option<BaseChoice> {
+    if let Some(origin_head) = git_ok_cancel(
         &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
         worktree,
+        cancel,
     ) {
         if !origin_head.is_empty()
-            && git_ok(
+            && git_ok_cancel(
                 &[
                     "rev-parse",
                     "--verify",
@@ -381,6 +412,7 @@ fn pick_base(worktree: &Path) -> Option<BaseChoice> {
                     &format!("{origin_head}^{{commit}}"),
                 ],
                 worktree,
+                cancel,
             )
             .is_some()
         {
@@ -391,7 +423,7 @@ fn pick_base(worktree: &Path) -> Option<BaseChoice> {
         }
     }
     for name in ["main", "master"] {
-        if git_ok(
+        if git_ok_cancel(
             &[
                 "show-ref",
                 "--verify",
@@ -399,6 +431,7 @@ fn pick_base(worktree: &Path) -> Option<BaseChoice> {
                 &format!("refs/heads/{name}"),
             ],
             worktree,
+            cancel,
         )
         .is_some()
         {
@@ -414,6 +447,7 @@ fn pick_base(worktree: &Path) -> Option<BaseChoice> {
 fn determine_integration(
     worktree: &Path,
     branch_full: &Option<String>,
+    cancel: &dyn Fn() -> bool,
 ) -> (IntegrationLevel, String, Option<String>) {
     let Some(branch) = branch_full else {
         return (
@@ -422,7 +456,7 @@ fn determine_integration(
             None,
         );
     };
-    let Some(base) = pick_base(worktree) else {
+    let Some(base) = pick_base(worktree, cancel) else {
         return (
             IntegrationLevel::Unknown,
             "无法确定基准分支（无 origin/HEAD、main 或 master）".to_string(),
@@ -436,10 +470,11 @@ fn determine_integration(
             Some(base.display),
         );
     }
-    let out = run_git(
+    let out = run_git_c(
         &["merge-base", "--is-ancestor", branch, &base.rev],
         Some(worktree),
         GIT_TIMEOUT_MS,
+        Some(cancel),
     );
     if out.spawn_error.is_some() || out.timed_out {
         return (
@@ -457,8 +492,16 @@ fn determine_integration(
         Some(1) => {
             // Suspect content-only evidence. Never upgrades to integrated.
             if let (Some(t1), Some(t2)) = (
-                git_ok(&["rev-parse", &format!("{branch}^{{tree}}")], worktree),
-                git_ok(&["rev-parse", &format!("{}^{{tree}}", base.rev)], worktree),
+                git_ok_cancel(
+                    &["rev-parse", &format!("{branch}^{{tree}}")],
+                    worktree,
+                    cancel,
+                ),
+                git_ok_cancel(
+                    &["rev-parse", &format!("{}^{{tree}}", base.rev)],
+                    worktree,
+                    cancel,
+                ),
             ) {
                 if !t1.is_empty() && t1 == t2 {
                     return (
@@ -471,7 +514,7 @@ fn determine_integration(
                     );
                 }
             }
-            if let Some(cherry) = git_ok(&["cherry", &base.rev, branch], worktree) {
+            if let Some(cherry) = git_ok_cancel(&["cherry", &base.rev, branch], worktree, cancel) {
                 let lines: Vec<&str> = cherry
                     .lines()
                     .map(|l| l.trim())
@@ -502,11 +545,58 @@ fn determine_integration(
     }
 }
 
+fn resolve_path(cwd: &Path, raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    };
+    crate::rustmod::canon_path(&joined)
+}
+
+fn worktree_git_dir(path: &Path, common_git_dir: &Path, cancel: &dyn Fn() -> bool) -> String {
+    if let Some(g) = git_ok_cancel(&["rev-parse", "--git-dir"], path, cancel) {
+        if !g.is_empty() {
+            return crate::rustmod::display_path(&resolve_path(
+                path,
+                g.lines().next().unwrap_or(""),
+            ));
+        }
+    }
+    // Linked worktree: `.git` is a small file containing `gitdir: <path>`.
+    let dot_git = path.join(".git");
+    if let Some(text) = fs::read_to_string(&dot_git).ok().filter(|t| t.len() < 4096) {
+        if let Some(rest) = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+            return crate::rustmod::display_path(&resolve_path(path, rest.trim()));
+        }
+    }
+    if path == common_git_dir {
+        crate::rustmod::display_path(common_git_dir)
+    } else {
+        String::new()
+    }
+}
+
+fn active_task_for(path: &str, tasks: &[(PathBuf, String)]) -> Option<String> {
+    let wt = crate::protection::lexical_normalize(Path::new(path));
+    for (task_path, label) in tasks {
+        let tp = crate::protection::lexical_normalize(task_path);
+        let related = crate::rustmod::path_within_roots(&wt, std::slice::from_ref(&tp))
+            || crate::rustmod::path_within_roots(&tp, std::slice::from_ref(&wt));
+        if related {
+            return Some(label.clone());
+        }
+    }
+    None
+}
+
 /// Discover repositories and their worktrees from read-only Git queries.
 pub fn discover_worktrees(
     repo_dirs: &[PathBuf],
     roots: &[PathBuf],
     policy: &ProtectionPolicy,
+    active_tasks: &[(PathBuf, String)],
     cancel: &dyn Fn() -> bool,
     errors: &mut Vec<String>,
 ) -> Vec<RawRepo> {
@@ -526,14 +616,24 @@ pub fn discover_worktrees(
         if cancel() {
             break;
         }
+        if cancel() {
+            break;
+        }
         let cwd = crate::rustmod::canon_path(repo_dir);
         if !cwd.is_dir() {
             continue;
         }
-        let z_out = run_git(
+        let common_git_dir = git_ok_cancel(&["rev-parse", "--git-common-dir"], &cwd, cancel)
+            .filter(|s| !s.is_empty())
+            .map(|s| resolve_path(&cwd, s.lines().next().unwrap_or("")))
+            .unwrap_or_else(|| crate::rustmod::canon_path(&cwd.join(".git")));
+        let common_git_str = crate::rustmod::display_path(&common_git_dir);
+        let repository_id = stable_id("repo", common_git_str.as_bytes());
+        let z_out = run_git_c(
             &["worktree", "list", "--porcelain", "-z"],
             Some(&cwd),
             GIT_TIMEOUT_MS,
+            Some(cancel),
         );
         let records = if z_out.ok() {
             parse_worktree_records(&z_out.stdout)
@@ -545,10 +645,11 @@ pub fn discover_worktrees(
             ));
             continue;
         } else {
-            let plain = run_git(
+            let plain = run_git_c(
                 &["worktree", "list", "--porcelain"],
                 Some(&cwd),
                 GIT_TIMEOUT_MS,
+                Some(cancel),
             );
             if plain.ok() {
                 parse_worktree_records_plain(&plain.stdout_lossy())
@@ -589,6 +690,18 @@ pub fn discover_worktrees(
                     Err(_) => false,
                 }
             };
+            let git_dir = if accessible {
+                worktree_git_dir(&path, &common_git_dir, cancel)
+            } else {
+                String::new()
+            };
+            let active_state = if let Some(agent) = active_task_for(&rec.path, active_tasks) {
+                ("active".to_string(), format!("active:{}", agent))
+            } else {
+                // Whether MuxLayer has a known managed task is recorded in attach;
+                // external agents remain explicitly unknown.
+                ("none_managed".to_string(), "none_managed".to_string())
+            };
             let branch_full = rec.branch.clone();
             let branch_short = branch_full
                 .as_deref()
@@ -610,8 +723,17 @@ pub fn discover_worktrees(
             if let Some(reason) = policy.is_protected(&path) {
                 protected_reasons.push(format!("命中保护规则：{reason}"));
             }
+            if policy.is_excluded(&path) {
+                protected_reasons.push("路径已被排除".to_string());
+            }
             if outside_roots {
                 protected_reasons.push("工作树路径不在授权扫描范围内，未读取内容".to_string());
+            }
+            if active_state.0 == "active" {
+                protected_reasons.push(format!(
+                    "MuxLayer 已知活跃任务正在使用该工作树（{}）",
+                    active_state.1
+                ));
             }
             let mut status_unknown = false;
             let mut status = StatusSummary {
@@ -625,7 +747,7 @@ pub fn discover_worktrees(
                 status_unknown: true,
             };
             let (integration, integration_evidence, base_ref) = if accessible {
-                let st_out = run_git(
+                let st_out = run_git_c(
                     &[
                         "status",
                         "--porcelain=v2",
@@ -637,6 +759,7 @@ pub fn discover_worktrees(
                     ],
                     Some(&path),
                     GIT_TIMEOUT_MS,
+                    Some(cancel),
                 );
                 if st_out.ok() {
                     status = parse_status_z(&st_out.stdout, &path, policy);
@@ -645,7 +768,7 @@ pub fn discover_worktrees(
                     status_unknown = true;
                     protected_reasons.push("Git 状态无法确认".to_string());
                 }
-                determine_integration(&path, &branch_full)
+                determine_integration(&path, &branch_full, cancel)
             } else {
                 status_unknown = true;
                 (
@@ -695,11 +818,15 @@ pub fn discover_worktrees(
                 path,
                 repo_root: main_path.clone(),
                 repo_name: repo_name.clone(),
+                repository_id: repository_id.clone(),
+                common_git_dir: common_git_str.clone(),
+                git_dir,
                 name: Path::new(&rec.path)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| rec.path.clone()),
                 branch: branch_short,
+                branch_full: branch_full.clone(),
                 head: rec.head.clone(),
                 is_main,
                 locked: rec.locked.is_some(),
@@ -719,6 +846,8 @@ pub fn discover_worktrees(
                 outside_roots,
                 accessible,
                 git_status_unknown: status_unknown,
+                active_agent: active_state.1.clone(),
+                active_state: active_state.0.clone(),
                 protected_reasons,
             });
         }
@@ -742,6 +871,7 @@ pub fn attach_worktrees(
     projects: &mut [Project],
     policy: &ProtectionPolicy,
     roots: &[PathBuf],
+    active_tasks: &[(PathBuf, String)],
 ) -> Vec<WorktreeInfo> {
     let mut out = Vec::new();
     for repo in raw_repos {
@@ -750,6 +880,16 @@ pub fn attach_worktrees(
             let project_idx = projects.iter().position(|p| p.path == path_str);
             let project = project_idx.map(|i| &mut projects[i]);
             let mut protected_reasons = raw.protected_reasons.clone();
+            let (active_agent, active_state) = if raw.active_state == "active" {
+                (raw.active_agent.clone(), "active".to_string())
+            } else if active_tasks
+                .iter()
+                .any(|(_, l)| l == "__managed_query_known__")
+            {
+                ("none_managed".to_string(), "managed_idle".to_string())
+            } else {
+                ("unknown".to_string(), "unknown".to_string())
+            };
             let (
                 id,
                 project_id,
@@ -789,6 +929,9 @@ pub fn attach_worktrees(
                 if raw.accessible && !raw.outside_roots && !p.protected_reasons.is_empty() {
                     // project-level reasons are surfaced on the project card
                 }
+                // scan already folds Rust incremental/profile artifacts and
+                // ecosystem assets into the project totals; reuse them once.
+                let (rust_cleanable, rust_candidates) = (p.cleanable_bytes, p.cleanable_count);
                 (
                     raw_id(&raw.path),
                     Some(p.id.clone()),
@@ -796,8 +939,8 @@ pub fn attach_worktrees(
                     p.build_bytes,
                     p.source_bytes,
                     p.other_bytes.saturating_add(p.deps_bytes),
-                    p.cleanable_bytes,
-                    p.cleanable_count,
+                    rust_cleanable,
+                    rust_candidates,
                     is_rust,
                     build_state,
                     building,
@@ -824,6 +967,9 @@ pub fn attach_worktrees(
                 project_id,
                 repo_root: crate::rustmod::display_path(&raw.repo_root),
                 repo_name: raw.repo_name,
+                repository_id: raw.repository_id,
+                common_git_dir: raw.common_git_dir,
+                git_dir: raw.git_dir,
                 path: path_str,
                 name: raw.name,
                 branch: raw.branch,
@@ -843,8 +989,10 @@ pub fn attach_worktrees(
                 integration: raw.integration,
                 integration_evidence: raw.integration_evidence,
                 base_ref: raw.base_ref,
+                branch_full: raw.branch_full.clone(),
                 git_status_unknown: raw.git_status_unknown,
-                active_agent: "unknown".to_string(),
+                active_agent,
+                active_state,
                 building,
                 build_state,
                 outside_roots: raw.outside_roots,
@@ -869,7 +1017,7 @@ pub fn attach_worktrees(
     out
 }
 
-fn raw_id(path: &Path) -> String {
+pub(crate) fn raw_id(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     stable_id("d", path.as_os_str().as_bytes())
 }

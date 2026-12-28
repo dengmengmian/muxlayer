@@ -95,8 +95,8 @@ export const cleanup: MessageTable = {
   ],
 
   "cleanup.dev.subtitle": [
-    "多项目占用分析、Rust 增量缓存清理与 Worktree 只读分析。",
-    "Multi-project size analysis, Rust incremental cache cleanup and read-only worktree analysis.",
+    "多项目占用分析、Rust 构建产物清理、Worktree 安全管理与多语言缓存清理。",
+    "Multi-project size analysis, Rust build cleanup, worktree management and multi-ecosystem cache cleanup.",
   ],
   "cleanup.dev.add_root": ["添加开发目录", "Add dev folder"],
   "cleanup.dev.first_title": ["还没有扫描范围", "No scan scope yet"],
@@ -119,8 +119,8 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.dev.stat.cleanable": ["当前可清理（估算）", "Cleanable (estimate)"],
   "cleanup.dev.stat.cleanable_hint": [
-    "R1 仅 Rust 增量缓存",
-    "R1: Rust incremental cache only",
+    "含 Rust 构建产物、依赖与可再生缓存（保守估算）",
+    "Rust build output, dependencies and regenerable caches (conservative)",
   ],
   "cleanup.dev.stat.state": ["正在构建 / 受保护", "Building / Protected"],
   "cleanup.dev.stat.state_hint": [
@@ -143,8 +143,8 @@ export const cleanup: MessageTable = {
   "cleanup.dev.only_protected": ["仅显示受保护", "Protected only"],
   "cleanup.dev.clear_filters": ["清除筛选", "Clear filters"],
   "cleanup.dev.shown": [
-    "当前筛选 {shown} · 可选 {eligible}（R1 仅 Rust 增量）",
-    "Showing {shown} · selectable {eligible} (Rust incremental only in R1)",
+    "当前筛选 {shown} · 可选 {eligible}",
+    "Showing {shown} · selectable {eligible}",
   ],
   "cleanup.dev.col.project": ["项目", "Project"],
   "cleanup.dev.col.kind": ["类型", "Type"],
@@ -155,13 +155,6 @@ export const cleanup: MessageTable = {
   "cleanup.dev.col.status": ["状态", "Status"],
   "cleanup.dev.tag.workspace": ["Workspace", "Workspace"],
   "cleanup.dev.tag.custom": ["自定义目录", "Custom dir"],
-  "cleanup.dev.tag.later": ["后续阶段", "Later"],
-  "cleanup.dev.tag.protected": ["受保护", "Protected"],
-  "cleanup.dev.empty": ["没有符合条件的项目", "No matching projects"],
-  "cleanup.dev.empty_hint": [
-    "尝试清除筛选条件或重新扫描。",
-    "Try clearing filters or rescanning.",
-  ],
   "cleanup.dev.activity_evidence": [
     "来自源码文件修改时间（mtime），非使用频率",
     "Source file mtime evidence, not usage frequency",
@@ -180,6 +173,10 @@ export const cleanup: MessageTable = {
     "{n} selected projects are hidden by the current filters",
   ],
   "cleanup.dev.cancel_hidden": ["取消隐藏已选", "Deselect hidden"],
+  "cleanup.dev.select_all_projects": [
+    "选择当前全部可清理项目",
+    "Select all cleanable projects in view",
+  ],
   "cleanup.dev.bulk_protect": ["批量保护", "Protect selected"],
   "cleanup.dev.protect_done": [
     "已为 {n} 个项目添加保护规则",
@@ -192,8 +189,8 @@ export const cleanup: MessageTable = {
   "cleanup.dev.clear_selection": ["取消选择", "Clear selection"],
   "cleanup.dev.view_plan": ["生成清理计划", "Generate cleanup plan"],
   "cleanup.dev.no_selection": [
-    "选择项目后可批量生成 Rust 增量缓存清理计划，仅符合安全条件的对象会进入计划。",
-    "Select projects to build a Rust incremental cleanup plan; only objects that pass safety checks are included.",
+    "选择项目后可批量生成清理计划（Rust 构建产物、依赖与可再生缓存），仅通过安全复核的对象会进入计划。",
+    "Select projects to build a cleanup plan (Rust build output, dependencies and regenerable caches); only objects passing safety checks are included.",
   ],
   "cleanup.dev.inspector.title": ["项目详情", "Project details"],
   "cleanup.dev.inspector.path": ["完整路径", "Full path"],
@@ -243,8 +240,8 @@ export const cleanup: MessageTable = {
   "cleanup.dev.next": ["下一页", "Next"],
   "cleanup.dev.page": ["第 {page} / {pages} 页", "Page {page} of {pages}"],
   "cleanup.dev.only_rust_note": [
-    "当前可清理仅 Rust 增量缓存",
-    "R1 cleanable scope: Rust incremental cache only",
+    "当前可清理对象按生态与安全状态判定",
+    "Cleanable objects are determined per ecosystem and safety checks",
   ],
   "cleanup.dev.picker_failed": [
     "无法打开目录选择器，请手动输入路径：{msg}",
@@ -284,15 +281,6 @@ export const cleanup: MessageTable = {
     "构建目录位于授权扫描范围之外，不会自动扩大扫描范围。",
     "The build directory is outside the authorized scan scope; the scope is never expanded automatically.",
   ],
-  "cleanup.rust.r1_notice": [
-    "R1 仅支持清理经校验的增量缓存（直接删除，可重新构建，不可恢复）；其余构建产物仅统计，不提供清理入口。",
-    "R1 only cleans verified incremental cache units (permanent delete, regenerable). Other build artifacts are statistics only.",
-  ],
-  "cleanup.rust.section_cleanable": ["本次可清理 {n} 项", "{n} cleanable"],
-  "cleanup.rust.section_stat": [
-    "仅统计（当前模式不清理）{n} 项",
-    "{n} statistics only",
-  ],
   "cleanup.rust.section_protected": [
     "受保护/保留 {n} 项",
     "{n} protected / kept",
@@ -331,8 +319,8 @@ export const cleanup: MessageTable = {
     "Not a Rust project or no Cargo.toml",
   ],
   "cleanup.rust.empty_desc": [
-    "当前仅 Rust 项目支持增量缓存清理。",
-    "Only Rust projects support incremental cache cleanup in R1.",
+    "当前深度清理支持 Rust 项目构建产物。",
+    "Deep build cleanup currently supports Rust projects.",
   ],
   "cleanup.rust.no_profiles": [
     "没有发现 Cargo 构建目录（可能尚未构建）。",
@@ -355,12 +343,8 @@ export const cleanup: MessageTable = {
 
   "cleanup.wt.title": ["Git Worktree", "Git Worktree"],
   "cleanup.wt.subtitle": [
-    "按仓库查看 Worktree 状态与占用，并支持清理符合安全条件的构建产物；移除 Worktree 将在后续阶段提供。",
-    "Inspect worktree state and usage by repository and clean build caches that pass safety checks. Removing worktrees arrives in a later phase.",
-  ],
-  "cleanup.wt.readonly_notice": [
-    "R1 仅支持查看 Worktree 与清理构建产物（直接删除、可重建）；不会移除 Worktree、不会删除分支或修改 Git 注册关系。",
-    "R1 only inspects worktrees and cleans build caches (permanent delete, regenerable). Worktrees, branches and Git registrations are never modified.",
+    "按仓库查看 Worktree 的占用、合并状态与保护原因；可仅清理构建产物，或安全移除已确认安全的工作树并保留分支。",
+    "Inspect worktree usage, integration state and protection reasons by repository; clean build artifacts only, or safely remove confirmed worktrees while keeping branches.",
   ],
   "cleanup.wt.search": [
     "搜索 Worktree、分支或仓库…",
@@ -406,7 +390,7 @@ export const cleanup: MessageTable = {
   "cleanup.wt.git.detached": ["Detached HEAD", "Detached HEAD"],
   "cleanup.wt.git.prunable": ["失效注册记录", "Prunable"],
   "cleanup.wt.action.clean_build": ["仅清理构建产物", "Clean build cache"],
-  "cleanup.wt.action.readonly": ["R1 只读分析", "Read-only in R1"],
+  "cleanup.wt.action.readonly": ["只读分析", "Read-only"],
   "cleanup.wt.detail.repo": ["所属仓库", "Repository"],
   "cleanup.wt.detail.branch": ["分支", "Branch"],
   "cleanup.wt.detail.head": ["HEAD", "HEAD"],
@@ -421,10 +405,6 @@ export const cleanup: MessageTable = {
     "{dirty} modified · {staged} staged · {untracked} untracked",
   ],
   "cleanup.wt.detail.activity": ["活动任务", "Active tasks"],
-  "cleanup.wt.detail.activity_unknown": [
-    "无法确认（外部 Agent 不可观察）",
-    "Unknown (external agents are not observable)",
-  ],
   "cleanup.wt.detail.protected_files": [
     "受保护本地文件",
     "Protected local files",
@@ -445,8 +425,8 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.wt.detail.reveal": ["在访达中显示", "Reveal in Finder"],
   "cleanup.wt.detail.r2_note": [
-    "移除 Worktree 将在后续阶段提供；R1 不提供移除、prune 或删除分支操作。",
-    "Removing worktrees arrives in a later phase; R1 provides no remove, prune or branch-delete actions.",
+    "工作树移除使用 Git 官方命令且不带 --force；仅在合并证据、dirty/ignored/活跃状态等全部复核通过后可执行，分支始终保留。",
+    "Worktree removal uses official Git without --force only after ancestry, dirty/ignored/active checks pass; branches are always preserved.",
   ],
   "cleanup.wt.detail.outside": [
     "该 Worktree 不在授权扫描范围内，仅显示 Git 注册信息，不读取内容，不提供清理。",
@@ -464,6 +444,14 @@ export const cleanup: MessageTable = {
   "cleanup.wt.empty_desc": [
     "添加包含 Git 仓库的开发目录后重新扫描。",
     "Add a dev folder containing Git repositories and rescan.",
+  ],
+  "cleanup.wt.select_all_visible": [
+    "选择当前筛选结果中可安全处理的工作树",
+    "Select all safely actionable worktrees in the current view",
+  ],
+  "cleanup.wt.hidden_selected": [
+    "另有 {n} 个已选工作树不在当前筛选结果中",
+    "{n} selected worktrees are hidden by the current filters",
   ],
   "cleanup.wt.selected_summary": [
     "已选 {n} 项 · 预计释放 {bytes}",
@@ -541,6 +529,10 @@ export const cleanup: MessageTable = {
   "cleanup.history.detail.cancelled_items": ["已取消", "Cancelled"],
   "cleanup.history.detail.skipped_items": ["跳过", "Skipped"],
   "cleanup.history.detail.failed_items": ["失败", "Failed"],
+  "cleanup.history.detail.interrupted_items": [
+    "已中断（结果需复核）",
+    "Interrupted (needs review)",
+  ],
   "cleanup.history.detail.freed_bytes": [
     "已删除文件占用（实际释放累计）",
     "Deleted file usage (freed by items)",
@@ -628,14 +620,6 @@ export const cleanup: MessageTable = {
     "这些对象已从计划中排除，不会执行删除。",
     "These objects were excluded from the plan and will not be deleted.",
   ],
-  "cleanup.plan.confirm": ["确认清理", "Confirm cleanup"],
-  "cleanup.plan.close": ["关闭", "Close"],
-  "cleanup.plan.rescan": ["重新扫描", "Rescan"],
-  "cleanup.plan.view_history": ["查看历史", "View history"],
-  "cleanup.plan.running_progress": [
-    "已处理 {done} / {total} 项",
-    "{done} of {total} processed",
-  ],
   "cleanup.plan.running_current": [
     "当前项目：{name}",
     "Current project: {name}",
@@ -658,6 +642,14 @@ export const cleanup: MessageTable = {
   "cleanup.plan.result.partially": ["部分完成", "Partially completed"],
   "cleanup.plan.result.cancelled": ["清理已取消", "Cleanup cancelled"],
   "cleanup.plan.result.failed": ["执行失败", "Execution failed"],
+  "cleanup.plan.result.interrupted": [
+    "上次执行被中断，结果需复核",
+    "Execution was interrupted; results need review",
+  ],
+  "cleanup.plan.result.interrupted_items": [
+    "{n} 项结果不确定，未计入成功或失败",
+    "{n} items have uncertain results and are not counted as succeeded or failed",
+  ],
   "cleanup.plan.result.skipped_all": [
     "已跳过（未执行任何删除）",
     "Skipped — nothing was deleted",
@@ -669,8 +661,8 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.plan.result.cancelled_items": ["另有 {n} 项已取消", "{n} cancelled"],
   "cleanup.plan.result.deleted_bytes": [
-    "已删除文件占用（实际释放累计）",
-    "Deleted file usage (actual freed)",
+    "实际释放占用（累计）",
+    "Actual freed usage (cumulative)",
   ],
   "cleanup.plan.result.volume_delta": [
     "观察到的卷可用空间变化（参考）",
@@ -808,6 +800,15 @@ export const cleanup: MessageTable = {
   ],
 
   "cleanup.reason.COMPLETED": ["已删除增量缓存", "Incremental cache deleted"],
+  "cleanup.reason.ASSET_CLEANED": ["已清理所选资源", "Selected asset cleaned"],
+  "cleanup.reason.WORKTREE_REMOVED": [
+    "工作树已移除，关联分支已保留",
+    "Worktree removed; branch preserved",
+  ],
+  "cleanup.reason.WORKTREE_PRUNED": [
+    "已移除失效注册记录，其他注册与分支保持不变",
+    "Stale registration removed; other worktrees and branches unchanged",
+  ],
   "cleanup.reason.CANCELLED": ["已取消", "Cancelled"],
   "cleanup.reason.DIR_CHANGED": [
     "目录或内容已变化，已跳过",
@@ -833,7 +834,6 @@ export const cleanup: MessageTable = {
     "不在授权扫描范围，已跳过",
     "Outside authorized scan scope — skipped",
   ],
-  "cleanup.reason.FAILED": ["执行失败", "Execution failed"],
   "cleanup.reason.INTERRUPTED": [
     "执行被中断，不会自动继续",
     "Interrupted — never resumed automatically",
@@ -896,4 +896,567 @@ export const cleanup: MessageTable = {
     "仅可增加保护，不能关闭或通过批量/全选绕过",
     "Protection can only be added — never bypassed by bulk selection",
   ],
+  "cleanup.sub.caches": ["全局缓存", "Global Caches"],
+  "cleanup.dev.inspector.assets": [
+    "可清理依赖与缓存",
+    "Cleanable dependencies & caches",
+  ],
+  "cleanup.dev.no_cleanable_note": [
+    "当前没有可自动清理的对象，或状态未确认",
+    "No auto-cleanable object, or state unconfirmed",
+  ],
+  "cleanup.asset.risk.low": ["低风险", "Low risk"],
+  "cleanup.asset.risk.medium": ["中等影响", "Moderate impact"],
+  "cleanup.asset.risk.high": ["高成本", "High cost"],
+  "cleanup.asset.reinstall": ["需重新安装", "Reinstall"],
+  "cleanup.asset.rebuild": ["需重新构建", "Rebuild"],
+  "cleanup.asset.network": ["需要联网", "Needs network"],
+  "cleanup.cache.empty_title": [
+    "尚无全局缓存扫描结果",
+    "No global cache scan yet",
+  ],
+  "cleanup.cache.empty_desc": [
+    "扫描后会按开发生态列出可确认的全局缓存；不可安全清理的缓存仅只读展示。",
+    "After scanning, confirmed global caches are grouped by ecosystem; unsafe caches are shown read-only.",
+  ],
+  "cleanup.cache.summary": [
+    "缓存总占用 {total} · 可清理估算 {cleanable}（{n} 项）",
+    "Total {total} · cleanable estimate {cleanable} ({n})",
+  ],
+  "cleanup.cache.summary_scope": [
+    "共检测 {n} 项缓存记录",
+    "{n} cache records detected",
+  ],
+  "cleanup.cache.tool_missing_tag": [
+    "部分工具未安装",
+    "Some tools not installed",
+  ],
+  "cleanup.cache.not_auto_note": [
+    "不同风险等级不会默认全选；全局操作需要单独确认。",
+    "Different risk levels are never auto-selected together; global actions need explicit confirmation.",
+  ],
+  "cleanup.cache.none_detected": [
+    "未检测到可识别的全局开发缓存。",
+    "No recognizable global development caches detected.",
+  ],
+  "cleanup.cache.eco.rust": ["Rust / Cargo", "Rust / Cargo"],
+  "cleanup.cache.eco.npm": ["npm", "npm"],
+  "cleanup.cache.eco.pnpm": ["pnpm", "pnpm"],
+  "cleanup.cache.eco.yarn": ["Yarn", "Yarn"],
+  "cleanup.cache.eco.go": ["Go", "Go"],
+  "cleanup.cache.eco.python": ["Python", "Python"],
+  "cleanup.cache.eco.pip": ["pip", "pip"],
+  "cleanup.cache.eco.uv": ["uv", "uv"],
+  "cleanup.cache.eco.electron": ["Electron", "Electron"],
+  "cleanup.cache.eco.swift": ["Swift", "Swift"],
+  "cleanup.cache.eco.xcode": ["Xcode", "Xcode"],
+  "cleanup.cache.state.available": ["可用", "Available"],
+  "cleanup.cache.state.tool_missing": ["工具未安装", "Tool not installed"],
+  "cleanup.cache.state.unsupported": ["仅只读", "Read-only"],
+  "cleanup.cache.state.unknown": ["路径未知", "Unknown path"],
+  "cleanup.cache.action.official": ["官方命令", "Official command"],
+  "cleanup.cache.action.tree": ["结构快照清理", "Snapshot delete"],
+  "cleanup.cache.action.readonly": ["只读", "Read-only"],
+  "cleanup.cache.select_hint": [
+    "选择后生成计划，执行前会再次检查路径与工具状态",
+    "Select to plan; path and tool state are rechecked before execution",
+  ],
+  "cleanup.cache.readonly": [
+    "该缓存当前仅支持查看统计，不开放自动清理",
+    "This cache is stats-only; automatic cleanup is not enabled",
+  ],
+  "cleanup.cache.path_unknown": ["无法确认缓存路径", "Cache path unknown"],
+  "cleanup.cache.tool_version": ["工具版本", "Tool version"],
+  "cleanup.cache.est": ["可释放约 {bytes}", "About {bytes} reclaimable"],
+  "cleanup.cache.not_installed": [
+    "未安装或未发现缓存",
+    "Not installed / no cache",
+  ],
+  "cleanup.cache.safety_note": [
+    "不会清空 ~/.cargo、~/.npm 根目录或凭据；Cargo Registry/Git、npm 内容缓存、Go Module Cache、Yarn Berry 受保护内容保持只读。",
+    "~/.cargo, ~/.npm and credentials are never wiped; Cargo registry/git, npm content cache, Go module cache and Yarn Berry tracked content stay read-only.",
+  ],
+  "cleanup.cache.selected": [
+    "已选择 {n} 项 · 估算 {bytes}",
+    "{n} selected · {bytes} estimated",
+  ],
+  "cleanup.cache.no_selection": [
+    "选择可清理的全局缓存后生成计划",
+    "Select cleanable global caches to create a plan",
+  ],
+  "cleanup.cache.generate_plan": ["生成全局缓存计划", "Create cache plan"],
+  "cleanup.rust.kind.profile_artifacts": [
+    "Profile 构建产物（deps / fingerprint / build）",
+    "Profile build output (deps / fingerprint / build)",
+  ],
+  "cleanup.rust.stale_bundle": ["满足保留期", "Stale"],
+  "cleanup.rust.mode_label": ["Rust 清理模式", "Rust cleanup mode"],
+  "cleanup.rust.mode.light": ["轻量", "Light"],
+  "cleanup.rust.mode.standard": ["标准", "Standard"],
+  "cleanup.rust.mode.full": ["完整构建", "Full build"],
+  "cleanup.rust.mode.custom": ["自定义", "Custom"],
+  "cleanup.rust.mode_desc.light": [
+    "仅选择经结构校验的增量会话缓存，尽量保持编译速度。",
+    "Selects only structure-verified incremental session caches to keep builds fast.",
+  ],
+  "cleanup.rust.mode_desc.standard": [
+    "选择超过保留期的 Profile 构建产物与增量缓存，减少长期积累。",
+    "Selects stale profile build artifacts and incremental caches older than the retention window.",
+  ],
+  "cleanup.rust.mode_desc.full": [
+    "选择整个 Profile 的可再生构建产物（不含最终二进制、未知文件与用户文件）；下一次构建需要重新编译。",
+    "Selects all regenerable artifacts of the profile (never final binaries, unknown or user files); the next build must recompile.",
+  ],
+  "cleanup.rust.mode_desc.custom": [
+    "手动勾选任意可清理对象；不会自动展开其他候选项。",
+    "Manually pick any cleanable object; nothing else is auto-added.",
+  ],
+  "cleanup.rust.mode_counts": [
+    "当前可选项：增量 {incremental} · Profile 产物 {profile} · 标准模式候选 {standard}",
+    "Available: incremental {incremental} · profile artifacts {profile} · standard candidates {standard}",
+  ],
+  "cleanup.rust.section_cleanable_r2": [
+    "可清理对象（{n}）",
+    "Cleanable objects ({n})",
+  ],
+  "cleanup.wt.mode_label": ["Worktree 操作", "Worktree action"],
+  "cleanup.wt.mode.clean": ["仅清理缓存/依赖", "Clean caches/deps only"],
+  "cleanup.wt.mode.remove": [
+    "移除工作树（保留分支）",
+    "Remove worktree (keep branch)",
+  ],
+  "cleanup.wt.mode.prune": ["清理失效注册", "Prune stale registrations"],
+  "cleanup.wt.mode_desc.clean": [
+    "只删除所选项目经校验的构建缓存与依赖，不改动 Git 注册、分支或源码。",
+    "Removes verified build caches/dependencies only; Git registration, branches and source stay intact.",
+  ],
+  "cleanup.wt.mode_desc.remove": [
+    "使用 git worktree remove（不带 --force）移除已完成并满足全部安全条件的工作树，分支永远保留。",
+    "Uses git worktree remove (no --force) for completed worktrees meeting every safety check; branches are always kept.",
+  ],
+  "cleanup.wt.mode_desc.prune": [
+    "清理已确认目录缺失的失效注册；按仓库整体确认，不把暂时未挂载的卷当作已删除。",
+    "Prunes registrations whose directories are confirmed missing; repo-level confirmation, mounts are never treated as deleted.",
+  ],
+  "cleanup.wt.remove_warning": [
+    "高风险操作：会删除整个工作树目录。必须先清理或保留 ignored 文件，且不能存在未提交/未跟踪/未合并内容；分支与提交保留。",
+    "High-risk: deletes the whole worktree directory. Ignored files must be cleaned or kept; no dirty/untracked/unmerged content is allowed. Branches and commits are preserved.",
+  ],
+  "cleanup.wt.prune_warning": [
+    "失效注册清理按仓库整体执行：同一仓库内所有失效注册都必须一起选择，外部卷/网络挂载与仍存在的目录会被拒绝。",
+    "Prune runs per repository: every stale registration in a repo must be selected together; external mounts and existing paths are refused.",
+  ],
+  "cleanup.wt.selected_remove": [
+    "已选择 {n} 个工作树 · 预计释放 {bytes}（保留分支）",
+    "{n} worktrees selected · {bytes} to free (branches kept)",
+  ],
+  "cleanup.wt.selected_prune": [
+    "已选择 {n} 条失效注册",
+    "{n} stale registrations selected",
+  ],
+  "cleanup.wt.no_remove_selection": [
+    "选择已集成、干净且无 ignored 内容的工作树",
+    "Select integrated, clean worktrees with no ignored content",
+  ],
+  "cleanup.wt.no_prune_selection": [
+    "选择同一仓库的全部失效注册",
+    "Select all stale registrations of one repository",
+  ],
+  "cleanup.wt.generate_remove_plan": [
+    "生成移除计划（{n}）· 保留分支",
+    "Create removal plan ({n}) · keep branches",
+  ],
+  "cleanup.wt.generate_prune_plan": [
+    "生成失效注册清理计划（{n}）",
+    "Create prune plan ({n})",
+  ],
+  "cleanup.wt.action.remove": ["移除工作树 {name}", "Remove worktree {name}"],
+  "cleanup.wt.action.prune": [
+    "清理失效注册 {name}",
+    "Prune stale registration {name}",
+  ],
+  "cleanup.wt.action.prune_size": ["无目录占用", "No directory size"],
+  "cleanup.wt.active.active": [
+    "MuxLayer 已知活跃任务：{agent}",
+    "Active MuxLayer-managed task: {agent}",
+  ],
+  "cleanup.wt.active.managed_idle": [
+    "MuxLayer 管理的任务：无活跃（外部 Agent 仍未知）",
+    "MuxLayer-managed tasks: none active (external agents still unknown)",
+  ],
+  "cleanup.wt.active.unknown": [
+    "活跃状态未知（Agent Gateway 状态不可用）",
+    "Activity unknown (Agent Gateway state unavailable)",
+  ],
+  "cleanup.wt.detail.active_state": ["活跃判断边界", "Activity boundary"],
+  "cleanup.wt.detail.external_unknown": [
+    "仅检查 MuxLayer 管理的任务；外部进程/Agent 未发现不等同于安全",
+    "Checks MuxLayer-managed tasks only; absence of external activity is not assumed",
+  ],
+  "cleanup.wt.detail.remove_worktree": [
+    "移除此工作树并保留分支",
+    "Remove this worktree, keep branch",
+  ],
+  "cleanup.wt.block.prunable": [
+    "失效注册请用注册清理",
+    "Stale registration — use prune",
+  ],
+  "cleanup.wt.block.main": [
+    "主工作树不能移除",
+    "Main worktree cannot be removed",
+  ],
+  "cleanup.wt.block.locked": ["工作树已锁定", "Worktree is locked"],
+  "cleanup.wt.block.detached": [
+    "分离 HEAD（detached）不能移除",
+    "Detached HEAD cannot be removed",
+  ],
+  "cleanup.wt.block.outside": [
+    "不在授权扫描范围",
+    "Outside authorized scan scope",
+  ],
+  "cleanup.wt.block.inaccessible": ["目录不可访问", "Directory inaccessible"],
+  "cleanup.wt.block.git_unknown": ["Git 状态未知", "Git status unknown"],
+  "cleanup.wt.block.building": ["正在构建", "Build in progress"],
+  "cleanup.wt.block.active": ["存在已知活跃任务", "Known active task"],
+  "cleanup.wt.block.active_unknown": [
+    "活跃任务状态未知",
+    "Active-task state unknown",
+  ],
+  "cleanup.wt.block.conflict": ["存在冲突文件", "Conflicted files present"],
+  "cleanup.wt.block.dirty": [
+    "存在未提交或已暂存修改",
+    "Uncommitted or staged changes present",
+  ],
+  "cleanup.wt.block.untracked": ["存在未跟踪文件", "Untracked files present"],
+  "cleanup.wt.block.ignored": [
+    "存在 ignored 内容（可能含 .env/密钥/个人文件）",
+    "Ignored content present (may include .env/secrets/personal files)",
+  ],
+  "cleanup.wt.block.suspect": [
+    "疑似已集成，仅人工审查",
+    "Likely integrated — requires manual review only",
+  ],
+  "cleanup.wt.block.not_integrated": [
+    "未合并或集成状态未知",
+    "Unmerged or integration unknown",
+  ],
+  "cleanup.wt.block.base_unknown": [
+    "基准分支/HEAD 无法确认",
+    "Base branch or HEAD unconfirmed",
+  ],
+  "cleanup.wt.block.not_prunable": ["不是失效注册", "Not a stale registration"],
+  "cleanup.wt.block.mount": [
+    "外部卷/网络挂载禁止 prune",
+    "External volume/network mount cannot be pruned",
+  ],
+  "cleanup.plan.confirm.remove": [
+    "移除 {n} 个工作树并保留分支",
+    "Remove {n} worktrees, keep branches",
+  ],
+  "cleanup.plan.confirm.prune": [
+    "清理 {n} 条失效注册",
+    "Prune {n} stale registrations",
+  ],
+  "cleanup.plan.confirm.clean": [
+    "确认清理 {n} 项",
+    "Confirm cleanup of {n} items",
+  ],
+  "cleanup.plan.type.worktree_remove": ["Worktree 移除", "Worktree removal"],
+  "cleanup.plan.type.worktree_prune": [
+    "失效注册清理",
+    "Stale registration prune",
+  ],
+  "cleanup.plan.type.ecosystem": ["多语言依赖/缓存", "Multi-ecosystem assets"],
+  "cleanup.plan.type.rust_full": ["Rust 构建产物", "Rust build output"],
+  "cleanup.plan.type.rust_profile": [
+    "Rust Profile 构建产物",
+    "Rust profile artifacts",
+  ],
+  "cleanup.plan.type.mixed": [
+    "混合清理（Rust + 多语言）",
+    "Mixed cleanup (Rust + ecosystems)",
+  ],
+  "cleanup.plan.action.remove_keep_branch": [
+    "移除目录，保留分支",
+    "Delete directory, keep branch",
+  ],
+  "cleanup.plan.action.prune_registration": [
+    "仅移除失效 Git 注册",
+    "Remove stale Git registrations only",
+  ],
+  "cleanup.plan.action.verified_delete": [
+    "校验快照后删除",
+    "Delete after snapshot verification",
+  ],
+  "cleanup.plan.warning_wt_remove": [
+    "将使用 Git 官方 worktree remove（无 --force）删除工作树目录；目录内容不会保留。",
+    "Runs official git worktree remove (no --force) and deletes the worktree directory; directory contents are not preserved.",
+  ],
+  "cleanup.plan.warning_wt_branch": [
+    "关联分支与提交会被保留；不会执行 git branch -d/-D。",
+    "Branches and commits are preserved; git branch -d/-D is never run.",
+  ],
+  "cleanup.plan.warning_wt_other": [
+    "仅处理已通过复核的工作树，其他工作树、主工作树和仓库注册不受影响。",
+    "Only revalidated worktrees are processed; other worktrees, main worktree and repository registrations remain untouched.",
+  ],
+  "cleanup.plan.warning_wt_revalidate": [
+    "执行前会再次检查 dirty、未跟踪、ignored、合并证据与活跃任务；任何变化都会跳过。",
+    "Dirty/untracked/ignored files, integration evidence and active tasks are rechecked before execution; changes skip the item.",
+  ],
+  "cleanup.plan.ack.remove": [
+    "我确认移除这些工作树，并理解目录会被删除、分支会保留；执行前条件变化会被跳过。",
+    "I understand these worktree directories will be deleted, branches kept, and changed items will be skipped.",
+  ],
+  "cleanup.plan.ack.prune": [
+    "我确认仅清理同一仓库内已确认缺失目录的失效注册；仍存在的目录和外部卷不会被清理。",
+    "I confirm pruning only confirmed-missing registrations in this repository; existing paths and external mounts are never touched.",
+  ],
+  "cleanup.plan.high_risk_note": [
+    "本计划包含需要重新安装/重新构建或需联网的高成本操作，执行前请查看每项影响。",
+    "This plan includes high-cost reinstall/rebuild or network-dependent actions; review each impact before executing.",
+  ],
+  "cleanup.plan.assets_title": [
+    "依赖与缓存（{n}）",
+    "Dependencies & caches ({n})",
+  ],
+  "cleanup.plan.worktrees_title": [
+    "Worktree 操作（{n}）",
+    "Worktree actions ({n})",
+  ],
+  "cleanup.plan.wt_remove_tag": ["移除并保留分支", "Remove, keep branch"],
+  "cleanup.plan.wt_prune_tag": ["失效注册", "Stale registration"],
+  "cleanup.plan.wt_identity": [
+    "分支 {branch} · HEAD {head} · 基准 {base}",
+    "Branch {branch} · HEAD {head} · base {base}",
+  ],
+  "cleanup.plan.wt_branch_kept": [
+    "关联分支将保留（不删除分支）",
+    "Associated branch will be preserved",
+  ],
+  "cleanup.plan.wt_branch_unknown": [
+    "分支保留状态未确认",
+    "Branch preservation unconfirmed",
+  ],
+  "cleanup.plan.wt_prune_desc": [
+    "只移除 Git 管理目录中的失效注册，不删除分支或目录",
+    "Removes only stale Git admin registration; branches and directories are untouched",
+  ],
+  "cleanup.history.detail.kind.worktree_remove": [
+    "Worktree 移除",
+    "Worktree removal",
+  ],
+  "cleanup.history.detail.kind.worktree_prune": [
+    "失效注册清理",
+    "Stale registration prune",
+  ],
+  "cleanup.history.detail.kind.mixed_cleanup": ["混合清理", "Mixed cleanup"],
+  "cleanup.history.detail.kind.rust_build": [
+    "Rust 构建产物清理",
+    "Rust build cleanup",
+  ],
+  "cleanup.history.detail.kind.ecosystem_cleanup": [
+    "多语言依赖/缓存",
+    "Multi-ecosystem cleanup",
+  ],
+  "cleanup.reason.DIRTY": [
+    "存在未提交或已暂存修改",
+    "Uncommitted or staged changes present",
+  ],
+  "cleanup.reason.UNTRACKED": ["存在未跟踪文件", "Untracked files present"],
+  "cleanup.reason.IGNORED_PRESENT": [
+    "存在 Git ignored 内容，可能包含重要数据",
+    "Ignored content present; may contain important data",
+  ],
+  "cleanup.reason.ACTIVE_TASK": [
+    "MuxLayer 已知活跃任务正在使用该工作树",
+    "A MuxLayer-managed task is active in this worktree",
+  ],
+  "cleanup.reason.ACTIVE_UNKNOWN": [
+    "无法确认 MuxLayer 活跃任务状态",
+    "MuxLayer managed-task state could not be confirmed",
+  ],
+  "cleanup.reason.SUSPECT_INTEGRATION": [
+    "疑似已集成，仅人工审查",
+    "Likely integrated — manual review only",
+  ],
+  "cleanup.reason.UNMERGED": ["存在未合并提交", "Unmerged commits present"],
+  "cleanup.reason.INTEGRATION_UNKNOWN": [
+    "合并状态无法确认",
+    "Integration state unknown",
+  ],
+  "cleanup.reason.BASE_UNKNOWN": [
+    "无法确定基准分支",
+    "Base branch unconfirmed",
+  ],
+  "cleanup.reason.HEAD_UNKNOWN": ["无法确认 HEAD", "HEAD unconfirmed"],
+  "cleanup.reason.GIT_STATUS_UNKNOWN": [
+    "无法确认 Git 状态",
+    "Git status unconfirmed",
+  ],
+  "cleanup.reason.COVERED_BY_PARENT": [
+    "已被更上层所选对象覆盖，已跳过",
+    "Covered by a selected parent target; skipped",
+  ],
+  "cleanup.reason.COMMAND_NOT_ALLOWED": [
+    "命令动作不在允许清单内",
+    "Command action is not allow-listed",
+  ],
+  "cleanup.reason.COMMAND_FAILED": [
+    "官方清理命令执行失败",
+    "Official cleanup command failed",
+  ],
+  "cleanup.reason.TIMEOUT": ["命令执行超时", "Command timed out"],
+  "cleanup.reason.CANCELLED_UNCERTAIN": [
+    "命令已取消，目标状态需重新检查",
+    "Command cancelled; target state needs recheck",
+  ],
+  "cleanup.reason.GIT_REMOVE_FAILED": [
+    "git worktree remove 失败",
+    "git worktree remove failed",
+  ],
+  "cleanup.reason.GIT_PRUNE_FAILED": [
+    "git worktree prune 失败",
+    "git worktree prune failed",
+  ],
+  "cleanup.reason.VERIFY_FAILED": [
+    "执行后复核未通过，请重新扫描检查",
+    "Post-execution verification failed; rescan to check",
+  ],
+  "cleanup.reason.BRANCH_CHANGED": [
+    "分支仍存在但指向已变化，请复核",
+    "Branch still exists but moved; review required",
+  ],
+  "cleanup.reason.MOUNT_UNAVAILABLE": [
+    "可能为外部卷未挂载，禁止清理",
+    "Volume may be temporarily unmounted; cleanup refused",
+  ],
+  "cleanup.reason.PATH_STILL_EXISTS": [
+    "目录仍然存在，不能当作失效注册",
+    "Directory still exists; not a stale registration",
+  ],
+  "cleanup.reason.PARENT_UNAVAILABLE": [
+    "上级目录不可用或不在授权范围",
+    "Parent directory unavailable or outside scope",
+  ],
+  "cleanup.reason.NOT_PRUNABLE": [
+    "不是失效注册记录",
+    "Not a stale registration",
+  ],
+  "cleanup.error.MIXED_HIGH_RISK_PLAN": [
+    "工作树移除必须与普通清理分开计划并分别确认",
+    "Worktree removal must be planned and confirmed separately from file cleanup",
+  ],
+  "cleanup.error.MIXED_WORKTREE_ACTIONS": [
+    "工作树移除与失效注册清理请分开计划",
+    "Plan worktree removal and stale-registration prune separately",
+  ],
+  "cleanup.error.PRUNE_REQUIRES_REPO_SELECTION": [
+    "请选择该仓库的全部失效注册后再生成 prune 计划",
+    "Select every stale registration in the repository before pruning",
+  ],
+  "cleanup.error.DIRTY": [
+    "存在未提交修改，已阻止",
+    "Uncommitted changes present; blocked",
+  ],
+  "cleanup.error.UNTRACKED": [
+    "存在未跟踪文件，已阻止",
+    "Untracked files present; blocked",
+  ],
+  "cleanup.error.IGNORED_PRESENT": [
+    "存在 ignored 内容，已阻止",
+    "Ignored content present; blocked",
+  ],
+  "cleanup.error.ACTIVE_TASK": [
+    "存在活跃任务，已阻止",
+    "Active task present; blocked",
+  ],
+  "cleanup.error.ACTIVE_UNKNOWN": [
+    "活跃任务状态未知，已阻止",
+    "Active-task state unknown; blocked",
+  ],
+  "cleanup.error.SUSPECT_INTEGRATION": [
+    "疑似已集成，仅人工审查",
+    "Likely integrated — manual review only",
+  ],
+  "cleanup.error.UNMERGED": [
+    "存在未合并提交，已阻止",
+    "Unmerged commits present; blocked",
+  ],
+  "cleanup.error.INTEGRATION_UNKNOWN": [
+    "合并状态未知，已阻止",
+    "Integration state unknown; blocked",
+  ],
+  "cleanup.error.BASE_UNKNOWN": [
+    "基准分支未知，已阻止",
+    "Base branch unknown; blocked",
+  ],
+  "cleanup.error.HEAD_UNKNOWN": ["HEAD 未知，已阻止", "HEAD unknown; blocked"],
+  "cleanup.error.GIT_STATUS_UNKNOWN": [
+    "Git 状态未知，已阻止",
+    "Git status unknown; blocked",
+  ],
+  "cleanup.error.COVERED_BY_PARENT": [
+    "目标被更上层对象覆盖",
+    "Target covered by parent selection",
+  ],
+  "cleanup.error.COMMAND_NOT_ALLOWED": [
+    "命令动作不允许",
+    "Command action not allowed",
+  ],
+  "cleanup.error.GIT_REMOVE_FAILED": [
+    "Git 工作树移除失败",
+    "Git worktree removal failed",
+  ],
+  "cleanup.error.GIT_PRUNE_FAILED": [
+    "Git 失效注册清理失败",
+    "Git worktree prune failed",
+  ],
+  "cleanup.error.TIMEOUT": ["操作超时", "Operation timed out"],
+  "cleanup.error.VERIFY_FAILED": [
+    "执行后复核失败",
+    "Post-execution verification failed",
+  ],
+  "cleanup.error.MOUNT_UNAVAILABLE": [
+    "外部卷可能未挂载，已阻止",
+    "Volume may be unmounted; blocked",
+  ],
+  "cleanup.error.PATH_STILL_EXISTS": [
+    "目录仍然存在，已阻止",
+    "Directory still exists; blocked",
+  ],
+  "cleanup.error.PARENT_UNAVAILABLE": [
+    "上级目录不可用，已阻止",
+    "Parent directory unavailable; blocked",
+  ],
+  "cleanup.error.NOT_PRUNABLE": [
+    "不是失效注册记录",
+    "Not a stale registration",
+  ],
+  "cleanup.error.BRANCH_CHANGED": [
+    "分支指向已变化，请复核",
+    "Branch moved; review required",
+  ],
+  "cleanup.error.CANCELLED_UNCERTAIN": [
+    "命令已取消，状态需重新检查",
+    "Cancelled; state needs recheck",
+  ],
+  "cleanup.dev.tag.protected": ["受保护", "Protected"],
+  "cleanup.dev.empty": ["没有符合条件的项目", "No matching projects"],
+  "cleanup.dev.empty_hint": [
+    "尝试清除筛选条件或重新扫描。",
+    "Try clearing filters or rescanning.",
+  ],
+  "cleanup.rust.section_stat": [
+    "仅统计（当前模式不清理）{n} 项",
+    "{n} statistics only",
+  ],
+  "cleanup.plan.close": ["关闭", "Close"],
+  "cleanup.plan.rescan": ["重新扫描", "Rescan"],
+  "cleanup.plan.view_history": ["查看历史", "View history"],
+  "cleanup.plan.running_progress": [
+    "已处理 {done} / {total} 项",
+    "{done} of {total} processed",
+  ],
+  "cleanup.reason.FAILED": ["执行失败", "Execution failed"],
 };
