@@ -10,6 +10,10 @@ static CALayer *background;
 static NSMutableSet<NSWindow *> *pins;
 static NSUInteger generation;
 static BOOL pending;
+static bool (*textHandler)(const uint8_t *,size_t,bool);
+void mux_shot_set_text_handler(bool (*handler)(const uint8_t *,size_t,bool)) {
+    textHandler=handler;
+}
 static NSInteger lastColor, lastWidth = 1, lastMosaicColor = -1;
 
 static CGFloat clamp(CGFloat x, CGFloat lo, CGFloat hi) {
@@ -122,21 +126,29 @@ static NSColor *swatch(unsigned rgb) {
 static void centerText(NSString *s, NSPoint p, NSFont *font, NSColor *color);
 
 @implementation MuxShotCanvas {
+    CGImageRef _source;
     CGContextRef _sampler;
 }
-- (void)dealloc { if (_sampler) CGContextRelease(_sampler); }
+- (void)dealloc {
+    CGImageRelease(_source);
+    if (_sampler) CGContextRelease(_sampler);
+}
 - (instancetype)initWithFrame:(NSRect)frame image:(NSImage *)image options:(NSDictionary *)options {
     if (!(self = [super initWithFrame:frame])) return nil;
     _image = image;
-    _scale = image.representations.firstObject.pixelsWide/frame.size.width;
+    // A 1x capture can have a 2x AppKit snapshot representation on Retina.
+    // Use the sampled image itself for both pixel coordinates and bounds.
+    _source = CGImageRetain([image CGImageForProposedRect:NULL context:nil hints:nil]);
+    if (!_source) return nil;
+    _scale = CGImageGetWidth(_source)/frame.size.width;
     _options = options;
     _marks = [NSMutableArray array];
     _redo = [NSMutableArray array];
     _tools = @[@"rect",@"oval",@"arrow",@"pen",@"mosaic",@"text",@"tag",
-               @"pin",@"undo",@"redo",@"save",@"cancel",@"copy"];
+               @"ocr",@"translate",@"pin",@"undo",@"redo",@"save",@"cancel",@"copy"];
     _labels = [options[@"zh"] boolValue]
-        ? @[@"矩形 / 遮挡",@"椭圆",@"箭头",@"画笔",@"马赛克",@"文字",@"序号",@"固定到屏幕",@"撤销",@"重做",@"保存",@"取消",@"复制"]
-        : @[@"Rectangle / Redact",@"Ellipse",@"Arrow",@"Pen",@"Mosaic",@"Text",@"Number",@"Pin",@"Undo",@"Redo",@"Save",@"Cancel",@"Copy"];
+        ? @[@"矩形 / 遮挡",@"椭圆",@"箭头",@"画笔",@"马赛克",@"文字",@"序号",@"提取文字 (O)",@"翻译 (T)",@"固定到屏幕",@"撤销",@"重做",@"保存",@"取消",@"复制"]
+        : @[@"Rectangle / Redact",@"Ellipse",@"Arrow",@"Pen",@"Mosaic",@"Text",@"Number",@"Extract text (O)",@"Translate (T)",@"Pin",@"Undo",@"Redo",@"Save",@"Cancel",@"Copy"];
     _colors = @[swatch(0xff5b50),swatch(0xff982d),swatch(0xffd431),swatch(0x36c873),
                 swatch(0x3087ff),swatch(0x9a62ec),NSColor.whiteColor,NSColor.blackColor];
     _mosaicColor = [options[@"remember_style"] boolValue] ? lastMosaicColor : -1;
@@ -324,7 +336,7 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
     CGContextSaveGState(c);
     CGContextTranslateCTM(c,center.x,center.y);
     [ink set];
-    CGContextSetLineWidth(c,i==12?2:1.3);
+    CGContextSetLineWidth(c,i==14?2:1.3);
     CGContextSetLineCap(c,kCGLineCapRound);
     CGContextSetLineJoin(c,kCGLineJoinRound);
     switch (i) {
@@ -356,25 +368,35 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
             CGContextStrokePath(c);
             CGContextFillEllipseInRect(c,CGRectMake(1.5,-1.2,2.4,2.4));break;
         case 7:
+            for (int x=-1;x<=1;x+=2) for (int y=-1;y<=1;y+=2) {
+                CGContextMoveToPoint(c,x*4,y*8);
+                CGContextAddLineToPoint(c,x*8,y*8);
+                CGContextAddLineToPoint(c,x*8,y*4);
+            }
+            centerText(@"T",NSZeroPoint,[NSFont boldSystemFontOfSize:13],ink);break;
+        case 8:
+            centerText(@"文",NSMakePoint(-3,2),[NSFont systemFontOfSize:13],ink);
+            centerText(@"A",NSMakePoint(5,-4),[NSFont boldSystemFontOfSize:11],ink);break;
+        case 9:
             CGContextRotateCTM(c,-.65);
             CGContextMoveToPoint(c,-5,7);CGContextAddLineToPoint(c,5,7);
             CGContextMoveToPoint(c,-3,7);CGContextAddLineToPoint(c,-3,1);
             CGContextAddLineToPoint(c,-6,-2);CGContextAddLineToPoint(c,6,-2);
             CGContextAddLineToPoint(c,3,1);CGContextAddLineToPoint(c,3,7);
             CGContextMoveToPoint(c,0,-2);CGContextAddLineToPoint(c,0,-8);break;
-        case 8: case 9:
-            if (i==9) CGContextScaleCTM(c,-1,1);
+        case 10: case 11:
+            if (i==11) CGContextScaleCTM(c,-1,1);
             CGContextMoveToPoint(c,-4,7);CGContextAddLineToPoint(c,-8,3);CGContextAddLineToPoint(c,-4,-1);
             CGContextMoveToPoint(c,-8,3);CGContextAddLineToPoint(c,3,3);
             CGContextAddArc(c,3,-2,5,M_PI_2,-M_PI_2,1);CGContextAddLineToPoint(c,-2,-7);break;
-        case 10:
+        case 12:
             CGContextMoveToPoint(c,0,7.5);CGContextAddLineToPoint(c,0,-4.5);
             CGContextMoveToPoint(c,-5.5,1);CGContextAddLineToPoint(c,0,-4.5);CGContextAddLineToPoint(c,5.5,1);
             CGContextMoveToPoint(c,-6,-7.5);CGContextAddLineToPoint(c,6,-7.5);break;
-        case 11:
+        case 13:
             CGContextMoveToPoint(c,-6,-6);CGContextAddLineToPoint(c,6,6);
             CGContextMoveToPoint(c,-6,6);CGContextAddLineToPoint(c,6,-6);break;
-        case 12:
+        case 14:
             CGContextMoveToPoint(c,-7.5,0);CGContextAddLineToPoint(c,-2.5,-5);CGContextAddLineToPoint(c,7.5,5);break;
     }
     CGContextStrokePath(c);
@@ -382,7 +404,7 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
 }
 - (NSPoint)toolCenter:(NSInteger)i {
     NSRect b=self.bar;
-    return NSMakePoint(NSMinX(b)+22+i*toolStep+(i>=7?23:0)+(i>=8?23:0),NSMaxY(b)-barHeight/2);
+    return NSMakePoint(NSMinX(b)+22+i*toolStep+(i>=7?23:0)+(i>=9?23:0),NSMaxY(b)-barHeight/2);
 }
 - (BOOL)shapeTool {return [_active isEqual:@"rect"] || [_active isEqual:@"solid"];}
 - (BOOL)showsWidths {
@@ -454,15 +476,15 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
     NSRect row=NSMakeRect(NSMinX(b),NSMaxY(b)-barHeight,NSWidth(b),barHeight);
     surface(row);
     divider([self toolCenter:7].x-30,NSMidY(row));
-    divider([self toolCenter:7].x+30,NSMidY(row));
+    divider([self toolCenter:8].x+30,NSMidY(row));
     if (_active) [self drawPalette];
     for (NSInteger i=0;i<(NSInteger)_tools.count;i++) {
         NSPoint p=[self toolCenter:i];
         BOOL active=i==0?self.shapeTool:[_active isEqual:_tools[i]];
         BOOL over=NSPointInRect(_pointer,NSMakeRect(p.x-18,p.y-19,36,38));
-        BOOL disabled=(i==8&&!_marks.count)||(i==9&&!_redo.count);
+        BOOL disabled=(i==10&&!_marks.count)||(i==11&&!_redo.count);
         if (over && !disabled) rounded(NSMakeRect(p.x-16,p.y-16,32,32),5,[NSColor colorWithWhite:.94 alpha:1]);
-        glyph(i,p,disabled?[NSColor colorWithWhite:.66 alpha:1]:(active||i==12)?accentColor():inkColor());
+        glyph(i,p,disabled?[NSColor colorWithWhite:.66 alpha:1]:(active||i==14)?accentColor():inkColor());
         if (over && !disabled) {
             NSString *tip=_labels[i];
             NSFont *font=[NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
@@ -476,11 +498,7 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
     }
 }
 - (NSColor *)sampleAtX:(NSInteger)x y:(NSInteger)y {
-    // Crop a single physical pixel. ScreenCaptureKit images have a snapshot
-    // representation, not necessarily an NSBitmapImageRep.
-    CGImageRef source=[_image CGImageForProposedRect:NULL context:nil hints:nil];
-    if (!source) return nil;
-    CGImageRef pixel=CGImageCreateWithImageInRect(source,CGRectMake(x,y,1,1));
+    CGImageRef pixel=CGImageCreateWithImageInRect(_source,CGRectMake(x,y,1,1));
     if (!pixel) return nil;
     // Convert from the captured profile directly. A device RGB intermediate
     // would change even an sRGB screenshot on a wide-gamut display.
@@ -496,8 +514,24 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
     const uint8_t *rgb=CGBitmapContextGetData(_sampler);
     return [NSColor colorWithSRGBRed:rgb[0]/255. green:rgb[1]/255. blue:rgb[2]/255. alpha:1];
 }
+- (BOOL)canCopyColor {
+    return [_options[@"magnifier"] boolValue] && NSIsEmptyRect(_selection) && !_selecting;
+}
+- (NSPoint)loupePixel {
+    return NSMakePoint(clamp(floor(_pointer.x*_scale),0,CGImageGetWidth(_source)-1),
+        clamp(floor((NSHeight(self.bounds)-_pointer.y)*_scale),0,CGImageGetHeight(_source)-1));
+}
+- (NSArray<NSString *> *)colorValuesAt:(NSPoint)pixel {
+    NSColor *c=[self sampleAtX:pixel.x y:pixel.y];
+    if (!c) return nil;
+    int red=round(clamp(c.redComponent,0,1)*255);
+    int green=round(clamp(c.greenComponent,0,1)*255);
+    int blue=round(clamp(c.blueComponent,0,1)*255);
+    return @[[NSString stringWithFormat:@"#%02X%02X%02X",red,green,blue],
+             [NSString stringWithFormat:@"%d, %d, %d",red,green,blue]];
+}
 - (NSRect)loupeAt:(NSPoint)p {
-    const CGFloat width=178,height=202,gap=20;
+    const CGFloat width=178,height=self.canCopyColor?226:202,gap=20;
     CGFloat x=p.x+gap,y=p.y-gap-height;
     if (x+width>NSWidth(self.bounds)-4) x=p.x-gap-width;
     if (y<4) y=p.y+gap;
@@ -506,9 +540,8 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
 }
 - (void)drawLoupe {
     NSRect r=[self loupeAt:_pointer];
-    NSImageRep *rep=_image.representations.firstObject;
-    int px=clamp(floor(_pointer.x*_scale),0,rep.pixelsWide-1);
-    int py=clamp(floor((NSHeight(self.bounds)-_pointer.y)*_scale),0,rep.pixelsHigh-1);
+    NSPoint pixel=self.loupePixel;
+    int px=pixel.x,py=pixel.y;
     rounded(r,12,[NSColor colorWithWhite:.18 alpha:.98]);
     NSRect zoom=NSMakeRect(NSMinX(r)+1,NSMaxY(r)-117,176,116);
     [NSGraphicsContext saveGraphicsState];
@@ -525,21 +558,22 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
     NSRectFill(NSMakeRect(NSMinX(zoom),NSMidY(zoom)-.75,NSWidth(zoom),1.5));
     [NSGraphicsContext restoreGraphicsState];
 
-    NSColor *c=[self sampleAtX:px y:py];
-    int red=round(clamp(c.redComponent,0,1)*255);
-    int green=round(clamp(c.greenComponent,0,1)*255);
-    int blue=round(clamp(c.blueComponent,0,1)*255);
-    NSArray *labels=@[[_options[@"zh"] boolValue]?@"坐标":@"XY",@"HEX",@"RGB"];
-    NSArray *values=@[[NSString stringWithFormat:@"%d, %d",px,py],
-        c?[NSString stringWithFormat:@"%02X%02X%02X",red,green,blue]:@"—",
-        c?[NSString stringWithFormat:@"%d, %d, %d",red,green,blue]:@"—"];
+    BOOL zh=[_options[@"zh"] boolValue];
+    NSArray *colors=[self colorValuesAt:pixel];
+    NSArray *labels=@[zh?@"坐标":@"XY",@"HEX",@"RGB"];
+    NSArray *values=@[[NSString stringWithFormat:@"%d, %d",px,py],colors[0]?:@"—",colors[1]?:@"—"];
     NSDictionary *style=@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightMedium],
                           NSForegroundColorAttributeName:NSColor.whiteColor};
     for (int i=0;i<3;i++) {
-        CGFloat y=NSMinY(r)+58-i*24;
+        CGFloat y=NSMaxY(r)-144-i*24;
         [labels[i] drawAtPoint:NSMakePoint(NSMinX(r)+11,y) withAttributes:style];
         CGFloat width=[values[i] sizeWithAttributes:style].width;
         [values[i] drawAtPoint:NSMakePoint(NSMaxX(r)-11-width,y) withAttributes:style];
+    }
+    if (self.canCopyColor) {
+        centerText(zh?@"H 复制 HEX    R 复制 RGB":@"H Copy HEX    R Copy RGB",
+            NSMakePoint(NSMidX(r),NSMinY(r)+16),[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+            [NSColor colorWithWhite:.85 alpha:1]);
     }
 }
 - (void)drawRect:(NSRect)dirty {
@@ -745,6 +779,21 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
 - (void)keyDown:(NSEvent *)e {
     if (e.keyCode==53) {dismiss();return;}
     NSString *key=e.charactersIgnoringModifiers.lowercaseString;
+    NSEventModifierFlags modifiers=NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption;
+    if (!NSIsEmptyRect(_selection) && !_editor && !_selecting && !_moving && !_drawing && _handle<0 &&
+        !(e.modifierFlags & modifiers) && ([key isEqual:@"o"] || [key isEqual:@"t"])) {
+        [self tool:[key isEqual:@"o"]?@"ocr":@"translate"];
+        return;
+    }
+    if (self.canCopyColor && !(e.modifierFlags & modifiers) && ([key isEqual:@"h"] || [key isEqual:@"r"])) {
+        NSArray *colors=[self colorValuesAt:self.loupePixel];
+        if (!colors) {NSBeep();return;}
+        NSPasteboard *board=NSPasteboard.generalPasteboard;
+        [board clearContents];
+        if ([board setString:colors[[key isEqual:@"h"]?0:1] forType:NSPasteboardTypeString]) dismiss();
+        else alert([_options[@"zh"] boolValue]?@"无法写入剪贴板":@"Clipboard unavailable");
+        return;
+    }
     if (e.modifierFlags & NSEventModifierFlagCommand) {
         if ([key isEqual:@"z"]) [self tool:e.modifierFlags&NSEventModifierFlagShift?@"redo":@"undo"];
         if ([key isEqual:@"s"]) [self tool:@"save"];
@@ -833,7 +882,10 @@ static void glyph(NSInteger i, NSPoint center, NSColor *ink) {
                 if(token!=generation) return;
                 pending=NO;
                 if(!ok) {alert(error.localizedDescription?:(zh?@"截图导出失败":@"Could not export screenshot"));return;}
-                if(copy) {
+                if ([action isEqual:@"ocr"] || [action isEqual:@"translate"]) {
+                    if (!textHandler || !textHandler(png.bytes,png.length,[action isEqual:@"translate"]))
+                        alert(zh?@"无法打开文字窗口":@"Could not open text window");
+                } else if(copy) {
                     NSPasteboard *board=NSPasteboard.generalPasteboard;
                     [board clearContents];
                     if(![board setData:png forType:NSPasteboardTypePNG]) alert(zh?@"无法写入剪贴板":@"Clipboard unavailable");
@@ -880,6 +932,10 @@ static void showShot(CGImageRef cg, NSScreen *screen, NSDictionary *options, NSU
     NSRect frame=screen.frame;
     NSImage *image=[[NSImage alloc] initWithCGImage:cg size:frame.size];
     MuxShotCanvas *canvas=[[MuxShotCanvas alloc] initWithFrame:frame image:image options:options];
+    if (!canvas) {
+        alert([options[@"zh"] boolValue]?@"无法读取截图像素":@"Could not read screenshot pixels");
+        return;
+    }
     if([options[@"smart_window"] boolValue]) canvas.windows=windowRects(screen);
     overlay=panel(frame);
     overlay.animationBehavior=NSWindowAnimationBehaviorNone;

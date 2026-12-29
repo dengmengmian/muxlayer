@@ -29,6 +29,8 @@ fn main() {
         }
         if std::env::var_os("CARGO_FEATURE_SCREENSHOT").is_some() {
             println!("cargo:rerun-if-changed=src/screenshot/macos.m");
+            println!("cargo:rerun-if-changed=src/screenshot/ocr.m");
+            println!("cargo:rustc-link-lib=framework=Vision");
             println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
             println!("cargo:rustc-link-lib=framework=CoreGraphics");
             // Rust links with -nodefaultlibs. Objective-C @available checks
@@ -47,6 +49,7 @@ fn main() {
             );
             cc::Build::new()
                 .file("src/screenshot/macos.m")
+                .file("src/screenshot/ocr.m")
                 .flag("-fobjc-arc")
                 .compile("screenshot");
         }

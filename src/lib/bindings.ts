@@ -1890,6 +1890,22 @@ async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null,
     else return { status: "error", error: e  as any };
 }
 },
+async screenshotRecognize() : Promise<Result<ShotRecognition, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_recognize") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async screenshotTranslate(lines: string[], target: string) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_translate", { lines, target }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
@@ -4719,6 +4735,8 @@ effective_from: string | null }
 export type ShortcutAction = "recording_permission" | "end_recording"
 export type ShortcutConflict = { owner: string | null; evidence: ShortcutEvidence }
 export type ShortcutEvidence = "registered" | "system" | "configured" | "unknown"
+export type ShotLine = { text: string; rect: [number, number, number, number] }
+export type ShotRecognition = { png: string; lines: ShotLine[]; remote: boolean }
 /**
  * 一个本地 skill（归一后的展示形态）。
  */

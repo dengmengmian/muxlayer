@@ -19,6 +19,8 @@ struct Runtime {
 }
 
 pub fn setup(app: &AppHandle, path: PathBuf) {
+    #[cfg(any(target_os = "macos", windows))]
+    super::text::setup(app);
     let (mut settings, mut error) = match read(&path) {
         Ok(s) => (s, None),
         Err(e) => (ScreenshotSettings::default(), Some(e)),

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "screenshot-text",
+  "description": "Copy recognized or translated text from the selection",
+  "windows": ["shot-ocr-*", "shot-translate-*"],
+  "permissions": ["core:window:allow-close", "clipboard-manager:allow-write-text"]
+}

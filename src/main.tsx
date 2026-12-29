@@ -10,6 +10,9 @@ import "./index.css";
 const PetApp = lazy(() =>
   import("./pet/PetApp").then((m) => ({ default: m.PetApp }))
 );
+const TextWindow = __SCREENSHOT_ENABLED__
+  ? lazy(() => import("./screenshot/TextWindow"))
+  : null;
 
 const ClipboardSettingsApp = __CLIPBOARD_HISTORY_ENABLED__
   ? lazy(() =>
@@ -26,6 +29,13 @@ watchSystemTheme();
 
 const label = getCurrentWindow().label;
 function Root() {
+  if (TextWindow && label.startsWith("shot-")) {
+    return (
+      <Suspense fallback={null}>
+        <TextWindow translate={label.startsWith("shot-translate-")} />
+      </Suspense>
+    );
+  }
   if (label === "pet") {
     return (
       <Suspense fallback={null}>
