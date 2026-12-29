@@ -33,3 +33,19 @@
 - 核心/ Tauri / 前端自动化测试与 clippy 在 `30c06bf`（含 `8b175e0` 之后所有修改）全部重新通过（1437 root / 2215+4 Tauri / 1104 frontend）。
 - 针对 `30c06bf` 的二次静态复核（refresh lifecycle/dupes coverage/incremental generation/sanitize JSON/排除 canonicalize/mdls cache）使用独立只读 subagent 执行；若其提出额外确认问题将追加修复；截至本文件撰写时最终自动化检查与上述回归测试通过，最终 GUI 复核被锁屏阻塞。
 - 独立审计的局限：所有审计均为静态/自动化+pre-final 实测；未在最终候选真实 UI 上复核，因此最终结论保持 PARTIAL/BLOCKED，不宣称整体 CLOSED。
+
+
+## 4. 修复提交的二次独立复核（Agent G2，只读）
+
+对审计修复 commit `30c06bf` 的增量复核确认了 3 项 Medium / 3 项 Low 并已由后续提交 `2664811` 修复：
+
+| 级别 | 位置 | 问题 | 修复 |
+|---|---|---|---|
+| Medium | `diskj.rs::refresh_node` / `start_disk_scan` | 取空 `slot.result` 导致刷新期间 `disk_state` meta=null、`disk_node` NOT_FOUND；刷新未阻止并发全量扫描；仅比 version（恒 1）会让旧刷新覆盖新扫描并清空共享快照；失败分支可覆盖新 job phase | 保留旧结果在 slot（刷新期间可读）；增加 `refreshing` 标志拒绝并发全量扫描；发布用 `scan_id + version` CAS；失败不再写回/改其他任务状态；`RefreshGuard` 确保复位 |
+| Medium | `scope_api.rs::sanitize_settings` | 静默删除不存在/未挂载用户目录导致 `{path}:not_found` 警告与 `fallback_used` 丢失，外接盘未挂载时静默放宽为 EntireMac；测试从 fallback_used 退化为只查根 | 生产清洗仅剔除已知 test-lab 路径；缺失/未挂载目录交由 `resolve_scope` 产出 warning/fallback_used 并保留原配置；测试恢复断言 `fallback_used=true` |
+| Medium | `snapshot.rs::incremental_refresh` | 用 `SnapFile` 求和反推 meta totals/files_total/dirs_total 口径错误（硬链接、小文件、包内目录） | 撤销该重算：incremental 只更新 `recorded_files/version/refreshed_at_ms`；meta totals 保持基准扫描口径并明确列为已知限制 |
+| Low | `scope_api.rs` | 对任何非空 scope JSON 重新序列化导致键序不同，`scope_set` 比较恒不等，每次保存清空共享快照 | 仅当确实过滤 test-lab 条目时才用 `ScanScope` 结构体重序列化，否则原字符串不动 |
+| Low | `scope_api.rs::incremental_refresh_scope` | 刷新结束无条件 bump/覆盖共享快照，可能与 scope 变更/全量扫描/并发增量互相覆盖 | 锁内 `Arc::ptr_eq` CAS 当前快照，不一致返回 `PLAN_EXPIRED`；一致后 bump generation 并写入新快照 |
+| Low | `scope.rs::normalize_exclusion` | 符号链接排除路径 canonicalize 会解析到真实目标目录（多排除真实目标而非漏排除） | 记录为已知限制；实际只读保护更强，不引入漏排除 |
+
+二次复核也确认 dupes coverage/隐藏文件/非 UTF-8 计数/mdls/DB 池/前端文案/脚本收紧无新问题。修复后 root 1437/Tauri 2215+4/前端 1104/clippy 全部重跑通过，最终 Debug/Release 已重新构建（SHA 见 00/22）。

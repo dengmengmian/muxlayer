@@ -1,13 +1,13 @@
 # Debug / Release 验收矩阵与阻塞记录
 
-## 1. 最终候选构建（clean commit `30c06bf`）
+## 1. 最终候选构建（clean commit `2664811`）
 
 | 项目 | Debug | Release |
 |---|---|---|
 | 构建命令 | `npx tauri build --debug --bundles app --config '{...identifier...,createUpdaterArtifacts:false}'` | 同左去 `--debug` |
 | 退出码 | 0 | 0 |
 | App 大小 | 178.40 MiB | 53.32 MiB |
-| 主二进制 SHA-256 | `4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948` | `8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75` |
+| 主二进制 SHA-256 | `35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef` | `44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080` |
 | Info.plist bundle id | `com.mengmian.agentgate.cleanup-r7-acceptance` | 同 |
 | 测试隔离差异 | 独立 bundle id + 编译期 `MUXLAYER_DATA_DIR_ID`；未改核心安全逻辑 | 同 |
 | GUI 验收状态 | **BLOCKED**（macOS 锁屏） | **BLOCKED**（macOS 锁屏） |

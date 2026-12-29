@@ -2,7 +2,7 @@
 
 ## 1. 外部阻塞
 
-- **macOS 锁屏**：2026-12-30 01:05 起本机进入需要密码的登录界面（`loginwindow` 前台）。最终候选 `30c06bf` 的 Debug/Release GUI 验收无法执行；所有依赖真实 WebKit/AX/窗口的最终验收（Scope/Memory/Perf/Real/R6/历史矩阵）均停在 BLOCKED/PARTIAL。未绕过登录认证、未修改系统安全设置。
+- **macOS 锁屏**：2026-12-30 01:05 起本机进入需要密码的登录界面（`loginwindow` 前台）。最终候选 `2664811` 的 Debug/Release GUI 验收无法执行；所有依赖真实 WebKit/AX/窗口的最终验收（Scope/Memory/Perf/Real/R6/历史矩阵）均停在 BLOCKED/PARTIAL。未绕过登录认证、未修改系统安全设置。
 
 ## 2. 未完成验收（不虚称 PASS）
 
@@ -19,11 +19,11 @@
 
 - 共享快照只记录 ≥256 KiB 文件；小于该阈值的文件不进入快照（大文件/重复文件请求低于下限阈值时返回 `SNAPSHOT_COVERAGE_INSUFFICIENT` 并诚实回退直扫），覆盖报告展示“快照记录 256 KB 以上文件”。
 - `Unknown unattributed` 使用 `/System/Volumes/Data` used 减已归属占用，是近似口径（真实全盘实测 76.0 GB；并非精确账目）。
-- 快照 `files_total/dirs_total` 与 `total_*_bytes` 在增量刷新时按 recorded 文件增删与大小差值调整；小于 256 KiB 文件的变化不会被增量刷新统计（执行清理仍会重新校验身份），因此增量刷新后的总计是近似值。
+- 增量刷新只更新 `recorded_files/version/refreshed_at_ms/refreshed_at_ms`（并 bump generation 使派生视图 stale）；`files_total/dirs_total/total_*_bytes` 保持基准扫描口径直到下一次完整扫描（避免硬链接/小文件/包内目录口径漂移）；执行清理仍重新校验身份，不依赖缓存授权。
 - 磁盘导航树上限 1,000,000 个目录/包/挂载叶节点；真实全盘 851k 目录已覆盖，但更大机器可能再次触发 `node_limit_truncated`（会诚实标部分结果并拒绝复用快照作为完整结果）。
 - `app` 的路径大小/签名/probe 缓存按 bundle 目录 mtime+inode；若应用原地更新但不改 bundle 目录 mtime，缓存可能陈旧直到 TTL/重启（mdls 已加 5s TTL 且不缓存 None；其它缓存无 TTL）。进程内手动刷新可重探测，但非嵌套变更检测。
-- 排除项对**已存在**路径做 canonicalize（解决 `/tmp` 别名与大小写）；不存在的排除文件采用词法路径，大小写差异可能不匹配磁盘遍历（large/dupes 的 `ProtectionPolicy` 逐文件复查仍大小写不敏感，可能存在三页计数差异边界）。policy exclude 优先占用 100 项配额；用户 scope 最多 20 根 / 100 排除。
-- `Refresh` 磁盘子树仍以 `|| false` 取消闭包运行（无独立刷新取消 UI）；已修复排除项保留与内存双树，但刷新期间结果短暂不可查询（slot 取出）。
+- 排除项对**已存在**路径做 canonicalize（解决 `/tmp` 别名与大小写）；若用户排除路径本身是符号链接，会解析到目标真实目录并排除该目标（比词法更严格，不漏排除）；不存在的排除文件采用词法路径。policy exclude 优先占用 100 项配额；用户 scope 最多 20 根 / 100 排除。
+- `Refresh` 磁盘子树以 `|| false` 取消闭包运行（无独立刷新取消 UI）；刷新期间旧结果保持可查询，但会临时持有旧树+新克隆两棵树（子树刷新峰值可能上升），并以 `refreshing` 标志拒绝并发全量扫描；发布用 `scan_id+version` CAS。
 - 快照派生 dupes 保留快照的已统计 totalAllocated/Logical（整盘口径），直接扫描路径显示重复组总字节；同一字段两种口径（UI 标签同为“已统计占用/逻辑大小”），已在文档披露。
 - 全盘扫描多人/多卷环境未测试（仅当前单用户 Mac）；Windows/Linux 未实现/未测试；外接卷仅列出+可选择，未在真实外接卷执行扫描验收。
 

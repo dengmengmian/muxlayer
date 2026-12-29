@@ -33,6 +33,7 @@
 | ACC-05 | High | 验收工具在 gitignored 路径、r3ui 无源码、无 envelope/`|| true` | docs/dev | 迁入 tracked scripts/cleanup-acceptance + Swift 源 + envelope 字段 + 严格 run 脚本 | git tracked 39 files | 已修复 |
 | AUDIT-G-01 | High | 快照派生 dupes 用空错误覆盖 partial/complete/totals 假“完整扫描”；totals 被重复组字节覆盖 | `dupes.rs::analyze_duplicates` | 派生保留快照 partial/complete/权限/跳过/totals；仅 terminal（取消/截断/失败）覆盖 | 新增 core 回归测试 | 已修复 |
 | AUDIT-G-02 | Medium | refresh clone 整树/丢排除；增量 meta 不更新/不 stale；sanitize JSON 检测恒假；排除大小写/别名不一致；警告 token；planError 吞详情；failed 头显完成；mdls 缓存 None/陈旧；DB 池错误漏记；hidden 不一致；非 UTF-8 目录计数 | 对应源码 | 均已修复（见 `git show 30c06bf` 与 10/12 文档） | 自动化测试最终通过；最终 GUI 未复测 | 已修复（自动化验证） |
+| AUDIT-G2-01 | Medium | refresh take 空窗/并发扫描覆盖/version 恒 1/CAS 不足；sanitize 静默移除用户目录丢失 fallback/warning；incremental meta 重算口径错误 | `diskj.rs`/`scope_api.rs`/`snapshot.rs` | 提交 `2664811`：保留旧结果+refreshing 并发拒绝+scan_id CAS；仅清洗 test-lab 并恢复 fallback_used；撤销 snapshot 反推 totals；incremental Arc CAS；仅在变更时重序列化 | `cleanup_r7_test` 4/4；Tauri lib 2215/clippy；核心测试全部重跑 | 已修复（自动化验证；最终 GUI 未复测） |
 | AUDIT-G-03 | Low | unknown unattributed 近似口径、缓存 TTL、排除不存在路径大小写等 | 多文件 | 记录为已知限制（25） | — | 保留（非阻断，已说明） |
 
 ## 汇总

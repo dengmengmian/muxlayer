@@ -21,14 +21,14 @@
 |---|---|
 | 初始 main | `ffe70993f081923cd1ad34f96ee2c57a42a58c75` (tree `ace8b2dcfa8ebd0f082f806a5234937c6cc2e0cf`) |
 | 历史 R2.3 基线 | `c3f85d8041d117239d104efe7627901195656be4`（main 祖先） |
-| 最终产品候选 | `30c06bff0062907203033c70f0bab62cdf3cd7b8` (tree `8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d`) |
+| 最终产品候选 | `266481118de78dc717427ce52f953f978cfb9712` (tree `3fc3c427213f7a3a954d18609679df6471044ffd`) |
 | 最终 main HEAD | 未推进（保持 `ffe70993…`） |
-| Debug Desktop SHA-256 | `4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948` |
-| Release Desktop SHA-256 | `8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75` |
+| Debug Desktop SHA-256 | `35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef` |
+| Release Desktop SHA-256 | `44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080` |
 | 构建 | `MUXLAYER_DATA_DIR_ID=com.mengmian.agentgate.cleanup-r7-acceptance npx tauri build --bundles app --config '{"identifier":"com.mengmian.agentgate.cleanup-r7-acceptance","bundle":{"createUpdaterArtifacts":false}}'`（Debug 加 `--debug`）；exit 0 |
 | 前端/绑定 | production build 随 tauri build 完成；`src/lib/bindings.ts` 由 Tauri lib tests 重新生成，无未提交差异 |
 
-## 工程检查（最终候选 30c06bf）
+## 工程检查（最终候选 2664811）
 
 | 检查 | 结果 |
 |---|---|

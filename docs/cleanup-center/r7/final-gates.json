@@ -2,10 +2,10 @@
   "schema": "muxlayer.cleanup.r7.final-gates.v1",
   "generated_at": "2026-12-30T17:20:00+08:00",
   "baseline_main": "ffe70993f081923cd1ad34f96ee2c57a42a58c75",
-  "final_candidate_commit": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-  "final_candidate_tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-  "debug_binary_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-  "release_binary_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+  "final_candidate_commit": "266481118de78dc717427ce52f953f978cfb9712",
+  "final_candidate_tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+  "debug_binary_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+  "release_binary_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
   "gates": [
     {
       "ID": "BASELINE_AUDIT_PASS",
@@ -13,11 +13,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "docs/cleanup-center/r7/01-baseline-and-gap-audit.md；六份 R7.0 独立审计报告",
@@ -30,11 +30,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "docs/cleanup-center/r7/01；R2.3/R3-R6 缺口逐项记录",
@@ -47,10 +47,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -64,11 +64,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "07-shared-scan-architecture-and-cache.md；r7_scope_snapshot_test 8/8",
@@ -81,11 +81,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "core large/dupes from_snapshot 测试（0 枚举/0 stat，结果与直扫一致）",
@@ -98,11 +98,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "bindings.ts 重生成；Tauri lib 2215 passed；cleanup_r7_test 4/4",
@@ -115,11 +115,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Tauri lib tests 生成 bindings.ts；最终源码无 bindings 差异",
@@ -132,11 +132,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "docs/cleanup-center/r7/03-memory-root-cause-and-remediation.md（审计 A）",
@@ -149,10 +149,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -166,10 +166,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -183,10 +183,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -200,10 +200,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -217,10 +217,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -234,10 +234,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -251,11 +251,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "diskj/largej/dupesj Arc+分页；git show 30c06bf refresh 取 Arc 修复",
@@ -268,11 +268,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "dupes.rs compare_files_verified + 指纹过滤；core 逐字节测试",
@@ -285,11 +285,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "JobSlot 单任务；图标 256 串行；app workers 6；有界缓存",
@@ -302,10 +302,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -319,10 +319,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -336,10 +336,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -353,10 +353,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -370,10 +370,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -387,10 +387,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -404,10 +404,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -421,10 +421,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -438,10 +438,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -455,10 +455,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -472,10 +472,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -489,10 +489,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -506,10 +506,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -523,10 +523,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -540,10 +540,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -557,10 +557,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -574,10 +574,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -591,10 +591,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -608,10 +608,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -625,10 +625,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -642,10 +642,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -659,10 +659,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -676,11 +676,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "10-filesystem-safety-and-database-consistency.md；try_policy_now；审计 G 复核",
@@ -693,10 +693,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -710,11 +710,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "scope.rs/disk.rs；core 测试",
@@ -727,11 +727,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "core 硬链接去重测试；真实全盘 53 硬链接组",
@@ -744,10 +744,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -761,10 +761,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -778,10 +778,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -795,11 +795,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "core/Tauri 组级 keep 校验；pre-final R7-SCOPE 3 副本移 1 留 2",
@@ -812,10 +812,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -829,11 +829,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "cleanup_r7_test reconcile/只读 DB 错误传播；30c06bf DB 池错误记录",
@@ -846,11 +846,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "cleanup_r7_test 状态矩阵；两阶段 restore/reconcile 代码",
@@ -863,10 +863,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -880,10 +880,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -897,10 +897,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -914,10 +914,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -931,11 +931,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "core/Tauri 非 UTF-8 拒绝测试；disk 非 UTF-8 目录计数修复",
@@ -948,10 +948,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -965,10 +965,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -982,10 +982,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -999,10 +999,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1016,10 +1016,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1033,10 +1033,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1050,10 +1050,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1067,10 +1067,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1084,10 +1084,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1101,10 +1101,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1118,10 +1118,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1135,10 +1135,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1152,10 +1152,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1169,10 +1169,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1186,10 +1186,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1203,11 +1203,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "独立 bundle id + 编译期 ID；pre-final R7-SCOPE/MEM/REAL sentinel 0 变化",
@@ -1220,11 +1220,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "pre-final sentinel 0 变化；测试 WebKit 产物在测试 ID 下并清理",
@@ -1237,11 +1237,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "cleanup_r7_test sanitize_settings JSON/规则；生产构建清洗",
@@ -1254,11 +1254,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "s_sfltool 静态扫描逻辑；源码零调用；pre-final 真实全盘结束无 sfltool 进程；从未运行 dumpbtm/resetbtm",
@@ -1271,11 +1271,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "12-test-isolation-and-acceptance-integrity.md；s_r5_disk/s_real_readonly/s_sfltool 修复 + 审计 G 脚本收紧",
@@ -1288,10 +1288,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1305,10 +1305,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1322,10 +1322,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1339,10 +1339,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1356,10 +1356,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1373,10 +1373,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1390,10 +1390,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1407,10 +1407,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1424,10 +1424,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1441,10 +1441,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1458,10 +1458,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1475,11 +1475,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "cargo fmt --check；cargo check --workspace --all-targets --locked；tests 1437 passed/0 failed/37 ignored",
@@ -1492,11 +1492,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Tauri lib 2215 passed/5 ignored；cleanup_r7_test 4/4；clippy -D warnings PASS",
@@ -1509,11 +1509,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "tsc/eslint max-warnings 0/prettier PASS；vitest 80 files 1104 tests passed",
@@ -1526,11 +1526,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "cargo test -p muxlayer-cleanup PASS（lib 50、r7 snapshot 8、r5 disk/large/dupes）；clippy -D warnings PASS",
@@ -1543,14 +1543,14 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "commit 30c06bf clean；Debug/Release tauri build exit 0；SHA 记录",
+      "Evidence": "commit 2664811 clean；Debug/Release tauri build exit 0；SHA 记录",
       "Failure History": "",
       "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
     },
@@ -1560,10 +1560,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1577,11 +1577,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent A 审计 + Agent G 独立复核（20-independent-review.md）",
@@ -1594,11 +1594,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent B + Agent G 复核",
@@ -1611,11 +1611,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent C + Agent G 复核",
@@ -1628,11 +1628,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent D + Agent G 复核",
@@ -1645,11 +1645,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent E + Agent G 复核",
@@ -1662,11 +1662,11 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
-        "gui_evidence": "final candidate 30c06bf"
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
       "Evidence": "Agent F + Agent G 复核（40 文件/脚本审查）",
@@ -1679,10 +1679,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1696,10 +1696,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1713,10 +1713,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1730,10 +1730,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
-        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
-        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
-        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "product": "266481118de78dc717427ce52f953f978cfb9712",
+        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
+        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
+        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",

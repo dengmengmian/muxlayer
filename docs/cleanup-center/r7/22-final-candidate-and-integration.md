@@ -10,17 +10,19 @@
 | `ac8d1fa` | 验收工具：tracked scripts + R7 场景 + 断言/焦点修复 |
 | `8b175e0` | 文档基线/范围/架构/用户说明 |
 | `30c06bf` | 独立审计修复（覆盖率保真、refresh/增量、scope 清洗、脚本收紧） |
-| 后续文档提交 | 本 docs/evidence 补齐（纯文档，产品源码与构建输入不变；需以 `git diff 30c06bf..HEAD -- crates src src-tauri scripts` 为空验证） |
+| `42acf4c2` | 文档、诚实门禁、脱敏证据摘要 |
+| `2664811` | 二次独立复核修复（refresh 并发/scan_id CAS、scope 清洗保留回退、incremental CAS）——**最终产品候选** |
+| 后续文档提交 | 本 docs/evidence 更新（纯文档，产品源码与构建输入不变；以 `git diff 2664811..HEAD -- crates src src-tauri scripts` 为空验证） |
 
 ## 2. 最终产品候选
 
-- Commit：`30c06bff0062907203033c70f0bab62cdf3cd7b8`
-- Tree：`8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d`
-- Debug SHA-256：`4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948`
-- Release SHA-256：`8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75`
+- Commit：`266481118de78dc717427ce52f953f978cfb9712`
+- Tree：`3fc3c427213f7a3a954d18609679df6471044ffd`
+- Debug SHA-256：`35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef`
+- Release SHA-256：`44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080`
 - 构建时间：2026-12-30 00:56–00:59（UTC+8 本地），两构建 exit 0。
 - 验收证据身份：
-  - 最终候选：工程/自动化测试（root 1437、Tauri 2215+4、frontend 1104）与构建 SHA 对应 `30c06bf`；
+  - 最终候选：工程/自动化测试（root 1437、Tauri 2215+4、frontend 1104）与构建 SHA 对应 `2664811`；
   - GUI 验收证据来自 pre-final dirty 工作树（binary SHA `2568bebe…`/`9a6c1efb…`/`c456521d…`/旧 Release），**不是**最终候选 binary；原因是锁屏阻塞；
   - 因此 `FINAL_CANDIDATE_IDENTITY` 为 PARTIAL：源码与二进制身份一致，但最终候选 GUI 验收证据缺失，未拼接不同候选伪造 PASS。
 

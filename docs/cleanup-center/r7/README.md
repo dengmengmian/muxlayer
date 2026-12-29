@@ -24,7 +24,7 @@
 
 ## 当前状态提醒
 
-- 最终产品候选：`30c06bff0062907203033c70f0bab62cdf3cd7b8`，Debug `4954fb2a…`，Release `8a89cd2f…`；工程/自动化测试全通过。
+- 最终产品候选：`266481118de78dc717427ce52f953f978cfb9712`，Debug `35decd04…`，Release `44f3fbe0…`；工程/自动化测试全通过。
 - **未合入本地 main**（main 保持 `ffe7099`），分支/worktree 因未合入保留。
 - 最终候选 GUI 验收被 2026-12-30 01:05 的 macOS 锁屏外部阻塞；pre-final Debug 有 Scope 33/33、Memory 13/13、Real full-disk 20/21（脚本唯一阶段检测 bug 已修但未重跑）证据；Release 完整验收与历史矩阵未完成。
 - `CLEANUP_CENTER_R7_CLOSURE = NOT_CLOSED`，`CLEANUP_CENTER_OVERALL_CLOSURE = NOT_CLOSED`，`CLEANUP_MACOS_DAILY_USE_READINESS = NOT_READY`；解锁后按 `22-final-candidate-and-integration.md` §4 继续。
