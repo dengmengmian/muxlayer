@@ -930,10 +930,21 @@ pub fn remove_worktree(
                 }
             }
         }
-        let lower = err.to_ascii_lowercase();
-        let (status, code) = if lower.contains("modified or untracked") {
+        // Match Git's own failure lines, never a substring of the worktree
+        // path: a directory named e.g. "locked-parent" must not turn a real
+        // permission failure into a protected skip.
+        let is_dirty_error = err.to_ascii_lowercase().lines().any(|line| {
+            let l = line.trim();
+            l.starts_with("fatal: '") && l.contains("' contains modified or untracked files")
+        });
+        let is_locked_error = err.to_ascii_lowercase().lines().any(|line| {
+            let l = line.trim();
+            l.starts_with("fatal: cannot remove a locked working tree")
+                || (l.starts_with("fatal: '") && l.contains("' is a locked working tree"))
+        });
+        let (status, code) = if is_dirty_error {
             (OutcomeStatus::Skipped, "DIR_CHANGED")
-        } else if lower.contains("locked") {
+        } else if is_locked_error {
             (OutcomeStatus::Skipped, "PROTECTED")
         } else if out.timed_out {
             (OutcomeStatus::Failed, "TIMEOUT")

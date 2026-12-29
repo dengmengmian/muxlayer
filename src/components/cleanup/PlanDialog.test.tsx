@@ -119,6 +119,28 @@ describe("PlanDialog result", () => {
     expect(completedCard?.textContent).toContain("1");
     expect(screen.getByText("1 partially completed")).toBeTruthy();
   });
+
+  it("describes transient shared-hardlink usage without claiming it was excluded from cleaned usage", () => {
+    // A jointly selected hardlink group can be unlinked first while the other
+    // link still exists (sharedHardlinkBytes) and later have its last link
+    // removed (freedBytes). The result note must not say those blocks were
+    // excluded from cleaned usage.
+    useCleanup.setState({
+      planDialogOpen: true,
+      plan,
+      result: {
+        ...result,
+        totals: { ...result.totals, freedBytes: 36, sharedHardlinkBytes: 16 },
+      },
+      executing: false,
+      planBusy: false,
+      progress: null,
+      planError: null,
+    });
+    renderWithProviders(<PlanDialog />);
+    expect(screen.queryByText(/excluded from cleaned usage/i)).toBeNull();
+    expect(screen.getByText(/still shared when unlinked/i)).toBeTruthy();
+  });
 });
 
 const worktreePlan: PlanView = {

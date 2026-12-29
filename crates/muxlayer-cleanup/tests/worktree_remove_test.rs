@@ -787,3 +787,59 @@ fn protected_env_survives_artifact_cleanup_and_still_blocks_removal() {
         "SECRET=keep-me\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn git_permission_failure_is_not_misclassified_as_protected_skip() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = init_repo(&root);
+    // A directory name containing "locked" must not make a real Git
+    // permission failure look like a locked-worktree protection skip.
+    let parent = root.join("locked-parent");
+    fs::create_dir_all(&parent).unwrap();
+    let wt = add_merged_worktree(&repo, &parent, "fail-feature");
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+
+    let snap = scan_root(&root, &repo);
+    let info = snap
+        .worktrees
+        .iter()
+        .find(|w| w.path == wt.to_string_lossy())
+        .expect("worktree discovered");
+    let plan = make_plan(&snap, &[format!("wt:{}", info.id)], &root);
+    assert_eq!(plan.worktree_items.len(), 1);
+
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+    let report = execute(&snap, &plan, &root, &repo);
+    // Restore write permission before any assertions/cleanup so a failure is
+    // deterministic and TempDir can be removed.
+    let _ = fs::set_permissions(&parent, fs::Permissions::from_mode(0o755));
+    let outcome = &report.outcomes[0];
+    let detail = format!("{report:?}");
+    assert_eq!(
+        outcome.status,
+        muxlayer_cleanup::types::OutcomeStatus::Failed,
+        "{detail}"
+    );
+    assert_eq!(
+        outcome.reason_code.as_deref(),
+        Some("GIT_REMOVE_FAILED"),
+        "{detail}"
+    );
+    assert_eq!(outcome.freed_bytes, 0, "{detail}");
+    assert_ne!(report.status, PlanState::Completed, "{detail}");
+    assert!(
+        !outcome.reason.as_deref().unwrap_or("").contains("已跳过"),
+        "{detail}"
+    );
+    assert!(wt.exists(), "restricted parent keeps the directory entry");
+    assert_eq!(git(&repo, &["rev-parse", "fail-feature"]), head);
+    assert!(git_status(
+        &repo,
+        &["rev-parse", "--verify", "refs/heads/fail-feature"]
+    ));
+    let _ = fs::remove_dir_all(&wt);
+}

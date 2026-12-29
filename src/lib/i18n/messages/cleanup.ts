@@ -571,8 +571,8 @@ export const cleanup: MessageTable = {
     "Observed volume free-space change (reference only)",
   ],
   "cleanup.history.detail.hardlink": [
-    "共享硬链接未计入已清理空间",
-    "Shared hardlink blocks excluded from cleaned usage",
+    "删除时仍与其他链接共享的硬链接块",
+    "Hardlink blocks still shared when unlinked",
   ],
   "cleanup.history.detail.note": [
     "卷可用空间受其他进程、系统快照与未释放句柄影响，不作为本次释放的保证。",
@@ -715,8 +715,8 @@ export const cleanup: MessageTable = {
     "Observed volume available change (reference)",
   ],
   "cleanup.plan.result.hardlink": [
-    "共享硬链接未计入已清理空间：{bytes}",
-    "Shared hardlink blocks excluded from cleaned usage: {bytes}",
+    "删除时仍与其他链接共享的硬链接块：{bytes}（若其他链接随后也被清理，这些空间会按最后一个链接计入已清理空间）",
+    "Hardlink blocks still shared when unlinked: {bytes} (if other links are cleaned later, they are counted as cleaned usage when the last link is removed)",
   ],
   "cleanup.plan.result.skipped": ["跳过 {n}", "{n} skipped"],
   "cleanup.plan.result.failed_count": ["失败 {n}", "{n} failed"],
