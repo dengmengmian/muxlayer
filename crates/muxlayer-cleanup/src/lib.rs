@@ -7,17 +7,27 @@
 #![forbid(unsafe_code)]
 
 pub mod accounting;
+pub mod app;
+pub mod disk;
+pub mod dupes;
 pub mod ecosystem;
 pub mod execute;
+pub mod fileops;
 pub mod fs_safety;
+pub mod fsmeta;
+pub mod large;
 pub mod plan;
 pub mod platform;
+pub mod plist_min;
 pub mod proc;
 pub mod protection;
+pub mod rules;
 pub mod rustmod;
 pub mod rustunits;
 pub mod scan;
+pub mod startup;
 pub mod tree;
 pub mod types;
+pub mod util;
 pub mod worktree;
 pub mod worktree_remove;

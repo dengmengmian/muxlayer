@@ -1,0 +1,968 @@
+//! R5-C — staged duplicate-file detection and last-valid-copy verification.
+//!
+//! Stages: enumerate regular files (excluding system/library/package/build
+//! internals, protected paths, zero-byte and hardlinked files) → group by
+//! exact size → quick fingerprint (head/middle/tail samples) → full
+//! streaming SHA-256 with identity re-check before/after reading → groups.
+//! Nothing is auto-selected; each group always keeps at least one verified
+//! copy. Execution-time helpers re-verify the keep copy and each candidate's
+//! identity and full hash before any file is moved to quarantine.
+
+use crate::fsmeta::MetaExt;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::large::LargeErrorCounts;
+use crate::platform::meta_mtime_ms;
+use crate::protection::ProtectionPolicy;
+use crate::types::FileIdentity;
+use crate::util::{fnv1a_hex, now_ms};
+
+const SKIP_DIR_NAMES: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".svn",
+    ".hg",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pnpm-store",
+    ".next",
+    ".nuxt",
+    ".gradle",
+    "DerivedData",
+    ".cache",
+];
+
+const PACKAGE_DIR_EXT: &[&str] = &[
+    "app",
+    "appex",
+    "framework",
+    "bundle",
+    "plugin",
+    "kext",
+    "xcodeproj",
+    "xcworkspace",
+    "photoslibrary",
+    "imovielibrary",
+    "tvlibrary",
+    "rtfd",
+    "logicx",
+    "vmwarevm",
+    "pvm",
+    "utm",
+    "sparsebundle",
+    "backupbundle",
+];
+
+const DATABASE_EXT: &[&str] = &[
+    "db",
+    "sqlite",
+    "sqlite3",
+    "sqlite-wal",
+    "sqlite-shm",
+    "realm",
+    "mdb",
+    "accdb",
+];
+const VM_EXT: &[&str] = &[
+    "vmdk", "vdi", "vhdx", "qcow2", "hdd", "raw", "vmem", "vmss", "nvram",
+];
+
+pub const DEFAULT_DUP_MIN_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupScanOptions {
+    pub roots: Vec<String>,
+    pub min_size_bytes: u64,
+    pub max_size_bytes: Option<u64>,
+    pub max_candidates: usize,
+    pub max_groups: usize,
+}
+
+impl Default for DupScanOptions {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            min_size_bytes: DEFAULT_DUP_MIN_BYTES,
+            max_size_bytes: None,
+            max_candidates: 500_000,
+            max_groups: 2000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupCopy {
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub size_bytes: u64,
+    pub allocated_bytes: u64,
+    pub mtime_ms: i64,
+    pub identity: FileIdentity,
+    pub warning_tags: Vec<String>,
+    pub selectable: bool,
+    pub recommended_keep: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupGroup {
+    pub id: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub total_logical_bytes: u64,
+    pub total_allocated_bytes: u64,
+    pub reclaimable_estimated_bytes: u64,
+    pub clone_uncertain: bool,
+    pub keep_index: usize,
+    pub copies: Vec<DupCopy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupHardlinkGroup {
+    pub id: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub size_bytes: u64,
+    pub allocated_bytes: u64,
+    pub paths: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupErrorCounts {
+    pub permission_denied: u64,
+    pub not_found: u64,
+    pub other: u64,
+    pub skipped_dirs: u64,
+    pub unconfirmed: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupProgress {
+    pub phase: String,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_hashed: u64,
+    pub elapsed_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupScanResult {
+    pub scan_id: String,
+    pub scanned_at_ms: i64,
+    pub duration_ms: i64,
+    pub roots: Vec<String>,
+    pub min_size_bytes: u64,
+    /// completed | cancelled | failed
+    pub state: String,
+    pub cancelled: bool,
+    pub groups: Vec<DupGroup>,
+    pub hardlink_groups: Vec<DupHardlinkGroup>,
+    pub duplicate_file_count: u32,
+    pub reclaimable_estimated_bytes: u64,
+    pub candidates_scanned: u64,
+    pub unconfirmed_count: u64,
+    pub bytes_hashed: u64,
+    pub truncated: bool,
+    pub max_groups: usize,
+    pub errors: DupErrorCounts,
+    pub warnings: Vec<String>,
+    pub invalid_roots: Vec<String>,
+    pub clone_uncertain: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    path: PathBuf,
+    path_str: String,
+    name: String,
+    dir: String,
+    size: u64,
+    identity: FileIdentity,
+    mtime_ms: i64,
+    warning_tags: Vec<String>,
+}
+
+fn validate_root(root: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
+    if !root.is_absolute() {
+        return Err("扫描目录必须是绝对路径".to_string());
+    }
+    let norm = crate::fs_safety::normalize_absolute(root)?;
+    if norm == Path::new("/") {
+        return Err("不能扫描整个磁盘根目录，请选择具体目录".to_string());
+    }
+    for banned in [
+        "/System",
+        "/Library",
+        "/dev",
+        "/private/etc",
+        "/Applications",
+    ] {
+        if norm.starts_with(banned) {
+            return Err(format!("系统目录不可作为重复文件扫描范围：{banned}"));
+        }
+    }
+    if let Some(h) = home {
+        if norm.starts_with(h.join("Library")) {
+            return Err("重复文件扫描不包含 ~/Library 内部（应用数据与浏览器资料）".to_string());
+        }
+    }
+    let canon = fs::canonicalize(&norm).map_err(|e| format!("目录不存在或不可访问：{e}"))?;
+    let meta = fs::symlink_metadata(&canon).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("扫描范围必须是目录".to_string());
+    }
+    Ok(canon)
+}
+
+fn is_package_dir_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, e)| PACKAGE_DIR_EXT.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn identity_from_meta(meta: &fs::Metadata) -> FileIdentity {
+    let mtime = meta
+        .mtime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(meta.mtime_nsec());
+    FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        size: meta.len(),
+        mtime_ns: mtime,
+        nlink: meta.nlink(),
+        blocks: meta.blocks(),
+        regular: meta.file_type().is_file(),
+    }
+}
+
+fn tags_for(path: &Path, home: Option<&Path>, in_repo: bool) -> Vec<String> {
+    let mut tags = Vec::new();
+    if in_repo {
+        tags.push("dev_repo".to_string());
+    }
+    if let Some(h) = home {
+        if [
+            "Documents",
+            "Desktop",
+            "Downloads",
+            "Pictures",
+            "Music",
+            "Movies",
+        ]
+        .iter()
+        .any(|d| path.starts_with(h.join(d)))
+        {
+            tags.push("user_document".to_string());
+        }
+    }
+    tags
+}
+
+fn is_skipped_file_name(name: &str, home: Option<&Path>, path: &Path) -> bool {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if DATABASE_EXT.contains(&ext.as_str()) || VM_EXT.contains(&ext.as_str()) {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("docker.raw") {
+        return true;
+    }
+    if let Some(h) = home {
+        if path.starts_with(h.join("Library")) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReadErr {
+    Cancelled,
+    Changed,
+    Unreadable,
+}
+
+/// Open a candidate without following symlinks and without blocking on a
+/// FIFO, then verify the opened file descriptor itself still matches the
+/// expected identity (dev/ino/size/mtime/blocks, regular file).
+fn open_verified(path: &Path, expected: &FileIdentity) -> Result<fs::File, ReadErr> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{openat, Mode, OFlags, CWD};
+        let fd = openat(
+            CWD,
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| ReadErr::Unreadable)?;
+        let file: fs::File = fd.into();
+        verify_fd_identity(&file, expected)?;
+        file
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = fs::symlink_metadata(path).map_err(|_| ReadErr::Changed)?;
+        if !meta.file_type().is_file() {
+            return Err(ReadErr::Changed);
+        }
+        let f = fs::File::open(path).map_err(|_| ReadErr::Unreadable)?;
+        verify_fd_identity(&f, expected)?;
+        f
+    };
+    Ok(file)
+}
+
+fn verify_fd_identity(file: &fs::File, expected: &FileIdentity) -> Result<(), ReadErr> {
+    let meta = file.metadata().map_err(|_| ReadErr::Unreadable)?;
+    let cur = identity_from_meta(&meta);
+    if !cur.regular
+        || cur.dev != expected.dev
+        || cur.ino != expected.ino
+        || cur.size != expected.size
+        || cur.mtime_ns != expected.mtime_ns
+        || cur.blocks != expected.blocks
+    {
+        return Err(ReadErr::Changed);
+    }
+    Ok(())
+}
+
+/// Quick fingerprint: head 4 KiB, middle 4 KiB (if > 16 KiB) and tail 4 KiB
+/// (if > 8 KiB). Files smaller than 8 KiB are hashed completely.
+fn quick_fingerprint_inner(
+    path: &Path,
+    expected: &FileIdentity,
+    cancel: &dyn Fn() -> bool,
+) -> Result<String, ReadErr> {
+    let mut file = open_verified(path, expected)?;
+    let size = expected.size;
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    let mut buf = vec![0u8; 4096];
+    let read_range =
+        |file: &mut fs::File, off: u64, len: usize, buf: &mut [u8]| -> Result<usize, ReadErr> {
+            if cancel() {
+                return Err(ReadErr::Cancelled);
+            }
+            file.seek(SeekFrom::Start(off))
+                .map_err(|_| ReadErr::Unreadable)?;
+            let mut total = 0usize;
+            while total < len {
+                match file.read(&mut buf[total..len]) {
+                    Ok(0) => break,
+                    Ok(n) => total += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(ReadErr::Unreadable),
+                }
+            }
+            Ok(total)
+        };
+    let head_len = size.min(4096) as usize;
+    let n = read_range(&mut file, 0, head_len, &mut buf)?;
+    hasher.update(&buf[..n]);
+    if size > 8192 {
+        let tail_len = 4096usize;
+        let n = read_range(&mut file, size - tail_len as u64, tail_len, &mut buf)?;
+        hasher.update(&buf[..n]);
+    }
+    if size > 16384 {
+        let mid_off = size / 2 - 2048;
+        let n = read_range(&mut file, mid_off, 4096, &mut buf)?;
+        hasher.update(&buf[..n]);
+    }
+    verify_fd_identity(&file, expected)?;
+    drop(file);
+    if cancel() {
+        return Err(ReadErr::Cancelled);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Public quick fingerprint helper for tests/diagnostics (identity re-checked).
+pub fn quick_fingerprint(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("not_regular".to_string());
+    }
+    let id = identity_from_meta(&meta);
+    quick_fingerprint_inner(path, &id, &|| false).map_err(|e| match e {
+        ReadErr::Cancelled => "cancelled".to_string(),
+        ReadErr::Changed => "changed".to_string(),
+        ReadErr::Unreadable => "unreadable".to_string(),
+    })
+}
+
+fn full_hash_inner(
+    path: &Path,
+    expected: &FileIdentity,
+    cancel: &dyn Fn() -> bool,
+    bytes_hashed: &mut u64,
+) -> Result<String, ReadErr> {
+    let mut file = open_verified(path, expected)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if cancel() {
+            return Err(ReadErr::Cancelled);
+        }
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                *bytes_hashed += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ReadErr::Unreadable),
+        }
+    }
+    verify_fd_identity(&file, expected)?;
+    drop(file);
+    if cancel() {
+        return Err(ReadErr::Cancelled);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Streaming SHA-256 of a whole file with identity verification before and
+/// after reading. Returns (sha256 hex, identity).
+pub fn hash_file_verified(
+    path: &Path,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(String, FileIdentity), String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "changed".to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("not_regular".to_string());
+    }
+    let id = identity_from_meta(&meta);
+    let mut bytes = 0u64;
+    let hash = full_hash_inner(path, &id, cancel, &mut bytes).map_err(|e| match e {
+        ReadErr::Cancelled => "cancelled".to_string(),
+        ReadErr::Changed => "changed".to_string(),
+        ReadErr::Unreadable => "unreadable".to_string(),
+    })?;
+    Ok((hash, id))
+}
+
+/// Verify one duplicate copy right before quarantine: identity must match the
+/// scan snapshot (dev/ino/size/mtime/blocks) and the full SHA-256 must equal
+/// the group hash. Returns Err codes: `changed`, `hash_mismatch`, `cancelled`,
+/// `unreadable`.
+pub fn verify_duplicate_copy(
+    path: &Path,
+    expected: &FileIdentity,
+    expected_sha256: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "changed".to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("changed".to_string());
+    }
+    let cur = identity_from_meta(&meta);
+    if cur.dev != expected.dev
+        || cur.ino != expected.ino
+        || cur.size != expected.size
+        || cur.mtime_ns != expected.mtime_ns
+        || cur.blocks != expected.blocks
+    {
+        return Err("changed".to_string());
+    }
+    let mut bytes = 0u64;
+    let hash = full_hash_inner(path, expected, cancel, &mut bytes).map_err(|e| match e {
+        ReadErr::Cancelled => "cancelled".to_string(),
+        ReadErr::Changed => "changed".to_string(),
+        ReadErr::Unreadable => "unreadable".to_string(),
+    })?;
+    if hash != expected_sha256 {
+        return Err("hash_mismatch".to_string());
+    }
+    Ok(())
+}
+
+/// Reference to the keep copy of a duplicate group, persisted in plans.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupKeepRef {
+    pub path: String,
+    pub identity: FileIdentity,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// Verify the keep copy still exists unchanged with the expected content.
+pub fn verify_duplicate_keep(keep: &DupKeepRef, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    if keep.identity.size != keep.size_bytes {
+        return Err("changed".to_string());
+    }
+    verify_duplicate_copy(Path::new(&keep.path), &keep.identity, &keep.sha256, cancel)
+}
+
+/// Scan roots for duplicate files. Duplicate discovery only — never
+/// automatically selects or removes any copy.
+pub fn scan_duplicates(
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
+        progress(DupProgress {
+            phase: phase.to_string(),
+            files_done: done,
+            files_total: total,
+            bytes_hashed: bytes,
+            elapsed_ms: started.elapsed().as_millis() as i64,
+        });
+    };
+    let mut errors = DupErrorCounts::default();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut invalid_roots: Vec<String> = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for r in &opts.roots {
+        match validate_root(Path::new(r), home) {
+            Ok(p) => {
+                if !roots.contains(&p) {
+                    roots.push(p);
+                }
+            }
+            Err(msg) => invalid_roots.push(format!("{r}: {msg}")),
+        }
+    }
+    // Drop nested/duplicate roots so a file is never enumerated twice.
+    roots.sort_by_key(|p| p.components().count());
+    let mut unique_roots: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        if unique_roots.iter().any(|p| r.starts_with(p)) {
+            continue;
+        }
+        unique_roots.push(r);
+    }
+    let roots = unique_roots;
+    let mut candidates: Vec<Candidate> = Vec::new();
+    type HardlinkMap = HashMap<(u64, u64), Vec<(String, u64, u64)>>;
+    let mut hardlinks: HardlinkMap = HashMap::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let min_size = opts.min_size_bytes;
+    let max_candidates = opts.max_candidates.max(2);
+    let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
+
+    emit("enumerating", 0, 0, 0);
+    'roots: for root in &roots {
+        let root_dev = fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
+        let mut stack: VecDeque<(PathBuf, bool)> = VecDeque::new();
+        stack.push_back((root.clone(), false));
+        while let Some((dir, in_repo)) = stack.pop_back() {
+            if cancel() {
+                cancelled = true;
+                break 'roots;
+            }
+            // Skip ~/Library entirely (application data, browser profiles, mail).
+            if let Some(h) = home {
+                if dir == h.join("Library") {
+                    errors.skipped_dirs += 1;
+                    continue;
+                }
+            }
+            let rd = match fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(e) => {
+                    match e.kind() {
+                        std::io::ErrorKind::PermissionDenied => errors.permission_denied += 1,
+                        std::io::ErrorKind::NotFound => errors.not_found += 1,
+                        _ => errors.other += 1,
+                    }
+                    continue;
+                }
+            };
+            let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
+            for entry in rd {
+                if cancel() {
+                    cancelled = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    errors.other += 1;
+                    continue;
+                };
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                match fs::symlink_metadata(&p) {
+                    Ok(meta) => entries.push((p, name, meta)),
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            errors.permission_denied += 1;
+                        } else {
+                            errors.other += 1;
+                        }
+                    }
+                }
+            }
+            if cancelled {
+                break 'roots;
+            }
+            let has_git = in_repo || entries.iter().any(|(_, n, m)| n == ".git" && m.is_dir());
+            for (path, name, meta) in entries {
+                if cancel() {
+                    cancelled = true;
+                    break 'roots;
+                }
+                let ft = meta.file_type();
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if meta.dev() != root_dev {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if SKIP_DIR_NAMES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if is_package_dir_name(&name) {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if let Some(h) = home {
+                        if path == h.join("Library")
+                            || path == h.join("Library/Mobile Documents")
+                            || path == h.join("Library/CloudStorage")
+                            || path == h.join(".Trash")
+                        {
+                            errors.skipped_dirs += 1;
+                            continue;
+                        }
+                    }
+                    stack.push_back((path, has_git));
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                let size = meta.len();
+                if size == 0 || size < min_size || size > max_size {
+                    continue;
+                }
+                if is_skipped_file_name(&name, home, &path) {
+                    continue;
+                }
+                if policy.is_protected(&path).is_some() || policy.is_excluded(&path) {
+                    continue; // never read or list protected/excluded files
+                }
+                let nlink = meta.nlink();
+                if nlink > 1 {
+                    // Hardlinks are a separate view; never duplicate-cleanup candidates.
+                    hardlinks
+                        .entry((meta.dev(), meta.ino()))
+                        .or_default()
+                        .push((
+                            path.to_string_lossy().into_owned(),
+                            size,
+                            meta.blocks().saturating_mul(512),
+                        ));
+                    continue;
+                }
+                if candidates.len() >= max_candidates {
+                    truncated = true;
+                    break 'roots;
+                }
+                let identity = identity_from_meta(&meta);
+                let path_str = path.to_string_lossy().into_owned();
+                let dir = path
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let warning_tags = tags_for(&path, home, has_git);
+                candidates.push(Candidate {
+                    path,
+                    path_str,
+                    name,
+                    dir,
+                    size,
+                    identity,
+                    mtime_ms: meta_mtime_ms(&meta),
+                    warning_tags,
+                });
+            }
+        }
+    }
+
+    // Stage 1: group by exact size.
+    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, c) in candidates.iter().enumerate() {
+        by_size.entry(c.size).or_default().push(i);
+    }
+    let mut size_groups: Vec<Vec<usize>> = by_size.into_values().filter(|v| v.len() >= 2).collect();
+    size_groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
+    let fp_total: u64 = size_groups.iter().map(|g| g.len() as u64).sum();
+    let mut unconfirmed: u64 = 0;
+
+    // Stage 2: quick fingerprint within same size.
+    let mut fp_groups: HashMap<(u64, String), Vec<usize>> = HashMap::new();
+    let mut fp_done = 0u64;
+    if !cancelled {
+        emit("fingerprinting", 0, fp_total, 0);
+        'fp: for group in &size_groups {
+            for &idx in group {
+                if cancel() {
+                    cancelled = true;
+                    break 'fp;
+                }
+                let c = &candidates[idx];
+                match quick_fingerprint_inner(&c.path, &c.identity, cancel) {
+                    Ok(fp) => {
+                        fp_groups.entry((c.size, fp)).or_default().push(idx);
+                    }
+                    Err(ReadErr::Cancelled) => {
+                        cancelled = true;
+                        break 'fp;
+                    }
+                    Err(ReadErr::Changed) => unconfirmed += 1,
+                    Err(ReadErr::Unreadable) => {
+                        unconfirmed += 1;
+                        errors.other += 1;
+                    }
+                }
+                fp_done += 1;
+                if fp_done.is_multiple_of(32) {
+                    emit("fingerprinting", fp_done, fp_total, 0);
+                }
+            }
+        }
+        emit("fingerprinting", fp_done, fp_total, 0);
+    }
+
+    let mut fp_candidates: Vec<Vec<usize>> =
+        fp_groups.into_values().filter(|v| v.len() >= 2).collect();
+    fp_candidates.sort_by_key(|g| std::cmp::Reverse(g.len()));
+    let hash_total: u64 = fp_candidates.iter().map(|g| g.len() as u64).sum();
+
+    // Stage 3: full SHA-256.
+    let mut full_groups: Vec<(u64, String, Vec<usize>)> = Vec::new();
+    let mut bytes_hashed = 0u64;
+    let mut hash_done = 0u64;
+    if !cancelled {
+        emit("hashing", 0, hash_total, 0);
+        'full: for group in &fp_candidates {
+            let mut by_hash: HashMap<String, Vec<usize>> = HashMap::new();
+            for &idx in group {
+                if cancel() {
+                    cancelled = true;
+                    break 'full;
+                }
+                let c = &candidates[idx];
+                match full_hash_inner(&c.path, &c.identity, cancel, &mut bytes_hashed) {
+                    Ok(h) => {
+                        by_hash.entry(h).or_default().push(idx);
+                    }
+                    Err(ReadErr::Cancelled) => {
+                        cancelled = true;
+                        break 'full;
+                    }
+                    Err(ReadErr::Changed) => unconfirmed += 1,
+                    Err(ReadErr::Unreadable) => {
+                        unconfirmed += 1;
+                        errors.other += 1;
+                    }
+                }
+                hash_done += 1;
+                if hash_done.is_multiple_of(4) {
+                    emit("hashing", hash_done, hash_total, bytes_hashed);
+                }
+            }
+            for (hash, members) in by_hash {
+                if members.len() >= 2 {
+                    let size = candidates[members[0]].size;
+                    full_groups.push((size, hash, members));
+                }
+            }
+        }
+        emit("hashing", hash_done, hash_total, bytes_hashed);
+    }
+    errors.unconfirmed = unconfirmed;
+
+    // Build groups: choose recommended keep = earliest mtime, then path.
+    let mut groups: Vec<DupGroup> = Vec::new();
+    for (size, hash, members) in &full_groups {
+        let mut copies: Vec<DupCopy> = members
+            .iter()
+            .map(|&idx| {
+                let c = &candidates[idx];
+                DupCopy {
+                    path: c.path_str.clone(),
+                    name: c.name.clone(),
+                    dir: c.dir.clone(),
+                    size_bytes: c.size,
+                    allocated_bytes: c.identity.blocks.saturating_mul(512),
+                    mtime_ms: c.mtime_ms,
+                    identity: c.identity.clone(),
+                    warning_tags: c.warning_tags.clone(),
+                    selectable: true,
+                    recommended_keep: false,
+                }
+            })
+            .collect();
+        copies.sort_by(|a, b| {
+            a.mtime_ms
+                .cmp(&b.mtime_ms)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        if let Some(first) = copies.first_mut() {
+            first.recommended_keep = true;
+        }
+        let keep_index = 0usize;
+        let total_logical: u64 = copies.iter().map(|c| c.size_bytes).sum();
+        let total_allocated: u64 = copies.iter().map(|c| c.allocated_bytes).sum();
+        let reclaimable: u64 = copies
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != keep_index)
+            .map(|(_, c)| c.allocated_bytes)
+            .sum();
+        groups.push(DupGroup {
+            id: fnv1a_hex(&["dupgroup", hash, &size.to_string()]),
+            sha256: hash.clone(),
+            size_bytes: *size,
+            total_logical_bytes: total_logical,
+            total_allocated_bytes: total_allocated,
+            reclaimable_estimated_bytes: reclaimable,
+            clone_uncertain: true,
+            keep_index,
+            copies,
+        });
+    }
+    groups.sort_by(|a, b| {
+        b.reclaimable_estimated_bytes
+            .cmp(&a.reclaimable_estimated_bytes)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let max_groups = opts.max_groups.max(1);
+    if groups.len() > max_groups {
+        groups.truncate(max_groups);
+        truncated = true;
+        warnings.push("重复文件分组数量超过上限，结果已截断；请缩小扫描范围".to_string());
+    }
+    let duplicate_file_count: u32 = groups.iter().map(|g| g.copies.len() as u32).sum();
+    let reclaimable_estimated_bytes: u64 =
+        groups.iter().map(|g| g.reclaimable_estimated_bytes).sum();
+
+    let mut hardlink_groups: Vec<DupHardlinkGroup> = hardlinks
+        .iter()
+        .filter(|(_, paths)| paths.len() >= 2)
+        .map(|((dev, ino), paths)| {
+            let size = paths[0].1;
+            let alloc = paths[0].2;
+            DupHardlinkGroup {
+                id: fnv1a_hex(&["duphardlink", &dev.to_string(), &ino.to_string()]),
+                dev: *dev,
+                ino: *ino,
+                size_bytes: size,
+                allocated_bytes: alloc,
+                paths: paths.iter().map(|(p, _, _)| p.clone()).collect(),
+                note: "这些路径是同一文件的硬链接，不是重复副本；清理任一路径不会释放空间"
+                    .to_string(),
+            }
+        })
+        .collect();
+    hardlink_groups.sort_by_key(|b| std::cmp::Reverse(b.allocated_bytes));
+
+    let duration_ms = started.elapsed().as_millis() as i64;
+    let state = if roots.is_empty() {
+        "failed"
+    } else if cancelled {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    emit("done", 0, 0, bytes_hashed);
+    let candidates_scanned = candidates.len() as u64;
+    DupScanResult {
+        scan_id: fnv1a_hex(&[
+            "dupscan",
+            &started_ms.to_string(),
+            &roots
+                .iter()
+                .map(|r| r.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("|"),
+        ]),
+        scanned_at_ms: started_ms,
+        duration_ms,
+        roots: roots
+            .iter()
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect(),
+        min_size_bytes: min_size,
+        state: state.to_string(),
+        cancelled,
+        groups,
+        hardlink_groups,
+        duplicate_file_count,
+        reclaimable_estimated_bytes,
+        candidates_scanned,
+        unconfirmed_count: unconfirmed,
+        bytes_hashed,
+        truncated,
+        max_groups,
+        errors,
+        warnings,
+        invalid_roots,
+        clone_uncertain: true,
+    }
+}
+
+/// Unused import guard (keeps the shared error type referenced for API
+/// compatibility if large-file error counts are aliased in views).
+pub type DupErrorAlias = LargeErrorCounts;
+/// Cheap keep-copy presence check (identity only, no re-hash). Used after each
+/// copy is moved so a group stops immediately if the keep copy disappears.
+pub fn verify_duplicate_keep_present(keep: &DupKeepRef) -> Result<(), String> {
+    let meta = fs::symlink_metadata(&keep.path).map_err(|_| "changed".to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("changed".to_string());
+    }
+    let cur = identity_from_meta(&meta);
+    if cur.dev != keep.identity.dev
+        || cur.ino != keep.identity.ino
+        || cur.size != keep.identity.size
+        || cur.mtime_ns != keep.identity.mtime_ns
+        || cur.blocks != keep.identity.blocks
+    {
+        return Err("changed".to_string());
+    }
+    Ok(())
+}

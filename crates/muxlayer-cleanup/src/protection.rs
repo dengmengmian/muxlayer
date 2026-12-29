@@ -74,6 +74,7 @@ pub struct ProtectionPolicy {
     /// every candidate path on the hot scan path.
     user_paths: Vec<(String, Vec<PathBuf>)>,
     user_patterns: Vec<(String, String)>,
+    user_apps: Vec<(String, String)>,
     excluded: Vec<(String, PathBuf)>,
     extra_protected: Vec<Vec<PathBuf>>,
 }
@@ -123,6 +124,11 @@ impl ProtectionPolicy {
                     policy
                         .excluded
                         .push((format!("user-exclude:{}", rule.id), lexical_normalize(path)));
+                }
+                "app" if value.len() <= 200 && !value.chars().any(|c| c.is_control()) => {
+                    policy
+                        .user_apps
+                        .push((format!("user-app:{}", rule.id), value.to_ascii_lowercase()));
                 }
                 _ => {}
             }
@@ -193,7 +199,58 @@ impl ProtectionPolicy {
         None
     }
 
-    /// True when the path is excluded from scanning.
+    /// Protection from user/extra rules only. Built-in system-path rules are
+    /// intentionally excluded here so modules that legitimately operate inside
+    /// `/Applications` or the user's `~/Library` (applications, smart cleanup,
+    /// large files) can still honor explicit user protections.
+    pub fn user_protection_reason(&self, path: &Path) -> Option<String> {
+        let check = |candidate: &Path| -> Option<String> {
+            for variants in &self.extra_protected {
+                if path_under_variants(candidate, variants) {
+                    return Some("MuxLayer 自身或内置保护路径".to_string());
+                }
+            }
+            for (_id, variants) in &self.user_paths {
+                if path_under_variants(candidate, variants) {
+                    return Some("用户保护目录".to_string());
+                }
+            }
+            for (_id, pattern) in &self.user_patterns {
+                if glob_matches(pattern, candidate) {
+                    return Some("用户保护规则".to_string());
+                }
+            }
+            None
+        };
+        if let Some(reason) = check(path) {
+            return Some(reason);
+        }
+        if self.extra_protected.is_empty()
+            && self.user_paths.is_empty()
+            && self.user_patterns.is_empty()
+        {
+            return None;
+        }
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            if canon != path {
+                return check(&canon);
+            }
+        }
+        None
+    }
+
+    /// User rule protecting an application bundle identifier (kind=app).
+    pub fn user_app_protected_reason(&self, bundle_id: Option<&str>) -> Option<String> {
+        let bid = bundle_id?.to_ascii_lowercase();
+        for (_id, value) in &self.user_apps {
+            if *value == bid {
+                return Some("用户保护的应用".to_string());
+            }
+        }
+        None
+    }
+
+    /// User rule protecting an application bundle identifier (kind=app).
     pub fn is_excluded(&self, path: &Path) -> bool {
         for (_id, excluded) in &self.excluded {
             if components_under(path, excluded) {
@@ -238,7 +295,10 @@ impl ProtectionPolicy {
     }
 
     pub fn has_user_rules(&self) -> bool {
-        !self.user_paths.is_empty() || !self.user_patterns.is_empty() || !self.excluded.is_empty()
+        !self.user_paths.is_empty()
+            || !self.user_patterns.is_empty()
+            || !self.excluded.is_empty()
+            || !self.user_apps.is_empty()
     }
 }
 
