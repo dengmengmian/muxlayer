@@ -2036,6 +2036,7 @@ pub fn analyze_rust(
                 if !cleanable
                     && profile_has_blocks
                     && general_blockers.is_empty()
+                    && (same_dir || target_identity.is_some())
                     && ctx.cancel.map(|f| f()).unwrap_or(false) == false
                 {
                     let roots: Vec<(String, PathBuf, TreeSnapshot)> = bundle_snapshots
@@ -2115,7 +2116,7 @@ pub fn analyze_rust(
                         let mut evidence = vec![
                             "Cargo .fingerprint 构建单元：哈希与目标名和 deps 产物交叉校验"
                                 .to_string(),
-                            "deps 产物格式/对象头/dSYM 结构校验；未归属文件逐个保留"
+                            "deps 产物按指纹哈希与目标名校验；.rcgu.o 校验目标文件头，dSYM 校验目录结构；未归属文件逐个保留"
                                 .to_string(),
                             "cdylib/staticlib 增量对象须为有效目标文件且包含与文件名一致的内置 CGU 路径标识及项目工作区路径"
                                 .to_string(),
@@ -2179,9 +2180,6 @@ pub fn analyze_rust(
                     }
                 }
                 if let Some((r, asset)) = unit_outcome {
-                    if let Some(lock) = asset.lock.clone() {
-                        let _ = lock;
-                    }
                     profile_assets.push(asset);
                     prof.rows.push(r);
                 } else {

@@ -440,8 +440,8 @@ export function localizeBackendText(text: string, locale: string): string {
       "Cargo profile-generated deps/.fingerprint/build directories",
     "Cargo .fingerprint 构建单元：哈希与目标名和 deps 产物交叉校验":
       "Cargo .fingerprint build units: hash and target name cross-checked against deps artifacts",
-    "deps 产物格式/对象头/dSYM 结构校验；未归属文件逐个保留":
-      "deps format / object header / dSYM structure checks; every unattributed file is kept",
+    "deps 产物按指纹哈希与目标名校验；.rcgu.o 校验目标文件头，dSYM 校验目录结构；未归属文件逐个保留":
+      "deps artifacts checked by fingerprint hash + target name; .rcgu.o object header and dSYM structure validated; every unattributed file is kept",
     "cdylib/staticlib 增量对象须为有效目标文件且包含与文件名一致的内置 CGU 路径标识及项目工作区路径":
       "cdylib/staticlib incremental objects must be valid relocatable objects carrying an internal CGU path marker matching the filename and the project workspace path",
     "下一次 Cargo 构建将重新编译已验证构建单元；未归属文件与受保护内容保持不动":
@@ -457,6 +457,10 @@ export function localizeBackendText(text: string, locale: string): string {
     "无法确认的指纹目录": "Unrecognized fingerprint dirs",
     "指纹目录命中保护规则": "Fingerprint dir matches protection rule",
     "增量对象命中保护规则": "Incremental object matches protection rule",
+    "所属构建单元命中保护规则": "Owning build unit matches protection rule",
+    "未通过校验的增量对象": "Unverified incremental objects",
+    "构建脚本输出命中保护规则": "Build-script output matches protection rule",
+    "耦合保护构建目录": "Coupled protected build dir",
     "目录为空，无法确认构建产物归属":
       "Directory is empty — artifact ownership cannot be confirmed",
     "工作树已移除，关联分支已保留":

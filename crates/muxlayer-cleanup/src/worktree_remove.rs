@@ -818,11 +818,11 @@ pub fn remove_worktree(
             (OutcomeStatus::Failed, "GIT_REMOVE_FAILED")
         };
         let reason = if let Some(sp) = &out.spawn_error {
-            format!("无法启动 git worktree remove：{sp}")
+            format!("无法启动 git worktree remove：{sp}；目录仍存在，请重新扫描确认")
         } else if out.timed_out {
-            format!("git worktree remove 超时：{msg}")
+            format!("git worktree remove 超时：{msg}；目录仍存在，可能已被部分修改，请重新扫描确认（不会自动重试）")
         } else {
-            format!("git worktree remove 失败：{msg}")
+            format!("git worktree remove 失败：{msg}；目录仍存在，可能已被部分修改，请重新扫描确认（不会自动重试）")
         };
         return RemovalOutcome {
             status,

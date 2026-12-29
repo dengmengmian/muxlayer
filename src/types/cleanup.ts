@@ -623,10 +623,13 @@ export function worktreeRemovableState(w: WorktreeInfo): string {
     (e) => (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
   ).length;
   const unknownIgnored =
-    w.ignoredUnknownCount ??
-    w.ignoredProtected.filter(
-      (e) => (e.class ?? (e.protected ? "protected" : "unknown")) !== "protected"
-    ).length;
+    (w.ignoredUnknownCount ?? 0) > 0
+      ? (w.ignoredUnknownCount as number)
+      : w.ignoredProtected.filter(
+          (e) =>
+            (e.class ?? (e.protected ? "protected" : "unknown")) !==
+            "protected"
+        ).length;
   if (
     w.locked ||
     w.conflictedCount > 0 ||

@@ -912,3 +912,91 @@ fn custom_profile_and_split_build_dir_unit_cleanup_and_rebuild() {
     assert!(run.status.success());
     assert!(String::from_utf8_lossy(&run.stdout).contains("custom-ok"));
 }
+
+#[test]
+fn protecting_a_fingerprint_unit_keeps_the_whole_unit_protected() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let proj = root.join("ws");
+    make_workspace(&proj);
+    build_ok(&proj, &["build"]);
+    build_ok(&proj, &["test", "--no-run"]);
+    let deps = proj.join("target/debug/deps");
+    fs::write(deps.join("user-unknown.bin"), b"keep").unwrap();
+    // Choose one verified fingerprint unit and protect its directory via a
+    // user path rule; the whole unit (deps artifacts included) must stay.
+    let fp_root = proj.join("target/debug/.fingerprint");
+    let unit_dir = fs::read_dir(&fp_root)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("corelib-") && e.path().join("lib-corelib").exists()
+        })
+        .expect("corelib lib fingerprint unit")
+        .file_name()
+        .to_string_lossy()
+        .to_string();
+    let hash = unit_dir.rsplit('-').next().unwrap().to_string();
+    let protected_path = fp_root.join(&unit_dir);
+
+    let options = ScanOptions {
+        scan_id: "r22-unit-policy".into(),
+        generation: 1,
+        roots: vec![root.clone()],
+        authorized_roots: None,
+        user_rules: vec![muxlayer_cleanup::types::ProtectionRule {
+            id: "p1".into(),
+            kind: "path".into(),
+            value: protected_path.to_string_lossy().to_string(),
+            note: None,
+        }],
+        extra_protected: Vec::new(),
+        keep_days: 0,
+        now_ms: now_ms(),
+        scan_concurrency: 2,
+        active_tasks: Vec::new(),
+        global_cache_env: None,
+    };
+    let snap = scan(&options, &|| false, &mut |_| {});
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| {
+            a.kind == "rust_build_artifacts" && a.cleanable && a.path.contains("/ws/target/debug")
+        })
+        .expect("unit asset with other units still cleanable");
+    assert!(
+        asset.residual_protected_files >= 1,
+        "protected unit counted as residual"
+    );
+    for u in &asset.units {
+        assert_ne!(
+            u.hash.as_deref(),
+            Some(hash.as_str()),
+            "protected unit must not be a cleanup unit"
+        );
+        for e in &u.entries {
+            assert!(
+                !e.rel_path.contains(&hash),
+                "no artifact of protected unit may be deleted: {}",
+                e.rel_path
+            );
+        }
+    }
+    let plan = plan_for(&snap, std::slice::from_ref(&asset.id), &root).unwrap();
+    let report = execute(&plan, &root);
+    assert_eq!(report.status, PlanState::Completed, "{report:?}");
+    assert!(
+        protected_path.is_dir(),
+        "protected fingerprint dir must remain"
+    );
+    let deps_names = top_names(&deps);
+    assert!(
+        deps_names.iter().any(|n| n.contains(&hash)),
+        "deps artifacts of the protected unit must remain: {deps_names:?}"
+    );
+    assert!(deps_names.contains(&"user-unknown.bin".to_string()));
+    build_ok(&proj, &["build"]);
+    build_ok(&proj, &["test"]);
+}

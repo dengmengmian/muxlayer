@@ -1766,6 +1766,10 @@ impl CleanupManager {
         merged.generation = generation;
         merged.refreshed_at_ms = Some(now);
         merged.refresh_scope = Some(scope_label.to_string());
+        // Global-cache refresh performs no timed scoped scan; never carry a
+        // previous project/repo refresh timing into this scope.
+        merged.refresh_stats = None;
+        merged.refresh_duration_ms = None;
         merged.historical = false;
         merged.stale = false;
         merged.authorized_roots = authorized.to_vec();
@@ -1982,16 +1986,19 @@ impl CleanupManager {
                 snapshot: Arc::new(merged.clone()),
                 stale: false,
             });
-            let now = now_ms();
+            let now = merged.refreshed_at_ms.unwrap_or_else(now_ms);
+            let refresh_elapsed = merged.refresh_duration_ms.unwrap_or(0);
+            let refresh_entries = merged
+                .refresh_stats
+                .as_ref()
+                .map(|st| st.entries_discovered.saturating_add(st.entries_sized))
+                .unwrap_or(0);
             st.status = Some(ScanStatusView {
                 scan_id: Some(merged.scan_id.clone()),
                 generation: merged.generation,
                 state: ScanState::Completed,
                 phase: "refreshed".to_string(),
-                entries_scanned: merged
-                    .stats
-                    .entries_discovered
-                    .saturating_add(merged.stats.entries_sized),
+                entries_scanned: refresh_entries,
                 projects_found: merged.projects.len() as u64,
                 candidates_found: merged.candidates.len() as u64,
                 permission_denied: merged.errors.permission_denied,
@@ -1999,9 +2006,9 @@ impl CleanupManager {
                     + merged.errors.not_found
                     + merged.errors.other
                     + merged.errors.metadata_failed,
-                started_at_ms: merged.created_at_ms,
+                started_at_ms: now.saturating_sub(refresh_elapsed as i64),
                 finished_at_ms: Some(now),
-                elapsed_ms: merged.duration_ms,
+                elapsed_ms: refresh_elapsed,
                 incomplete: merged.incomplete,
                 error_message: None,
             });

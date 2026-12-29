@@ -785,6 +785,13 @@ pub fn delete_selected_entries(
     fn remaining_of(acc: &DeleteAccum, selected_files: u64) -> u64 {
         selected_files.saturating_sub(acc.files_deleted + acc.symlinks_deleted)
     }
+    fn partial_or_skip(acc: &DeleteAccum) -> OutcomeStatus {
+        if acc.files_deleted + acc.symlinks_deleted == 0 {
+            OutcomeStatus::Skipped
+        } else {
+            OutcomeStatus::PartiallyCompleted
+        }
+    }
     let mut top_entries: Vec<&TreeEntry> = snapshot
         .entries
         .iter()
@@ -813,7 +820,7 @@ pub fn delete_selected_entries(
             Err(e) => {
                 return mk(
                     &acc,
-                    OutcomeStatus::PartiallyCompleted,
+                    partial_or_skip(&acc),
                     "DIR_CHANGED",
                     format!("对象已消失或无法读取: {e}"),
                     remaining_of(&acc, selected_files),
@@ -824,7 +831,7 @@ pub fn delete_selected_entries(
         if !identity_matches_entry(entry, &st) {
             return mk(
                 &acc,
-                OutcomeStatus::PartiallyCompleted,
+                partial_or_skip(&acc),
                 "DIR_CHANGED",
                 "对象在删除前发生变化，已中止".to_string(),
                 remaining_of(&acc, selected_files),
@@ -861,7 +868,7 @@ pub fn delete_selected_entries(
             if !identity_matches_entry(entry, &child_stat) {
                 return mk(
                     &acc,
-                    OutcomeStatus::PartiallyCompleted,
+                    partial_or_skip(&acc),
                     "DIR_CHANGED",
                     "子目录身份已变化".to_string(),
                     remaining_of(&acc, selected_files),
@@ -872,7 +879,7 @@ pub fn delete_selected_entries(
             if count_entries(&child_fd).unwrap_or(usize::MAX) != expected_children {
                 return mk(
                     &acc,
-                    OutcomeStatus::PartiallyCompleted,
+                    partial_or_skip(&acc),
                     "DIR_CHANGED",
                     "子目录内容与计划快照不一致".to_string(),
                     remaining_of(&acc, selected_files),
@@ -897,7 +904,7 @@ pub fn delete_selected_entries(
             if count_entries(&child_fd).unwrap_or(1) != 0 {
                 return mk(
                     &acc,
-                    OutcomeStatus::PartiallyCompleted,
+                    partial_or_skip(&acc),
                     "DIR_CHANGED",
                     "删除期间目录中出现新文件".to_string(),
                     remaining_of(&acc, selected_files),
@@ -911,7 +918,7 @@ pub fn delete_selected_entries(
                 _ => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "DIR_CHANGED",
                         "子目录在移除前被替换".to_string(),
                         remaining_of(&acc, selected_files),
@@ -924,7 +931,7 @@ pub fn delete_selected_entries(
                 Err(Errno::NOTEMPTY) | Err(Errno::EXIST) => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "DIR_CHANGED",
                         "删除期间子目录中出现新文件".to_string(),
                         remaining_of(&acc, selected_files),
@@ -934,7 +941,7 @@ pub fn delete_selected_entries(
                 Err(e) if e == Errno::ACCESS || e == Errno::PERM => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "PERMISSION_DENIED",
                         "没有权限移除目录".to_string(),
                         remaining_of(&acc, selected_files),
@@ -944,7 +951,7 @@ pub fn delete_selected_entries(
                 Err(e) => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "FAILED",
                         format!("移除目录失败: {e}"),
                         remaining_of(&acc, selected_files),
@@ -970,7 +977,7 @@ pub fn delete_selected_entries(
                 Err(e) if e == Errno::NOENT => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "DIR_CHANGED",
                         "对象在删除时消失".to_string(),
                         remaining_of(&acc, selected_files),
@@ -980,7 +987,7 @@ pub fn delete_selected_entries(
                 Err(e) if e == Errno::ACCESS || e == Errno::PERM => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "PERMISSION_DENIED",
                         "没有权限删除文件".to_string(),
                         remaining_of(&acc, selected_files),
@@ -990,7 +997,7 @@ pub fn delete_selected_entries(
                 Err(e) => {
                     return mk(
                         &acc,
-                        OutcomeStatus::PartiallyCompleted,
+                        partial_or_skip(&acc),
                         "FAILED",
                         format!("删除文件失败: {e}"),
                         remaining_of(&acc, selected_files),

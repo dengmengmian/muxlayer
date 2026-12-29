@@ -571,9 +571,9 @@ fn execute_unit_asset(candidate: &AssetCandidate, cancel: &dyn Fn() -> bool) -> 
                     .unwrap_or_else(|| "清理未完成".to_string()),
                 cancelled,
             ));
-            if cancelled {
-                break;
-            }
+            // Stop at the first failed root: continuing could delete only part
+            // of a build unit spanning deps/.fingerprint/build (fail closed).
+            break;
         }
     }
     let remaining = total_files.saturating_sub(deleted);
@@ -746,6 +746,10 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
             sample_paths.push(Path::new(&t.path).to_path_buf());
         } else if let Some(p) = &c.command_cache_path {
             sample_paths.push(Path::new(p).to_path_buf());
+        } else if let Some(r) = c.unit_roots.first() {
+            sample_paths.push(Path::new(&r.path).to_path_buf());
+        } else if !c.path.is_empty() {
+            sample_paths.push(PathBuf::from(&c.path));
         }
     }
     for item in &plan.worktree_items {

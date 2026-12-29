@@ -63,6 +63,25 @@ fn valid_crate_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn root_key_static(root: &str) -> &'static str {
+    match root {
+        "deps" => "deps",
+        ".fingerprint" => ".fingerprint",
+        "build" => "build",
+        "examples" => "examples",
+        _ => "deps",
+    }
+}
+
+fn raw_stem_strip_lib(stem: &str) -> Option<&str> {
+    let stem = stem.strip_suffix(".dSYM").unwrap_or(stem);
+    let (base, hash) = stem.rsplit_once('-')?;
+    if !is_16hex_lower(hash) {
+        return None;
+    }
+    base.strip_prefix("lib")
+}
+
 fn is_16hex_lower(s: &str) -> bool {
     s.len() == 16
         && s.bytes()
@@ -530,7 +549,7 @@ fn is_valid_object_header(path: &Path, entry: &TreeEntry) -> bool {
         return false;
     };
     use std::io::Read;
-    let mut head = [0u8; 16];
+    let mut head = [0u8; 32];
     let mut read = 0usize;
     while read < head.len() {
         match file.read(&mut head[read..]) {
@@ -539,29 +558,7 @@ fn is_valid_object_header(path: &Path, entry: &TreeEntry) -> bool {
             Err(_) => return false,
         }
     }
-    let h = &head[..read];
-    if h.len() >= 4 {
-        let magic = [h[0], h[1], h[2], h[3]];
-        if matches!(
-            magic,
-            [0xcf, 0xfa, 0xed, 0xfe]
-                | [0xce, 0xfa, 0xed, 0xfe]
-                | [0xfe, 0xed, 0xfa, 0xcf]
-                | [0xfe, 0xed, 0xfa, 0xce]
-                | [0xca, 0xfe, 0xba, 0xbe]
-                | [0x7f, 0x45, 0x4c, 0x46]
-                | [0x00, 0x61, 0x73, 0x6d]
-        ) {
-            return true;
-        }
-    }
-    if h.len() >= 2 {
-        let machine = [h[0], h[1]];
-        if matches!(machine, [0x64, 0x86] | [0x64, 0xaa] | [0x4c, 0x01]) {
-            return true;
-        }
-    }
-    false
+    is_relocatable_object_header(&head[..read])
 }
 
 // ---------------------------------------------------------------------------
@@ -895,13 +892,46 @@ pub fn build_profile_units(
             }
         }
     }
-    let find_unit = |hash: &str, crate_name: &str| -> Option<usize> {
+    // Units whose `.fingerprint` directory hits a protection/exclusion rule
+    // are excluded atomically: protecting the fingerprint dir protects the
+    // whole build unit (deps/build artifacts included).
+    let mut unit_policy_blocked: HashSet<usize> = HashSet::new();
+    if let Some(view) = &fp_view {
+        for (idx, u) in fp_units.iter().enumerate() {
+            if u.problem.is_some() {
+                continue;
+            }
+            if let Some(top) = view
+                .top
+                .iter()
+                .find(|e| e.rel_path == u.dir_name && e.kind == "dir")
+            {
+                let descendants: &[&TreeEntry] = view
+                    .children
+                    .get(top.rel_path.as_str())
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                if policy_hit_for_entry(profile_dir, view.dir, top, descendants, policy).is_some() {
+                    unit_policy_blocked.insert(idx);
+                }
+            }
+        }
+    }
+    let matching_unit = |hash: &str, crate_name: &str| -> Option<usize> {
         let &idx = by_hash.get(hash)?;
         let u = &fp_units[idx];
         if u.targets.contains(&norm_ident(crate_name)) {
             Some(idx)
         } else {
             None
+        }
+    };
+    let find_unit = |hash: &str, crate_name: &str, blocked: &HashSet<usize>| -> Option<usize> {
+        let idx = matching_unit(hash, crate_name)?;
+        if blocked.contains(&idx) {
+            None
+        } else {
+            Some(idx)
         }
     };
 
@@ -919,7 +949,8 @@ pub fn build_profile_units(
                      top: &TreeEntry,
                      accums: &mut Vec<Accum>,
                      attributed: &mut HashSet<(&'static str, String)>,
-                     residual: &mut ResidualCollector|
+                     residual: &mut ResidualCollector,
+                     unit_policy_blocked: &mut HashSet<usize>|
      -> bool {
         let descendants: &[&TreeEntry] = view
             .children
@@ -929,6 +960,7 @@ pub fn build_profile_units(
         if let Some(_hit) = policy_hit_for_entry(profile_dir, view.dir, top, descendants, policy) {
             let acct = account_subtree(view.snapshot, top, descendants);
             residual.add_protected(root_key, &top.rel_path, acct.files, acct.alloc);
+            unit_policy_blocked.insert(idx);
             return false;
         }
         let acct = account_subtree(view.snapshot, top, descendants);
@@ -970,7 +1002,12 @@ pub fn build_profile_units(
                     let stem = &name[..name.len() - 5];
                     if let Some((crate_name, hash, rest)) = split_hashed(stem) {
                         if rest.is_empty() {
-                            if let Some(idx) = find_unit(hash, crate_name) {
+                            if let Some(idx) = find_unit(hash, crate_name, &unit_policy_blocked)
+                                .or_else(|| {
+                                    raw_stem_strip_lib(stem)
+                                        .and_then(|b| find_unit(hash, b, &unit_policy_blocked))
+                                })
+                            {
                                 let descendants: &[&TreeEntry] =
                                     view.children.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
                                 if validate_dsym_subtree(name, descendants).is_ok() {
@@ -982,6 +1019,7 @@ pub fn build_profile_units(
                                         &mut accums,
                                         &mut attributed,
                                         &mut residual,
+                                        &mut unit_policy_blocked,
                                     ) {
                                         continue;
                                     }
@@ -1027,14 +1065,13 @@ pub fn build_profile_units(
                         continue;
                     }
                     Some(RcguName::Dot { krate, hash }) => {
-                        let unit = find_unit(&hash, &krate);
+                        let unit = find_unit(&hash, &krate, &unit_policy_blocked);
                         let object_ok = unit.is_some()
                             && (inc_inodes
                                 .map(|s| s.contains(&(top.dev, top.ino)))
                                 .unwrap_or(false)
                                 || is_valid_object_header(&view.dir.join(name), top));
                         if let (Some(idx), true) = (unit, object_ok) {
-                            let descendants: &[&TreeEntry] = &[];
                             if !attribute(
                                 idx,
                                 "deps",
@@ -1043,17 +1080,18 @@ pub fn build_profile_units(
                                 &mut accums,
                                 &mut attributed,
                                 &mut residual,
+                                &mut unit_policy_blocked,
                             ) {
                                 // policy-protected: already recorded
                             }
-                            let _ = descendants;
                             continue;
                         }
                         rcgu_unverified.push((name.to_string(), "deps", top.blocks * 512));
+                        residual.add_unknown("deps", "未通过校验的增量对象", 1, top.blocks * 512);
                         continue;
                     }
                     Some(RcguName::Legacy { krate, hash }) => {
-                        let unit = find_unit(&hash, &krate);
+                        let unit = find_unit(&hash, &krate, &unit_policy_blocked);
                         let object_ok =
                             unit.is_some() && is_valid_object_header(&view.dir.join(name), top);
                         if let (Some(idx), true) = (unit, object_ok) {
@@ -1065,14 +1103,17 @@ pub fn build_profile_units(
                                 &mut accums,
                                 &mut attributed,
                                 &mut residual,
+                                &mut unit_policy_blocked,
                             );
                             continue;
                         }
                         rcgu_unverified.push((name.to_string(), "deps", top.blocks * 512));
+                        residual.add_unknown("deps", "未通过校验的增量对象", 1, top.blocks * 512);
                         continue;
                     }
                     None => {
                         rcgu_unverified.push((name.to_string(), "deps", top.blocks * 512));
+                        residual.add_unknown("deps", "未通过校验的增量对象", 1, top.blocks * 512);
                         continue;
                     }
                 }
@@ -1084,7 +1125,7 @@ pub fn build_profile_units(
                     } else {
                         raw_name
                     };
-                    if let Some(idx) = find_unit(hash, base) {
+                    if let Some(idx) = find_unit(hash, base, &unit_policy_blocked) {
                         attribute(
                             idx,
                             "deps",
@@ -1093,11 +1134,29 @@ pub fn build_profile_units(
                             &mut accums,
                             &mut attributed,
                             &mut residual,
+                            &mut unit_policy_blocked,
                         );
                         continue;
                     }
                     let acct = account_subtree(view.snapshot, top, &[]);
-                    residual.add_unknown("deps", "哈希未匹配 .fingerprint", acct.files, acct.alloc);
+                    if matching_unit(hash, base)
+                        .map(|i| unit_policy_blocked.contains(&i))
+                        .unwrap_or(false)
+                    {
+                        residual.add_protected(
+                            "deps",
+                            "所属构建单元命中保护规则",
+                            acct.files,
+                            acct.alloc,
+                        );
+                    } else {
+                        residual.add_unknown(
+                            "deps",
+                            "哈希未匹配 .fingerprint",
+                            acct.files,
+                            acct.alloc,
+                        );
+                    }
                     continue;
                 }
                 let acct = account_subtree(view.snapshot, top, &[]);
@@ -1126,6 +1185,7 @@ pub fn build_profile_units(
                 loose_groups.entry(krate).or_default().push(ti);
             } else {
                 rcgu_unverified.push((top.rel_path.clone(), "deps", top.blocks * 512));
+                residual.add_unknown("deps", "未通过校验的增量对象", 1, top.blocks * 512);
             }
         }
         for (krate, top_indices) in loose_groups {
@@ -1192,6 +1252,39 @@ pub fn build_profile_units(
 
     // ---- build-script output directories ----
     if let Some(view) = &build_view_opt {
+        // Pre-pass: a package whose build-script directory fails structural or
+        // policy validation keeps BOTH coupled build-script units (and their
+        // `.fingerprint` dirs) protected, and the residual accounting includes
+        // every kept directory.
+        for top in &view.top {
+            let name = top.rel_path.as_str();
+            if top.kind != "dir" {
+                continue;
+            }
+            let Some((pkg, hash, rest)) = split_hashed(name) else {
+                continue;
+            };
+            if !rest.is_empty() {
+                continue;
+            }
+            let Some(&idx) = by_hash.get(hash) else {
+                continue;
+            };
+            let u = &fp_units[idx];
+            let build_unit =
+                u.kinds.contains("build-script") || u.kinds.contains("run-build-script");
+            if !build_unit || norm_ident(pkg) != norm_ident(&u.base) {
+                continue;
+            }
+            let descendants: &[&TreeEntry] =
+                view.children.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
+            let bad_structure = validate_build_subtree(view.dir, name, descendants).is_err();
+            let policy_hit =
+                policy_hit_for_entry(profile_dir, view.dir, top, descendants, policy).is_some();
+            if bad_structure || policy_hit {
+                blocked_build_packages.insert(norm_ident(&u.base));
+            }
+        }
         for top in &view.top {
             if cancelled() {
                 return out;
@@ -1223,8 +1316,27 @@ pub fn build_profile_units(
                 residual.add_unknown("build", "无法归属的构建目录", acct.files, acct.alloc);
                 continue;
             };
-            if let Err(_reason) = validate_build_subtree(view.dir, name, descendants) {
-                let acct = account_subtree(view.snapshot, top, descendants);
+            let acct = account_subtree(view.snapshot, top, descendants);
+            if blocked_build_packages.contains(&norm_ident(&fp_units[idx].base)) {
+                let label = if policy_hit_for_entry(profile_dir, view.dir, top, descendants, policy)
+                    .is_some()
+                {
+                    residual.add_protected(
+                        "build",
+                        "构建脚本输出命中保护规则",
+                        acct.files,
+                        acct.alloc,
+                    );
+                    continue;
+                } else if validate_build_subtree(view.dir, name, descendants).is_err() {
+                    "符号链接越界的构建目录"
+                } else {
+                    "耦合保护构建目录"
+                };
+                residual.add_unknown("build", label, acct.files, acct.alloc);
+                continue;
+            }
+            if validate_build_subtree(view.dir, name, descendants).is_err() {
                 residual.add_unknown("build", "符号链接越界的构建目录", acct.files, acct.alloc);
                 blocked_build_packages.insert(norm_ident(&fp_units[idx].base));
                 continue;
@@ -1237,11 +1349,63 @@ pub fn build_profile_units(
                 &mut accums,
                 &mut attributed,
                 &mut residual,
+                &mut unit_policy_blocked,
             ) {
-                // Policy-blocked build dir stays on disk: the sibling
-                // build-script unit of the same package must stay too (Cargo
-                // reruns the script into the retained OUT_DIR otherwise).
                 blocked_build_packages.insert(norm_ident(&fp_units[idx].base));
+            }
+        }
+    }
+
+    // Convert any unit blocked mid-pass by a policy hit (e.g. one protected
+    // deps artifact) into protected residual for ALL of its attributed entries
+    // so cleanup is atomic per unit and residual accounting is complete.
+    let dynamic_blocked: Vec<usize> = unit_policy_blocked
+        .iter()
+        .copied()
+        .filter(|idx| !accums[*idx].entries.is_empty())
+        .collect();
+    for idx in dynamic_blocked {
+        let entries = std::mem::take(&mut accums[idx].entries);
+        accums[idx].alloc = 0;
+        accums[idx].reclaim = 0;
+        accums[idx].shared = 0;
+        accums[idx].files = 0;
+        accums[idx].newest = None;
+        for e in entries {
+            attributed.remove(&(root_key_static(&e.root), e.rel_path.clone()));
+            if let Some((root, dir, snapshot)) = roots
+                .iter()
+                .find(|(k, _, _)| k == &e.root)
+                .map(|r| (r.0.clone(), r.1.clone(), r.2.clone()))
+            {
+                let top_entry = snapshot
+                    .entries
+                    .iter()
+                    .find(|te| te.rel_path == e.rel_path && !te.rel_path.contains('/'));
+                let descendants: Vec<&TreeEntry> = snapshot
+                    .entries
+                    .iter()
+                    .filter(|te| te.rel_path.starts_with(&format!("{}/", e.rel_path)))
+                    .collect();
+                if let Some(top_entry) = top_entry {
+                    let acct = account_subtree(&snapshot, top_entry, &descendants);
+                    residual.add_protected(
+                        root_key_static(&root),
+                        &e.rel_path,
+                        acct.files,
+                        acct.alloc,
+                    );
+                } else {
+                    residual.add_protected(
+                        root_key_static(&root),
+                        &e.rel_path,
+                        1,
+                        e.blocks.saturating_mul(512),
+                    );
+                }
+                let _ = dir;
+            } else {
+                residual.add_protected("deps", &e.rel_path, 1, e.blocks.saturating_mul(512));
             }
         }
     }
@@ -1339,7 +1503,7 @@ pub fn build_profile_units(
             }
         }
     }
-    let _ = rcgu_unverified;
+    let _ = &rcgu_unverified;
 
     // ---- assemble units from accums ----
     for (idx, u) in fp_units.iter().enumerate() {
@@ -1453,14 +1617,6 @@ pub fn build_profile_units(
             "保留受保护内容 {} 个（{}）",
             residual.protected_files,
             human_bytes(residual.protected_bytes)
-        ));
-    }
-    if !rcgu_unverified.is_empty() {
-        let bytes: u64 = rcgu_unverified.iter().map(|(_, _, b)| *b).sum();
-        reason_lines.push(format!(
-            "保留未通过对象内部标识校验的增量对象 {} 个（{}）",
-            rcgu_unverified.len(),
-            human_bytes(bytes)
         ));
     }
     out.reasons = reason_lines;
@@ -1673,6 +1829,64 @@ mod tests {
         assert!(is_relocatable_object_header(&e));
         e[16..18].copy_from_slice(&2u16.to_le_bytes());
         assert!(!is_relocatable_object_header(&e));
+    }
+
+    fn te(rel: &str, kind: &str) -> TreeEntry {
+        TreeEntry {
+            rel_path: rel.to_string(),
+            kind: kind.to_string(),
+            dev: 1,
+            ino: 1,
+            size: 1,
+            mtime_ns: 1,
+            nlink: 1,
+            blocks: 1,
+        }
+    }
+
+    #[test]
+    fn dsym_subtree_validation_positive_and_negative() {
+        let top = "libfoo-0123456789abcdef.dSYM";
+        let stem = "libfoo-0123456789abcdef";
+        let ok: Vec<TreeEntry> = vec![
+            te(&format!("{top}/Contents"), "dir"),
+            te(&format!("{top}/Contents/Info.plist"), "file"),
+            te(&format!("{top}/Contents/Resources"), "dir"),
+            te(&format!("{top}/Contents/Resources/DWARF"), "dir"),
+            te(&format!("{top}/Contents/Resources/DWARF/{stem}"), "file"),
+            te(&format!("{top}/Contents/Resources/Relocations"), "dir"),
+            te(
+                &format!("{top}/Contents/Resources/Relocations/aarch64"),
+                "dir",
+            ),
+            te(
+                &format!("{top}/Contents/Resources/Relocations/aarch64/{stem}.yml"),
+                "file",
+            ),
+        ];
+        let refs: Vec<&TreeEntry> = ok.iter().collect();
+        assert!(validate_dsym_subtree(top, &refs).is_ok());
+        // symlink inside dSYM is rejected
+        let mut bad = ok.clone();
+        bad.push(te(&format!("{top}/Contents/evil-link"), "symlink"));
+        let refs: Vec<&TreeEntry> = bad.iter().collect();
+        assert!(validate_dsym_subtree(top, &refs).is_err());
+        // unknown file is rejected
+        let mut bad2 = ok.clone();
+        bad2.push(te(&format!("{top}/Contents/Resources/user.txt"), "file"));
+        let refs: Vec<&TreeEntry> = bad2.iter().collect();
+        assert!(validate_dsym_subtree(top, &refs).is_err());
+        // missing DWARF file is rejected
+        let partial: Vec<TreeEntry> = ok
+            .iter()
+            .filter(|e| !e.rel_path.contains("/DWARF/"))
+            .cloned()
+            .collect();
+        let refs: Vec<&TreeEntry> = partial.iter().collect();
+        assert!(validate_dsym_subtree(top, &refs).is_err());
+        // lib-prefixed dSYM stem maps to the bare target name
+        assert_eq!(raw_stem_strip_lib(top), Some("foo"));
+        assert_eq!(raw_stem_strip_lib("foo-0123456789abcdef.dSYM"), None);
     }
 
     #[test]
