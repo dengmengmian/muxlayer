@@ -1,0 +1,396 @@
+//! R7 — unified scan scope IPC: volume discovery, scope resolution/persistence,
+//! shared snapshot status and incremental refresh. All validation is
+//! backend-authoritative; the frontend never passes raw roots as authorization.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::errors::AppError;
+
+use muxlayer_cleanup::scope::{
+    discover_volumes, resolve_scope, ResolvedScope, ScanScope, ScanScopeKind, VolumeView,
+};
+use muxlayer_cleanup::snapshot::{
+    incremental_refresh, validate_snapshot, IncrementalRefreshStats, ScanCounters, ScanSnapshotMeta,
+};
+
+use super::manager::CleanupManager;
+use super::shared::{CleanupShared, SharedScanSnapshot};
+use super::store::CleanupSettings;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeInfoView {
+    pub scope: ScanScope,
+    pub resolved: ResolvedScope,
+    /// True when a saved scope was unusable (deleted dirs/volumes) and the
+    /// backend fell back to Entire Mac.
+    pub fallback_used: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotStatusView {
+    pub loaded: bool,
+    pub meta: Option<ScanSnapshotMeta>,
+    pub valid: bool,
+    pub invalid_reason: Option<String>,
+    pub counters: Option<ScanCounters>,
+    pub resolved: Option<ResolvedScope>,
+    pub record_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncrementalRefreshResult {
+    pub stats: IncrementalRefreshStats,
+    pub meta: ScanSnapshotMeta,
+}
+
+pub fn kind_key(kind: ScanScopeKind) -> &'static str {
+    match kind {
+        ScanScopeKind::EntireMac => "entireMac",
+        ScanScopeKind::Home => "home",
+        ScanScopeKind::Volumes => "volumes",
+        ScanScopeKind::Directories => "directories",
+    }
+}
+
+/// True when this binary was built for isolated acceptance (data dir id set).
+pub fn is_test_build() -> bool {
+    option_env!("MUXLAYER_DATA_DIR_ID")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// Historical / temporary acceptance lab prefixes that must never survive into
+/// a production user profile.
+pub fn is_test_lab_path(value: &str) -> bool {
+    let v = value.trim();
+    v.starts_with("/private/tmp/muxlayer-cleanup-")
+        || v.starts_with("/tmp/muxlayer-cleanup-")
+        || v.starts_with("/tmp/r3-")
+        || v.starts_with("/private/tmp/r3-")
+}
+
+fn valid_existing_dir(value: &str) -> bool {
+    let p = std::path::Path::new(value);
+    p.is_absolute() && p != std::path::Path::new("/") && !is_test_lab_path(value) && p.is_dir()
+}
+
+/// Production-only migration: drop known test-lab / nonexistent entries from
+/// settings in memory. Valid user entries are preserved; isolated test builds
+/// keep their lab paths untouched.
+pub fn sanitize_settings(settings: &mut CleanupSettings) {
+    if is_test_build() {
+        return;
+    }
+    settings.dev_roots.retain(|r| valid_existing_dir(r));
+    settings.app_extra_dirs.retain(|r| valid_existing_dir(r));
+    if settings.scan_scope_json.len() > 100_000 {
+        settings.scan_scope_json.clear();
+    }
+    if is_test_lab_path(&settings.scan_scope_json) {
+        // Scope JSON contains a test-lab path string somewhere.
+        settings.scan_scope_json.clear();
+    }
+}
+
+/// Production-only migration for user path/exclude protection rules that
+/// reference a deleted test lab. Other kinds (pattern/app) are untouched.
+pub fn sanitize_rules(
+    rules: Vec<muxlayer_cleanup::types::ProtectionRule>,
+) -> Vec<muxlayer_cleanup::types::ProtectionRule> {
+    if is_test_build() {
+        return rules;
+    }
+    rules
+        .into_iter()
+        .filter(|r| {
+            if matches!(r.kind.as_str(), "path" | "exclude") {
+                !is_test_lab_path(&r.value)
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+pub fn parse_scope(scope_json: &str) -> Result<ScanScope, AppError> {
+    let raw = scope_json.trim();
+    if raw.is_empty() {
+        return Ok(ScanScope::entire_mac());
+    }
+    serde_json::from_str::<ScanScope>(raw)
+        .map_err(|_| AppError::new("INVALID_INPUT", "扫描范围参数无效"))
+}
+
+pub fn request_scope(
+    scope_json: Option<&str>,
+    legacy_root: Option<&str>,
+) -> Result<ScanScope, AppError> {
+    if let Some(raw) = scope_json {
+        if !raw.trim().is_empty() {
+            return parse_scope(raw);
+        }
+    }
+    if let Some(root) = legacy_root {
+        let r = root.trim();
+        if !r.is_empty() {
+            if r == "/" {
+                return Ok(ScanScope::entire_mac());
+            }
+            return Ok(ScanScope::directories(vec![r.to_string()]));
+        }
+    }
+    Ok(ScanScope::entire_mac())
+}
+
+pub fn resolve_for_shared(
+    shared: &CleanupShared,
+    scope: &ScanScope,
+) -> Result<ResolvedScope, AppError> {
+    let rules = shared.load_rules()?;
+    let policy =
+        muxlayer_cleanup::protection::ProtectionPolicy::new(&rules, &shared.extra_protected);
+    resolve_scope(scope, &shared.home, &policy.excluded_paths())
+        .map_err(|e| AppError::new(e.code, e.message))
+}
+
+fn normalize_scope(scope: ScanScope, resolved: &ResolvedScope, fallback: bool) -> ScopeInfoView {
+    let clean_scope = match scope.kind {
+        ScanScopeKind::Directories => ScanScope {
+            kind: ScanScopeKind::Directories,
+            volumes: Vec::new(),
+            directories: resolved.roots_display.clone(),
+            exclusions: scope.exclusions.clone(),
+        },
+        ScanScopeKind::Volumes => ScanScope {
+            kind: ScanScopeKind::Volumes,
+            volumes: resolved.volume_ids.clone(),
+            directories: Vec::new(),
+            exclusions: scope.exclusions.clone(),
+        },
+        _ => ScanScope {
+            kind: scope.kind,
+            volumes: Vec::new(),
+            directories: Vec::new(),
+            exclusions: scope.exclusions.clone(),
+        },
+    };
+    ScopeInfoView {
+        scope: clean_scope,
+        resolved: resolved.clone(),
+        fallback_used: fallback,
+    }
+}
+
+/// Load the saved scope, validate it and fall back to Entire Mac when saved
+/// custom directories/volumes no longer exist. Valid user configuration is
+/// preserved (only invalid entries are dropped from the returned scope).
+pub fn scope_get(shared: &CleanupShared) -> Result<ScopeInfoView, AppError> {
+    let settings = shared.load_settings()?;
+    let scope = if settings.scan_scope_json.trim().is_empty() {
+        ScanScope::entire_mac()
+    } else {
+        match parse_scope(&settings.scan_scope_json) {
+            Ok(s) => s,
+            Err(_) => ScanScope::entire_mac(),
+        }
+    };
+    match resolve_for_shared(shared, &scope) {
+        Ok(resolved) => Ok(normalize_scope(scope, &resolved, false)),
+        Err(_) => {
+            let fallback = ScanScope::entire_mac();
+            let resolved = resolve_for_shared(shared, &fallback)?;
+            Ok(normalize_scope(fallback, &resolved, true))
+        }
+    }
+}
+
+pub fn scope_set(
+    manager: &Arc<CleanupManager>,
+    scope_json: &str,
+) -> Result<ScopeInfoView, AppError> {
+    let shared = &manager.shared;
+    let scope = parse_scope(scope_json)?;
+    let resolved = resolve_for_shared(shared, &scope)?;
+    let view = normalize_scope(scope, &resolved, false);
+    let serialized = serde_json::to_string(&view.scope)
+        .map_err(|e| AppError::internal(format!("序列化失败：{e}")))?;
+    let mut settings = shared.load_settings()?;
+    if settings.scan_scope_json != serialized {
+        let old_fp = shared
+            .scan_snapshot
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.resolved.fingerprint.clone()));
+        settings.scan_scope_json = serialized;
+        shared.with_conn(|c| super::store::save_settings(c, &settings))?;
+        shared.clear_scan_snapshot();
+        if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
+            shared.bump_generation();
+        }
+    }
+    Ok(view)
+}
+
+pub fn scope_resolve(shared: &CleanupShared, scope_json: &str) -> Result<ResolvedScope, AppError> {
+    let scope = parse_scope(scope_json)?;
+    resolve_for_shared(shared, &scope)
+}
+
+pub fn volumes() -> Vec<VolumeView> {
+    discover_volumes()
+}
+
+pub fn snapshot_status(shared: &CleanupShared) -> SnapshotStatusView {
+    let current = shared.scan_snapshot.lock().ok().and_then(|g| g.clone());
+    let Some(cur) = current else {
+        return SnapshotStatusView {
+            loaded: false,
+            meta: None,
+            valid: false,
+            invalid_reason: Some("no_snapshot".to_string()),
+            counters: None,
+            resolved: None,
+            record_count: 0,
+        };
+    };
+    let gen = shared.generation();
+    let invalid = validate_snapshot(
+        &cur.snapshot,
+        &cur.resolved.fingerprint,
+        &cur.resolved.roots,
+        &cur.resolved.volume_ids,
+        gen,
+    )
+    .err()
+    .map(|s| s.to_string());
+    if cur.generation != gen && invalid.is_none() {
+        return SnapshotStatusView {
+            loaded: true,
+            meta: Some(cur.snapshot.meta.clone()),
+            valid: false,
+            invalid_reason: Some("GENERATION_STALE".to_string()),
+            counters: Some(cur.snapshot.coverage_from_meta().counters),
+            resolved: Some(cur.resolved.clone()),
+            record_count: cur.snapshot.live_file_count() as u64,
+        };
+    }
+    SnapshotStatusView {
+        loaded: true,
+        meta: Some(cur.snapshot.meta.clone()),
+        valid: invalid.is_none(),
+        invalid_reason: invalid,
+        counters: Some(cur.snapshot.coverage_from_meta().counters),
+        resolved: Some(cur.resolved.clone()),
+        record_count: cur.snapshot.live_file_count() as u64,
+    }
+}
+
+pub fn incremental_refresh_scope(
+    manager: &Arc<CleanupManager>,
+) -> Result<IncrementalRefreshResult, AppError> {
+    let shared = &manager.shared;
+    let cur = shared
+        .scan_snapshot
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无可用扫描快照，请先完成一次磁盘分析"))?;
+    if shared.is_stale(cur.generation) {
+        return Err(AppError::new("PLAN_EXPIRED", "扫描快照已过期，请重新扫描"));
+    }
+    let mut snap = (*cur.snapshot).clone();
+    let exclusions: Vec<PathBuf> = cur.resolved.exclusions.iter().map(PathBuf::from).collect();
+    let stats = incremental_refresh(&mut snap, &exclusions, Some(shared.home.as_path()), &|| {
+        false
+    })
+    .map_err(|e| AppError::new("REFRESH_FAILED", e))?;
+    let meta = snap.meta.clone();
+    let new_cur = Arc::new(SharedScanSnapshot {
+        snapshot: Arc::new(snap),
+        resolved: cur.resolved.clone(),
+        generation: cur.generation,
+    });
+    if let Ok(mut g) = shared.scan_snapshot.lock() {
+        *g = Some(new_cur);
+    }
+    // Derived module views were computed from the previous snapshot; mark
+    // them unavailable for reuse by clearing their cached results lazily on
+    // next scan. Existing displayed results are not silently mutated.
+    Ok(IncrementalRefreshResult { stats, meta })
+}
+
+pub fn coverage_apply_scope(
+    cov: &mut muxlayer_cleanup::snapshot::ScanCoverage,
+    resolved: &ResolvedScope,
+) {
+    cov.scope_kind = kind_key(resolved.kind).to_string();
+    cov.scope_label_key = resolved.label_key.clone();
+    cov.scope_fingerprint = resolved.fingerprint.clone();
+    cov.roots_scanned = resolved.roots.clone();
+    cov.roots_display = resolved.roots_display.clone();
+    cov.volume_ids = resolved.volume_ids.clone();
+    cov.volumes_discovered = discover_volumes().len() as u32;
+    cov.volumes_scanned = resolved.volume_ids.len() as u32;
+    cov.skipped_volumes = resolved
+        .skipped_volumes
+        .iter()
+        .map(|v| {
+            format!(
+                "{}:{}",
+                v.mount_point,
+                v.skip_reason.as_deref().unwrap_or("not_selectable")
+            )
+        })
+        .collect();
+    cov.exclusions = resolved.exclusions.clone();
+}
+
+/// Store a completed disk scan's shared snapshot when it is usable for reuse.
+pub fn store_shared_snapshot(
+    shared: &CleanupShared,
+    snapshot: muxlayer_cleanup::snapshot::ScanSnapshot,
+    resolved: &ResolvedScope,
+    generation: u64,
+) {
+    let cur = Arc::new(SharedScanSnapshot {
+        snapshot: Arc::new(snapshot),
+        resolved: resolved.clone(),
+        generation,
+    });
+    if let Ok(mut g) = shared.scan_snapshot.lock() {
+        *g = Some(cur);
+    }
+}
+
+/// Reusable snapshot candidate for large/dupes when the resolved scope matches.
+pub fn reusable_snapshot(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    generation: u64,
+    min_size_bytes: u64,
+) -> Result<Option<Arc<SharedScanSnapshot>>, &'static str> {
+    let cur = shared.scan_snapshot.lock().ok().and_then(|g| g.clone());
+    let Some(cur) = cur else {
+        return Ok(None);
+    };
+    if cur.snapshot.meta.min_recorded_size_bytes > min_size_bytes {
+        // Snapshot did not record files below its collection floor.
+        return Err("SNAPSHOT_COVERAGE_INSUFFICIENT");
+    }
+    match validate_snapshot(
+        &cur.snapshot,
+        &resolved.fingerprint,
+        &resolved.roots,
+        &resolved.volume_ids,
+        generation,
+    ) {
+        Ok(()) => Ok(Some(cur)),
+        Err(reason) => Err(reason),
+    }
+}

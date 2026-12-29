@@ -3375,9 +3375,9 @@ async cleanupDiskState() : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
-async cleanupDiskScanStart(root: string | null) : Promise<Result<string, AppError>> {
+async cleanupDiskScanStart(root: string | null, scopeJson: string | null) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("cleanup_disk_scan_start", { root }) };
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_disk_scan_start", { root, scopeJson }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3407,9 +3407,9 @@ async cleanupDiskRefresh(nodeId: number, sort: string | null) : Promise<Result<s
     else return { status: "error", error: e  as any };
 }
 },
-async cleanupLargeScanStart(roots: string[], minSizeMb: number | null) : Promise<Result<string, AppError>> {
+async cleanupLargeScanStart(roots: string[], minSizeMb: number | null, scopeJson: string | null) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("cleanup_large_scan_start", { roots, minSizeMb }) };
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_large_scan_start", { roots, minSizeMb, scopeJson }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3455,9 +3455,9 @@ async cleanupLargeAddExclusion(path: string) : Promise<Result<string, AppError>>
     else return { status: "error", error: e  as any };
 }
 },
-async cleanupDupesScanStart(roots: string[], minSizeMb: number | null) : Promise<Result<string, AppError>> {
+async cleanupDupesScanStart(roots: string[], minSizeMb: number | null, scopeJson: string | null) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("cleanup_dupes_scan_start", { roots, minSizeMb }) };
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_dupes_scan_start", { roots, minSizeMb, scopeJson }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3594,6 +3594,62 @@ async cleanupOpenPath(path: string) : Promise<Result<boolean, AppError>> {
 async cleanupQuicklook(path: string) : Promise<Result<boolean, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_quicklook", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeVolumes() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_volumes") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeGet() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_get") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeSet(scopeJson: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_set", { scopeJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeResolve(scopeJson: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_resolve", { scopeJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeSnapshotStatus() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_snapshot_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupScopeIncrementalRefresh() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_scope_incremental_refresh") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupOpenFullDiskAccessSettings() : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_open_full_disk_access_settings") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

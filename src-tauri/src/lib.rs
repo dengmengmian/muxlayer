@@ -583,6 +583,13 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_overview,
             commands::cleanup_open_path,
             commands::cleanup_quicklook,
+            commands::cleanup_scope_volumes,
+            commands::cleanup_scope_get,
+            commands::cleanup_scope_set,
+            commands::cleanup_scope_resolve,
+            commands::cleanup_scope_snapshot_status,
+            commands::cleanup_scope_incremental_refresh,
+            commands::cleanup_open_full_disk_access_settings,
         ])
         // tauri-specta removes the placeholder Channel type when registering events.
         .events(collect_events![

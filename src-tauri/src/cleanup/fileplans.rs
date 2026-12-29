@@ -317,7 +317,9 @@ pub fn create_file_plan(
     }
     shared.ensure_quarantine_root()?;
     let settings = shared.load_settings()?;
-    let policy = shared.policy_now();
+    // R7: a failed protection-rule read must abort plan creation, never fall
+    // back to an empty rule set that silently drops user protections.
+    let policy = shared.try_policy_now()?;
     let mut items: Vec<FilePlanItem> = Vec::with_capacity(specs.len());
     let mut seen_paths: HashSet<String> = HashSet::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -335,7 +337,21 @@ pub fn create_file_plan(
         }
         match spec.mode.as_str() {
             "quarantine" => {
+                // Conservative special-path guard: a lossy U+FFFD path could
+                // collide with a real file using that literal character.
+                if spec.path.contains('\u{FFFD}') || spec.path.contains('\0') {
+                    return Err(AppError::new(
+                        "SPECIAL_PATH_UNSUPPORTED",
+                        "路径包含无法可靠表示的字符，已拒绝清理操作",
+                    ));
+                }
                 let path = Path::new(&spec.path);
+                if path.to_str().is_none() {
+                    return Err(AppError::new(
+                        "SPECIAL_PATH_UNSUPPORTED",
+                        "路径不是有效的 UTF-8，已拒绝清理操作",
+                    ));
+                }
                 let norm = muxlayer_cleanup::fs_safety::normalize_absolute(path)
                     .map_err(|m| AppError::new("INVALID_INPUT", m))?;
                 if norm == Path::new("/") {
@@ -679,7 +695,8 @@ fn run_file_plan(
     let shared = &manager.shared;
     let cancel_fn = || cancel.load(Ordering::SeqCst);
     let before_avail = volume_available_bytes(&shared.quarantine_root);
-    let policy = shared.policy_now();
+    let policy_load = shared.try_policy_now();
+    let policy_ref = policy_load.as_ref().ok();
     let total = plan.items.len();
     let mut outcomes: Vec<FilePlanOutcome> = Vec::with_capacity(total);
     let mut cancelled = false;
@@ -692,6 +709,7 @@ fn run_file_plan(
         copy_errors: HashMap<String, String>,
     }
     let mut groups: HashMap<String, GroupState> = HashMap::new();
+    let history_item_errors: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
 
     let item_outcome = |seq: usize,
                         item: &FilePlanItem,
@@ -704,7 +722,7 @@ fn run_file_plan(
                         entry_id: Option<&str>|
      -> FilePlanOutcome {
         if let Ok(conn) = shared.db.get() {
-            let _ = store::update_file_history_item(
+            if let Err(e) = store::update_file_history_item(
                 &conn,
                 &plan.id,
                 seq,
@@ -724,7 +742,11 @@ fn run_file_plan(
                     reason_code: code.map(|s| s.to_string()),
                     reason: reason.map(|s| s.to_string()),
                 },
-            );
+            ) {
+                history_item_errors
+                    .borrow_mut()
+                    .push(format!("历史明细写入失败：{}", e.message));
+            }
         }
         FilePlanOutcome {
             seq,
@@ -762,8 +784,33 @@ fn run_file_plan(
             continue;
         }
         if let Ok(conn) = shared.db.get() {
-            let _ = store::mark_file_history_item_running(&conn, &plan.id, seq);
+            if let Err(e) = store::mark_file_history_item_running(&conn, &plan.id, seq) {
+                history_item_errors
+                    .borrow_mut()
+                    .push(format!("历史明细状态写入失败：{}", e.message));
+            }
         }
+        // R7: if protection rules could not be read, abort every item instead
+        // of proceeding with an empty policy.
+        let Some(policy) = policy_ref else {
+            let msg = policy_load
+                .as_ref()
+                .err()
+                .map(|e| e.message.clone())
+                .unwrap_or_else(|| "保护规则不可用".to_string());
+            outcomes.push(item_outcome(
+                seq,
+                item,
+                "failed",
+                0,
+                0,
+                0,
+                Some("PROTECTION_UNAVAILABLE"),
+                Some(&format!("保护规则读取失败，已中止执行：{msg}")),
+                None,
+            ));
+            continue;
+        };
         // --- protection / exclusion re-check ---
         // Purge only deletes already-quarantined copies inside the app's own
         // quarantine root; the original path may legitimately sit under the
@@ -950,14 +997,17 @@ fn run_file_plan(
         }
         match item.mode.as_str() {
             "quarantine" => {
-                // Duplicate groups: re-verify the keep copy immediately before
-                // every single move, not just on the first item of the group,
-                // so an externally changed/deleted keep can never make this
-                // copy the last unverified copy.
+                // Duplicate groups: the keep copy was fully SHA-verified once
+                // when the group state was initialized. Before each move only
+                // re-check its cheap identity (dev/ino/size/mtime/blocks); a
+                // full re-hash happens only if that identity changed.
                 if let (Some(group_id), Some(keep)) =
                     (item.group_id.as_deref(), item.group_keep.as_ref())
                 {
-                    if let Err(e) = verify_duplicate_keep(keep, &cancel_fn) {
+                    if let Err(present_err) = verify_duplicate_keep_present(keep) {
+                        let e = verify_duplicate_keep(keep, &cancel_fn)
+                            .err()
+                            .unwrap_or(present_err);
                         if let Some(gs) = groups.get_mut(group_id) {
                             gs.keep_ok = false;
                             gs.keep_error = Some(e.clone());
@@ -1038,18 +1088,6 @@ fn run_file_plan(
                     &item.target,
                 ) {
                     Ok(moved) => {
-                        let _ = shared.with_conn(|c| {
-                            store::quarantine_mark_quarantined(
-                                c,
-                                &entry_id,
-                                &moved.quarantine_path,
-                                moved.dev as i64,
-                                moved.ino as i64,
-                                moved.allocated_bytes as i64,
-                                moved.logical_bytes as i64,
-                                moved.files as i64,
-                            )
-                        });
                         // Duplicate groups: stop the rest of the group if the
                         // keep copy vanished or changed while we moved a copy.
                         if let (Some(group_id), Some(keep)) =
@@ -1062,23 +1100,77 @@ fn run_file_plan(
                                 }
                             }
                         }
-                        outcomes.push(item_outcome(
-                            seq,
-                            item,
-                            "completed",
-                            0,
-                            moved.allocated_bytes,
-                            moved.files,
-                            Some("QUARANTINED"),
-                            Some("已移入隔离区（尚未释放空间，可在隔离区恢复）"),
-                            Some(&entry_id),
-                        ));
+                        let mark = shared.with_conn(|c| {
+                            store::quarantine_mark_quarantined(
+                                c,
+                                &entry_id,
+                                &moved.quarantine_path,
+                                moved.dev as i64,
+                                moved.ino as i64,
+                                moved.allocated_bytes as i64,
+                                moved.logical_bytes as i64,
+                                moved.files as i64,
+                            )
+                        });
+                        if let Err(e) = mark {
+                            // File is safely in quarantine but its journal state
+                            // could not be persisted: never report success.
+                            let _ = shared.with_conn(|c| {
+                                store::quarantine_mark_state(
+                                    c,
+                                    &entry_id,
+                                    "recovery_required",
+                                    Some(&format!("隔离状态写入失败：{}", e.message)),
+                                )
+                            });
+                            outcomes.push(item_outcome(
+                                seq,
+                                item,
+                                "failed",
+                                0,
+                                moved.allocated_bytes,
+                                moved.files,
+                                Some("QUARANTINE_STATE_WRITE_FAILED"),
+                                Some(&format!(
+                                    "文件已移入隔离区，但隔离记录状态写入失败，需重启对账：{}",
+                                    e.message
+                                )),
+                                Some(&entry_id),
+                            ));
+                        } else {
+                            outcomes.push(item_outcome(
+                                seq,
+                                item,
+                                "completed",
+                                0,
+                                moved.allocated_bytes,
+                                moved.files,
+                                Some("QUARANTINED"),
+                                Some("已移入隔离区（尚未释放空间，可在隔离区恢复）"),
+                                Some(&entry_id),
+                            ));
+                        }
                     }
                     Err(e) => {
                         let (status, code, reason) = map_move_error(e.kind, &e.message);
-                        let _ = shared.with_conn(|c| {
-                            store::quarantine_mark_state(c, &entry_id, "failed", Some(&e.message))
-                        });
+                        let mark_err = shared
+                            .with_conn(|c| {
+                                store::quarantine_mark_state(
+                                    c,
+                                    &entry_id,
+                                    "failed",
+                                    Some(&e.message),
+                                )
+                            })
+                            .err();
+                        let reason_text = match mark_err {
+                            Some(me) => Some(format!(
+                                "{}；状态写入失败：{}",
+                                reason.as_deref().unwrap_or(&e.message),
+                                me.message
+                            )),
+                            None => reason.clone(),
+                        };
                         outcomes.push(item_outcome(
                             seq,
                             item,
@@ -1087,7 +1179,7 @@ fn run_file_plan(
                             0,
                             0,
                             Some(code),
-                            reason.as_deref(),
+                            reason_text.as_deref(),
                             Some(&entry_id),
                         ));
                     }
@@ -1180,28 +1272,53 @@ fn run_file_plan(
                 ) {
                     Ok(res) => match res.status {
                         OutcomeStatus::Completed => {
-                            let _ = shared.with_conn(|c| {
-                                store::quarantine_mark_purged(c, entry_id, &now_rfc())
-                            });
                             remove_empty_dirs(
                                 &shared.quarantine_root,
                                 &[&entry.plan_id, &entry.entry_id],
                             );
-                            outcomes.push(item_outcome(
-                                seq,
-                                item,
-                                "completed",
-                                res.freed_bytes,
-                                0,
-                                res.files_deleted,
-                                Some("PURGED"),
-                                Some("已彻底删除，不可恢复"),
-                                Some(entry_id),
-                            ));
+                            let mark = shared.with_conn(|c| {
+                                store::quarantine_mark_purged(c, entry_id, &now_rfc())
+                            });
+                            if let Err(e) = mark {
+                                let _ = shared.with_conn(|c| {
+                                    store::quarantine_mark_state(
+                                        c,
+                                        entry_id,
+                                        "recovery_required",
+                                        Some(&format!("清空完成但记录写入失败：{}", e.message)),
+                                    )
+                                });
+                                outcomes.push(item_outcome(
+                                    seq,
+                                    item,
+                                    "failed",
+                                    res.freed_bytes,
+                                    0,
+                                    res.files_deleted,
+                                    Some("PURGE_STATE_WRITE_FAILED"),
+                                    Some(&format!(
+                                        "内容已删除，但隔离记录状态写入失败，需重启对账：{}",
+                                        e.message
+                                    )),
+                                    Some(entry_id),
+                                ));
+                            } else {
+                                outcomes.push(item_outcome(
+                                    seq,
+                                    item,
+                                    "completed",
+                                    res.freed_bytes,
+                                    0,
+                                    res.files_deleted,
+                                    Some("PURGED"),
+                                    Some("已彻底删除，不可恢复"),
+                                    Some(entry_id),
+                                ));
+                            }
                         }
                         OutcomeStatus::Cancelled => {
                             cancelled = true;
-                            let _ = shared.with_conn(|c| {
+                            let mark = shared.with_conn(|c| {
                                 if res.files_deleted > 0 {
                                     store::quarantine_mark_state(
                                         c,
@@ -1213,6 +1330,7 @@ fn run_file_plan(
                                     store::quarantine_mark_state(c, entry_id, "quarantined", None)
                                 }
                             });
+                            let note = mark.err().map(|e| format!("；状态写入失败：{}", e.message));
                             outcomes.push(item_outcome(
                                 seq,
                                 item,
@@ -1221,12 +1339,15 @@ fn run_file_plan(
                                 0,
                                 res.files_deleted,
                                 Some("CANCELLED"),
-                                Some("已取消，已删除部分不恢复"),
+                                Some(&format!(
+                                    "已取消，已删除部分不恢复{}",
+                                    note.unwrap_or_default()
+                                )),
                                 Some(entry_id),
                             ));
                         }
                         OutcomeStatus::PartiallyCompleted => {
-                            let _ = shared.with_conn(|c| {
+                            let mark = shared.with_conn(|c| {
                                 store::quarantine_mark_state(
                                     c,
                                     entry_id,
@@ -1234,6 +1355,7 @@ fn run_file_plan(
                                     Some("清空过程中部分完成，请检查隔离区"),
                                 )
                             });
+                            let note = mark.err().map(|e| format!("；状态写入失败：{}", e.message));
                             outcomes.push(item_outcome(
                                 seq,
                                 item,
@@ -1242,12 +1364,15 @@ fn run_file_plan(
                                 0,
                                 res.files_deleted,
                                 Some("PARTIAL"),
-                                Some("部分内容未能删除，已保留剩余内容"),
+                                Some(&format!(
+                                    "部分内容未能删除，已保留剩余内容{}",
+                                    note.unwrap_or_default()
+                                )),
                                 Some(entry_id),
                             ));
                         }
                         _ => {
-                            let _ = shared.with_conn(|c| {
+                            let mark = shared.with_conn(|c| {
                                 if res.files_deleted > 0 {
                                     store::quarantine_mark_state(
                                         c,
@@ -1259,6 +1384,7 @@ fn run_file_plan(
                                     store::quarantine_mark_state(c, entry_id, "quarantined", None)
                                 }
                             });
+                            let note = mark.err().map(|e| format!("；状态写入失败：{}", e.message));
                             outcomes.push(item_outcome(
                                 seq,
                                 item,
@@ -1267,22 +1393,30 @@ fn run_file_plan(
                                 0,
                                 res.files_deleted,
                                 Some("PURGE_FAILED"),
-                                res.reason.as_deref(),
+                                Some(&format!(
+                                    "{}{}",
+                                    res.reason.as_deref().unwrap_or("清空失败"),
+                                    note.unwrap_or_default()
+                                )),
                                 Some(entry_id),
                             ));
                         }
                     },
                     Err(e) => {
-                        if e.kind == "changed" {
-                            let _ = shared.with_conn(|c| {
-                                store::quarantine_mark_state(
-                                    c,
-                                    entry_id,
-                                    "recovery_required",
-                                    Some(&e.message),
-                                )
-                            });
-                        }
+                        // Determine the real on-disk state instead of leaving
+                        // the journal stuck in `purging` (invisible to active
+                        // usage/counts): if the quarantine path still exists
+                        // restore `quarantined`; otherwise mark recovery_required.
+                        let q_exists = std::fs::symlink_metadata(&qpath).is_ok();
+                        let next_state = if e.kind == "changed" || !q_exists {
+                            "recovery_required"
+                        } else {
+                            "quarantined"
+                        };
+                        let mark = shared.with_conn(|c| {
+                            store::quarantine_mark_state(c, entry_id, next_state, Some(&e.message))
+                        });
+                        let note = mark.err().map(|e| format!("；状态写入失败：{}", e.message));
                         let (status, code) = match e.kind {
                             "changed" => ("skipped", "ENTRY_CHANGED"),
                             "permission_denied" => ("blocked", "PERMISSION_DENIED"),
@@ -1297,7 +1431,7 @@ fn run_file_plan(
                             0,
                             0,
                             Some(code),
-                            Some(&e.message),
+                            Some(&format!("{}{}", e.message, note.unwrap_or_default())),
                             Some(entry_id),
                         ));
                     }
@@ -1391,21 +1525,27 @@ fn run_file_plan(
         totals.quarantined_bytes as f64 / 1_048_576.0,
         totals.freed_bytes as f64 / 1_048_576.0,
     );
-    let history_error = shared
-        .with_conn(|c| {
-            store::finish_file_history(
-                c,
-                &plan.id,
-                history_status,
-                &now_rfc(),
-                observed,
-                Some(&summary),
-            )
-        })
-        .err()
-        .map(|e| format!("清理历史写入失败：{}", e.message));
+    let mut history_errors: Vec<String> = Vec::new();
+    if let Err(e) = shared.with_conn(|c| {
+        store::finish_file_history(
+            c,
+            &plan.id,
+            history_status,
+            &now_rfc(),
+            observed,
+            Some(&summary),
+        )
+    }) {
+        history_errors.push(format!("清理历史写入失败：{}", e.message));
+    }
+    history_errors.extend(history_item_errors.borrow().iter().cloned());
+    let history_error = if history_errors.is_empty() {
+        None
+    } else {
+        Some(history_errors.join("；"))
+    };
     if let Some(e) = &history_error {
-        eprintln!("[cleanup] finish_file_history failed: {e}");
+        eprintln!("[cleanup] file history state write failed: {e}");
     }
     let result = FilePlanResult {
         plan_id: plan.id.clone(),
@@ -1548,91 +1688,134 @@ pub fn reconcile_quarantine(shared: &CleanupShared) -> Result<(), AppError> {
     let entries = shared.with_conn(store::quarantine_list_all)?;
     for e in entries {
         match e.state.as_str() {
-            "moving" => {
+            "moving" | "failed" => {
                 let orig = lstat_kind(Path::new(&e.original_path));
                 let quar = lstat_kind(Path::new(&e.quarantine_path));
                 match (orig, quar) {
                     (Some(_), None) => {
-                        let _ = shared.with_conn(|c| {
-                            store::quarantine_mark_state(
-                                c,
-                                &e.entry_id,
-                                "failed",
-                                Some("上次移动未完成，原文件保持原样"),
-                            )
-                        });
+                        if e.state == "moving" {
+                            shared.with_conn(|c| {
+                                store::quarantine_mark_state(
+                                    c,
+                                    &e.entry_id,
+                                    "failed",
+                                    Some("上次移动未完成，原文件保持原样"),
+                                )
+                            })?;
+                        }
                     }
-                    (None, Some((_, dev, ino))) => {
-                        if dev == e.dev as u64 && ino == e.ino as u64 {
-                            let _ = shared.with_conn(|c| {
+                    (None, Some((kind, dev, ino))) => {
+                        if dev == e.dev as u64 && ino == e.ino as u64 && kind == e.kind {
+                            shared.with_conn(|c| {
                                 store::quarantine_mark_state(c, &e.entry_id, "quarantined", None)
-                            });
+                            })?;
                         } else {
-                            let _ = shared.with_conn(|c| {
+                            shared.with_conn(|c| {
                                 store::quarantine_mark_state(
                                     c,
                                     &e.entry_id,
                                     "recovery_required",
                                     Some("隔离文件身份与记录不一致"),
                                 )
-                            });
+                            })?;
                         }
                     }
                     (Some(_), Some(_)) => {
-                        let _ = shared.with_conn(|c| {
+                        shared.with_conn(|c| {
                             store::quarantine_mark_state(
                                 c,
                                 &e.entry_id,
                                 "recovery_required",
                                 Some("原路径与隔离区同时存在，需人工检查"),
                             )
-                        });
+                        })?;
                     }
                     (None, None) => {
-                        let _ = shared.with_conn(|c| {
+                        shared.with_conn(|c| {
                             store::quarantine_mark_state(
                                 c,
                                 &e.entry_id,
                                 "recovery_required",
                                 Some("原路径与隔离文件均不存在"),
                             )
-                        });
+                        })?;
+                    }
+                }
+            }
+            "restoring" => {
+                let orig = lstat_kind(Path::new(&e.original_path));
+                let quar = lstat_kind(Path::new(&e.quarantine_path));
+                match (orig, quar) {
+                    (Some((kind, dev, ino)), None)
+                        if dev == e.dev as u64 && ino == e.ino as u64 && kind == e.kind =>
+                    {
+                        shared.with_conn(|c| {
+                            store::quarantine_mark_restored(c, &e.entry_id, &now_rfc())
+                        })?;
+                    }
+                    (None, Some((kind, dev, ino)))
+                        if dev == e.dev as u64 && ino == e.ino as u64 && kind == e.kind =>
+                    {
+                        shared.with_conn(|c| {
+                            store::quarantine_mark_state(c, &e.entry_id, "quarantined", None)
+                        })?;
+                    }
+                    _ => {
+                        shared.with_conn(|c| {
+                            store::quarantine_mark_state(
+                                c,
+                                &e.entry_id,
+                                "recovery_required",
+                                Some("上次恢复未完成，原路径与隔离文件状态需人工检查"),
+                            )
+                        })?;
                     }
                 }
             }
             "quarantined" => match lstat_kind(Path::new(&e.quarantine_path)) {
                 Some((kind, dev, ino)) => {
                     if dev != e.dev as u64 || ino != e.ino as u64 || kind != e.kind {
-                        let _ = shared.with_conn(|c| {
+                        shared.with_conn(|c| {
                             store::quarantine_mark_state(
                                 c,
                                 &e.entry_id,
                                 "recovery_required",
                                 Some("隔离文件身份与记录不一致"),
                             )
-                        });
+                        })?;
                     }
                 }
                 None => {
-                    let _ = shared.with_conn(|c| {
+                    shared.with_conn(|c| {
                         store::quarantine_mark_state(
                             c,
                             &e.entry_id,
                             "recovery_required",
                             Some("隔离文件缺失"),
                         )
-                    });
+                    })?;
                 }
             },
             "purging" => {
-                let _ = shared.with_conn(|c| {
-                    store::quarantine_mark_state(
-                        c,
-                        &e.entry_id,
-                        "recovery_required",
-                        Some("上次清空未完成，需人工检查"),
-                    )
-                });
+                // If the quarantined object is gone, the purge actually
+                // completed before the crash; otherwise require manual review.
+                match lstat_kind(Path::new(&e.quarantine_path)) {
+                    None => {
+                        shared.with_conn(|c| {
+                            store::quarantine_mark_purged(c, &e.entry_id, &now_rfc())
+                        })?;
+                    }
+                    Some(_) => {
+                        shared.with_conn(|c| {
+                            store::quarantine_mark_state(
+                                c,
+                                &e.entry_id,
+                                "recovery_required",
+                                Some("上次清空未完成且隔离文件仍存在，需人工检查"),
+                            )
+                        })?;
+                    }
+                }
             }
             _ => {}
         }
@@ -1736,7 +1919,10 @@ pub fn list_quarantine(
 ) -> Result<QuarantineListView, AppError> {
     let limit = limit.clamp(1, 500);
     let (entries, total_count) = shared.with_conn(|c| {
-        Ok::<_, AppError>((store::quarantine_list_page(c, offset, limit)?, store::quarantine_count(c)?))
+        Ok::<_, AppError>((
+            store::quarantine_list_page(c, offset, limit)?,
+            store::quarantine_count(c)?,
+        ))
     })?;
     let (active_count, active_bytes) = shared.with_conn(store::quarantine_usage)?;
     let auto_purge_days = shared
@@ -1775,6 +1961,7 @@ pub fn restore_entry(
                 "restored" => "该条目已恢复",
                 "purged" => "该条目已彻底删除，无法恢复",
                 "recovery_required" => "该条目需要人工检查，禁止自动恢复",
+                "restoring" => "该条目正在恢复中",
                 _ => "该条目当前状态不可恢复",
             },
         ));
@@ -1803,6 +1990,17 @@ pub fn restore_entry(
     let qpath = PathBuf::from(&entry.quarantine_path);
     let original = PathBuf::from(&entry.original_path);
     let history_id = Uuid::new_v4().to_string();
+    // R7 two-phase restore intent: crash before the rename leaves the entry
+    // in `restoring`; startup reconcile resolves it by checking whether the
+    // original file reappeared with the recorded identity.
+    if let Err(e) =
+        shared.with_conn(|c| store::quarantine_mark_state(c, entry_id, "restoring", None))
+    {
+        return Err(AppError::new(
+            "RESTORE_STATE_WRITE_FAILED",
+            format!("无法写入恢复意图，已取消恢复：{}", e.message),
+        ));
+    }
     match restore_quarantined(
         &shared.quarantine_root,
         &qpath,
@@ -1813,9 +2011,29 @@ pub fn restore_entry(
     ) {
         Ok(moved) => {
             let at = now_rfc();
-            let _ = shared.with_conn(|c| store::quarantine_mark_restored(c, entry_id, &at));
+            if let Err(e) = shared.with_conn(|c| store::quarantine_mark_restored(c, entry_id, &at))
+            {
+                let _ = shared.with_conn(|c| {
+                    store::quarantine_mark_state(
+                        c,
+                        entry_id,
+                        "recovery_required",
+                        Some(&format!("恢复完成但状态写入失败：{}", e.message)),
+                    )
+                });
+                shared.bump_generation();
+                manager.mark_dev_stale();
+                drop(guard);
+                return Err(AppError::new(
+                    "RESTORE_STATE_WRITE_FAILED",
+                    format!(
+                        "文件已恢复到原路径，但隔离记录状态写入失败，需重启对账：{}",
+                        e.message
+                    ),
+                ));
+            }
             remove_empty_dirs(&shared.quarantine_root, &[&entry.plan_id, &entry.entry_id]);
-            let _ = shared.with_conn(|c| {
+            let history_res = shared.with_conn(|c| {
                 store::insert_restore_history(
                     c,
                     &history_id,
@@ -1834,10 +2052,16 @@ pub fn restore_entry(
             shared.bump_generation();
             manager.mark_dev_stale();
             drop(guard);
+            let _ = moved;
+            if let Err(e) = history_res {
+                return Err(AppError::new(
+                    "HISTORY_DB_FAILED",
+                    format!("文件已恢复到原路径，但恢复历史写入失败：{}", e.message),
+                ));
+            }
             let updated = shared
                 .with_conn(|c| store::quarantine_get(c, entry_id))?
                 .ok_or_else(|| AppError::new("NOT_FOUND", "隔离条目不存在"))?;
-            let _ = moved;
             Ok(QuarantineEntryView::from_entry(updated))
         }
         Err(e) => {
@@ -1847,25 +2071,25 @@ pub fn restore_entry(
                     "RESTORE_CONFLICT",
                     "原位置已存在同名文件或目录，未覆盖任何内容；隔离副本已保留".to_string(),
                     "RESTORE_CONFLICT",
-                    None,
+                    Some("quarantined"),
                 ),
                 "cross_volume" => (
                     "CROSS_VOLUME_UNSUPPORTED",
                     "原位置所在卷与隔离区不同，无法安全恢复".to_string(),
                     "CROSS_VOLUME_UNSUPPORTED",
-                    None,
+                    Some("quarantined"),
                 ),
                 "parent_missing" | "parent_forbidden" => (
                     "RESTORE_PARENT_UNAVAILABLE",
                     "原位置的父目录不存在或不允许自动创建".to_string(),
                     "RESTORE_PARENT_UNAVAILABLE",
-                    None,
+                    Some("quarantined"),
                 ),
                 "symlink" | "invalid_path" => (
                     "RESTORE_UNSAFE_PATH",
                     "原位置路径不安全（疑似符号链接或非法路径），已拒绝恢复".to_string(),
                     "RESTORE_UNSAFE_PATH",
-                    None,
+                    Some("quarantined"),
                 ),
                 "changed" => (
                     "ENTRY_CHANGED",
@@ -1877,20 +2101,31 @@ pub fn restore_entry(
                     "PERMISSION_DENIED",
                     "没有权限恢复到此位置".to_string(),
                     "PERMISSION_DENIED",
-                    None,
+                    Some("quarantined"),
+                ),
+                "recovery_required" => (
+                    "RESTORE_VERIFY_FAILED",
+                    "恢复已执行但结果校验失败，需重启对账".to_string(),
+                    "RECOVERY_REQUIRED",
+                    Some("recovery_required"),
                 ),
                 _ => (
                     "RESTORE_FAILED",
                     format!("恢复失败：{}", e.message),
                     "RESTORE_FAILED",
-                    None,
+                    Some("quarantined"),
                 ),
             };
+            let mut state_note = String::new();
             if let Some(st) = state {
-                let _ = shared
-                    .with_conn(|c| store::quarantine_mark_state(c, entry_id, st, Some(&e.message)));
+                if let Err(me) = shared
+                    .with_conn(|c| store::quarantine_mark_state(c, entry_id, st, Some(&e.message)))
+                {
+                    state_note = format!("（状态写入失败：{}）", me.message);
+                }
             }
-            let _ = shared.with_conn(|c| {
+            let mut hist_note = String::new();
+            if let Err(he) = shared.with_conn(|c| {
                 store::insert_restore_history(
                     c,
                     &history_id,
@@ -1906,8 +2141,10 @@ pub fn restore_entry(
                     Some(&format!("恢复失败：{}（{}）", entry.title, history_code)),
                     &at,
                 )
-            });
-            Err(AppError::new(code, msg))
+            }) {
+                hist_note = format!("；历史写入失败：{}", he.message);
+            }
+            Err(AppError::new(code, format!("{msg}{state_note}{hist_note}")))
         }
     }
 }
@@ -2004,7 +2241,7 @@ pub fn purge_trash_explicit(manager: &Arc<CleanupManager>) -> Result<TrashPurgeH
         "cancelled" => "Cancelled",
         _ => "Failed",
     };
-    let _ = shared.with_conn(|c| {
+    let history_res = shared.with_conn(|c| {
         let tx = crate::storage::db::begin_write(c).map_err(AppError::database)?;
         tx.execute(
             "INSERT INTO cleanup_history
@@ -2055,6 +2292,18 @@ pub fn purge_trash_explicit(manager: &Arc<CleanupManager>) -> Result<TrashPurgeH
         tx.commit().map_err(AppError::database)?;
         Ok(())
     });
+    if let Err(e) = history_res {
+        shared.bump_generation();
+        manager.mark_dev_stale();
+        drop(guard);
+        return Err(AppError::new(
+            "HISTORY_DB_FAILED",
+            format!(
+                "废纸篓已清空（永久释放 {} 字节），但清理历史写入失败：{}",
+                result.freed_bytes, e.message
+            ),
+        ));
+    }
     if let Ok(mut slot) = shared.op_cancel.lock() {
         *slot = None;
     }

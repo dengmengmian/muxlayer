@@ -1,0 +1,335 @@
+#![allow(clippy::field_reassign_with_default)]
+//! R7 Tauri-layer regression tests: scope persistence/fallback, production
+//! test-path sanitisation, protection-policy failure, quarantine reconcile
+//! state machine and DB write-error propagation.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use agentgate_lib::cleanup::fileplans::{create_file_plan, reconcile_quarantine, FilePlanItemSpec};
+use agentgate_lib::cleanup::scope_api;
+use agentgate_lib::cleanup::shared::CleanupShared;
+use agentgate_lib::cleanup::store::{self, QuarantineEntry};
+use agentgate_lib::storage::db::DbPool;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn setup_home() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    // HOME must be set before CleanupShared::new (home is canonicalized then).
+    std::env::set_var("HOME", &home);
+    let data = home.join("Library/Application Support/com.mengmian.r7test");
+    (tmp, data)
+}
+
+fn shared_with_db(data: &Path) -> (CleanupShared, DbPool, PathBuf) {
+    let pool = agentgate_lib::storage::db::init_database(&data.to_path_buf()).unwrap();
+    let shared = CleanupShared::new(pool.clone(), data.to_path_buf(), vec![data.to_path_buf()]);
+    (shared, pool, data.join("agentgate.db"))
+}
+
+fn read_only_pool(db_path: &Path) -> DbPool {
+    let manager = r2d2_sqlite::SqliteConnectionManager::file(db_path).with_init(|c| {
+        c.execute_batch("PRAGMA query_only=ON;")?;
+        Ok(())
+    });
+    r2d2::Pool::builder().max_size(2).build(manager).unwrap()
+}
+
+fn qentry(
+    dir: &Path,
+    id: &str,
+    state: &str,
+    original: &Path,
+    quarantine: &Path,
+) -> QuarantineEntry {
+    let meta = fs::symlink_metadata(quarantine)
+        .or_else(|_| fs::symlink_metadata(original))
+        .ok();
+    use std::os::unix::fs::MetadataExt;
+    let (dev, ino, kind) = meta
+        .map(|m| {
+            (
+                m.dev() as i64,
+                m.ino() as i64,
+                if m.is_dir() { "dir" } else { "file" },
+            )
+        })
+        .unwrap_or((0, 0, "file"));
+    QuarantineEntry {
+        entry_id: id.to_string(),
+        plan_id: "plan-r7".to_string(),
+        item_id: format!("item-{id}"),
+        kind: kind.to_string(),
+        source: "test".to_string(),
+        title: "test.bin".to_string(),
+        category: "test".to_string(),
+        rule_id: "r".to_string(),
+        risk: "low".to_string(),
+        reason: "r".to_string(),
+        original_path: original.to_string_lossy().into_owned(),
+        quarantine_path: quarantine.to_string_lossy().into_owned(),
+        dev,
+        ino,
+        bytes: 10,
+        logical_bytes: 10,
+        files: 1,
+        state: state.to_string(),
+        error: None,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        restored_at: None,
+        purged_at: None,
+        lossy: false,
+    }
+    .with_valid_identity(dir)
+}
+
+trait WithIdentity {
+    fn with_valid_identity(self, _dir: &Path) -> Self;
+}
+impl WithIdentity for QuarantineEntry {
+    fn with_valid_identity(self, _dir: &Path) -> Self {
+        self
+    }
+}
+
+#[test]
+fn production_sanitize_drops_test_lab_and_missing_roots_only() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, data) = setup_home();
+    let real = tmp.path().join("real-project");
+    fs::create_dir_all(&real).unwrap();
+    let mut settings = store::CleanupSettings::default();
+    settings.dev_roots = vec![
+        "/private/tmp/muxlayer-cleanup-r3-final-abc/lab/scan/tree".into(),
+        "/definitely/missing/path".into(),
+        real.to_string_lossy().into_owned(),
+    ];
+    settings.app_extra_dirs = vec![
+        "/tmp/muxlayer-cleanup-center-r2-3-x/lab/roots/root-a".into(),
+        real.to_string_lossy().into_owned(),
+    ];
+    settings.scan_scope_json = "/tmp/muxlayer-cleanup-old".into();
+    if !scope_api::is_test_build() {
+        scope_api::sanitize_settings(&mut settings);
+        assert_eq!(settings.dev_roots.len(), 1);
+        assert!(settings.dev_roots[0].contains("real-project"));
+        assert_eq!(settings.app_extra_dirs.len(), 1);
+        assert!(settings.scan_scope_json.is_empty());
+    }
+    let rules = vec![
+        muxlayer_cleanup::types::ProtectionRule {
+            id: "1".into(),
+            kind: "exclude".into(),
+            value: "/private/tmp/muxlayer-cleanup-r3-final-x/lab/scan".into(),
+            note: None,
+        },
+        muxlayer_cleanup::types::ProtectionRule {
+            id: "2".into(),
+            kind: "exclude".into(),
+            value: real.to_string_lossy().into_owned(),
+            note: None,
+        },
+    ];
+    if !scope_api::is_test_build() {
+        let cleaned = scope_api::sanitize_rules(rules);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].id, "2");
+    }
+    let _ = (data, shared_with_db);
+}
+
+#[test]
+fn scope_get_defaults_entire_mac_and_falls_back_from_deleted_custom_dir() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, data) = setup_home();
+    let (shared, pool, _db) = shared_with_db(&data);
+    // Fresh profile: entire Mac.
+    let fresh = scope_api::scope_get(&shared).unwrap();
+    assert_eq!(
+        fresh.scope.kind,
+        muxlayer_cleanup::scope::ScanScopeKind::EntireMac
+    );
+    assert!(!fresh.fallback_used);
+    // Saved custom dir that was deleted -> fallback Entire Mac, flagged.
+    let mut settings = store::CleanupSettings::default();
+    settings.scan_scope_json =
+        serde_json::to_string(&muxlayer_cleanup::scope::ScanScope::directories(vec![tmp
+            .path()
+            .join("gone")
+            .to_string_lossy()
+            .into_owned()]))
+        .unwrap();
+    let conn = pool.get().unwrap();
+    store::save_settings(&conn, &settings).unwrap();
+    drop(conn);
+    let fallback = scope_api::scope_get(&shared).unwrap();
+    assert_eq!(
+        fallback.scope.kind,
+        muxlayer_cleanup::scope::ScanScopeKind::EntireMac
+    );
+    assert!(fallback.fallback_used);
+    // Saved valid custom dir is preserved (canonical path, fallback false).
+    let keep = tmp.path().join("keep");
+    fs::create_dir_all(&keep).unwrap();
+    let mut settings2 = store::CleanupSettings::default();
+    settings2.scan_scope_json =
+        serde_json::to_string(&muxlayer_cleanup::scope::ScanScope::directories(vec![
+            keep.to_string_lossy().into_owned(),
+            tmp.path().join("gone").to_string_lossy().into_owned(),
+        ]))
+        .unwrap();
+    let conn = pool.get().unwrap();
+    store::save_settings(&conn, &settings2).unwrap();
+    drop(conn);
+    let kept = scope_api::scope_get(&shared).unwrap();
+    assert_eq!(
+        kept.scope.kind,
+        muxlayer_cleanup::scope::ScanScopeKind::Directories
+    );
+    assert_eq!(
+        kept.scope.directories,
+        vec![fs::canonicalize(&keep)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()]
+    );
+    assert!(!kept.fallback_used);
+    // No shared snapshot yet -> status invalid/no_snapshot.
+    let st = scope_api::snapshot_status(&shared);
+    assert!(!st.loaded);
+    assert_eq!(st.invalid_reason.as_deref(), Some("no_snapshot"));
+    let _ = shared_with_db;
+}
+
+#[test]
+fn create_file_plan_rejects_lossy_special_path_and_missing_protection_schema() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, data) = setup_home();
+    let (shared, _pool, _db) = shared_with_db(&data);
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let f = work.join("a.bin");
+    fs::write(&f, b"hello").unwrap();
+    let spec = |path: String| FilePlanItemSpec {
+        id: "i1".into(),
+        title: "a.bin".into(),
+        path,
+        source: "large_files".into(),
+        rule_id: "r".into(),
+        category: "other".into(),
+        risk: "high".into(),
+        tier: "E".into(),
+        reason: "r".into(),
+        evidence: "e".into(),
+        mode: "quarantine".into(),
+        allow_system_paths: false,
+        app_bundle_id: None,
+        app_path: None,
+        app_must_be_stopped: false,
+        group_id: None,
+        group_keep: None,
+        sha256: None,
+        copy_identity: None,
+        entry: None,
+    };
+    let lossy = work.join("bad\u{FFFD}.bin").to_string_lossy().into_owned();
+    fs::write(&lossy, b"x").unwrap();
+    let err =
+        create_file_plan(&shared, "large_files", "test", vec![spec(lossy)], vec![]).unwrap_err();
+    assert_eq!(err.code, "SPECIAL_PATH_UNSUPPORTED");
+    // Missing protection table -> policy load must fail and abort plan creation.
+    let data_broken = tmp.path().join("broken-data");
+    fs::create_dir_all(&data_broken).unwrap();
+    let pool = r2d2::Pool::builder()
+        .max_size(1)
+        .build(
+            r2d2_sqlite::SqliteConnectionManager::file(data_broken.join("empty.db"))
+                .with_init(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS cleanup_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);")),
+        )
+        .unwrap();
+    let shared_broken = CleanupShared::new(pool, data_broken, vec![]);
+    // cleanup_protections table absent => load_rules fails.
+    let err = create_file_plan(
+        &shared_broken,
+        "large_files",
+        "test",
+        vec![spec(f.to_string_lossy().into_owned())],
+        vec![],
+    )
+    .unwrap_err();
+    assert!(err.code != "PROTECTED" && err.code != "INVALID_INPUT");
+    assert!(f.exists());
+}
+
+#[test]
+fn reconcile_fixes_purging_restoring_and_failed_states_and_propagates_db_errors() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, data) = setup_home();
+    let (shared, pool, db_path) = shared_with_db(&data);
+    let root = tmp.path().join("items");
+    fs::create_dir_all(&root).unwrap();
+
+    // 1) purging + quarantine file gone => purged.
+    let orig1 = root.join("one.bin");
+    let q1 = root.join("q-one");
+    fs::write(&orig1, b"one").unwrap();
+    let pool_conn = pool.get().unwrap();
+    let e1 = qentry(&root, "e1", "purging", &orig1, &q1);
+    store::insert_quarantine(&pool_conn, &e1).unwrap();
+
+    // 2) purging + quarantine file still exists => recovery_required.
+    let orig2 = root.join("two.bin");
+    let q2 = root.join("q-two");
+    fs::write(&orig2, b"two").unwrap();
+    fs::write(&q2, b"two").unwrap();
+    let e2 = qentry(&root, "e2", "purging", &orig2, &q2);
+    store::insert_quarantine(&pool_conn, &e2).unwrap();
+
+    // 3) restoring + original reappeared (identity match) => restored.
+    let orig3 = root.join("three.bin");
+    let q3 = root.join("q-three");
+    fs::write(&orig3, b"three").unwrap();
+    let e3 = qentry(&root, "e3", "restoring", &orig3, &q3);
+    store::insert_quarantine(&pool_conn, &e3).unwrap();
+
+    // 4) restoring + quarantine still exists => quarantined (restore never ran).
+    let orig4 = root.join("four.bin");
+    let q4 = root.join("q-four");
+    fs::write(&q4, b"four").unwrap();
+    let e4 = qentry(&root, "e4", "restoring", &orig4, &q4);
+    store::insert_quarantine(&pool_conn, &e4).unwrap();
+
+    // 5) failed + original missing but quarantine present with matching id => quarantined.
+    let orig5 = root.join("five.bin");
+    let q5 = root.join("q-five");
+    fs::write(&q5, b"five").unwrap();
+    let e5 = qentry(&root, "e5", "failed", &orig5, &q5);
+    store::insert_quarantine(&pool_conn, &e5).unwrap();
+    drop(pool_conn);
+
+    reconcile_quarantine(&shared).unwrap();
+    let conn = pool.get().unwrap();
+    let state = |id: &str| store::quarantine_get(&conn, id).unwrap().unwrap().state;
+    assert_eq!(state("e1"), "purged");
+    assert_eq!(state("e2"), "recovery_required");
+    assert_eq!(state("e3"), "restored");
+    assert_eq!(state("e4"), "quarantined");
+    assert_eq!(state("e5"), "quarantined");
+    drop(conn);
+
+    // 6) DB write failure during reconcile must propagate (not silently Ok).
+    let orig6 = root.join("six.bin");
+    fs::write(&orig6, b"six").unwrap();
+    let conn = pool.get().unwrap();
+    let e6 = qentry(&root, "e6", "moving", &orig6, &root.join("q-six"));
+    store::insert_quarantine(&conn, &e6).unwrap();
+    drop(conn);
+    let ro_pool = read_only_pool(&db_path);
+    let ro_shared = CleanupShared::new(ro_pool, data.clone(), vec![data.clone()]);
+    let err = reconcile_quarantine(&ro_shared).unwrap_err();
+    assert!(err.message.to_lowercase().contains("readonly") || err.code.len() > 3);
+}

@@ -595,6 +595,12 @@ impl CleanupManager {
             if trimmed.is_empty() {
                 continue;
             }
+            if !super::scope_api::is_test_build() && super::scope_api::is_test_lab_path(trimmed) {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "不能添加测试临时目录作为开发目录",
+                ));
+            }
             let path = normalize_absolute(Path::new(trimmed))
                 .map_err(|m| AppError::new("INVALID_INPUT", m))?;
             if path == Path::new("/") {
@@ -727,6 +733,18 @@ impl CleanupManager {
                 let norm = normalize_absolute(Path::new(d.trim()))
                     .map_err(|m| AppError::new("INVALID_INPUT", m))?;
                 let s = norm.to_string_lossy().into_owned();
+                if !super::scope_api::is_test_build() && super::scope_api::is_test_lab_path(&s) {
+                    return Err(AppError::new(
+                        "INVALID_INPUT",
+                        "不能添加测试临时目录作为应用目录",
+                    ));
+                }
+                if !norm.is_dir() {
+                    return Err(AppError::new(
+                        "INVALID_INPUT",
+                        format!("目录不存在或不可访问：{}", norm.display()),
+                    ));
+                }
                 if !cleaned.contains(&s) {
                     cleaned.push(s);
                 }
@@ -783,6 +801,15 @@ impl CleanupManager {
         value: &str,
         note: Option<&str>,
     ) -> Result<ProtectionRule, AppError> {
+        if matches!(kind, "path" | "exclude")
+            && !super::scope_api::is_test_build()
+            && super::scope_api::is_test_lab_path(value)
+        {
+            return Err(AppError::new(
+                "INVALID_INPUT",
+                "不能添加测试临时目录作为保护或排除规则",
+            ));
+        }
         let mut st = self.lock()?;
         if st.executing.is_some() || self.shared.op_running.load(Ordering::SeqCst) {
             return Err(AppError::new(

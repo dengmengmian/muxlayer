@@ -1,4 +1,5 @@
-//! R5-B desktop adapter: large-file scan job, query view and quarantine plan.
+//! R7 desktop adapter: large-file scan job, scope resolution, shared
+//! snapshot reuse, paged query view and quarantine plan.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -9,17 +10,22 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::large::{
-    large_size_presets, large_type_keys, query_large_files, scan_large_files, LargeErrorCounts,
-    LargeProgress, LargeQuery, LargeQueryResult, LargeScanOptions, LargeScanResult,
+    large_size_presets, large_type_keys, query_large_files, scan_large_from_snapshot,
+    scan_large_resolved_roots, LargeErrorCounts, LargeProgress, LargeQuery, LargeQueryResult,
+    LargeScanOptions, LargeScanResult,
 };
+use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
+use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
+use super::scope_api;
 use super::shared::{CleanupShared, JobSlot, JobView};
 
 #[derive(Default)]
 pub struct LargeCache {
-    pub slot: JobSlot<LargeScanCache>,
+    pub slot: JobSlot<Arc<LargeScanCache>>,
+    pub scope: std::sync::Mutex<Option<ResolvedScope>>,
 }
 
 #[derive(Debug, Clone)]
@@ -52,24 +58,63 @@ pub struct LargeView {
     pub type_keys: Vec<String>,
     pub size_presets: Vec<u64>,
     pub max_candidates: usize,
+    #[serde(default)]
+    pub coverage: Option<ScanCoverage>,
+    #[serde(default)]
+    pub counters: ScanCounters,
+    #[serde(default)]
+    pub scope: Option<ResolvedScope>,
+}
+
+fn get_cache(shared: &CleanupShared) -> Result<Option<Arc<LargeCache>>, AppError> {
+    let guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    Ok(guard.as_ref().cloned())
+}
+
+fn ensure_cache(shared: &CleanupShared) -> Result<Arc<LargeCache>, AppError> {
+    let mut guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    if guard.is_none() {
+        *guard = Some(Arc::new(LargeCache::default()));
+    }
+    Ok(guard.as_ref().expect("large cache").clone())
 }
 
 pub fn start_large_scan(
     manager: &Arc<CleanupManager>,
     roots: Vec<String>,
     min_size_mb: Option<u32>,
+    scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
     let shared = &manager.shared;
-    let roots: Vec<String> = roots
-        .into_iter()
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-        .collect();
-    if roots.is_empty() {
-        return Err(AppError::new("INVALID_INPUT", "请先选择要扫描的目录"));
+    if shared.op_running.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_PLAN_ALREADY_STARTED",
+            "清理执行中，请等待完成后再开始扫描",
+        ));
     }
-    if roots.len() > 20 {
-        return Err(AppError::new("INVALID_INPUT", "单次最多选择 20 个目录"));
+    let scope = if let Some(raw) = scope_json.as_deref().filter(|s| !s.trim().is_empty()) {
+        scope_api::parse_scope(raw)?
+    } else {
+        let cleaned: Vec<String> = roots
+            .into_iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        if cleaned.is_empty() || (cleaned.len() == 1 && cleaned[0] == "/") {
+            ScanScope::entire_mac()
+        } else {
+            ScanScope::directories(cleaned)
+        }
+    };
+    let resolved = scope_api::resolve_for_shared(shared, &scope)?;
+    if resolved.roots.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "请先选择要扫描的范围"));
     }
     let settings = shared.load_settings()?;
     let mb = min_size_mb.unwrap_or(settings.large_file_threshold_mb);
@@ -79,92 +124,126 @@ pub fn start_large_scan(
             "大文件阈值必须在 1–102400 MB 之间",
         ));
     }
+    let min_size_bytes = u64::from(mb) * 1024 * 1024;
     let options = LargeScanOptions {
-        roots: roots.clone(),
-        min_size_bytes: u64::from(mb) * 1024 * 1024,
+        roots: resolved.roots.clone(),
+        min_size_bytes,
         max_size_bytes: None,
         limit: 2000,
         include_protected: true,
     };
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
-    let cancel = {
-        let mut slot_guard = shared
-            .large
-            .lock()
-            .map_err(|_| AppError::internal("大文件状态不可用"))?;
-        if slot_guard.is_none() {
-            *slot_guard = Some(LargeCache::default());
-        }
-        let cache = slot_guard.as_ref().expect("large cache");
-        let Some(c) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
-            return Err(AppError::new(
-                "CLEANUP_SCAN_IN_PROGRESS",
-                "大文件扫描正在进行中，请稍候",
-            ));
-        };
-        c
+    let cache = ensure_cache(shared)?;
+    let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "大文件扫描正在进行中，请稍候",
+        ));
     };
+    // Reuse the shared disk snapshot when scope, exclusions, generation,
+    // coverage floor, volumes and permissions still match.
+    let (shared_snap, reuse_reason) =
+        match scope_api::reusable_snapshot(shared, &resolved, generation, min_size_bytes) {
+            Ok(Some(s)) => (Some(s), None),
+            Ok(None) => (None, Some("NO_SNAPSHOT".to_string())),
+            Err(reason) => (None, Some(reason.to_string())),
+        };
+    if let Ok(mut g) = cache.scope.lock() {
+        *g = Some(resolved.clone());
+    }
     let manager_clone = manager.clone();
+    let cache_clone = cache.clone();
     let options_clone = options.clone();
+    let resolved_clone = resolved.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let shared = &manager_clone.shared;
-        let policy = shared.policy_now();
+        let policy = match shared.try_policy_now() {
+            Ok(p) => p,
+            Err(e) => {
+                cache_clone.slot.finish(
+                    "failed",
+                    "failed",
+                    Some(format!("保护规则不可用，已中止扫描：{}", e.message)),
+                );
+                return;
+            }
+        };
         let last = std::cell::Cell::new(0i64);
+        let job_cache = cache_clone.clone();
         let progress = |p: LargeProgress| {
             let now = chrono::Utc::now().timestamp_millis();
             if now - last.get() < 100 && !p.scanned_files.is_multiple_of(256) {
                 return;
             }
             last.set(now);
-            if let Ok(slot_guard) = shared.large.lock() {
-                if let Some(cache) = slot_guard.as_ref() {
-                    cache.slot.update_progress(|v| {
-                        v.phase = "scanning".to_string();
-                        v.scanned = p.scanned_files;
-                        v.matched = p.matched;
-                    });
-                }
-            }
+            job_cache.slot.update_progress(|v| {
+                v.phase = "scanning".to_string();
+                v.scanned = p.scanned_files;
+                v.matched = p.matched;
+            });
         };
-        let result = scan_large_files(
-            &options_clone,
-            Some(&shared.home),
-            &policy,
-            &|| cancel.load(Ordering::SeqCst),
-            &progress,
-        );
-        if let Ok(slot_guard) = shared.large.lock() {
-            if let Some(cache) = slot_guard.as_ref() {
-                if let Ok(mut r) = cache.slot.result.lock() {
-                    *r = Some(LargeScanCache {
-                        result: result.clone(),
-                        generation,
-                        options: options_clone.clone(),
-                    });
-                }
-                cache.slot.update_progress(|v| {
-                    v.scanned = result.scanned_files;
-                    v.matched = result.files.len() as u64;
-                    v.bytes = result.files.iter().map(|f| f.size_bytes).sum();
-                    v.warnings = result.warnings.len() as u32;
-                });
-                match result.state.as_str() {
-                    "completed" => cache.slot.finish("completed", "done", None),
-                    "cancelled" => cache.slot.finish(
-                        "cancelled",
-                        "cancelled",
-                        Some("扫描已取消，已保留部分结果".to_string()),
-                    ),
-                    _ => {
-                        let msg = result
-                            .invalid_roots
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| "扫描失败".to_string());
-                        cache.slot.finish("failed", "failed", Some(msg));
-                    }
-                }
+        let cancel_fn = || cancel.load(Ordering::SeqCst);
+        let mut result = if let Some(snap) = shared_snap.as_ref() {
+            scan_large_from_snapshot(
+                &snap.snapshot,
+                &options_clone,
+                Some(&shared.home),
+                &policy,
+                &cancel_fn,
+                &progress,
+            )
+        } else {
+            let mut r = scan_large_resolved_roots(
+                &resolved_clone.roots,
+                min_size_bytes,
+                Some(&shared.home),
+                &policy,
+                &cancel_fn,
+                &progress,
+            );
+            r.counters.snapshot_reused = false;
+            r.counters.snapshot_reuse_reason = reuse_reason.clone();
+            r.counters.full_rescan_count = 1;
+            r
+        };
+        if let Some(cov) = result.coverage.as_mut() {
+            scope_api::coverage_apply_scope(cov, &resolved_clone);
+            cov.counters = result.counters.clone();
+            if shared_snap.is_none() {
+                cov.snapshot_id = None;
+            }
+        }
+        result.roots = resolved_clone.roots.clone();
+        let cache_result = Arc::new(LargeScanCache {
+            result,
+            generation,
+            options: options_clone,
+        });
+        let snapshot_for_job = cache_result.result.clone();
+        if let Ok(mut r) = cache_clone.slot.result.lock() {
+            *r = Some(cache_result);
+        }
+        cache_clone.slot.update_progress(|v| {
+            v.scanned = snapshot_for_job.scanned_files;
+            v.matched = snapshot_for_job.files.len() as u64;
+            v.bytes = snapshot_for_job.files.iter().map(|f| f.size_bytes).sum();
+            v.warnings = snapshot_for_job.warnings.len() as u32;
+        });
+        match snapshot_for_job.state.as_str() {
+            "completed" => cache_clone.slot.finish("completed", "done", None),
+            "cancelled" => cache_clone.slot.finish(
+                "cancelled",
+                "cancelled",
+                Some("扫描已取消，已保留部分结果".to_string()),
+            ),
+            _ => {
+                let msg = snapshot_for_job
+                    .invalid_roots
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "扫描失败".to_string());
+                cache_clone.slot.finish("failed", "failed", Some(msg));
             }
         }
     });
@@ -172,11 +251,8 @@ pub fn start_large_scan(
 }
 
 fn large_job(shared: &CleanupShared) -> Result<JobView, AppError> {
-    let slot_guard = shared
-        .large
-        .lock()
-        .map_err(|_| AppError::internal("大文件状态不可用"))?;
-    let mut job = slot_guard
+    let cache = get_cache(shared)?;
+    let mut job = cache
         .as_ref()
         .map(|c| c.slot.view_snapshot())
         .unwrap_or_else(JobView::idle);
@@ -189,14 +265,8 @@ pub fn large_status(shared: &CleanupShared) -> Result<JobView, AppError> {
 }
 
 pub fn cancel_large_scan(shared: &CleanupShared) -> Result<bool, AppError> {
-    let slot_guard = shared
-        .large
-        .lock()
-        .map_err(|_| AppError::internal("大文件状态不可用"))?;
-    Ok(slot_guard
-        .as_ref()
-        .map(|c| c.slot.request_cancel())
-        .unwrap_or(false))
+    let cache = get_cache(shared)?;
+    Ok(cache.map(|c| c.slot.request_cancel()).unwrap_or(false))
 }
 
 pub fn large_view(
@@ -208,18 +278,18 @@ pub fn large_view(
             .map_err(|_| AppError::new("INVALID_INPUT", "大文件筛选参数无效"))?,
         _ => LargeQuery::default(),
     };
-    let slot_guard = shared
-        .large
-        .lock()
-        .map_err(|_| AppError::internal("大文件状态不可用"))?;
-    let mut job = slot_guard
+    let cache = get_cache(shared)?;
+    let mut job = cache
         .as_ref()
         .map(|c| c.slot.view_snapshot())
         .unwrap_or_else(JobView::idle);
     job.stale = job.generation != 0 && shared.is_stale(job.generation);
-    let cached = slot_guard
+    let cached = cache
         .as_ref()
         .and_then(|c| c.slot.result.lock().ok().and_then(|r| r.clone()));
+    let scope = cache
+        .as_ref()
+        .and_then(|c| c.scope.lock().ok().and_then(|g| g.clone()));
     let type_keys = large_type_keys().iter().map(|s| s.to_string()).collect();
     let size_presets = large_size_presets().to_vec();
     match cached {
@@ -247,6 +317,9 @@ pub fn large_view(
                 type_keys,
                 size_presets,
                 max_candidates: muxlayer_cleanup::large::MAX_LARGE_CANDIDATES,
+                coverage: c.result.coverage.clone(),
+                counters: c.result.counters.clone(),
+                scope,
             })
         }
         None => Ok(LargeView {
@@ -259,7 +332,7 @@ pub fn large_view(
             duration_ms: 0,
             scanned_at_ms: 0,
             roots: Vec::new(),
-            min_size_bytes: 500 * 1024 * 1024,
+            min_size_bytes: 100 * 1024 * 1024,
             scanned_files: 0,
             total_found: 0,
             truncated: false,
@@ -278,6 +351,9 @@ pub fn large_view(
             type_keys,
             size_presets,
             max_candidates: muxlayer_cleanup::large::MAX_LARGE_CANDIDATES,
+            coverage: None,
+            counters: ScanCounters::default(),
+            scope,
         }),
     }
 }
@@ -295,13 +371,7 @@ pub fn create_large_plan(
             "请先选择要移入隔离区的大文件",
         ));
     }
-    let slot_guard = shared
-        .large
-        .lock()
-        .map_err(|_| AppError::internal("大文件状态不可用"))?;
-    let Some(cache) = slot_guard.as_ref() else {
-        return Err(AppError::new("NOT_FOUND", "请先扫描大文件"));
-    };
+    let cache = get_cache(shared)?.ok_or_else(|| AppError::new("NOT_FOUND", "请先扫描大文件"))?;
     if cache.slot.is_running() {
         return Err(AppError::new(
             "CLEANUP_SCAN_IN_PROGRESS",
@@ -376,6 +446,12 @@ pub fn add_path_protection(
     path: &str,
     note: &str,
 ) -> Result<muxlayer_cleanup::types::ProtectionRule, AppError> {
+    if !scope_api::is_test_build() && scope_api::is_test_lab_path(path) {
+        return Err(AppError::new(
+            "INVALID_INPUT",
+            "不能添加测试临时目录作为保护规则",
+        ));
+    }
     let norm = muxlayer_cleanup::fs_safety::normalize_absolute(std::path::Path::new(path))
         .map_err(|m| AppError::new("INVALID_INPUT", m))?;
     manager.protections_add("path", &norm.to_string_lossy(), Some(note))

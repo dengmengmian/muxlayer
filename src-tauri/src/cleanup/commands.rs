@@ -484,11 +484,12 @@ pub async fn cleanup_disk_state(manager: Manager<'_>) -> Result<String, AppError
 #[specta::specta]
 pub async fn cleanup_disk_scan_start(
     root: Option<String>,
+    scope_json: Option<String>,
     manager: Manager<'_>,
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job = crate::cleanup::diskj::start_disk_scan(&manager, root)?;
+        let job = crate::cleanup::diskj::start_disk_scan(&manager, root, scope_json)?;
         to_json(&job)
     })
     .await
@@ -533,8 +534,7 @@ pub async fn cleanup_disk_refresh(
     let manager = manager.inner().clone();
     let sort = sort.unwrap_or_else(|| "size".to_string());
     blocking(move || {
-        let res =
-            crate::cleanup::diskj::refresh_node(&manager, node_id as usize, &sort)?;
+        let res = crate::cleanup::diskj::refresh_node(&manager, node_id as usize, &sort)?;
         to_json(&res)
     })
     .await
@@ -545,11 +545,13 @@ pub async fn cleanup_disk_refresh(
 pub async fn cleanup_large_scan_start(
     roots: Vec<String>,
     min_size_mb: Option<u32>,
+    scope_json: Option<String>,
     manager: Manager<'_>,
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job = crate::cleanup::largej::start_large_scan(&manager, roots, min_size_mb)?;
+        let job =
+            crate::cleanup::largej::start_large_scan(&manager, roots, min_size_mb, scope_json)?;
         to_json(&job)
     })
     .await
@@ -619,11 +621,13 @@ pub async fn cleanup_large_add_exclusion(
 pub async fn cleanup_dupes_scan_start(
     roots: Vec<String>,
     min_size_mb: Option<u32>,
+    scope_json: Option<String>,
     manager: Manager<'_>,
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job = crate::cleanup::dupesj::start_dupes_scan(&manager, roots, min_size_mb)?;
+        let job =
+            crate::cleanup::dupesj::start_dupes_scan(&manager, roots, min_size_mb, scope_json)?;
         to_json(&job)
     })
     .await
@@ -839,4 +843,81 @@ pub async fn cleanup_quicklook(path: String) -> Result<bool, AppError> {
         Ok(true)
     })
     .await
+}
+
+// ===========================================================================
+// R7 unified ScanScope, shared snapshot status & incremental refresh
+// ===========================================================================
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_volumes() -> Result<String, AppError> {
+    blocking(move || to_json(&crate::cleanup::scope_api::volumes())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_get(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::scope_api::scope_get(&manager.shared)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_set(
+    scope_json: String,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::scope_api::scope_set(&manager, &scope_json)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_resolve(
+    scope_json: String,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::scope_api::scope_resolve(&manager.shared, &scope_json)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_snapshot_status(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::scope_api::snapshot_status(&manager.shared);
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_incremental_refresh(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::scope_api::incremental_refresh_scope(&manager)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_open_full_disk_access_settings() -> Result<bool, AppError> {
+    blocking(crate::cleanup::platform::open_full_disk_access_settings).await
 }

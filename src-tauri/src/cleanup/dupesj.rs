@@ -1,5 +1,6 @@
-//! R5-C desktop adapter: duplicate scan job, grouped view and quarantine plan
-//! with last-valid-copy protection built into plan creation/execution.
+//! R7 desktop adapter: duplicate scan job with scope resolution and shared
+//! snapshot reuse, paged grouped view and quarantine plan with last-valid-copy
+//! protection built into plan creation/execution.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -10,17 +11,21 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::dupes::{
-    scan_duplicates, DupErrorCounts, DupGroup, DupHardlinkGroup, DupKeepRef, DupProgress,
-    DupScanOptions, DupScanResult,
+    scan_duplicates_from_snapshot, scan_duplicates_resolved_roots, DupErrorCounts, DupGroup,
+    DupHardlinkGroup, DupKeepRef, DupProgress, DupScanOptions, DupScanResult,
 };
+use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
+use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
+use super::scope_api;
 use super::shared::{CleanupShared, JobSlot, JobView};
 
 #[derive(Default)]
 pub struct DupesCache {
-    pub slot: JobSlot<DupesScanCache>,
+    pub slot: JobSlot<Arc<DupesScanCache>>,
+    pub scope: std::sync::Mutex<Option<ResolvedScope>>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,24 +66,63 @@ pub struct DupesView {
     pub offset: usize,
     pub limit: usize,
     pub query: String,
+    #[serde(default)]
+    pub coverage: Option<ScanCoverage>,
+    #[serde(default)]
+    pub counters: ScanCounters,
+    #[serde(default)]
+    pub scope: Option<ResolvedScope>,
+}
+
+fn get_cache(shared: &CleanupShared) -> Result<Option<Arc<DupesCache>>, AppError> {
+    let guard = shared
+        .dupes
+        .lock()
+        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
+    Ok(guard.as_ref().cloned())
+}
+
+fn ensure_cache(shared: &CleanupShared) -> Result<Arc<DupesCache>, AppError> {
+    let mut guard = shared
+        .dupes
+        .lock()
+        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
+    if guard.is_none() {
+        *guard = Some(Arc::new(DupesCache::default()));
+    }
+    Ok(guard.as_ref().expect("dupes cache").clone())
 }
 
 pub fn start_dupes_scan(
     manager: &Arc<CleanupManager>,
     roots: Vec<String>,
     min_size_mb: Option<u32>,
+    scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
     let shared = &manager.shared;
-    let roots: Vec<String> = roots
-        .into_iter()
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-        .collect();
-    if roots.is_empty() {
-        return Err(AppError::new("INVALID_INPUT", "请先选择要扫描的目录"));
+    if shared.op_running.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_PLAN_ALREADY_STARTED",
+            "清理执行中，请等待完成后再开始扫描",
+        ));
     }
-    if roots.len() > 20 {
-        return Err(AppError::new("INVALID_INPUT", "单次最多选择 20 个目录"));
+    let scope = if let Some(raw) = scope_json.as_deref().filter(|s| !s.trim().is_empty()) {
+        scope_api::parse_scope(raw)?
+    } else {
+        let cleaned: Vec<String> = roots
+            .into_iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        if cleaned.is_empty() || (cleaned.len() == 1 && cleaned[0] == "/") {
+            ScanScope::entire_mac()
+        } else {
+            ScanScope::directories(cleaned)
+        }
+    };
+    let resolved = scope_api::resolve_for_shared(shared, &scope)?;
+    if resolved.roots.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "请先选择要扫描的范围"));
     }
     let settings = shared.load_settings()?;
     let mb = min_size_mb.unwrap_or(settings.duplicate_min_size_mb);
@@ -88,114 +132,137 @@ pub fn start_dupes_scan(
             "重复文件最小大小必须在 0–102400 MB 之间",
         ));
     }
+    let min_size_bytes = u64::from(mb) * 1024 * 1024;
     let options = DupScanOptions {
-        roots,
-        min_size_bytes: u64::from(mb) * 1024 * 1024,
+        roots: resolved.roots.clone(),
+        min_size_bytes,
         max_size_bytes: None,
         max_candidates: 500_000,
         max_groups: 2000,
     };
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
-    let cancel = {
-        let mut slot_guard = shared
-            .dupes
-            .lock()
-            .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-        if slot_guard.is_none() {
-            *slot_guard = Some(DupesCache::default());
-        }
-        let cache = slot_guard.as_ref().expect("dupes cache");
-        let Some(c) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
-            return Err(AppError::new(
-                "CLEANUP_SCAN_IN_PROGRESS",
-                "重复文件扫描正在进行中，请稍候",
-            ));
-        };
-        c
+    let cache = ensure_cache(shared)?;
+    let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "重复文件扫描正在进行中，请稍候",
+        ));
     };
+    let (shared_snap, reuse_reason) =
+        match scope_api::reusable_snapshot(shared, &resolved, generation, min_size_bytes) {
+            Ok(Some(s)) => (Some(s), None),
+            Ok(None) => (None, Some("NO_SNAPSHOT".to_string())),
+            Err(reason) => (None, Some(reason.to_string())),
+        };
+    if let Ok(mut g) = cache.scope.lock() {
+        *g = Some(resolved.clone());
+    }
     let manager_clone = manager.clone();
+    let cache_clone = cache.clone();
     let options_clone = options.clone();
+    let resolved_clone = resolved.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let shared = &manager_clone.shared;
-        let policy = shared.policy_now();
+        let policy = match shared.try_policy_now() {
+            Ok(p) => p,
+            Err(e) => {
+                cache_clone.slot.finish(
+                    "failed",
+                    "failed",
+                    Some(format!("保护规则不可用，已中止扫描：{}", e.message)),
+                );
+                return;
+            }
+        };
         let last = std::cell::Cell::new(0i64);
+        let job_cache = cache_clone.clone();
         let progress = |p: DupProgress| {
             let now = chrono::Utc::now().timestamp_millis();
             if now - last.get() < 100 && !p.files_done.is_multiple_of(64) && p.phase != "done" {
                 return;
             }
             last.set(now);
-            if let Ok(slot_guard) = shared.dupes.lock() {
-                if let Some(cache) = slot_guard.as_ref() {
-                    cache.slot.update_progress(|v| {
-                        v.phase = p.phase.clone();
-                        v.scanned = p.files_done;
-                        v.total = p.files_total;
-                        v.bytes = p.bytes_hashed;
-                    });
-                }
-            }
+            job_cache.slot.update_progress(|v| {
+                v.phase = p.phase.clone();
+                v.scanned = p.files_done;
+                v.total = p.files_total;
+                v.bytes = p.bytes_hashed;
+            });
         };
-        let result = scan_duplicates(
-            &options_clone,
-            Some(&shared.home),
-            &policy,
-            &|| cancel.load(Ordering::SeqCst),
-            &progress,
-        );
-        if let Ok(slot_guard) = shared.dupes.lock() {
-            if let Some(cache) = slot_guard.as_ref() {
-                if let Ok(mut r) = cache.slot.result.lock() {
-                    *r = Some(DupesScanCache {
-                        result: result.clone(),
-                        generation,
-                        options: options_clone.clone(),
-                    });
-                }
-                cache.slot.update_progress(|v| {
-                    v.scanned = result.candidates_scanned;
-                    v.matched = result.groups.len() as u64;
-                    v.bytes = result.bytes_hashed;
-                    v.warnings = result.warnings.len() as u32;
-                });
-                match result.state.as_str() {
-                    "completed" => cache.slot.finish("completed", "done", None),
-                    "cancelled" => cache.slot.finish(
-                        "cancelled",
-                        "cancelled",
-                        Some("扫描已取消，已保留已校验的分组".to_string()),
-                    ),
-                    _ => {
-                        let msg = result
-                            .invalid_roots
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| "扫描失败".to_string());
-                        cache.slot.finish("failed", "failed", Some(msg));
-                    }
-                }
+        let cancel_fn = || cancel.load(Ordering::SeqCst);
+        let mut result = if let Some(snap) = shared_snap.as_ref() {
+            scan_duplicates_from_snapshot(
+                &snap.snapshot,
+                &options_clone,
+                Some(&shared.home),
+                &policy,
+                &cancel_fn,
+                &progress,
+            )
+        } else {
+            let mut r = scan_duplicates_resolved_roots(
+                &resolved_clone.roots,
+                min_size_bytes,
+                options_clone.max_groups,
+                Some(&shared.home),
+                &policy,
+                &cancel_fn,
+                &progress,
+            );
+            r.counters.snapshot_reused = false;
+            r.counters.snapshot_reuse_reason = reuse_reason.clone();
+            r.counters.full_rescan_count = 1;
+            r
+        };
+        if let Some(cov) = result.coverage.as_mut() {
+            scope_api::coverage_apply_scope(cov, &resolved_clone);
+            cov.counters = result.counters.clone();
+            if shared_snap.is_none() {
+                cov.snapshot_id = None;
+            }
+        }
+        result.roots = resolved_clone.roots.clone();
+        let cache_result = Arc::new(DupesScanCache {
+            result,
+            generation,
+            options: options_clone,
+        });
+        let job_result = cache_result.result.clone();
+        if let Ok(mut r) = cache_clone.slot.result.lock() {
+            *r = Some(cache_result);
+        }
+        cache_clone.slot.update_progress(|v| {
+            v.scanned = job_result.candidates_scanned;
+            v.matched = job_result.groups.len() as u64;
+            v.bytes = job_result.bytes_hashed;
+            v.warnings = job_result.warnings.len() as u32;
+        });
+        match job_result.state.as_str() {
+            "completed" => cache_clone.slot.finish("completed", "done", None),
+            "cancelled" => cache_clone.slot.finish(
+                "cancelled",
+                "cancelled",
+                Some("扫描已取消，已保留已校验的分组".to_string()),
+            ),
+            _ => {
+                let msg = job_result
+                    .invalid_roots
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "扫描失败".to_string());
+                cache_clone.slot.finish("failed", "failed", Some(msg));
             }
         }
     });
-    let slot_guard = shared
-        .dupes
-        .lock()
-        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-    let mut job = slot_guard
-        .as_ref()
-        .map(|c| c.slot.view_snapshot())
-        .unwrap_or_else(JobView::idle);
+    let mut job = cache.slot.view_snapshot();
     job.stale = job.generation != 0 && shared.is_stale(job.generation);
     Ok(job)
 }
 
 pub fn dupes_status(shared: &CleanupShared) -> Result<JobView, AppError> {
-    let slot_guard = shared
-        .dupes
-        .lock()
-        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-    let mut job = slot_guard
+    let cache = get_cache(shared)?;
+    let mut job = cache
         .as_ref()
         .map(|c| c.slot.view_snapshot())
         .unwrap_or_else(JobView::idle);
@@ -204,14 +271,8 @@ pub fn dupes_status(shared: &CleanupShared) -> Result<JobView, AppError> {
 }
 
 pub fn cancel_dupes_scan(shared: &CleanupShared) -> Result<bool, AppError> {
-    let slot_guard = shared
-        .dupes
-        .lock()
-        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-    Ok(slot_guard
-        .as_ref()
-        .map(|c| c.slot.request_cancel())
-        .unwrap_or(false))
+    let cache = get_cache(shared)?;
+    Ok(cache.map(|c| c.slot.request_cancel()).unwrap_or(false))
 }
 
 pub fn dupes_view(
@@ -222,41 +283,35 @@ pub fn dupes_view(
 ) -> Result<DupesView, AppError> {
     let query = query.unwrap_or_default();
     let q = query.trim().to_ascii_lowercase();
-    let slot_guard = shared
-        .dupes
-        .lock()
-        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-    let mut job = slot_guard
+    let cache = get_cache(shared)?;
+    let mut job = cache
         .as_ref()
         .map(|c| c.slot.view_snapshot())
         .unwrap_or_else(JobView::idle);
     job.stale = job.generation != 0 && shared.is_stale(job.generation);
-    let cached = slot_guard
+    let cached = cache
         .as_ref()
         .and_then(|c| c.slot.result.lock().ok().and_then(|r| r.clone()));
+    let scope = cache
+        .as_ref()
+        .and_then(|c| c.scope.lock().ok().and_then(|g| g.clone()));
     let limit = limit.clamp(1, 200);
     match cached {
         Some(c) => {
             let stale = shared.is_stale(c.generation);
-            let mut filtered: Vec<DupGroup> = c
-                .result
-                .groups
-                .iter()
-                .filter(|g| {
-                    q.is_empty()
-                        || g.copies
-                            .iter()
-                            .any(|cp| cp.path.to_ascii_lowercase().contains(&q))
-                        || g.sha256.starts_with(&q)
-                })
-                .cloned()
-                .collect();
-            let total_groups = filtered.len();
-            if offset >= total_groups {
-                filtered.clear();
+            let matching = c.result.groups.iter().filter(|g| {
+                q.is_empty()
+                    || g.copies
+                        .iter()
+                        .any(|cp| cp.path.to_ascii_lowercase().contains(&q))
+                    || g.sha256.starts_with(&q)
+            });
+            let total_groups = matching.clone().count();
+            let filtered: Vec<DupGroup> = if offset >= total_groups {
+                Vec::new()
             } else {
-                filtered = filtered.into_iter().skip(offset).take(limit).collect();
-            }
+                matching.skip(offset).take(limit).cloned().collect()
+            };
             let hardlinks: Vec<DupHardlinkGroup> =
                 c.result.hardlink_groups.iter().take(200).cloned().collect();
             Ok(DupesView {
@@ -288,6 +343,9 @@ pub fn dupes_view(
                 offset,
                 limit,
                 query,
+                coverage: c.result.coverage.clone(),
+                counters: c.result.counters.clone(),
+                scope,
             })
         }
         None => Ok(DupesView {
@@ -319,6 +377,9 @@ pub fn dupes_view(
             offset,
             limit,
             query,
+            coverage: None,
+            counters: ScanCounters::default(),
+            scope,
         }),
     }
 }
@@ -341,13 +402,7 @@ pub fn create_dupes_plan(
     if removals.is_empty() {
         return Err(AppError::new("INVALID_INPUT", "请先选择要清理的重复副本"));
     }
-    let slot_guard = shared
-        .dupes
-        .lock()
-        .map_err(|_| AppError::internal("重复文件状态不可用"))?;
-    let Some(cache) = slot_guard.as_ref() else {
-        return Err(AppError::new("NOT_FOUND", "请先扫描重复文件"));
-    };
+    let cache = get_cache(shared)?.ok_or_else(|| AppError::new("NOT_FOUND", "请先扫描重复文件"))?;
     if cache.slot.is_running() {
         return Err(AppError::new(
             "CLEANUP_SCAN_IN_PROGRESS",

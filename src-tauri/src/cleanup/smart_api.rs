@@ -126,7 +126,21 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
         let (running, running_known) = platform::running_apps();
         let settings = shared.load_settings().unwrap_or_default();
         let scope = parse_scope(shared);
-        let policy = shared.policy_now();
+        let policy = match shared.try_policy_now() {
+            Ok(p) => p,
+            Err(e) => {
+                if let Ok(slot_guard) = shared.smart.lock() {
+                    if let Some(cache) = slot_guard.as_ref() {
+                        cache.slot.finish(
+                            "failed",
+                            "failed",
+                            Some(format!("保护规则不可用，已中止扫描：{}", e.message)),
+                        );
+                    }
+                }
+                return;
+            }
+        };
         let temp = temp_dir();
         // App refresh can bump the cross-module generation when the installed
         // set changed; capture the generation after it so a fresh scan is not

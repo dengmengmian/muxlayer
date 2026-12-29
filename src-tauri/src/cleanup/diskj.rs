@@ -1,5 +1,7 @@
-//! R5-A desktop adapter: disk analysis job, node navigation and subtree
-//! refresh. Read-only; never creates cleanup items.
+//! R7 desktop adapter: disk analysis job, node navigation, subtree refresh,
+//! unified ScanScope and shared snapshot production. Read-only; never creates
+//! cleanup items. Snapshot results are stored behind `Arc` so queries never
+//! clone the whole tree and the global lock is never held during scans.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -11,17 +13,25 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::disk::{
-    disk_children, disk_overview, disk_volumes, refresh_disk_subtree, scan_disk, volume_info,
-    DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress, DiskScanSnapshot, DiskSnapshotMeta,
+    disk_children, disk_overview, disk_volumes, refresh_disk_subtree, scan_disk_scope,
+    DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress, DiskScanOptions, DiskScanSnapshot,
+    DiskSnapshotMeta,
 };
+use muxlayer_cleanup::scope::ResolvedScope;
+use muxlayer_cleanup::snapshot::{SnapshotCollectOptions, SNAPSHOT_MIN_RECORD_BYTES};
 
 use super::manager::CleanupManager;
+use super::scope_api;
 use super::shared::{CleanupShared, JobSlot, JobView};
 
 #[derive(Default)]
 pub struct DiskCache {
-    pub slot: JobSlot<DiskScanSnapshot>,
+    pub slot: JobSlot<Arc<DiskScanSnapshot>>,
     pub refresh_lock: Mutex<()>,
+    pub scope: Mutex<Option<ResolvedScope>>,
+    /// Volume/statvfs overview cache (TTL 8s): polling disk_state must not
+    /// re-probe external volumes on every render/poll.
+    pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,169 +42,250 @@ pub struct DiskStateView {
     pub generation: u64,
     pub meta: Option<DiskSnapshotMeta>,
     pub overview: DiskOverview,
+    #[serde(default)]
+    pub scope: Option<ResolvedScope>,
 }
 
-pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
-    let slot_guard = shared
+fn get_cache(shared: &CleanupShared) -> Result<Option<Arc<DiskCache>>, AppError> {
+    let guard = shared
         .disk
         .lock()
         .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    let (mut job, snapshot) = match slot_guard.as_ref() {
-        Some(cache) => {
-            let mut job = cache.slot.view_snapshot();
-            job.stale = job.generation != 0 && shared.is_stale(job.generation);
-            let snap = cache.slot.result.lock().ok().and_then(|r| r.clone());
-            (job, snap)
+    Ok(guard.as_ref().cloned())
+}
+
+fn ensure_cache(shared: &CleanupShared) -> Result<Arc<DiskCache>, AppError> {
+    let mut guard = shared
+        .disk
+        .lock()
+        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+    if guard.is_none() {
+        *guard = Some(Arc::new(DiskCache::default()));
+    }
+    Ok(guard.as_ref().expect("disk cache").clone())
+}
+
+pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
+    let cache = get_cache(shared)?;
+    let mut job = JobView::idle();
+    let mut meta: Option<DiskSnapshotMeta> = None;
+    let mut scope: Option<ResolvedScope> = None;
+    if let Some(cache) = cache.as_ref() {
+        job = cache.slot.view_snapshot();
+        let snap = cache.slot.result.lock().ok().and_then(|r| r.clone());
+        if let Some(s) = snap.as_ref() {
+            meta = Some(s.meta());
         }
-        None => (JobView::idle(), None),
-    };
+        scope = cache.scope.lock().ok().and_then(|g| g.clone());
+    }
     let stale = job.generation != 0 && shared.is_stale(job.generation);
     if stale {
         job.stale = true;
     }
-    let mut overview = disk_overview(&shared.home, &shared.home);
-    overview.snapshot_meta = snapshot.as_ref().map(|s| s.meta());
+    // Volume/overview work happens outside all caches; mount table and
+    // volume overview are cached with a short TTL so external-volume statvfs
+    // never stalls page revisits or polling.
+    let mut overview = if let Some(cache) = cache.as_ref() {
+        let cached = cache
+            .overview_cache
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|(at, _)| at.elapsed().as_secs() < 8);
+        match cached {
+            Some((_, ov)) => ov,
+            None => {
+                let ov = disk_overview(&shared.home, &shared.home);
+                if let Ok(mut g) = cache.overview_cache.lock() {
+                    *g = Some((std::time::Instant::now(), ov.clone()));
+                }
+                ov
+            }
+        }
+    } else {
+        disk_overview(&shared.home, &shared.home)
+    };
+    overview.snapshot_meta = meta.clone();
     Ok(DiskStateView {
         job,
         stale,
         generation: shared.generation(),
-        meta: snapshot.as_ref().map(|s| s.meta()),
+        meta,
         overview,
+        scope,
     })
 }
 
-/// Start a disk analysis scan for a user-chosen directory (or volume root).
+/// Start a disk analysis scan for a unified ScanScope (or legacy root).
 pub fn start_disk_scan(
     manager: &Arc<CleanupManager>,
     root: Option<String>,
+    scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
     let shared = &manager.shared;
-    let target: PathBuf = match root {
-        Some(r) if !r.trim().is_empty() => {
-            let norm =
-                muxlayer_cleanup::fs_safety::normalize_absolute(PathBuf::from(r.trim()).as_path())
-                    .map_err(|m| AppError::new("INVALID_INPUT", m))?;
-            norm
-        }
-        _ => shared.home.clone(),
-    };
-    // Resolve once; reject non-directories and non-local network roots.
-    let canon = std::fs::canonicalize(&target)
-        .map_err(|_| AppError::new("INVALID_INPUT", "扫描目录不存在或不可访问"))?;
-    let meta = std::fs::symlink_metadata(&canon)
-        .map_err(|e| AppError::new("INVALID_INPUT", format!("无法访问扫描目录：{e}")))?;
-    if !meta.is_dir() {
-        return Err(AppError::new("INVALID_INPUT", "扫描范围必须是目录"));
+    if shared.op_running.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_PLAN_ALREADY_STARTED",
+            "清理执行中，请等待完成后再开始扫描",
+        ));
     }
-    if let Some(v) = volume_info(&canon) {
-        if v.network {
-            return Err(AppError::new(
-                "UNSUPPORTED_VOLUME",
-                "网络卷不支持磁盘分析扫描（仅列为只读卷信息）",
-            ));
-        }
+    let scope = scope_api::request_scope(scope_json.as_deref(), root.as_deref())?;
+    let resolved = scope_api::resolve_for_shared(shared, &scope)?;
+    if resolved.roots.is_empty() {
+        return Err(AppError::new("NO_VALID_ROOTS", "扫描范围为空或不可访问"));
     }
+    let roots: Vec<PathBuf> = resolved.roots.iter().map(PathBuf::from).collect();
+    let exclusions: Vec<PathBuf> = resolved.exclusions.iter().map(PathBuf::from).collect();
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
-    let cancel = {
-        let mut slot_guard = shared
-            .disk
-            .lock()
-            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-        if slot_guard.is_none() {
-            *slot_guard = Some(DiskCache::default());
-        }
-        let cache = slot_guard.as_ref().expect("disk cache");
-        let Some(c) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
-            return Err(AppError::new(
-                "CLEANUP_SCAN_IN_PROGRESS",
-                "磁盘分析扫描正在进行中，请稍候",
-            ));
-        };
-        c
+    let cache = ensure_cache(shared)?;
+    let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "磁盘分析扫描正在进行中，请稍候",
+        ));
     };
+    if let Ok(mut g) = cache.scope.lock() {
+        *g = Some(resolved.clone());
+    }
+    // Drop the previous result before allocating a new tree so a rescan does
+    // not hold two large disk snapshots at once; shared snapshot is invalid
+    // until this scan completes.
+    if let Ok(mut r) = cache.slot.result.lock() {
+        *r = None;
+    }
+    shared.clear_scan_snapshot();
     let manager_clone = manager.clone();
-    let scan_id_clone = scan_id.clone();
+    let cache_clone = cache.clone();
+    let resolved_clone = resolved.clone();
+    let roots_display = resolved.roots_display.clone();
+    let volume_ids = resolved.volume_ids.clone();
+    let scope_kind = scope_api::kind_key(resolved.kind).to_string();
+    let scope_label_key = resolved.label_key.clone();
+    let scope_fingerprint = resolved.fingerprint.clone();
+    let skipped_volumes: Vec<String> = resolved
+        .skipped_volumes
+        .iter()
+        .map(|v| {
+            format!(
+                "{}:{}",
+                v.mount_point,
+                v.skip_reason.as_deref().unwrap_or("not_selectable")
+            )
+        })
+        .collect();
+    let volumes_discovered = scope_api::volumes().len() as u32;
     tauri::async_runtime::spawn_blocking(move || {
         let shared = &manager_clone.shared;
         let cancel_ref = &cancel;
         let last_progress = std::cell::Cell::new(0i64);
+        let job_cache = cache_clone.clone();
         let progress = |p: DiskProgress| {
             let now = chrono::Utc::now().timestamp_millis();
             if now - last_progress.get() < 100 && !p.entries.is_multiple_of(4096) {
                 return;
             }
             last_progress.set(now);
-            if let Ok(slot_guard) = shared.disk.lock() {
-                if let Some(cache) = slot_guard.as_ref() {
-                    cache.slot.update_progress(|v| {
-                        v.phase = "scanning".to_string();
-                        v.scanned = p.entries;
-                        v.total = p.dirs;
-                        v.bytes = p.bytes;
-                        v.errors = p.errors;
-                        v.scan_id = Some(scan_id_clone.clone());
-                    });
-                }
-            }
+            job_cache.slot.update_progress(|v| {
+                v.phase = "scanning".to_string();
+                v.scanned = p.entries;
+                v.total = p.dirs;
+                v.bytes = p.bytes;
+                v.errors = p.errors;
+                v.scan_id = Some(scan_id.clone());
+            });
         };
-        let snapshot = scan_disk(&canon, &|| cancel_ref.load(Ordering::SeqCst), &progress);
-        if let Ok(slot_guard) = shared.disk.lock() {
-            if let Some(cache) = slot_guard.as_ref() {
-                if let Ok(mut r) = cache.slot.result.lock() {
-                    *r = Some(snapshot.clone());
-                }
-                cache.slot.update_progress(|v| {
-                    v.scanned = snapshot.total_files;
-                    v.total = snapshot.total_dirs;
-                    v.bytes = snapshot.total_allocated_bytes;
-                    v.errors = snapshot.errors.permission_denied
-                        + snapshot.errors.not_found
-                        + snapshot.errors.other;
-                    v.scanned = snapshot.total_files;
-                });
-                match snapshot.state.as_str() {
-                    "completed" => cache.slot.finish("completed", "done", None),
-                    "cancelled" => cache.slot.finish(
-                        "cancelled",
-                        "cancelled",
-                        Some("扫描已取消，已保留部分结果".to_string()),
-                    ),
-                    _ => {
-                        let msg = snapshot
-                            .errors
-                            .samples
-                            .first()
-                            .map(|s| s.message.clone())
-                            .unwrap_or_else(|| "扫描失败".to_string());
-                        cache.slot.finish("failed", "failed", Some(msg));
-                    }
-                }
+        let snap_opts = SnapshotCollectOptions {
+            min_record_bytes: SNAPSHOT_MIN_RECORD_BYTES,
+            home: Some(shared.home.clone()),
+            exclusions: exclusions.clone(),
+            scope_kind: scope_kind.clone(),
+            scope_label_key: scope_label_key.clone(),
+            scope_fingerprint: scope_fingerprint.clone(),
+            roots_display: roots_display.clone(),
+            volume_ids: volume_ids.clone(),
+            generation,
+        };
+        let disk_opts = DiskScanOptions {
+            exclusions,
+            snapshot: Some(snap_opts),
+            home: Some(shared.home.clone()),
+            scope_kind: scope_kind.clone(),
+            scope_label_key: scope_label_key.clone(),
+            scope_fingerprint: scope_fingerprint.clone(),
+            volume_ids: volume_ids.clone(),
+            roots_display: roots_display.clone(),
+            volumes_discovered,
+            skipped_volumes,
+            root_label: None,
+        };
+        let mut out = scan_disk_scope(
+            &roots,
+            &disk_opts,
+            &|| cancel_ref.load(Ordering::SeqCst),
+            &progress,
+        );
+        scope_api::coverage_apply_scope(&mut out.disk.coverage, &resolved_clone);
+        if let Some(s) = out.scan_snapshot.as_mut() {
+            let cov = s.coverage_from_meta();
+            let _ = cov;
+            s.meta.scope_kind = scope_kind.clone();
+            s.meta.scope_label_key = scope_label_key.clone();
+            s.meta.scope_fingerprint = scope_fingerprint.clone();
+            s.meta.roots_display = roots_display.clone();
+            s.meta.volume_ids = volume_ids.clone();
+            s.meta.exclusions = resolved_clone.exclusions.clone();
+        }
+        let completed = out.disk.state == "completed";
+        if completed {
+            if let Some(snap) = out.scan_snapshot.take() {
+                scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation);
             }
         }
-        let _ = scan_id_clone;
+        let snapshot = out.disk;
+        let total_files = snapshot.total_files;
+        let total_dirs = snapshot.total_dirs;
+        let total_allocated_bytes = snapshot.total_allocated_bytes;
+        let scan_errors =
+            snapshot.errors.permission_denied + snapshot.errors.not_found + snapshot.errors.other;
+        let state = snapshot.state.clone();
+        let finish_msg = match state.as_str() {
+            "completed" => None,
+            "cancelled" => Some("扫描已取消，已保留部分结果".to_string()),
+            _ => Some(
+                snapshot
+                    .errors
+                    .samples
+                    .first()
+                    .map(|s| s.message.clone())
+                    .unwrap_or_else(|| "扫描失败".to_string()),
+            ),
+        };
+        if let Ok(mut r) = cache_clone.slot.result.lock() {
+            *r = Some(Arc::new(snapshot));
+        }
+        cache_clone.slot.update_progress(|v| {
+            v.scanned = total_files;
+            v.total = total_dirs;
+            v.bytes = total_allocated_bytes;
+            v.errors = scan_errors;
+        });
+        match state.as_str() {
+            "completed" => cache_clone.slot.finish("completed", "done", None),
+            "cancelled" => cache_clone
+                .slot
+                .finish("cancelled", "cancelled", finish_msg),
+            _ => cache_clone.slot.finish("failed", "failed", finish_msg),
+        }
     });
-    let slot_guard = shared
-        .disk
-        .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    let mut view = slot_guard
-        .as_ref()
-        .map(|c| c.slot.view_snapshot())
-        .unwrap_or_else(JobView::idle);
+    let mut view = cache.slot.view_snapshot();
     view.stale = view.generation != 0 && shared.is_stale(view.generation);
     Ok(view)
 }
 
 pub fn cancel_disk_scan(shared: &CleanupShared) -> Result<bool, AppError> {
-    let slot_guard = shared
-        .disk
-        .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    Ok(slot_guard
-        .as_ref()
-        .map(|c| c.slot.request_cancel())
-        .unwrap_or(false))
+    let cache = get_cache(shared)?;
+    Ok(cache.map(|c| c.slot.request_cancel()).unwrap_or(false))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,12 +304,7 @@ pub fn disk_node(
     limit: usize,
     sort: &str,
 ) -> Result<DiskNodeResponse, AppError> {
-    let slot_guard = shared
-        .disk
-        .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    let cache = slot_guard
-        .as_ref()
+    let cache = get_cache(shared)?
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
     let job = cache.slot.view_snapshot();
     let snapshot = cache
@@ -228,6 +314,7 @@ pub fn disk_node(
         .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
         .clone()
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
+    // Arc only: release locks before constructing the view.
     let id = node_id.unwrap_or(snapshot.root_id);
     let view = disk_children(&snapshot, id, offset, limit, sort)
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点已过期，请重新加载"))?;
@@ -240,32 +327,29 @@ pub fn disk_node(
 }
 
 pub fn disk_node_view(shared: &CleanupShared, node_id: usize) -> Result<DiskNodeView, AppError> {
-    let slot_guard = shared
-        .disk
+    let cache = get_cache(shared)?
+        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
+    let snapshot = cache
+        .slot
+        .result
         .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    let snapshot = slot_guard
-        .as_ref()
-        .and_then(|c| c.slot.result.lock().ok().and_then(|r| r.clone()))
+        .ok()
+        .and_then(|r| r.clone())
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
     muxlayer_cleanup::disk::disk_node_view(&snapshot, node_id)
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))
 }
 
-/// Refresh a subtree (synchronous inside a blocking command). Re-splices the
-/// fresh subtree into the snapshot and bumps the snapshot version.
+/// Refresh a subtree. The long scan runs outside the global disk lock and
+/// outside the snapshot lock; only a single snapshot clone is mutated and
+/// published atomically with a version check.
 pub fn refresh_node(
     manager: &Arc<CleanupManager>,
     node_id: usize,
     sort: &str,
 ) -> Result<DiskNodeResponse, AppError> {
     let shared = &manager.shared;
-    let cache_guard = shared
-        .disk
-        .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-    let cache = cache_guard
-        .as_ref()
+    let cache = get_cache(shared)?
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
     if cache.slot.is_running() {
         return Err(AppError::new(
@@ -277,13 +361,16 @@ pub fn refresh_node(
         .refresh_lock
         .lock()
         .map_err(|_| AppError::internal("刷新状态不可用"))?;
-    let mut snapshot = cache
+    let base = cache
         .slot
         .result
         .lock()
         .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
         .clone()
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
+    let base_version = base.version;
+    let mut snapshot = (*base).clone();
+    // base Arc released; no global lock held while scanning.
     let last = std::cell::Cell::new(0i64);
     let progress = |p: DiskProgress| {
         let now = chrono::Utc::now().timestamp_millis();
@@ -300,26 +387,41 @@ pub fn refresh_node(
     let result = refresh_disk_subtree(&mut snapshot, node_id, &|| false, &progress);
     match result {
         Ok(new_root_id) => {
-            if let Ok(mut r) = cache.slot.result.lock() {
-                *r = Some(snapshot.clone());
-            }
-            cache.slot.update_progress(|v| v.phase = "done".to_string());
             let view = disk_children(&snapshot, new_root_id, 0, 200, sort)
                 .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))?;
+            let meta = snapshot.meta();
+            let new_arc = Arc::new(snapshot);
+            {
+                let mut r = cache
+                    .slot
+                    .result
+                    .lock()
+                    .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+                // Version check: another refresh replaced the snapshot.
+                if let Some(cur) = r.as_ref() {
+                    if cur.version != base_version {
+                        return Err(AppError::new(
+                            "REFRESH_RETRY",
+                            "快照已被其他刷新更新，请重试",
+                        ));
+                    }
+                }
+                *r = Some(new_arc);
+            }
+            cache.slot.update_progress(|v| v.phase = "done".to_string());
+            shared.clear_scan_snapshot();
             let mut job = cache.slot.view_snapshot();
             job.stale = job.generation != 0 && shared.is_stale(job.generation);
             let stale = job.stale;
             Ok(DiskNodeResponse {
                 job,
                 stale,
-                meta: snapshot.meta(),
+                meta,
                 view,
             })
         }
         Err(msg) => {
-            cache
-                .slot
-                .update_progress(|v| v.phase = "scanning".to_string());
+            cache.slot.update_progress(|v| v.phase = "done".to_string());
             Err(AppError::new("REFRESH_FAILED", msg))
         }
     }

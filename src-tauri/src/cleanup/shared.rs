@@ -176,6 +176,13 @@ impl Drop for OpGuard {
     }
 }
 
+/// Shared scan snapshot produced by disk analysis and reused by large/dupes.
+pub struct SharedScanSnapshot {
+    pub snapshot: Arc<muxlayer_cleanup::snapshot::ScanSnapshot>,
+    pub resolved: muxlayer_cleanup::scope::ResolvedScope,
+    pub generation: u64,
+}
+
 pub struct CleanupShared {
     pub db: DbPool,
     pub app_data_dir: PathBuf,
@@ -188,10 +195,11 @@ pub struct CleanupShared {
     pub apps: Mutex<Option<super::apps_api::AppsCache>>,
     pub associations: Mutex<HashMap<String, super::apps_api::AssocCache>>,
     pub smart: Mutex<Option<super::smart_api::SmartCache>>,
-    pub disk: Mutex<Option<super::diskj::DiskCache>>,
-    pub large: Mutex<Option<super::largej::LargeCache>>,
-    pub dupes: Mutex<Option<super::dupesj::DupesCache>>,
+    pub disk: Mutex<Option<Arc<super::diskj::DiskCache>>>,
+    pub large: Mutex<Option<Arc<super::largej::LargeCache>>>,
+    pub dupes: Mutex<Option<Arc<super::dupesj::DupesCache>>>,
     pub startup: Mutex<Option<super::startupj::StartupCache>>,
+    pub scan_snapshot: Mutex<Option<Arc<SharedScanSnapshot>>>,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
 }
 
@@ -217,6 +225,7 @@ impl CleanupShared {
             large: Mutex::new(None),
             dupes: Mutex::new(None),
             startup: Mutex::new(None),
+            scan_snapshot: Mutex::new(None),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
         }
     }
@@ -233,16 +242,33 @@ impl CleanupShared {
     }
 
     pub fn load_settings(&self) -> Result<store::CleanupSettings, AppError> {
-        self.with_conn(store::load_settings)
+        let mut settings = self.with_conn(store::load_settings)?;
+        super::scope_api::sanitize_settings(&mut settings);
+        Ok(settings)
     }
 
     pub fn load_rules(&self) -> Result<Vec<ProtectionRule>, AppError> {
-        self.with_conn(store::list_protections)
+        let rules = self.with_conn(store::list_protections)?;
+        Ok(super::scope_api::sanitize_rules(rules))
     }
 
     pub fn policy_now(&self) -> ProtectionPolicy {
         let rules = self.load_rules().unwrap_or_default();
         ProtectionPolicy::new(&rules, &self.extra_protected)
+    }
+
+    /// Fallible policy load for any path that is about to create or execute a
+    /// cleanup plan: a transient DB failure must abort instead of silently
+    /// dropping all user protection rules.
+    pub fn try_policy_now(&self) -> Result<ProtectionPolicy, AppError> {
+        let rules = self.load_rules()?;
+        Ok(ProtectionPolicy::new(&rules, &self.extra_protected))
+    }
+
+    pub fn clear_scan_snapshot(&self) {
+        if let Ok(mut g) = self.scan_snapshot.lock() {
+            *g = None;
+        }
     }
 
     pub fn generation(&self) -> u64 {
