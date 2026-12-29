@@ -1,0 +1,37 @@
+# 全盘扫描范围、卷边界与权限诊断
+
+## 1. ScanScope 语义
+
+- `ScanScopeKind::EntireMac`（默认）：解析 `discover_volumes()` 中 `role == "startup"` 的启动盘逻辑卷，强制根为 `/`，并把非 selectable 卷记入 `skipped_volumes` 与 warnings；不自动挂载外接/未挂载卷，不访问网络共享，不扫描 Time Machine/系统只读卷/虚拟文件系统。
+- `Home`：当前真实用户 HOME（canonicalize 后校验为目录）。
+- `Volumes`：仅允许 `selectable` 卷；按卷 id 匹配，重复与非法项去重/报错；空选择返回 `INVALID_SCOPE`。
+- `Directories`：最多 50 个根，后端 canonicalize 校验存在、可读、非符号链接根、非网络/Time Machine 卷；父子重叠时保留父目录并去重；根与排除项合并计算 fingerprint。
+- Exclusions：来自 scope 自身与 `protections.kind=exclude` 共享规则，最多 200 项；变更使 scope fingerprint 变化并清空共享快照/必要时 bump generation。
+
+## 2. macOS 卷与路径去重
+
+- 挂载表缓存 TTL 1500 ms（避免高频 spawn `/sbin/mount`），解析挂载点、设备、文件系统、只读、本地/网络/虚拟/Time Machine 属性。
+- 扫描器对比挂载点集合 + 根 `st_dev`；同一 APFS 卷组共用 `st_dev` 不依赖 `st_dev` 判断边界，遇到挂载点/伪卷/系统支持卷作为叶子展示但不进入。
+- 已访问 `(dev, ino)` 防止 firmlink、符号链接别名重复计入；符号链接不跟随；系统元数据目录（如 `.Spotlight-V100` 等）跳过并计数。
+- `/` 与 `/System/Volumes/Data` 不会同时作为根遍历；`unknown_unattributed_bytes` 仅对 EntireMac 计算（卷 used 减去已归属占用），不伪称精确。
+- 云占位文件：`st_flags & SF_DATALESS (0x4000_0000)` 识别，扫描只计数不读取；大文件/重复文件跳过并标记受保护原因“云端占位文件（未下载）”，不会触发下载。
+- 非 UTF-8 路径：跳过并计入 `special_path_skips`，不写 lossy 字符串进入快照/计划。
+
+## 3. 覆盖报告与完整/部分
+
+`ScanCoverage` 字段：scope kind/label/fingerprint、rootsScanned/rootsDisplay、volumeIds、volumesDiscovered/volumesScanned、skippedVolumes、exclusions、directoriesChecked、filesChecked、totalAllocatedBytes、totalLogicalBytes、skippedItems、permissionDeniedDirs、systemProtectedSkips、userExcludedItems、cloudPlaceholders、specialPathSkips、unknownUnattributedBytes、complete、partialReason、permissionGroups、snapshotId、snapshotMinRecordedBytes、counters。
+
+部分原因优先级：`scan_cancelled` > `node_limit_truncated` > `permission_partial` > `io_errors_partial` > `special_path_skipped`。只有 `state=="completed" && partial_reason.is_none()` 才是 `complete=true`。取消/节点上限/特殊路径/失败快照不可被复用；权限受限/IO 部分快照在相同范围与权限条件未变化时可复用，并保留原 partial 状态。
+
+## 4. 权限分类与 FDA
+
+`classify_permission_denied(path, home, kind)` 分类：`privacy_protected` / `system_protected` / `permission_denied` / `not_found` / `io_error`，记录分组计数与最多 12 个示例（总样本最多 100 个用于权限变化检测）。UI 分组展示并只提供“打开完全磁盘访问设置”（`/usr/bin/open` 跳转系统设置 PRIVACY 面板），不读 TCC、不改权限、不调用 sfltool，也不把任意错误归因于 FDA。没有 FDA 时扫描可访问内容并诚实显示部分结果。
+
+## 5. 扫描与清理权限分离
+
+- 扫描元数据可读 ≠ 可清理：磁盘分析只读、无清理入口；大文件受保护规则/活跃应用/构建/共享数据/排除限制；重复文件最后副本保护、执行前身份/完整哈希/保留副本复核；计划创建使用 `try_policy_now()`，保护规则读取失败即拒绝生成计划而不是空策略放行。
+- 生产构建拒绝 test-lab 路径进入 dev_roots / app_extra_dirs / protections；测试构建（compile-time `MUXLAYER_DATA_DIR_ID`）允许隔离实验路径，不把测试构建行为等同正式权限。
+
+## 6. 真实 Mac 全盘实测（R7.8）
+
+- 见 `15-real-mac-full-disk.md`。旧 250k 节点上限在真实 `/` 触发 `node_limit_truncated`；已提高到 1,000,000 并分离文件计数，仍需以最终构建实测确认。普通权限下存在真实不可访问目录（归类展示）、云占位文件被跳过、卷列表 1 个启动卷可扫描 / 14 个挂载项发现。
