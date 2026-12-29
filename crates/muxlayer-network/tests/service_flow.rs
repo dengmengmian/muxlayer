@@ -3481,11 +3481,13 @@ async fn recovery_single_manual_failure_does_not_change_exit() {
     let a = spawn_http_proxy_with_mapping(false).await;
     let b = spawn_http_proxy_with_mapping(false).await;
     let echo = spawn_echo().await;
-    let mut p = Profile::default();
-    p.nodes = vec![
-        http_node("node_a", "A", a.addr),
-        http_node("node_b", "B", b.addr),
-    ];
+    let mut p = Profile {
+        nodes: vec![
+            http_node("node_a", "A", a.addr),
+            http_node("node_b", "B", b.addr),
+        ],
+        ..Default::default()
+    };
     muxlayer_network::config::ensure_default_groups(&mut p);
     p.runtime.probe_target = echo.addr.to_string();
     service.save_profile(p).await.unwrap();
@@ -3521,11 +3523,13 @@ async fn recovery_live_policy_keeps_listener_and_original_mode() {
     let b = spawn_http_proxy_with_mapping(false).await;
     let outside = spawn_http_proxy_with_mapping(false).await;
     let echo = spawn_echo().await;
-    let mut p = Profile::default();
-    p.nodes = vec![
-        http_node("node_a", "A", a.addr),
-        http_node("node_b", "B", b.addr),
-    ];
+    let mut p = Profile {
+        nodes: vec![
+            http_node("node_a", "A", a.addr),
+            http_node("node_b", "B", b.addr),
+        ],
+        ..Default::default()
+    };
     muxlayer_network::config::ensure_default_groups(&mut p);
     p.nodes.push(http_node("node_c", "C", outside.addr));
     p.runtime.mode = RuntimeMode::Global;
@@ -3666,7 +3670,8 @@ async fn recovery_background_verifies_repeated_proxy_auth_rejections() {
     let task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut buf = [0; 2048];
-            stream.read(&mut buf).await.unwrap();
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0);
             stream
                 .write_all(
                     b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",

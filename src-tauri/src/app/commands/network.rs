@@ -555,9 +555,9 @@ fn automatic_check(signals: &serde_json::Value) -> Check {
             (Warning, "mismatch", Some("takeover"))
         } else if active == "tun"
             && (tun["ifname"].as_str().unwrap_or_default().is_empty()
-                || !tun["tunnel_routes"]
+                || tun["tunnel_routes"]
                     .as_array()
-                    .is_some_and(|routes| !routes.is_empty()))
+                    .is_none_or(|routes| routes.is_empty()))
         {
             (Unknown, "uncertain", Some("takeover"))
         } else if active == "system_proxy" {
