@@ -1481,10 +1481,6 @@ export const cleanup: MessageTable = {
     "显示的是上次扫描保存的结果（{time}），仅用于查看；请重新扫描后再清理。",
     "Showing the last saved scan ({time}); display-only. Rescan before cleaning.",
   ],
-  "cleanup.snapshot.refreshed": [
-    "已于 {time} 局部刷新",
-    "Locally refreshed at {time}",
-  ],
   "cleanup.snapshot.full_scan_meta": [
     "上次完整扫描：{time}（用时 {elapsed}）",
     "Last full scan: {time} ({elapsed})",
@@ -1535,7 +1531,6 @@ export const cleanup: MessageTable = {
   "cleanup.wt.metrics.linked": ["额外工作树 {n}", "{n} linked worktrees"],
   "cleanup.wt.metrics.removable": ["可推荐移除 {n}", "{n} removable"],
   "cleanup.wt.metrics.preclean": ["可先清理构建产物 {n}", "{n} clean-first"],
-  "cleanup.wt.metrics.protected": ["受保护 {n}", "{n} protected"],
   "cleanup.wt.metrics.review": ["需要人工确认 {n}", "{n} need review"],
   "cleanup.wt.metrics.prunable": ["失效注册 {n}", "{n} prunable"],
   "cleanup.wt.metrics.blocked": ["当前不可移除 {n}", "{n} blocked"],
