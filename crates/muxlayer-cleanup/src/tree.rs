@@ -12,6 +12,7 @@ pub use tree_unix::*;
 
 #[cfg(not(unix))]
 mod stub {
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     use serde::{Deserialize, Serialize};
@@ -84,6 +85,24 @@ mod stub {
                     && a.mtime_ns == b.mtime_ns
                     && a.blocks == b.blocks
             })
+    }
+
+    pub fn delete_selected_entries(
+        _root_path: &Path,
+        snapshot: &TreeSnapshot,
+        _selected: &BTreeSet<String>,
+        _cancel: &dyn Fn() -> bool,
+    ) -> DeleteOutcome {
+        DeleteOutcome {
+            status: OutcomeStatus::Failed,
+            reason_code: Some("UNSUPPORTED_PLATFORM".to_string()),
+            reason: Some("当前平台尚未支持清理".to_string()),
+            freed_bytes: 0,
+            shared_hardlink_bytes: 0,
+            files_deleted: 0,
+            files_remaining: snapshot.files + snapshot.symlinks,
+            cancelled: false,
+        }
     }
 
     pub fn delete_tree(

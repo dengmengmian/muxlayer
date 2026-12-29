@@ -65,6 +65,7 @@ pub enum RowStatus {
 pub enum RowKind {
     IncrementalUnit,
     ProfileArtifacts,
+    UnitArtifacts,
     Fingerprint,
     Deps,
     Build,
@@ -260,6 +261,9 @@ pub struct RustRow {
     pub cleanup_mode: String,
     #[serde(default)]
     pub requires_rebuild: bool,
+    /// Number of verified build units represented by a `unit_artifacts` row.
+    #[serde(default)]
+    pub unit_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +399,58 @@ pub struct AssetCandidate {
     /// Pinned rust-toolchain descriptor for Rust profile assets (None otherwise).
     #[serde(default)]
     pub toolchain_pin: Option<String>,
+    /// `rust_build_artifacts`: exact snapshot of each profile sub-directory
+    /// root that build-unit entries are deleted from.
+    #[serde(default)]
+    pub unit_roots: Vec<TreeTarget>,
+    /// `rust_build_artifacts`: verified Cargo build units.
+    #[serde(default)]
+    pub units: Vec<RustBuildUnit>,
+    #[serde(default)]
+    pub residual_unknown_bytes: u64,
+    #[serde(default)]
+    pub residual_unknown_files: u64,
+    #[serde(default)]
+    pub residual_protected_bytes: u64,
+    #[serde(default)]
+    pub residual_protected_files: u64,
+}
+
+/// One artifact entry owned by a verified Cargo build unit, addressed
+/// relative to a profile sub-directory root (`deps` | `.fingerprint` |
+/// `build`). Directories are deleted together with their exact snapshot
+/// subtree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitArtifactEntry {
+    pub root: String,
+    pub rel_path: String,
+    pub kind: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub nlink: u64,
+    pub blocks: u64,
+}
+
+/// A verified Cargo build unit (fingerprint unit hash + target identity) or a
+/// verified loose incremental-object group (cdylib/staticlib CGU objects).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustBuildUnit {
+    pub id: String,
+    pub hash: Option<String>,
+    pub label: String,
+    pub kinds: Vec<String>,
+    /// FINGERPRINT_UNIT | OBJECT_CGU_MARKER
+    pub evidence_level: String,
+    pub entries: Vec<UnitArtifactEntry>,
+    pub allocated_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub shared_hardlink_bytes: u64,
+    pub files: u64,
+    pub newest_mtime_ms: Option<i64>,
 }
 
 /// Serialized (lightweight) asset view for the UI; full snapshots stay backend-only.
@@ -425,6 +481,12 @@ pub struct AssetView {
     pub recovery: String,
     pub evidence: Vec<String>,
     pub command_action: Option<String>,
+    #[serde(default)]
+    pub unit_count: usize,
+    #[serde(default)]
+    pub residual_unknown_bytes: u64,
+    #[serde(default)]
+    pub residual_protected_bytes: u64,
 }
 
 impl AssetCandidate {
@@ -454,6 +516,9 @@ impl AssetCandidate {
             recovery: self.recovery.clone(),
             evidence: self.evidence.clone(),
             command_action: self.command_action.clone(),
+            unit_count: self.units.len(),
+            residual_unknown_bytes: self.residual_unknown_bytes,
+            residual_protected_bytes: self.residual_protected_bytes,
         }
     }
 }
@@ -666,6 +731,14 @@ pub struct WorktreeInfo {
     pub build_candidates: usize,
     pub protected_reasons: Vec<String>,
     pub is_rust: bool,
+    /// Exclusive primary action conclusion:
+    /// `not_applicable` (main worktree) | `prunable` (stale registration) |
+    /// `inaccessible` (outside authorized roots / missing / unreadable) |
+    /// `pre_clean` (blocked only by ignorable build artifacts with cleanable
+    /// candidates) | `removable` | `needs_review` (uncertain integration /
+    /// detached / unknown activity) | `blocked` (hard block).
+    #[serde(default)]
+    pub removable_state: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -708,6 +781,20 @@ pub struct ScanTotals {
     pub linked_integrated: usize,
     #[serde(default)]
     pub linked_removable: usize,
+    /// Exclusive primary-state partition of linked worktrees (sums to
+    /// `linked_worktrees`).
+    #[serde(default)]
+    pub linked_pre_clean: usize,
+    #[serde(default)]
+    pub linked_needs_review: usize,
+    #[serde(default)]
+    pub linked_blocked: usize,
+    #[serde(default)]
+    pub linked_inaccessible: usize,
+    #[serde(default)]
+    pub linked_prunable: usize,
+    #[serde(default)]
+    pub main_worktrees_outside: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -750,6 +837,12 @@ pub struct ScanSnapshot {
     pub stale: bool,
     #[serde(default)]
     pub stats: ScanStats,
+    /// Stats of the most recent scoped local refresh (kept separate from the
+    /// full-scan `stats`/`duration_ms`; never presented as full-scan timing).
+    #[serde(default)]
+    pub refresh_stats: Option<ScanStats>,
+    #[serde(default)]
+    pub refresh_duration_ms: Option<u64>,
     pub state: ScanState,
     pub roots: Vec<String>,
     pub projects: Vec<Project>,

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { candidateIdsForProject, cleanableRows, type Project } from "./cleanup";
+import {
+  candidateIdsForProject,
+  cleanableRows,
+  worktreeRemovableState,
+  type Project,
+  type WorktreeInfo,
+} from "./cleanup";
 
 function project(rust: Project["rust"]): Project {
   return {
@@ -122,5 +128,71 @@ describe("cleanup selection helpers", () => {
     expect(candidateIdsForProject(p)).toEqual(["u1"]);
     expect(candidateIdsForProject(null)).toEqual([]);
     expect(cleanableRows(project(null))).toEqual([]);
+  });
+});
+
+function wt(over: Partial<WorktreeInfo>): WorktreeInfo {
+  return {
+    id: "d1",
+    projectId: null,
+    repoRoot: "/tmp/repo",
+    repoName: "repo",
+    repositoryId: "repo1",
+    commonGitDir: "/tmp/repo/.git",
+    gitDir: "/tmp/repo/.git/worktrees/w",
+    path: "/tmp/w",
+    name: "w",
+    branch: "w",
+    branchFull: "refs/heads/w",
+    head: "abc",
+    baseRef: "main",
+    isMain: false,
+    locked: false,
+    lockedReason: null,
+    detached: false,
+    prunable: false,
+    dirtyCount: 0,
+    stagedCount: 0,
+    untrackedCount: 0,
+    conflictedCount: 0,
+    ignoredTotal: 0,
+    ignoredProtected: [],
+    ignoredRegenCount: 0,
+    ignoredUnknownCount: 0,
+    integration: "integrated",
+    integrationEvidence: "",
+    gitStatusUnknown: false,
+    activeAgent: "none_managed",
+    activeState: "managed_idle",
+    building: false,
+    buildState: "idle",
+    outsideRoots: false,
+    accessible: true,
+    totalBytes: 0,
+    buildBytes: 0,
+    sourceBytes: 0,
+    otherBytes: 0,
+    buildCleanableBytes: 0,
+    buildCandidates: 0,
+    protectedReasons: [],
+    isRust: false,
+    ...over,
+  };
+}
+
+describe("worktreeRemovableState (legacy snapshot fallback)", () => {
+  it("maps exclusive primary states consistently with the backend model", () => {
+    expect(worktreeRemovableState(wt({ isMain: true, removableState: undefined }))).toBe("not_applicable");
+    expect(worktreeRemovableState(wt({ removableState: undefined }))).toBe("removable");
+    expect(worktreeRemovableState(wt({ outsideRoots: true, removableState: undefined }))).toBe("inaccessible");
+    expect(worktreeRemovableState(wt({ prunable: true, removableState: undefined }))).toBe("prunable");
+    expect(worktreeRemovableState(wt({ dirtyCount: 1, removableState: undefined }))).toBe("blocked");
+    expect(worktreeRemovableState(wt({ detached: true, branch: null, branchFull: null, integration: "unknown", removableState: undefined }))).toBe("needs_review");
+    expect(worktreeRemovableState(wt({ integration: "unknown", removableState: undefined }))).toBe("needs_review");
+    expect(worktreeRemovableState(wt({ integration: "unmerged", removableState: undefined }))).toBe("blocked");
+    expect(worktreeRemovableState(wt({ ignoredUnknownCount: 2, buildCandidates: 1, removableState: undefined }))).toBe("pre_clean");
+    expect(worktreeRemovableState(wt({ ignoredUnknownCount: 2, buildCandidates: 0, removableState: undefined }))).toBe("blocked");
+    // Backend-provided state always wins.
+    expect(worktreeRemovableState(wt({ removableState: "pre_clean" }))).toBe("pre_clean");
   });
 });

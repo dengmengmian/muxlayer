@@ -15,6 +15,7 @@ pub mod platform;
 pub mod proc;
 pub mod protection;
 pub mod rustmod;
+pub mod rustunits;
 pub mod scan;
 pub mod tree;
 pub mod types;

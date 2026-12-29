@@ -149,7 +149,9 @@ export function RustArtifactsPage() {
   const incrementalRows = cleanable.filter(
     (r) => r.kind === "incremental_unit"
   );
-  const profileRows = cleanable.filter((r) => r.kind === "profile_artifacts");
+  const profileRows = cleanable.filter(
+    (r) => r.kind === "profile_artifacts" || r.kind === "unit_artifacts"
+  );
   const standardRows = cleanable.filter((r) => r.defaultSelected);
   const stat = rows.filter((r) => r.status === "stat");
   const protectedRows = rows.filter((r) => r.status === "protected");
@@ -205,7 +207,11 @@ export function RustArtifactsPage() {
           </div>
           <div className="min-w-0 flex-1">
             <div className="break-all font-mono text-[13px] font-medium">
-              {row.name}
+              {row.kind === "unit_artifacts"
+                ? t("cleanup.rust.unit_row_name", {
+                    n: String(row.unitCount ?? 0),
+                  })
+                : row.name}
             </div>
             <div className="mt-0.5 break-all font-mono text-[11px] text-text-muted">
               {row.path}
@@ -235,6 +241,17 @@ export function RustArtifactsPage() {
               {row.kind === "profile_artifacts" && (
                 <>
                   <Tag>{t("cleanup.rust.kind.profile_artifacts")}</Tag>
+                  {row.requiresRebuild && (
+                    <Tag tone="wait">{t("cleanup.asset.rebuild")}</Tag>
+                  )}
+                  {row.defaultSelected && (
+                    <Tag tone="live">{t("cleanup.rust.stale_bundle")}</Tag>
+                  )}
+                </>
+              )}
+              {row.kind === "unit_artifacts" && (
+                <>
+                  <Tag tone="live">{t("cleanup.rust.kind.unit_artifacts")}</Tag>
                   {row.requiresRebuild && (
                     <Tag tone="wait">{t("cleanup.asset.rebuild")}</Tag>
                   )}

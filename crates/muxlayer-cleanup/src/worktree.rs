@@ -1256,7 +1256,7 @@ pub fn attach_worktrees(
                 }
                 let (rust_cleanable, rust_candidates) = (p.cleanable_bytes, p.cleanable_count);
                 (
-                    raw_id(&raw.path),
+                    raw_id(&raw.repository_id, &raw.path),
                     Some(p.id.clone()),
                     p.total_bytes,
                     p.build_bytes,
@@ -1271,7 +1271,7 @@ pub fn attach_worktrees(
             } else {
                 let is_rust = false;
                 (
-                    raw_id(&raw.path),
+                    raw_id(&raw.repository_id, &raw.path),
                     None,
                     0,
                     0,
@@ -1328,6 +1328,7 @@ pub fn attach_worktrees(
                 build_candidates: candidates,
                 protected_reasons,
                 is_rust,
+                removable_state: String::new(),
             });
         }
     }
@@ -1340,6 +1341,14 @@ pub fn attach_worktrees(
     out
 }
 
-pub(crate) fn raw_id(path: &Path) -> String {
-    stable_id("d", crate::platform::os_bytes(path.as_os_str()))
+/// Stable worktree record id scoped to its repository: two repositories (or
+/// copied repository fixtures) can register the same absolute worktree path;
+/// the repository identity disambiguates them.
+pub(crate) fn raw_id(repository_id: &str, path: &Path) -> String {
+    let path_bytes = crate::platform::os_bytes(path.as_os_str());
+    let mut bytes: Vec<u8> = Vec::with_capacity(repository_id.len() + 1 + path_bytes.len());
+    bytes.extend_from_slice(repository_id.as_bytes());
+    bytes.push(b'|');
+    bytes.extend_from_slice(&path_bytes);
+    stable_id("d", &bytes)
 }

@@ -1,0 +1,7 @@
+# Worktree 统计复核、批量与 Git 中断（R2.2-C）
+- 身份：`id=stable_id("d","repository_id|path")`；真实 R2.1 snapshot4 中 3 组路径（bworker_*）跨仓库复制体共享绝对路径，旧 id 碰撞 → 新 id 全唯一（测试 `copied_repo_registrations_with_same_path_get_unique_worktree_ids`）。
+- R2.1 19 linked 逐项复核（snapshot4）：integrated 6 = 1 clean removable + 4 unknown-ignored（bot-r1/r2/r2-1、MuxLayer-release 3 项）+ 1 dirty+untracked+ignored(cu-macos-27-3)；unknown 13 = 12 outside/inaccessible（含 4 prunable）+ 1 内部 detached(mindspace)。原文"其余 6 个含 unknown ignored"有误，实为 4+1。
+- 互斥 `removable_state` 与 ScanTotals（linked_worktrees = pre_clean+needs_review+blocked+inaccessible+prunable+removable）；单测 `removable_state_is_exclusive_and_totals_partition_linked_worktrees`。
+- 2026-12-29 08:33 真实只读探针：398 记录 = 381 主（2 outside）+ 17 linked（integrated 5；互斥：removable 0 / pre_clean 0 / needs_review 2 / blocked 4 / inaccessible 11 / prunable 0，和 17）。
+- 正式 Desktop（build1）批量跨仓库移除 wt-clean + wt-r2clean：互斥指标 2/0/1/5/0/1 和=10；受保护项（.env/dirty/unmerged/detached/locked/unknown-ignored）复选框禁用并给出原因；确认勾选后执行 Completed，"工作树已移除，关联分支已保留"，目录消失、两仓库分支保留、历史记录 worktree_remove Completed 2；wt-node2 先清理 node_modules 可转 pre_clean 类别（后端状态模型）。
+- Git 中断（核心真实测试 4 项）：外部已移除（目录+注册均无）→ 复核 Completed 且 freed=0 不计本次释放；目录已删注册残留（chflags uchg 子注册目录）→ PartiallyCompleted VERIFY_FAILED + 重新扫描提示，重扫 prunable；prune 遇 uchg（git 退出 0 但注册仍在）→ 复核识破非 Completed；取消 → Cancelled；本文件权限恢复后 prune Completed、分支保留。未做 60s 超时实机注入（代码路径与取消/失败共用复核）。

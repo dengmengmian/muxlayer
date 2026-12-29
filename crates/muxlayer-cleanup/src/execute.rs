@@ -13,12 +13,13 @@ use crate::fs_safety::{
     acquire_lock, delete_unit, volume_available_bytes, DeleteOutcome, LockError, LockGuard,
 };
 use crate::plan::{
-    revalidate_asset, revalidate_candidate, MetadataCache, PlanSkipReason, RevalidateOptions,
+    revalidate_asset, revalidate_asset_for_plan, revalidate_candidate, MetadataCache,
+    PlanSkipReason, RevalidateOptions,
 };
 use crate::platform::meta_dev;
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
-use crate::tree::delete_tree;
+use crate::tree::{delete_selected_entries, delete_tree};
 use crate::types::{
     AssetCandidate, Candidate, ExecProgress, ExecReport, ExecTotals, FileIdentity, ItemOutcome,
     OutcomeStatus, Plan, PlanError, PlanState, WorktreeRemovalItem,
@@ -504,6 +505,111 @@ fn execute_command_asset(
     )
 }
 
+/// Execute a verified build-unit artifact candidate: each unit root deletes
+/// only the planned top-level entries whose snapshot still matches, keeping
+/// every unlisted (unknown/user) file untouched.
+fn execute_unit_asset(candidate: &AssetCandidate, cancel: &dyn Fn() -> bool) -> ItemOutcome {
+    let total_files: u64 = candidate.units.iter().map(|u| u.files).sum();
+    let mut freed = 0u64;
+    let mut shared = 0u64;
+    let mut deleted = 0u64;
+    let mut worst: Option<(OutcomeStatus, String, String, bool)> = None;
+    for root in &candidate.unit_roots {
+        if cancel() {
+            let status = if deleted > 0 {
+                OutcomeStatus::PartiallyCompleted
+            } else {
+                OutcomeStatus::Cancelled
+            };
+            return combined_asset_outcome(
+                candidate,
+                status,
+                Some("CANCELLED".to_string()),
+                Some(if deleted > 0 {
+                    "清理被取消，已删除的部分不会恢复".to_string()
+                } else {
+                    "清理已取消，此对象未处理".to_string()
+                }),
+                freed,
+                shared,
+                deleted,
+                total_files.saturating_sub(deleted),
+            );
+        }
+        let root_key = Path::new(&root.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let selected: std::collections::BTreeSet<String> = candidate
+            .units
+            .iter()
+            .flat_map(|u| u.entries.iter())
+            .filter(|e| e.root == root_key)
+            .map(|e| e.rel_path.clone())
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        let outcome =
+            delete_selected_entries(Path::new(&root.path), &root.snapshot, &selected, cancel);
+        freed = freed.saturating_add(outcome.freed_bytes);
+        shared = shared.saturating_add(outcome.shared_hardlink_bytes);
+        deleted = deleted.saturating_add(outcome.files_deleted);
+        if outcome.status != OutcomeStatus::Completed {
+            let cancelled =
+                outcome.cancelled || outcome.reason_code.as_deref() == Some("CANCELLED");
+            worst = Some((
+                outcome.status,
+                outcome
+                    .reason_code
+                    .clone()
+                    .unwrap_or_else(|| "DIR_CHANGED".to_string()),
+                outcome
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "清理未完成".to_string()),
+                cancelled,
+            ));
+            // Stop at the first failed root: continuing could delete only part
+            // of a build unit spanning deps/.fingerprint/build (fail closed).
+            break;
+        }
+    }
+    let remaining = total_files.saturating_sub(deleted);
+    if let Some((status, code, reason, _cancelled)) = worst {
+        let final_status = if deleted > 0 && status != OutcomeStatus::Completed {
+            OutcomeStatus::PartiallyCompleted
+        } else {
+            status
+        };
+        return combined_asset_outcome(
+            candidate,
+            final_status,
+            Some(code_or(&code, "DIR_CHANGED").to_string()),
+            Some(reason),
+            freed,
+            shared,
+            deleted,
+            remaining,
+        );
+    }
+    combined_asset_outcome(
+        candidate,
+        OutcomeStatus::Completed,
+        Some("ASSET_CLEANED".to_string()),
+        Some(format!(
+            "已清理 {} 个已验证构建单元（{} 个文件；未归属文件保持不动）",
+            candidate.units.len(),
+            deleted
+        )),
+        freed,
+        shared,
+        deleted,
+        remaining,
+    )
+}
+
 fn execute_tree_asset(candidate: &AssetCandidate, cancel: &dyn Fn() -> bool) -> ItemOutcome {
     let mut freed = 0u64;
     let mut shared = 0u64;
@@ -640,6 +746,10 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
             sample_paths.push(Path::new(&t.path).to_path_buf());
         } else if let Some(p) = &c.command_cache_path {
             sample_paths.push(Path::new(p).to_path_buf());
+        } else if let Some(r) = c.unit_roots.first() {
+            sample_paths.push(Path::new(&r.path).to_path_buf());
+        } else if !c.path.is_empty() {
+            sample_paths.push(PathBuf::from(&c.path));
         }
     }
     for item in &plan.worktree_items {
@@ -814,14 +924,16 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
                 Err(skip) => asset_skipped(candidate, skip),
             }
         } else {
-            match revalidate_asset(candidate, &revalidate_opts, &mut cache) {
-                Ok(()) => {
-                    if candidate.kind == "rust_profile_artifacts" {
-                        let split = candidate.build_dir.as_deref().unwrap_or("")
-                            != candidate.target_dir.as_deref().unwrap_or("");
-                        let Some(lock) = &candidate.lock else {
+            match revalidate_asset_for_plan(candidate, &revalidate_opts, &mut cache) {
+                Ok(exec_candidate) => {
+                    let is_rust_profile = exec_candidate.kind == "rust_profile_artifacts";
+                    let is_rust_units = exec_candidate.kind == "rust_build_artifacts";
+                    if is_rust_profile || is_rust_units {
+                        let split = exec_candidate.build_dir.as_deref().unwrap_or("")
+                            != exec_candidate.target_dir.as_deref().unwrap_or("");
+                        let Some(lock) = &exec_candidate.lock else {
                             let o = asset_skipped(
-                                candidate,
+                                &exec_candidate,
                                 PlanSkipReason::new("BUILD_STATE_UNKNOWN", "缺少构建锁快照"),
                             );
                             counters.count(&o);
@@ -830,7 +942,7 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
                             continue;
                         };
                         let target = if split {
-                            candidate
+                            exec_candidate
                                 .target_lock
                                 .as_ref()
                                 .map(|t| (t.path.as_str(), &t.identity))
@@ -838,15 +950,19 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
                             None
                         };
                         match acquire_locks_generic(&lock.path, &lock.identity, target) {
-                            Err(skip) => asset_skipped(candidate, skip),
+                            Err(skip) => asset_skipped(&exec_candidate, skip),
                             Ok(guards) => {
-                                let o = execute_tree_asset(candidate, opts.cancel);
+                                let o = if is_rust_units {
+                                    execute_unit_asset(&exec_candidate, opts.cancel)
+                                } else {
+                                    execute_tree_asset(&exec_candidate, opts.cancel)
+                                };
                                 drop(guards);
                                 o
                             }
                         }
                     } else {
-                        execute_tree_asset(candidate, opts.cancel)
+                        execute_tree_asset(&exec_candidate, opts.cancel)
                     }
                 }
                 Err(skip) => asset_skipped(candidate, skip),

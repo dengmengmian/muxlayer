@@ -346,7 +346,59 @@ pub fn revalidate_asset(
         }
         return Ok(());
     }
-    if candidate.kind == "rust_profile_artifacts" {
+    if candidate.kind == "rust_profile_artifacts" || candidate.kind == "rust_build_artifacts" {
+        rust_profile_asset_prechecks(candidate, opts, cache)?;
+        if candidate.kind == "rust_profile_artifacts" {
+            revalidate_asset_tree(
+                candidate,
+                opts.policy,
+                opts.authorized_roots,
+                opts.allowed_global_trees,
+            )
+            .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
+            return Ok(());
+        }
+        crate::rustunits::revalidate_unit_artifact_candidate(
+            candidate,
+            opts.policy,
+            opts.authorized_roots,
+            opts.cancel,
+        )
+        .map(|_| ())
+        .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
+        return Ok(());
+    }
+    // Tree-based project / global asset.
+    if candidate.scope == "project" {
+        if let Some(pid_root) = candidate.targets.first() {
+            if !path_within_roots(Path::new(&pid_root.path), opts.authorized_roots) {
+                return Err(PlanSkipReason::new(
+                    "PATH_NOT_ALLOWED",
+                    "目标不在授权扫描范围",
+                ));
+            }
+        }
+    }
+    revalidate_asset_tree(
+        candidate,
+        opts.policy,
+        opts.authorized_roots,
+        opts.allowed_global_trees,
+    )
+    .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
+    Ok(())
+}
+
+/// Shared pre-checks for Rust profile-level assets (`rust_profile_artifacts`
+/// whole-bundle cleanup and `rust_build_artifacts` unit-level cleanup):
+/// authorization, Cargo version/toolchain pin, protection policy and build
+/// lock state.
+fn rust_profile_asset_prechecks(
+    candidate: &AssetCandidate,
+    opts: &RevalidateOptions<'_>,
+    cache: &mut MetadataCache,
+) -> Result<(), PlanSkipReason> {
+    if candidate.kind == "rust_profile_artifacts" || candidate.kind == "rust_build_artifacts" {
         let profile_dir = Path::new(&candidate.path);
         let (Some(manifest_path), Some(workspace_root), Some(target_dir), Some(build_dir)) = (
             candidate.manifest_path.as_deref(),
@@ -422,34 +474,38 @@ pub fn revalidate_asset(
             lock,
             &candidate.target_lock,
         )?;
-        revalidate_asset_tree(
+        Ok(())
+    } else {
+        Err(PlanSkipReason::new("PROTECTED", "资产类型不匹配"))
+    }
+}
+
+/// Revalidate an asset for plan creation / execution and return the candidate
+/// actually allowed to execute (may be narrowed for build-unit artifacts).
+pub fn revalidate_asset_for_plan(
+    candidate: &AssetCandidate,
+    opts: &RevalidateOptions<'_>,
+    cache: &mut MetadataCache,
+) -> Result<AssetCandidate, PlanSkipReason> {
+    if !candidate.cleanable {
+        return Err(PlanSkipReason::new(
+            "PROTECTED",
+            "该资产在扫描时已被标记为不可清理",
+        ));
+    }
+    if candidate.kind == "rust_build_artifacts" {
+        rust_profile_asset_prechecks(candidate, opts, cache)?;
+        let pruned = crate::rustunits::revalidate_unit_artifact_candidate(
             candidate,
             opts.policy,
             opts.authorized_roots,
-            opts.allowed_global_trees,
+            opts.cancel,
         )
         .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
-        return Ok(());
+        return Ok(pruned);
     }
-    // Tree-based project / global asset.
-    if candidate.scope == "project" {
-        if let Some(pid_root) = candidate.targets.first() {
-            if !path_within_roots(Path::new(&pid_root.path), opts.authorized_roots) {
-                return Err(PlanSkipReason::new(
-                    "PATH_NOT_ALLOWED",
-                    "目标不在授权扫描范围",
-                ));
-            }
-        }
-    }
-    revalidate_asset_tree(
-        candidate,
-        opts.policy,
-        opts.authorized_roots,
-        opts.allowed_global_trees,
-    )
-    .map_err(|(code, reason)| PlanSkipReason::new(static_code(&code), reason))?;
-    Ok(())
+    revalidate_asset(candidate, opts, cache)?;
+    Ok(candidate.clone())
 }
 
 pub struct CreatePlanInput<'a> {
@@ -699,12 +755,10 @@ pub fn create_plan(input: &CreatePlanInput<'_>) -> Result<Plan, PlanError> {
                 );
                 continue;
             }
-            match revalidate_asset(candidate, &opts, &mut cache) {
-                Ok(()) => {
-                    freed_bytes = freed_bytes.saturating_add(candidate.reclaimable_bytes);
-                    asset_items.push(crate::types::AssetPlanItem {
-                        candidate: candidate.clone(),
-                    });
+            match revalidate_asset_for_plan(candidate, &opts, &mut cache) {
+                Ok(pruned) => {
+                    freed_bytes = freed_bytes.saturating_add(pruned.reclaimable_bytes);
+                    asset_items.push(crate::types::AssetPlanItem { candidate: pruned });
                 }
                 Err(skip) => push_skip(
                     &mut skipped,

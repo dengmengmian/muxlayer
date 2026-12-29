@@ -1171,6 +1171,7 @@ fn row(
         default_selected: false,
         cleanup_mode: String::new(),
         requires_rebuild: false,
+        unit_count: 0,
     }
 }
 
@@ -1980,135 +1981,316 @@ pub fn analyze_rust(
         }
         {
             let profile_has_blocks = !bundle_blockers.is_empty();
-            let mut blockers = bundle_blockers;
+            let raw_bundle_blockers = bundle_blockers;
+            let mut blockers: Vec<String> = raw_bundle_blockers.clone();
+            let mut general_blockers: Vec<String> = Vec::new();
             if ctx.shared {
-                blockers.push("共享构建目录，默认保护".to_string());
+                let s = "共享构建目录，默认保护".to_string();
+                general_blockers.push(s.clone());
+                blockers.push(s);
             }
             if let Some(reason) = ctx.policy.is_protected(&p.build_profile) {
-                blockers.push(format!("Profile 目录命中保护规则：{reason}"));
+                let s = format!("Profile 目录命中保护规则：{reason}");
+                general_blockers.push(s.clone());
+                blockers.push(s);
             }
             if !cleanup_cargo_verified {
-                blockers.push(
-                    "未验证的 Cargo 版本或项目工具链配置，暂不开放 Profile 构建产物清理"
-                        .to_string(),
-                );
+                let s = "未验证的 Cargo 版本或项目工具链配置，暂不开放 Profile 构建产物清理"
+                    .to_string();
+                general_blockers.push(s.clone());
+                blockers.push(s);
             }
             match profile_state {
                 BuildState::Idle => {}
-                BuildState::Building => blockers.extend(profile_reasons.clone()),
-                BuildState::Unknown => blockers.extend(profile_reasons.clone()),
+                BuildState::Building => {
+                    general_blockers.extend(profile_reasons.clone());
+                    blockers.extend(profile_reasons.clone());
+                }
+                BuildState::Unknown => {
+                    general_blockers.extend(profile_reasons.clone());
+                    blockers.extend(profile_reasons.clone());
+                }
                 BuildState::NotApplicable => {}
             }
             if let Some(reason) = ctx.policy.is_protected(&base.project_dir) {
-                blockers.push(format!("项目命中保护规则：{reason}"));
+                let s = format!("项目命中保护规则：{reason}");
+                general_blockers.push(s.clone());
+                blockers.push(s);
             }
             if !bundle_targets.is_empty() {
                 let newest_ms = bundle_newest.unwrap_or(0);
                 let keep_cutoff = ctx.now_ms - i64::from(ctx.keep_days) * 86_400_000;
                 let stale = ctx.keep_days > 0 && newest_ms > 0 && newest_ms <= keep_cutoff;
                 let cleanable = blockers.is_empty() && !profile_has_blocks;
-                let mut r = row(
-                    RowKind::ProfileArtifacts,
-                    "deps + fingerprint + build",
-                    &p.build_profile,
-                    &p.relative,
-                    &p.triple,
-                    if cleanable {
-                        RowStatus::Cleanable
-                    } else if blockers
+
+                // R2.2-B: bundle is blocked, but the blockers are content-level
+                // (unknown files / symlinks / stale CGU) rather than a general
+                // block (build lock, shared dir, unverified toolchain, policy).
+                // Narrow the scope to individually verified Cargo build units
+                // and leave every unattributed file untouched.
+                let mut unit_outcome: Option<(RustRow, AssetCandidate)> = None;
+                if !cleanable
+                    && profile_has_blocks
+                    && general_blockers.is_empty()
+                    && (same_dir || target_identity.is_some())
+                    && ctx.cancel.map(|f| f()).unwrap_or(false) == false
+                {
+                    let roots: Vec<(String, PathBuf, TreeSnapshot)> = bundle_snapshots
                         .iter()
-                        .any(|b| b.contains("正在编译") || b.contains("构建锁"))
-                    {
-                        RowStatus::Blocked
-                    } else {
-                        RowStatus::Protected
-                    },
-                    bundle_alloc,
-                    bundle_alloc,
-                    bundle_files,
-                    Some(newest_ms),
-                    blockers.clone(),
-                );
-                r.reclaimable_bytes = if cleanable { bundle_reclaim } else { 0 };
-                r.shared_hardlink_bytes = bundle_shared;
-                r.cleanup_mode = "full".to_string();
-                r.requires_rebuild = true;
-                if cleanable {
-                    let id =
-                        asset_stable_id("rust_profile_artifacts", &display_path(&p.build_profile));
-                    let mut evidence = vec![
-                        "Cargo Profile 生成的 deps/.fingerprint/build 目录".to_string(),
-                        "deps 产物哈希与 .fingerprint 构建单元逐一交叉校验".to_string(),
-                        format!("构建目录：{}", display_path(&p.build_profile)),
-                    ];
-                    if ctx.keep_days > 0 {
-                        evidence.push(format!(
-                            "最近写入时间{}超过保留天数 {}",
-                            if stale { "已" } else { "未" },
-                            ctx.keep_days
-                        ));
-                    }
-                    let asset = AssetCandidate {
-                        id: id.clone(),
-                        project_id: Some(ctx.project_id.to_string()),
-                        project_name: ctx.project_name.to_string(),
-                        root: display_path(ctx.root),
-                        ecosystem: "rust".to_string(),
-                        kind: "rust_profile_artifacts".to_string(),
-                        scope: "project".to_string(),
-                        display_name: format!("Rust {} build artifacts", p.relative),
-                        path: display_path(&p.build_profile),
-                        targets: bundle_targets,
-                        allocated_bytes: bundle_alloc,
-                        reclaimable_bytes: bundle_reclaim,
-                        shared_hardlink_bytes: bundle_shared,
-                        logical_bytes: bundle_alloc,
-                        files: bundle_files,
-                        newest_mtime_ms: (newest_ms > 0).then_some(newest_ms),
-                        cleanable: true,
-                        reasons: Vec::new(),
-                        default_selected: false,
-                        requires_rebuild: true,
-                        requires_reinstall: false,
-                        requires_network: false,
-                        risk: "medium".to_string(),
-                        recovery: "下一次 Cargo 构建将重新编译依赖与构建脚本（耗时取决于依赖规模）"
-                            .to_string(),
-                        evidence,
-                        lock: build_identity.clone().map(|id| LockSnapshot {
-                            path: display_path(&p.build_profile.join(".cargo-lock")),
-                            identity: id,
-                        }),
-                        target_lock: if same_dir {
-                            None
-                        } else {
-                            target_identity.clone().map(|id| LockSnapshot {
-                                path: display_path(&p.target_profile.join(".cargo-lock")),
-                                identity: id,
-                            })
-                        },
-                        cargo_version: Some(effective_version.clone()),
-                        manifest_path: Some(display_path(&base.manifest_path)),
-                        workspace_root: Some(display_path(&base.workspace_root)),
-                        target_dir: Some(display_path(target_dir)),
-                        build_dir: Some(display_path(build_dir)),
-                        command_action: None,
-                        command_cache_path: None,
-                        toolchain_pin: pin_key.clone(),
-                    };
-                    if !same_dir && asset.target_lock.is_none() {
-                        r.status = RowStatus::Unknown;
-                        r.reasons.push("目标目录构建锁缺失，状态未知".to_string());
-                        r.candidate_id = None;
-                    } else {
-                        r.candidate_id = Some(id.clone());
-                        if stale {
-                            r.default_selected = true;
+                        .filter_map(|(kind, dir, snap)| match kind.as_str() {
+                            "deps" => Some(("deps".to_string(), dir.clone(), snap.clone())),
+                            "fingerprint" => {
+                                Some((".fingerprint".to_string(), dir.clone(), snap.clone()))
+                            }
+                            "build" => Some(("build".to_string(), dir.clone(), snap.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    let ub = crate::rustunits::build_profile_units(
+                        &p.build_profile,
+                        &roots,
+                        &base.workspace_root,
+                        ctx.policy,
+                        ctx.cancel,
+                        Some(&inc_inodes),
+                    );
+                    if !ub.units.is_empty() {
+                        let unit_alloc: u64 = ub
+                            .units
+                            .iter()
+                            .map(|u| u.allocated_bytes)
+                            .fold(0u64, |a, b| a.saturating_add(b));
+                        let unit_reclaim: u64 = ub
+                            .units
+                            .iter()
+                            .map(|u| u.reclaimable_bytes)
+                            .fold(0u64, |a, b| a.saturating_add(b));
+                        let unit_shared: u64 = ub
+                            .units
+                            .iter()
+                            .map(|u| u.shared_hardlink_bytes)
+                            .fold(0u64, |a, b| a.saturating_add(b));
+                        let unit_files: u64 = ub
+                            .units
+                            .iter()
+                            .map(|u| u.files)
+                            .fold(0u64, |a, b| a.saturating_add(b));
+                        let unit_newest: Option<i64> =
+                            ub.units.iter().filter_map(|u| u.newest_mtime_ms).max();
+                        let unit_newest_ms = unit_newest.unwrap_or(0);
+                        let unit_stale = ctx.keep_days > 0
+                            && unit_newest_ms > 0
+                            && unit_newest_ms <= keep_cutoff;
+                        let id = asset_stable_id(
+                            crate::rustunits::KIND_RUST_BUILD_ARTIFACTS,
+                            &display_path(&p.build_profile),
+                        );
+                        let mut unit_reasons = ub.reasons.clone();
+                        for b in &raw_bundle_blockers {
+                            unit_reasons.push(format!("无法整体清理：{b}"));
                         }
-                        profile_assets.push(asset);
+                        let mut r = row(
+                            RowKind::UnitArtifacts,
+                            "verified build artifacts",
+                            &p.build_profile,
+                            &p.relative,
+                            &p.triple,
+                            RowStatus::Cleanable,
+                            unit_alloc,
+                            unit_alloc,
+                            unit_files,
+                            unit_newest,
+                            unit_reasons.clone(),
+                        );
+                        r.candidate_id = Some(id.clone());
+                        r.reclaimable_bytes = unit_reclaim;
+                        r.shared_hardlink_bytes = unit_shared;
+                        r.cleanup_mode = "full".to_string();
+                        r.requires_rebuild = true;
+                        r.default_selected = unit_stale;
+                        r.unit_count = ub.units.len();
+                        let mut evidence = vec![
+                            "Cargo .fingerprint 构建单元：哈希与目标名和 deps 产物交叉校验"
+                                .to_string(),
+                            "deps 产物按指纹哈希与目标名校验；.rcgu.o 校验目标文件头，dSYM 校验目录结构；未归属文件逐个保留"
+                                .to_string(),
+                            "cdylib/staticlib 增量对象须为有效目标文件且包含与文件名一致的内置 CGU 路径标识及项目工作区路径"
+                                .to_string(),
+                        ];
+                        evidence.extend(unit_reasons.clone());
+                        let asset = AssetCandidate {
+                            id: id.clone(),
+                            project_id: Some(ctx.project_id.to_string()),
+                            project_name: ctx.project_name.to_string(),
+                            root: display_path(ctx.root),
+                            ecosystem: "rust".to_string(),
+                            kind: crate::rustunits::KIND_RUST_BUILD_ARTIFACTS.to_string(),
+                            scope: "project".to_string(),
+                            display_name: format!("Rust {} verified build units", p.relative),
+                            path: display_path(&p.build_profile),
+                            targets: Vec::new(),
+                            allocated_bytes: unit_alloc,
+                            reclaimable_bytes: unit_reclaim,
+                            shared_hardlink_bytes: unit_shared,
+                            logical_bytes: bundle_alloc.max(unit_alloc),
+                            files: unit_files,
+                            newest_mtime_ms: unit_newest,
+                            cleanable: true,
+                            reasons: unit_reasons.clone(),
+                            default_selected: unit_stale,
+                            requires_rebuild: true,
+                            requires_reinstall: false,
+                            requires_network: false,
+                            risk: "medium".to_string(),
+                            recovery: "下一次 Cargo 构建将重新编译已验证构建单元；未归属文件与受保护内容保持不动"
+                                .to_string(),
+                            evidence,
+                            lock: build_identity.clone().map(|id| LockSnapshot {
+                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                identity: id,
+                            }),
+                            target_lock: if same_dir {
+                                None
+                            } else {
+                                target_identity.clone().map(|id| LockSnapshot {
+                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    identity: id,
+                                })
+                            },
+                            cargo_version: Some(effective_version.clone()),
+                            manifest_path: Some(display_path(&base.manifest_path)),
+                            workspace_root: Some(display_path(&base.workspace_root)),
+                            target_dir: Some(display_path(target_dir)),
+                            build_dir: Some(display_path(build_dir)),
+                            command_action: None,
+                            command_cache_path: None,
+                            toolchain_pin: pin_key.clone(),
+                            unit_roots: ub.roots.clone(),
+                            units: ub.units.clone(),
+                            residual_unknown_bytes: ub.residual_unknown_bytes,
+                            residual_unknown_files: ub.residual_unknown_files,
+                            residual_protected_bytes: ub.residual_protected_bytes,
+                            residual_protected_files: ub.residual_protected_files,
+                        };
+                        unit_outcome = Some((r, asset));
                     }
                 }
-                prof.rows.push(r);
+                if let Some((r, asset)) = unit_outcome {
+                    profile_assets.push(asset);
+                    prof.rows.push(r);
+                } else {
+                    let mut r = row(
+                        RowKind::ProfileArtifacts,
+                        "deps + fingerprint + build",
+                        &p.build_profile,
+                        &p.relative,
+                        &p.triple,
+                        if cleanable {
+                            RowStatus::Cleanable
+                        } else if blockers
+                            .iter()
+                            .any(|b| b.contains("正在编译") || b.contains("构建锁"))
+                        {
+                            RowStatus::Blocked
+                        } else {
+                            RowStatus::Protected
+                        },
+                        bundle_alloc,
+                        bundle_alloc,
+                        bundle_files,
+                        Some(newest_ms),
+                        blockers.clone(),
+                    );
+                    r.reclaimable_bytes = if cleanable { bundle_reclaim } else { 0 };
+                    r.shared_hardlink_bytes = bundle_shared;
+                    r.cleanup_mode = "full".to_string();
+                    r.requires_rebuild = true;
+                    if cleanable {
+                        let id = asset_stable_id(
+                            "rust_profile_artifacts",
+                            &display_path(&p.build_profile),
+                        );
+                        let mut evidence = vec![
+                            "Cargo Profile 生成的 deps/.fingerprint/build 目录".to_string(),
+                            "deps 产物哈希与 .fingerprint 构建单元逐一交叉校验".to_string(),
+                            format!("构建目录：{}", display_path(&p.build_profile)),
+                        ];
+                        if ctx.keep_days > 0 {
+                            evidence.push(format!(
+                                "最近写入时间{}超过保留天数 {}",
+                                if stale { "已" } else { "未" },
+                                ctx.keep_days
+                            ));
+                        }
+                        let asset = AssetCandidate {
+                            id: id.clone(),
+                            project_id: Some(ctx.project_id.to_string()),
+                            project_name: ctx.project_name.to_string(),
+                            root: display_path(ctx.root),
+                            ecosystem: "rust".to_string(),
+                            kind: "rust_profile_artifacts".to_string(),
+                            scope: "project".to_string(),
+                            display_name: format!("Rust {} build artifacts", p.relative),
+                            path: display_path(&p.build_profile),
+                            targets: bundle_targets,
+                            allocated_bytes: bundle_alloc,
+                            reclaimable_bytes: bundle_reclaim,
+                            shared_hardlink_bytes: bundle_shared,
+                            logical_bytes: bundle_alloc,
+                            files: bundle_files,
+                            newest_mtime_ms: (newest_ms > 0).then_some(newest_ms),
+                            cleanable: true,
+                            reasons: Vec::new(),
+                            default_selected: false,
+                            requires_rebuild: true,
+                            requires_reinstall: false,
+                            requires_network: false,
+                            risk: "medium".to_string(),
+                            recovery:
+                                "下一次 Cargo 构建将重新编译依赖与构建脚本（耗时取决于依赖规模）"
+                                    .to_string(),
+                            evidence,
+                            lock: build_identity.clone().map(|id| LockSnapshot {
+                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                identity: id,
+                            }),
+                            target_lock: if same_dir {
+                                None
+                            } else {
+                                target_identity.clone().map(|id| LockSnapshot {
+                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    identity: id,
+                                })
+                            },
+                            cargo_version: Some(effective_version.clone()),
+                            manifest_path: Some(display_path(&base.manifest_path)),
+                            workspace_root: Some(display_path(&base.workspace_root)),
+                            target_dir: Some(display_path(target_dir)),
+                            build_dir: Some(display_path(build_dir)),
+                            command_action: None,
+                            command_cache_path: None,
+                            toolchain_pin: pin_key.clone(),
+                            unit_roots: Vec::new(),
+                            units: Vec::new(),
+                            residual_unknown_bytes: 0,
+                            residual_unknown_files: 0,
+                            residual_protected_bytes: 0,
+                            residual_protected_files: 0,
+                        };
+                        if !same_dir && asset.target_lock.is_none() {
+                            r.status = RowStatus::Unknown;
+                            r.reasons.push("目标目录构建锁缺失，状态未知".to_string());
+                            r.candidate_id = None;
+                        } else {
+                            r.candidate_id = Some(id.clone());
+                            if stale {
+                                r.default_selected = true;
+                            }
+                            profile_assets.push(asset);
+                        }
+                    }
+                    prof.rows.push(r);
+                }
             } else if profile_has_blocks {
                 let r = row(
                     RowKind::ProfileArtifacts,
@@ -2370,7 +2552,9 @@ pub fn analyze_rust(
         let keep_cutoff = ctx.now_ms - i64::from(ctx.keep_days) * 86_400_000;
         for prof in &analysis.profiles {
             for r in &prof.rows {
-                if r.kind == RowKind::ProfileArtifacts && r.status == RowStatus::Cleanable {
+                if matches!(r.kind, RowKind::ProfileArtifacts | RowKind::UnitArtifacts)
+                    && r.status == RowStatus::Cleanable
+                {
                     analysis.profile_cleanable_count += 1;
                     analysis.profile_cleanable_bytes = analysis
                         .profile_cleanable_bytes

@@ -3,7 +3,7 @@
 //! persistence and honest result views. All file-system mutations happen in
 //! `muxlayer-cleanup`; this module only adapts Tauri + SQLite.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1327,10 +1327,10 @@ impl CleanupManager {
         let live_cargo_verified =
             muxlayer_cleanup::rustmod::is_verified_cargo_version(&live_cargo_version);
         let has_rust_items = !plan.items.is_empty()
-            || plan
-                .asset_items
-                .iter()
-                .any(|i| i.candidate.kind == "rust_profile_artifacts");
+            || plan.asset_items.iter().any(|i| {
+                i.candidate.kind == "rust_profile_artifacts"
+                    || i.candidate.kind == "rust_build_artifacts"
+            });
         let cargo_verified = !has_rust_items
             || (live_cargo_verified
                 && plan
@@ -1340,7 +1340,10 @@ impl CleanupManager {
                 && plan
                     .asset_items
                     .iter()
-                    .filter(|i| i.candidate.kind == "rust_profile_artifacts")
+                    .filter(|i| {
+                        i.candidate.kind == "rust_profile_artifacts"
+                            || i.candidate.kind == "rust_build_artifacts"
+                    })
                     .all(|i| {
                         i.candidate
                             .cargo_version
@@ -1763,6 +1766,10 @@ impl CleanupManager {
         merged.generation = generation;
         merged.refreshed_at_ms = Some(now);
         merged.refresh_scope = Some(scope_label.to_string());
+        // Global-cache refresh performs no timed scoped scan; never carry a
+        // previous project/repo refresh timing into this scope.
+        merged.refresh_stats = None;
+        merged.refresh_duration_ms = None;
         merged.historical = false;
         merged.stale = false;
         merged.authorized_roots = authorized.to_vec();
@@ -1880,105 +1887,29 @@ impl CleanupManager {
                 "局部刷新未完成，请重试",
             ));
         }
-        let in_walk = |p: &str| -> bool {
-            let pb = Path::new(p);
-            walk_roots
-                .iter()
-                .any(|r| pb == r.as_path() || pb.starts_with(r))
-        };
-        let mut merged = (*current.snapshot).clone();
-        let removed_ids: HashSet<String> = merged
-            .projects
-            .iter()
-            .filter(|p| in_walk(&p.path))
-            .map(|p| p.id.clone())
-            .collect();
-        merged.projects.retain(|p| !in_walk(&p.path));
-        merged.projects.extend(scoped.projects.iter().cloned());
-        merged.projects.sort_by(|a, b| a.path.cmp(&b.path));
-        merged.candidates.retain(|_, c| {
-            !in_walk(&c.unit_path)
-                && !in_walk(&c.profile_dir)
-                && !removed_ids.contains(&c.project_id)
-        });
-        for (k, c) in &scoped.candidates {
-            merged.candidates.insert(k.clone(), c.clone());
-        }
-        merged.asset_candidates.retain(|_, a| {
-            if a.scope == "global" {
-                return true;
-            }
-            if a.project_id
-                .as_ref()
-                .map(|id| removed_ids.contains(id))
-                .unwrap_or(false)
-            {
-                return false;
-            }
-            if in_walk(&a.path) {
-                return false;
-            }
-            !(!a.targets.is_empty() && a.targets.iter().all(|t| in_walk(&t.path)))
-        });
-        for (k, a) in &scoped.asset_candidates {
-            merged.asset_candidates.insert(k.clone(), a.clone());
-        }
-        let repo_scope = matches!(scope, RefreshScope::Repository(_));
-        merged.worktrees.retain(|w| {
-            if in_walk(&w.path) {
-                return false;
-            }
-            if repo_scope && w.repo_root == scope_str {
-                return false;
-            }
-            true
-        });
-        merged.worktrees.extend(
-            scoped
-                .worktrees
-                .iter()
-                .filter(|w| in_walk(&w.path) || (repo_scope && w.repo_root == scope_str))
-                .cloned(),
-        );
-        merged.worktrees.sort_by(|a, b| {
-            a.repo_name
-                .cmp(&b.repo_name)
-                .then_with(|| b.is_main.cmp(&a.is_main))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        Self::rebuild_asset_views(&mut merged);
-        // A scoped refresh cannot clear errors observed in untouched parts of
-        // the snapshot; keep the conservative maximum and fold in any new
-        // scoped errors so incomplete data is never presented as complete.
-        merged.errors.permission_denied = merged
-            .errors
-            .permission_denied
-            .max(scoped.errors.permission_denied);
-        merged.errors.not_found = merged.errors.not_found.max(scoped.errors.not_found);
-        merged.errors.other = merged.errors.other.max(scoped.errors.other);
-        merged.errors.metadata_failed = merged
-            .errors
-            .metadata_failed
-            .max(scoped.errors.metadata_failed);
-        for sample in &scoped.errors.samples {
-            if merged.errors.samples.len() < 64
-                && !merged
-                    .errors
-                    .samples
-                    .iter()
-                    .any(|x| x.path == sample.path && x.kind == sample.kind)
-            {
-                merged.errors.samples.push(sample.clone());
-            }
-        }
-        merged.incomplete = merged.incomplete
-            || scoped.incomplete
-            || scoped.errors.metadata_failed > 0
-            || scoped.errors.permission_denied > 0
-            || scoped.errors.other > 0;
-        merged.duration_ms = scoped.duration_ms;
-        merged.stats = scoped.stats.clone();
-        self.finalize_refresh(&mut merged, generation, now, &label, policy, authorized);
+        let merged = muxlayer_cleanup::scan::merge_scoped_refresh(
+            current.snapshot.as_ref(),
+            &scoped,
+            &walk_roots,
+            &scope_str,
+            matches!(scope, RefreshScope::Repository(_)),
+            &label,
+            now,
+            generation,
+            &uuid::Uuid::new_v4().to_string(),
+            policy,
+            authorized,
+        )
+        .map_err(|code| {
+            AppError::new(
+                if code == "SCAN_CANCELLED" {
+                    "SCAN_CANCELLED"
+                } else {
+                    "FAILED"
+                },
+                "局部刷新未完成，请重试",
+            )
+        })?;
         Ok(merged)
     }
 
@@ -2055,16 +1986,19 @@ impl CleanupManager {
                 snapshot: Arc::new(merged.clone()),
                 stale: false,
             });
-            let now = now_ms();
+            let now = merged.refreshed_at_ms.unwrap_or_else(now_ms);
+            let refresh_elapsed = merged.refresh_duration_ms.unwrap_or(0);
+            let refresh_entries = merged
+                .refresh_stats
+                .as_ref()
+                .map(|st| st.entries_discovered.saturating_add(st.entries_sized))
+                .unwrap_or(0);
             st.status = Some(ScanStatusView {
                 scan_id: Some(merged.scan_id.clone()),
                 generation: merged.generation,
                 state: ScanState::Completed,
                 phase: "refreshed".to_string(),
-                entries_scanned: merged
-                    .stats
-                    .entries_discovered
-                    .saturating_add(merged.stats.entries_sized),
+                entries_scanned: refresh_entries,
                 projects_found: merged.projects.len() as u64,
                 candidates_found: merged.candidates.len() as u64,
                 permission_denied: merged.errors.permission_denied,
@@ -2072,9 +2006,9 @@ impl CleanupManager {
                     + merged.errors.not_found
                     + merged.errors.other
                     + merged.errors.metadata_failed,
-                started_at_ms: merged.created_at_ms,
+                started_at_ms: now.saturating_sub(refresh_elapsed as i64),
                 finished_at_ms: Some(now),
-                elapsed_ms: merged.duration_ms,
+                elapsed_ms: refresh_elapsed,
                 incomplete: merged.incomplete,
                 error_message: None,
             });

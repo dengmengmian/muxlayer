@@ -1,3 +1,4 @@
+import { formatAssetKindLabel } from "@/types/cleanup";
 import { describe, expect, it } from "vitest";
 import {
   formatBytes,
@@ -68,6 +69,42 @@ describe("cleanup formatting", () => {
       "Matches protection rule: user-protected directory"
     );
     expect(localizeBackendText("unknown text", "en")).toBe("unknown text");
+  });
+
+  it("localizes R2.2 build-unit cleanup reasons and kind labels", () => {
+    expect(
+      localizeBackendText(
+        "已验证 5781 个 Cargo 构建单元（41048 个文件，232.79 GiB，可按单元清理；未归属内容保持不动）",
+        "en"
+      )
+    ).toBe(
+      "Verified 5781 Cargo build units (41048 files, 232.79 GiB; cleaned per unit, unattributed content kept)"
+    );
+    expect(
+      localizeBackendText(
+        "deps 中保留未归属内容 17 个（246.3 MiB）：未归属文件、哈希未匹配 .fingerprint",
+        "en"
+      )
+    ).toBe(
+      "deps keeps 17 unattributed items (246.3 MiB): Unattributed files、Hash not in .fingerprint"
+    );
+    expect(
+      localizeBackendText("保留未通过对象内部标识校验的增量对象 1536 个（1.98 GiB）", "en")
+    ).toBe(
+      "Kept 1536 incremental objects that failed internal provenance validation (1.98 GiB)"
+    );
+    expect(
+      localizeBackendText(
+        "无法整体清理：deps 结构无法确认：deps 中出现无法归属的文件 cua_driver_sdk.d",
+        "en"
+      )
+    ).toContain("Whole-profile cleanup blocked: deps layout unconfirmed:");
+    expect(localizeBackendText("deps 中保留未归属内容 1 个（4 KiB）", "zh")).toBe(
+      "deps 中保留未归属内容 1 个（4 KiB）"
+    );
+    expect(formatAssetKindLabel("rust_build_artifacts")).toBe(
+      "Rust verified build units"
+    );
   });
 
   it("separates partial and cancelled history items from completed and skipped", () => {
