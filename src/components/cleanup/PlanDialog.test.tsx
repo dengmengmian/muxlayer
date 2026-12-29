@@ -1,4 +1,4 @@
-import { screen, fireEvent } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderWithProviders } from "@/components/test-utils";
 import type { ExecutionResultView, PlanView } from "@/types/cleanup";
@@ -209,5 +209,153 @@ describe("PlanDialog high-risk worktree confirmation", () => {
     const ack = screen.getByRole("checkbox");
     fireEvent.click(ack);
     expect((confirm as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("PlanDialog focus and high-risk safeguards (F09/F21/F24)", () => {
+  beforeEach(() => {
+    localStorage.setItem("agentgate_locale", "en");
+    useCleanup.setState({
+      planDialogOpen: true,
+      plan: { ...plan, totals: { itemCount: 0, freedBytes: 0 } },
+      result: null,
+      executing: false,
+      executionLost: false,
+      planBusy: false,
+      progress: null,
+      planError: null,
+    });
+  });
+  afterEach(() => {
+    useCleanup.setState({
+      planDialogOpen: false,
+      plan: null,
+      result: null,
+      executing: false,
+      executionLost: false,
+      planBusy: false,
+    });
+    localStorage.removeItem("agentgate_locale");
+  });
+
+  it("starts on the safe close button, then moves focus on running and result states", async () => {
+    renderWithProviders(<PlanDialog />);
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.getAttribute("data-autofocus")).not.toBeNull();
+      expect(active?.textContent).toBe("Close");
+    });
+    expect(
+      screen.getByRole("button", { name: "Confirm cleanup of 0 items" })
+    ).not.toHaveFocus();
+
+    act(() => {
+      useCleanup.setState({ executing: true, planBusy: false });
+    });
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.textContent).toBe("Cancel cleanup");
+      expect(active?.getAttribute("data-autofocus")).not.toBeNull();
+    });
+
+    act(() => {
+      useCleanup.setState({ executing: false, result });
+    });
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.textContent).toBe("Cleanup cancelled");
+      expect(active?.getAttribute("data-autofocus")).not.toBeNull();
+    });
+    const live = screen
+      .getAllByRole("status")
+      .find((el) => el.getAttribute("aria-live") === "polite");
+    expect(live).toBeTruthy();
+  });
+
+  it("shows a terminal lost state without falling back to confirmation", async () => {
+    useCleanup.setState({
+      executing: false,
+      planBusy: false,
+      executionLost: true,
+      planError: { code: "NOT_FOUND", message: "not found" },
+    });
+    renderWithProviders(<PlanDialog />);
+    expect(
+      screen.queryByRole("button", { name: /Confirm cleanup/ })
+    ).toBeNull();
+    expect(
+      screen.getByText(/The cleanup result could not be confirmed/)
+    ).toBeTruthy();
+    expect(screen.queryByText("Confirm cleanup plan")).toBeNull();
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.getAttribute("data-autofocus")).not.toBeNull();
+      expect(active?.getAttribute("role")).not.toBe("dialog");
+    });
+  });
+
+  it("requires explicit acknowledgement for high-risk assets and uses asset-specific wording", () => {
+    const highRiskPlan: PlanView = {
+      ...worktreePlan,
+      worktreeItems: [],
+      totals: { itemCount: 1, freedBytes: 4096 },
+      assetItems: [
+        {
+          ...worktreePlan.assetItems[0],
+          risk: "high",
+          requiresRebuild: false,
+          requiresReinstall: true,
+          requiresNetwork: true,
+        },
+      ],
+    };
+    useCleanup.setState({ plan: highRiskPlan });
+    renderWithProviders(<PlanDialog />);
+    const confirm = screen.getByRole("button", {
+      name: "Confirm cleanup of 1 items",
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(screen.getByText(/Dependencies must be reinstalled/)).toBeTruthy();
+    expect(
+      screen.getByText(/only listed caches and dependencies/)
+    ).toBeTruthy();
+    expect(screen.queryByText("The next build may take longer.")).toBeNull();
+    const ack = screen.getByRole("checkbox");
+    fireEvent.click(ack);
+    expect(confirm.disabled).toBe(false);
+  });
+
+  it("groups plan items by projectId rather than projectName", () => {
+    const item = (projectId: string, projectName: string, id: string) => ({
+      candidateId: id,
+      projectId,
+      projectName,
+      profileLabel: "debug",
+      triple: null,
+      unitPath: `/tmp/${projectId}/${id}`,
+      profileDir: "/tmp",
+      allocatedBytes: 1,
+      reclaimableBytes: 1,
+      sharedHardlinkBytes: 0,
+      files: 1,
+      newestMtimeMs: 1,
+      action: "delete",
+      affected: "",
+    });
+    useCleanup.setState({
+      plan: {
+        ...plan,
+        items: [
+          item("p1", "Same", "c1"),
+          item("p2", "Same", "c2"),
+          item("p1", "OtherName", "c3"),
+        ],
+        totals: { itemCount: 3, freedBytes: 3 },
+      },
+      result: null,
+    });
+    renderWithProviders(<PlanDialog />);
+    expect(screen.getAllByText("Same")).toHaveLength(2);
+    expect(screen.queryByText("OtherName")).toBeNull();
   });
 });

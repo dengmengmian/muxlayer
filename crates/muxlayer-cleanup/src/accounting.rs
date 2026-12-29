@@ -84,6 +84,17 @@ pub struct DirSummary {
 /// crossing into other filesystems. Permission errors are reported as errors,
 /// never silently treated as empty.
 pub fn summarize_dir(path: &Path, skip: &dyn Fn(&Path) -> bool) -> DirSummary {
+    summarize_dir_cancellable(path, skip, None)
+}
+
+/// Summarize a directory tree with an optional cancellation check. When
+/// cancelled, `error` is set to `Some("已取消")` and a partial summary is
+/// returned; callers must treat it as aborted, never as a complete size.
+pub fn summarize_dir_cancellable(
+    path: &Path,
+    skip: &dyn Fn(&Path) -> bool,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> DirSummary {
     let mut acc = SizeAccumulator::new();
     let mut newest_mtime_ms: Option<i64> = None;
     let mut error: Option<String> = None;
@@ -99,6 +110,10 @@ pub fn summarize_dir(path: &Path, skip: &dyn Fn(&Path) -> bool) -> DirSummary {
             !skip(entry.path())
         });
     for entry in walker {
+        if cancel.map(|f| f()).unwrap_or(false) {
+            error = Some("已取消".to_string());
+            break;
+        }
         match entry {
             Ok(entry) => {
                 if entry.depth() == 0 {

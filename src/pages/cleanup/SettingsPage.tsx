@@ -3,15 +3,17 @@ import { FolderPlus, Plus, RefreshCw, Shield, Trash2, X } from "lucide-react";
 import { Button, Notice, Tag } from "@/components/ui";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
+import { localizeBackendText } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 
 export function SettingsPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const settings = useCleanup((s) => s.settings);
   const protections = useCleanup((s) => s.protections);
   const settingsError = useCleanup((s) => s.settingsError);
   const status = useCleanup((s) => s.status);
+  const refreshing = useCleanup((s) => s.refreshing);
   const saveSettings = useCleanup((s) => s.saveSettings);
   const saveDevRoots = useCleanup((s) => s.saveDevRoots);
   const addProtection = useCleanup((s) => s.addProtection);
@@ -165,7 +167,7 @@ export function SettingsPage() {
             <Button
               kind="default"
               busy={scanning}
-              disabled={scanning}
+              disabled={scanning || !!refreshing}
               onClick={() => void startScan()}
             >
               <RefreshCw className="size-3.5" />
@@ -357,7 +359,9 @@ export function SettingsPage() {
                 <div className="min-w-0 flex-1">
                   <div className="break-all font-mono">{rule.value}</div>
                   {rule.note && (
-                    <div className="text-text-muted">{rule.note}</div>
+                    <div className="text-text-muted">
+                      {localizeBackendText(rule.note, locale)}
+                    </div>
                   )}
                 </div>
                 <Button

@@ -21,63 +21,135 @@ import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { cn } from "@/lib/utils";
 import {
+  candidateBytesForProject,
   candidateIdsForProject,
-  cleanableRows,
   findProjectById,
   worktreeRemovableState,
   type WorktreeInfo,
 } from "@/types/cleanup";
 import { Checkbox, integrationTone } from "@/components/cleanup/Bits";
+import {
+  SnapshotNotice,
+  useSnapshotReadiness,
+} from "@/components/cleanup/Snapshot";
 
-function worktreeRemovalBlocker(
-  w: WorktreeInfo,
-  t: (key: string, vars?: Record<string, string | number>) => string
-): string | null {
-  if (w.prunable) return t("cleanup.wt.block.prunable");
-  if (w.isMain) return t("cleanup.wt.block.main");
-  if (w.locked) return t("cleanup.wt.block.locked");
-  if (w.detached || !w.branch || !w.branchFull)
-    return t("cleanup.wt.block.detached");
-  if (w.outsideRoots) return t("cleanup.wt.block.outside");
-  if (!w.accessible) return t("cleanup.wt.block.inaccessible");
-  if (w.gitStatusUnknown) return t("cleanup.wt.block.git_unknown");
-  if (w.building) return t("cleanup.wt.block.building");
-  if (w.activeState === "active") return t("cleanup.wt.block.active");
-  if (w.activeState !== "managed_idle")
-    return t("cleanup.wt.block.active_unknown");
-  if (w.conflictedCount > 0) return t("cleanup.wt.block.conflict");
-  if (w.dirtyCount > 0 || w.stagedCount > 0) return t("cleanup.wt.block.dirty");
-  if (w.untrackedCount > 0) return t("cleanup.wt.block.untracked");
-  const ignoredProtectedCount = w.ignoredProtected.filter(
+function ignoredCounts(w: WorktreeInfo): {
+  protectedCount: number;
+  unknownCount: number;
+} {
+  const protectedCount = w.ignoredProtected.filter(
     (e) => (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
   ).length;
-  const ignoredUnknownCount =
+  const unknownCount =
     w.ignoredUnknownCount ??
-    w.ignoredProtected.filter((e) => (e.class ?? "unknown") === "unknown")
-      .length;
-  if (ignoredProtectedCount > 0) return t("cleanup.wt.block.ignored_protected");
-  if (ignoredUnknownCount > 0) return t("cleanup.wt.block.ignored_unknown");
-  // Verified regenerable ignored build outputs (e.g. fully verified Cargo
-  // target tree / node_modules) no longer block after revalidation; the UI
-  // still recommends cleaning them first.
-  if (w.integration === "suspect") return t("cleanup.wt.block.suspect");
-  if (w.integration !== "integrated")
-    return t("cleanup.wt.block.not_integrated");
-  if (!w.baseRef || !w.head) return t("cleanup.wt.block.base_unknown");
+    w.ignoredProtected.filter(
+      (e) =>
+        (e.class ?? (e.protected ? "protected" : "unknown")) !== "protected"
+    ).length;
+  return { protectedCount, unknownCount };
+}
+
+function pruneProtectionReason(w: WorktreeInfo): string | null {
+  for (const reason of w.protectedReasons) {
+    if (reason.includes("失效的 Worktree 注册记录")) continue;
+    if (
+      reason.includes("保护规则") ||
+      reason.includes("排除") ||
+      reason.includes("主仓库") ||
+      reason.includes("不在授权") ||
+      reason.includes("授权扫描范围") ||
+      reason.includes("主工作树")
+    ) {
+      return reason;
+    }
+  }
   return null;
 }
 
-function worktreePruneBlocker(
+/// Remove eligibility is driven by the backend `removableState` primary state;
+/// only `removable` may be selected. Blockers stay aligned with backend
+/// `protectedReasons` and fall back to localized messages.
+export function worktreeRemovalBlocker(
   w: WorktreeInfo,
-  t: (key: string, vars?: Record<string, string | number>) => string
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  locale = "en"
 ): string | null {
-  if (!w.prunable) return t("cleanup.wt.block.not_prunable");
-  if (w.isMain) return t("cleanup.wt.block.main");
+  const state = worktreeRemovableState(w);
+  if (state === "removable") return null;
+  if (state === "not_applicable") {
+    return w.isMain
+      ? t("cleanup.wt.block.main")
+      : t("cleanup.wt.block.not_applicable");
+  }
+  if (state === "inaccessible") {
+    return w.outsideRoots
+      ? t("cleanup.wt.block.outside")
+      : t("cleanup.wt.block.inaccessible");
+  }
+  if (state === "prunable") return t("cleanup.wt.block.prunable");
+  if (state === "pre_clean") return t("cleanup.wt.block.pre_clean");
+  if (state === "needs_review") {
+    if (w.detached || !w.branch || !w.branchFull)
+      return t("cleanup.wt.block.detached");
+    if (w.integration === "suspect") return t("cleanup.wt.block.suspect");
+    if (w.integration === "unknown")
+      return t("cleanup.wt.block.not_integrated");
+    if (w.gitStatusUnknown) return t("cleanup.wt.block.git_unknown");
+    if (!w.baseRef || !w.head) return t("cleanup.wt.block.base_unknown");
+    if (w.activeState !== "managed_idle" && w.activeState !== "active")
+      return t("cleanup.wt.block.active_unknown");
+    return t("cleanup.wt.block.needs_review");
+  }
+  if (state === "blocked") {
+    const { protectedCount, unknownCount } = ignoredCounts(w);
+    if (w.locked) return t("cleanup.wt.block.locked");
+    if (w.conflictedCount > 0) return t("cleanup.wt.block.conflict");
+    if (w.dirtyCount > 0 || w.stagedCount > 0)
+      return t("cleanup.wt.block.dirty");
+    if (w.untrackedCount > 0) return t("cleanup.wt.block.untracked");
+    if (protectedCount > 0) return t("cleanup.wt.block.ignored_protected");
+    if (w.building) return t("cleanup.wt.block.building");
+    if (w.activeState === "active") return t("cleanup.wt.block.active");
+    if (unknownCount > 0) return t("cleanup.wt.block.ignored_unknown");
+    if (w.integration === "unmerged") return t("cleanup.wt.block.unmerged");
+    if (w.integration === "not_applicable")
+      return t("cleanup.wt.block.not_applicable");
+    if (w.protectedReasons.length > 0) {
+      return localizeBackendText(w.protectedReasons[0], locale);
+    }
+    return t("cleanup.wt.block.blocked");
+  }
+  return t("cleanup.wt.block.blocked");
+}
+
+/// Prune is only allowed for `prunable` records, and additionally checks
+/// repository/protection scope on the client so the checkbox never enables an
+/// action the backend would reject.
+export function worktreePruneBlocker(
+  w: WorktreeInfo,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  locale = "en"
+): string | null {
+  const state = worktreeRemovableState(w);
+  if (!w.prunable) {
+    if (w.isMain || state === "not_applicable")
+      return t("cleanup.wt.block.main");
+    if (state === "inaccessible" || w.outsideRoots)
+      return w.outsideRoots
+        ? t("cleanup.wt.block.outside")
+        : t("cleanup.wt.block.inaccessible");
+    return t("cleanup.wt.block.not_prunable");
+  }
+  if (w.isMain || state === "not_applicable") return t("cleanup.wt.block.main");
   if (w.locked) return t("cleanup.wt.block.locked");
-  if (w.outsideRoots) return t("cleanup.wt.block.outside");
+  if (w.outsideRoots || state === "inaccessible")
+    return t("cleanup.wt.block.outside");
+  if (state !== "prunable") return t("cleanup.wt.block.not_prunable");
   if (w.path.startsWith("/Volumes/") || w.path.startsWith("/net/")) {
     return t("cleanup.wt.block.mount");
   }
+  const protectedReason = pruneProtectionReason(w);
+  if (protectedReason) return localizeBackendText(protectedReason, locale);
   return null;
 }
 
@@ -146,13 +218,18 @@ function gitStateTags(
   return tags;
 }
 
-export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
+export function WorktreesPanel({
+  compact = false,
+  showSnapshotNotice = true,
+}: {
+  compact?: boolean;
+  showSnapshotNotice?: boolean;
+}) {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
   const scan = useCleanup((s) => s.scan);
   const selected = useCleanup((s) => s.selected);
   const setSelection = useCleanup((s) => s.setSelection);
-  const clearSelection = useCleanup((s) => s.clearSelection);
   const createPlan = useCleanup((s) => s.createPlan);
   const planBusy = useCleanup((s) => s.planBusy);
   const planError = useCleanup((s) => s.planError);
@@ -171,13 +248,10 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
   const setMode = useCleanup((s) => s.setWorktreeMode);
   const refreshRepo = useCleanup((s) => s.refreshRepo);
   const refreshProject = useCleanup((s) => s.refreshProject);
-  const refreshing = useCleanup((s) => s.refreshing);
-  const scanning = useCleanup((s) => s.status?.state === "running");
 
   const [revealError, setRevealError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const snapshotUsable =
-    !!scan && !scan.historical && !scan.stale && !refreshing && !scanning;
+  const { snapshotUsable, scanning, refreshing } = useSnapshotReadiness();
   const worktrees = useMemo(() => scan?.worktrees ?? [], [scan]);
   const linkedWorktrees = useMemo(
     () => worktrees.filter((w) => !w.isMain),
@@ -190,13 +264,8 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
   const candidateBytes = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of scan?.projects ?? []) {
-      for (const row of cleanableRows(p)) {
-        if (row.candidateId) map.set(row.candidateId, row.reclaimableBytes);
-      }
-      for (const asset of p.assets ?? []) {
-        if (asset.cleanable && asset.scope === "project") {
-          map.set(asset.id, asset.reclaimableBytes);
-        }
+      for (const [id, bytes] of candidateBytesForProject(p)) {
+        map.set(id, bytes);
       }
     }
     return map;
@@ -269,9 +338,18 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       return candidateIdsForProject(p);
     }
     if (mode === "remove") {
-      return worktreeRemovalBlocker(w, t) ? [] : [`wt:${w.id}`];
+      return worktreeRemovalBlocker(w, t, locale) ? [] : [`wt:${w.id}`];
     }
-    return worktreePruneBlocker(w, t) ? [] : [`wtp:${w.id}`];
+    return worktreePruneBlocker(w, t, locale) ? [] : [`wtp:${w.id}`];
+  };
+
+  const rawSelectedIdsFor = (w: WorktreeInfo): string[] => {
+    if (mode === "clean") {
+      const p = findProjectById(scan, w.projectId);
+      return candidateIdsForProject(p).filter((id) => selected.has(id));
+    }
+    const id = mode === "remove" ? `wt:${w.id}` : `wtp:${w.id}`;
+    return selected.has(id) ? [id] : [];
   };
 
   const selectedWorktrees = worktrees.filter((w) => {
@@ -280,8 +358,24 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       return candidateIdsForProject(p).some((id) => selected.has(id));
     }
     const id = mode === "remove" ? `wt:${w.id}` : `wtp:${w.id}`;
-    return selected.has(id);
+    if (!selected.has(id)) return false;
+    return mode === "remove"
+      ? !worktreeRemovalBlocker(w, t, locale)
+      : !worktreePruneBlocker(w, t, locale);
   });
+  const effectiveSelectedIds = useMemo(() => {
+    if (mode === "remove") return selectedWorktrees.map((w) => `wt:${w.id}`);
+    if (mode === "prune") return selectedWorktrees.map((w) => `wtp:${w.id}`);
+    const ids = new Set<string>();
+    for (const w of selectedWorktrees) {
+      for (const id of candidateIdsForProject(
+        findProjectById(scan, w.projectId)
+      )) {
+        if (selected.has(id)) ids.add(id);
+      }
+    }
+    return Array.from(ids);
+  }, [selectedWorktrees, mode, selected, scan]);
   const hiddenSelected = selectedWorktrees.filter(
     (w) => !filtered.some((f) => f.id === w.id)
   );
@@ -289,7 +383,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
     mode === "remove"
       ? selectedWorktrees.reduce((sum, w) => sum + w.totalBytes, 0)
       : mode === "clean"
-        ? Array.from(selected).reduce(
+        ? effectiveSelectedIds.reduce(
             (sum, id) => sum + (candidateBytes.get(id) ?? 0),
             0
           )
@@ -310,6 +404,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
   const inspectorProject = inspector
     ? findProjectById(scan, inspector.projectId)
     : null;
+  const inspectorCandidateIds = candidateIdsForProject(inspectorProject);
 
   const openRust = (projectId: string | null) => {
     if (!projectId) return;
@@ -326,6 +421,8 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
           </p>
           <Button
             kind="primary"
+            busy={scanning}
+            disabled={scanning || !!refreshing}
             onClick={() => void useCleanup.getState().startScan()}
           >
             <RefreshCw className="size-3.5" />
@@ -341,6 +438,11 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto px-5">
           <div className="mx-auto max-w-[1320px] pb-6 pt-3">
+            {showSnapshotNotice && (
+              <div className="mb-3">
+                <SnapshotNotice />
+              </div>
+            )}
             {!compact && (
               <div className="mb-3">
                 <h2 className="text-[17px] font-semibold">
@@ -378,9 +480,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 <option value="unknown_ignored">
                   {t("cleanup.wt.filter.unknown_ignored")}
                 </option>
-                <option value="review">
-                  {t("cleanup.wt.filter.review")}
-                </option>
+                <option value="review">{t("cleanup.wt.filter.review")}</option>
                 <option value="blocked">
                   {t("cleanup.wt.filter.blocked")}
                 </option>
@@ -445,9 +545,17 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                   key={value}
                   type="button"
                   aria-pressed={mode === value}
-                  onClick={() => setMode(value)}
+                  disabled={!snapshotUsable}
+                  title={
+                    snapshotUsable
+                      ? undefined
+                      : t("cleanup.snapshot.readonly_tip")
+                  }
+                  onClick={() => {
+                    if (snapshotUsable) setMode(value);
+                  }}
                   className={cn(
-                    "rounded-md border px-2.5 py-1 text-xs",
+                    "rounded-md border px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50",
                     mode === value
                       ? value === "remove"
                         ? "border-error/60 bg-error/10 font-medium text-error"
@@ -526,7 +634,10 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                   ).length;
                 return (
                   <>
-                    <span className="text-text-primary" title={t("cleanup.wt.metrics.exclusive_tip")}>
+                    <span
+                      className="text-text-primary"
+                      title={t("cleanup.wt.metrics.exclusive_tip")}
+                    >
                       {t("cleanup.wt.metrics.removable", {
                         n: countState("removable"),
                       })}
@@ -659,9 +770,9 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                           const tags = gitStateTags(w, t);
                           const actionBlocker =
                             mode === "remove"
-                              ? worktreeRemovalBlocker(w, t)
+                              ? worktreeRemovalBlocker(w, t, locale)
                               : mode === "prune"
-                                ? worktreePruneBlocker(w, t)
+                                ? worktreePruneBlocker(w, t, locale)
                                 : null;
                           return (
                             <tr
@@ -743,7 +854,9 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                                 </div>
                                 <div className="break-all font-mono text-[11px] text-text-muted">
                                   {w.branch ??
-                                    (w.detached ? "detached HEAD" : "—")}
+                                    (w.detached
+                                      ? t("cleanup.wt.git.detached")
+                                      : "—")}
                                   {w.head ? ` · ${w.head.slice(0, 7)}` : ""}
                                 </div>
                                 <div
@@ -836,7 +949,9 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
             </div>
           </div>
         </div>
-        {(selected.size > 0 || planError) && (
+        {(effectiveSelectedIds.length > 0 ||
+          hiddenSelected.length > 0 ||
+          planError) && (
           <div className="flex-none border-t border-border bg-bg px-5 py-2.5">
             <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-2">
               {hiddenSelected.length > 0 && (
@@ -849,7 +964,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                     className="underline"
                     onClick={() =>
                       setSelection(
-                        hiddenSelected.flatMap((w) => selectableIdsFor(w)),
+                        hiddenSelected.flatMap((w) => rawSelectedIdsFor(w)),
                         false
                       )
                     }
@@ -870,7 +985,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                           n: selectedWorktrees.length,
                         })
                       : t("cleanup.wt.selected_summary", {
-                          n: selected.size,
+                          n: effectiveSelectedIds.length,
                           bytes: formatBytes(selectedBytes),
                         })
                   : mode === "clean"
@@ -887,16 +1002,29 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 )}
                 <Button
                   kind="ghost"
-                  disabled={selected.size === 0}
-                  onClick={clearSelection}
+                  disabled={
+                    effectiveSelectedIds.length === 0 &&
+                    hiddenSelected.length === 0
+                  }
+                  onClick={() =>
+                    setSelection(
+                      [
+                        ...effectiveSelectedIds,
+                        ...hiddenSelected.flatMap((w) => rawSelectedIdsFor(w)),
+                      ],
+                      false
+                    )
+                  }
                 >
                   {t("cleanup.dev.clear_selection")}
                 </Button>
                 <Button
                   kind="primary"
                   busy={planBusy}
-                  disabled={selected.size === 0 || !snapshotUsable}
-                  onClick={() => void createPlan()}
+                  disabled={
+                    effectiveSelectedIds.length === 0 || !snapshotUsable
+                  }
+                  onClick={() => void createPlan(effectiveSelectedIds)}
                 >
                   {mode === "remove"
                     ? t("cleanup.wt.generate_remove_plan", {
@@ -1080,45 +1208,51 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
               </Notice>
             </div>
           )}
-          {mode === "remove" && worktreeRemovalBlocker(inspector, t) && (
-            <div className="px-5 pb-3">
-              <Notice tone="warn">
-                {worktreeRemovalBlocker(inspector, t)}
-              </Notice>
-            </div>
-          )}
-          <div className="flex flex-col gap-2 px-5 pb-5">
-            {inspector.buildCandidates > 0 && inspector.projectId && (
-              <>
-                <Button
-                  kind="primary"
-                  disabled={!snapshotUsable}
-                  onClick={() => {
-                    setMode("clean");
-                    const ids = cleanableRows(inspectorProject)
-                      .map((row) => row.candidateId)
-                      .filter((id): id is string => Boolean(id));
-                    clearSelection();
-                    setSelection(ids, true);
-                    void createPlan();
-                  }}
-                >
-                  {t("cleanup.wt.detail.clean_build", {
-                    bytes: formatBytes(inspector.buildCleanableBytes),
-                  })}
-                </Button>
-                <Button
-                  kind="default"
-                  onClick={() => {
-                    if (inspector.projectId) openRust(inspector.projectId);
-                  }}
-                >
-                  {t("cleanup.wt.open_rust")}
-                </Button>
-              </>
+          {mode === "remove" &&
+            worktreeRemovalBlocker(inspector, t, locale) && (
+              <div className="px-5 pb-3">
+                <Notice tone="warn">
+                  {worktreeRemovalBlocker(inspector, t, locale)}
+                </Notice>
+              </div>
             )}
+          <div className="flex flex-col gap-2 px-5 pb-5">
+            {inspector.projectId &&
+              (inspector.buildCandidates > 0 ||
+                inspectorCandidateIds.length > 0) && (
+                <>
+                  <Button
+                    kind="primary"
+                    disabled={
+                      !snapshotUsable || inspectorCandidateIds.length === 0
+                    }
+                    title={
+                      inspectorCandidateIds.length === 0
+                        ? t("cleanup.wt.action.readonly")
+                        : undefined
+                    }
+                    onClick={() => {
+                      setMode("clean");
+                      setSelection(inspectorCandidateIds, true);
+                      void createPlan(inspectorCandidateIds);
+                    }}
+                  >
+                    {t("cleanup.wt.detail.clean_build", {
+                      bytes: formatBytes(inspector.buildCleanableBytes),
+                    })}
+                  </Button>
+                  <Button
+                    kind="default"
+                    onClick={() => {
+                      if (inspector.projectId) openRust(inspector.projectId);
+                    }}
+                  >
+                    {t("cleanup.wt.open_rust")}
+                  </Button>
+                </>
+              )}
             {(() => {
-              const blocker = worktreeRemovalBlocker(inspector, t);
+              const blocker = worktreeRemovalBlocker(inspector, t, locale);
               if (mode === "remove" && !blocker) {
                 return (
                   <Button
@@ -1126,9 +1260,8 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                     disabled={!snapshotUsable}
                     onClick={() => {
                       const id = `wt:${inspector.id}`;
-                      clearSelection();
                       setSelection([id], true);
-                      void createPlan();
+                      void createPlan([id]);
                     }}
                   >
                     {t("cleanup.wt.detail.remove_worktree", {

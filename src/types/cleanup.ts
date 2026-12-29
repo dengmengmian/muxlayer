@@ -266,6 +266,8 @@ export interface WorktreeInfo {
   protectedReasons: string[];
   isRust: boolean;
   removableState?: string;
+  hasSubmodule?: boolean;
+  verifiedRegenRoots?: string[];
 }
 
 export interface ScanErrors {
@@ -574,17 +576,37 @@ export function cleanableRows(project: Project | null | undefined): RustRow[] {
   );
 }
 
+/** All verified cleanable Rust rows (incremental, profile and build units). */
+export function allCleanableRows(
+  project: Project | null | undefined
+): RustRow[] {
+  if (!project?.rust) return [];
+  return project.rust.profiles.flatMap((profile) =>
+    profile.rows.filter(
+      (row) => row.status === "cleanable" && row.candidateId !== null
+    )
+  );
+}
+
+const candidateIdsCache = new WeakMap<Project, string[]>();
+const candidateBytesCache = new WeakMap<Project, Map<string, number>>();
+
 export function candidateIdsForProject(
   project: Project | null | undefined
 ): string[] {
   if (!project) return [];
-  const rustIds = cleanableRows(project).map(
-    (row) => row.candidateId as string
-  );
-  const assetIds = (project.assets ?? [])
-    .filter((asset) => asset.cleanable && asset.scope === "project")
-    .map((asset) => asset.id);
-  return [...rustIds, ...assetIds];
+  const cached = candidateIdsCache.get(project);
+  if (cached) return cached;
+  const ids = new Set<string>();
+  for (const row of allCleanableRows(project)) {
+    if (row.candidateId) ids.add(row.candidateId);
+  }
+  for (const asset of project.assets ?? []) {
+    if (asset.cleanable && asset.scope === "project") ids.add(asset.id);
+  }
+  const result = Array.from(ids);
+  candidateIdsCache.set(project, result);
+  return result;
 }
 
 export function assetsForProject(
@@ -596,8 +618,10 @@ export function assetsForProject(
 export function candidateBytesForProject(
   project: Project
 ): Map<string, number> {
+  const cached = candidateBytesCache.get(project);
+  if (cached) return cached;
   const map = new Map<string, number>();
-  for (const row of cleanableRows(project)) {
+  for (const row of allCleanableRows(project)) {
     if (row.candidateId) map.set(row.candidateId, row.reclaimableBytes);
   }
   for (const asset of project.assets ?? []) {
@@ -605,6 +629,7 @@ export function candidateBytesForProject(
       map.set(asset.id, asset.reclaimableBytes);
     }
   }
+  candidateBytesCache.set(project, map);
   return map;
 }
 
@@ -627,8 +652,7 @@ export function worktreeRemovableState(w: WorktreeInfo): string {
       ? (w.ignoredUnknownCount as number)
       : w.ignoredProtected.filter(
           (e) =>
-            (e.class ?? (e.protected ? "protected" : "unknown")) !==
-            "protected"
+            (e.class ?? (e.protected ? "protected" : "unknown")) !== "protected"
         ).length;
   if (
     w.locked ||
@@ -638,7 +662,8 @@ export function worktreeRemovableState(w: WorktreeInfo): string {
     w.untrackedCount > 0 ||
     protectedIgnored > 0 ||
     w.building ||
-    w.activeState === "active"
+    w.activeState === "active" ||
+    w.hasSubmodule === true
   ) {
     return "blocked";
   }
@@ -648,7 +673,8 @@ export function worktreeRemovableState(w: WorktreeInfo): string {
   if (w.integration === "unmerged") return "blocked";
   if (w.integration === "not_applicable") return "not_applicable";
   if (w.gitStatusUnknown) return "needs_review";
-  if (unknownIgnored > 0) return w.buildCandidates > 0 ? "pre_clean" : "blocked";
+  if (unknownIgnored > 0)
+    return w.buildCandidates > 0 ? "pre_clean" : "blocked";
   if (w.activeState !== "managed_idle") return "needs_review";
   if (!w.baseRef || !w.head) return "needs_review";
   return "removable";
@@ -672,31 +698,42 @@ export function candidateRowById(
   );
 }
 
-export function formatAssetKindLabel(kind: string): string {
-  switch (kind) {
-    case "rust_profile_artifacts":
-      return "Rust build artifacts";
-    case "rust_build_artifacts":
-      return "Rust verified build units";
-    case "node_modules":
-      return "Node.js node_modules";
-    case "node_cache":
-      return "Node.js tool cache";
-    case "python_venv":
-      return "Python virtualenv";
-    case "python_cache":
-      return "Python cache";
-    case "swift_build":
-      return "SwiftPM .build";
-    case "global_pnpm":
-      return "pnpm Store";
-    case "global_go_build":
-      return "Go Build Cache";
-    case "global_pip":
-      return "pip Cache";
-    case "electron_cache":
-      return "Electron cache";
-    default:
-      return kind.replace(/_/g, " ");
-  }
+export function formatAssetKindLabel(kind: string, locale = "en"): string {
+  const zh: Record<string, string> = {
+    rust_profile_artifacts: "Rust Profile 构建产物",
+    rust_build_artifacts: "Rust 已验证构建单元",
+    node_modules: "Node.js 依赖目录 node_modules",
+    node_cache: "Node.js 工具缓存",
+    python_venv: "Python 虚拟环境",
+    python_cache: "Python 缓存",
+    swift_build: "SwiftPM .build",
+    global_pnpm: "pnpm Store",
+    global_npm: "npm 缓存",
+    global_cargo: "Cargo 缓存",
+    global_go_build: "Go 构建缓存",
+    global_pip: "pip 缓存",
+    global_uv: "uv 缓存",
+    electron_cache: "Electron 缓存",
+    xcode_derived_data: "Xcode DerivedData",
+  };
+  const en: Record<string, string> = {
+    rust_profile_artifacts: "Rust build artifacts",
+    rust_build_artifacts: "Rust verified build units",
+    node_modules: "Node.js node_modules",
+    node_cache: "Node.js tool cache",
+    python_venv: "Python virtualenv",
+    python_cache: "Python cache",
+    swift_build: "SwiftPM .build",
+    global_pnpm: "pnpm Store",
+    global_npm: "npm cache",
+    global_cargo: "Cargo cache",
+    global_go_build: "Go Build Cache",
+    global_pip: "pip Cache",
+    global_uv: "uv cache",
+    electron_cache: "Electron cache",
+    xcode_derived_data: "Xcode DerivedData",
+  };
+  const table = locale === "zh" ? zh : en;
+  if (table[kind]) return table[kind];
+  return kind.replace(/_/g, " ");
 }

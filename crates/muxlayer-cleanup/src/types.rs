@@ -575,6 +575,11 @@ pub struct WorktreeRemovalItem {
     pub reclaimable_bytes: u64,
     pub active_state: String,
     pub branch_preserved: bool,
+    /// Scan-time verified regenerable roots inside this worktree. Live
+    /// revalidation may only accept ignored content under roots that were both
+    /// proven at scan time and still verify now (never expands the scope).
+    #[serde(default)]
+    pub verified_regen_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -739,6 +744,14 @@ pub struct WorktreeInfo {
     /// detached / unknown activity) | `blocked` (hard block).
     #[serde(default)]
     pub removable_state: String,
+    /// True when the worktree contains a Git submodule (gitlink / .gitmodules).
+    /// Submodule-internal ignored/untracked data is not covered by top-level
+    /// status probes, so such worktrees are never auto-removed.
+    #[serde(default)]
+    pub has_submodule: bool,
+    /// Scan-time verified regenerable ignored roots (under this worktree).
+    #[serde(default)]
+    pub verified_regen_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -862,6 +875,39 @@ pub struct ScanSnapshot {
     /// Effective scan options used to evaluate plan-time protection.
     #[serde(skip)]
     pub authorized_roots: Vec<PathBuf>,
+}
+
+impl ScanSnapshot {
+    /// Clone only the serializable (IPC / SQLite) fields. Backend-only
+    /// candidates and full asset snapshots are never copied here, keeping
+    /// large scans cheap to render and persist.
+    pub fn display_view(&self, stale: bool) -> ScanSnapshot {
+        ScanSnapshot {
+            scan_id: self.scan_id.clone(),
+            generation: self.generation,
+            created_at_ms: self.created_at_ms,
+            duration_ms: self.duration_ms,
+            refreshed_at_ms: self.refreshed_at_ms,
+            refresh_scope: self.refresh_scope.clone(),
+            historical: self.historical,
+            stale: stale || self.stale,
+            stats: self.stats.clone(),
+            refresh_stats: self.refresh_stats.clone(),
+            refresh_duration_ms: self.refresh_duration_ms,
+            state: self.state,
+            roots: self.roots.clone(),
+            projects: self.projects.clone(),
+            worktrees: self.worktrees.clone(),
+            assets: self.assets.clone(),
+            global_caches: self.global_caches.clone(),
+            errors: self.errors.clone(),
+            incomplete: self.incomplete,
+            totals: self.totals.clone(),
+            candidates: HashMap::new(),
+            asset_candidates: HashMap::new(),
+            authorized_roots: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

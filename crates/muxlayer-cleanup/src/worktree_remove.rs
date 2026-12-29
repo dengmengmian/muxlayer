@@ -117,10 +117,17 @@ pub fn check_removable_info(
     active_state: &str,
     building: bool,
     branch_present: bool,
+    has_submodule: bool,
 ) -> Result<(), RemovalCheck> {
     use crate::types::IntegrationLevel::*;
     if is_main {
         return Err(RemovalCheck::block("PROTECTED", "主工作树不能移除"));
+    }
+    if has_submodule {
+        return Err(RemovalCheck::block(
+            "PROTECTED",
+            "工作树包含 Git submodule（内部 ignored/未提交内容无法由顶层状态确认），禁止自动移除",
+        ));
     }
     if locked {
         return Err(RemovalCheck::block("PROTECTED", "工作树已被锁定"));
@@ -267,6 +274,7 @@ pub fn removal_item_from_info(
         &info.active_state,
         info.building,
         info.branch.is_some(),
+        info.has_submodule,
     )?;
     if info.base_ref.is_none() {
         return Err(RemovalCheck::block(
@@ -296,6 +304,7 @@ pub fn removal_item_from_info(
         reclaimable_bytes: info.total_bytes,
         active_state: info.active_state.clone(),
         branch_preserved: true,
+        verified_regen_roots: info.verified_regen_roots.clone(),
     })
 }
 
@@ -341,6 +350,7 @@ pub fn worktree_removable_state(
         || protected_ignored > 0
         || info.building
         || info.active_state == "active"
+        || info.has_submodule
     {
         return "blocked";
     }
@@ -474,34 +484,116 @@ pub fn prune_item_from_info(
         reclaimable_bytes: 0,
         active_state: "unknown".to_string(),
         branch_preserved: true,
+        verified_regen_roots: Vec::new(),
     })
 }
 
-/// Check whether a Rust Cargo lock under `<worktree>/target` is currently held.
-pub fn worktree_building(path: &Path) -> bool {
-    let target = path.join("target");
-    if !target.is_dir() {
-        return false;
+/// Result of checking Cargo build locks relevant to a worktree removal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeBuildState {
+    Idle,
+    Building,
+    Unknown(String),
+}
+
+fn dir_has_cargo_profile_markers(dir: &Path) -> bool {
+    dir.join(".cargo-lock").exists()
+        || ["incremental", ".fingerprint", "deps", "build"]
+            .iter()
+            .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+}
+
+/// Probe Cargo build locks for a worktree using cargo metadata (custom /
+/// split target-dir and build-dir included) plus the default target dir.
+/// Missing/unreadable locks are reported as Unknown, never as idle.
+pub fn worktree_build_state(path: &Path, cancel: &dyn Fn() -> bool) -> WorktreeBuildState {
+    if cancel() {
+        return WorktreeBuildState::Unknown("已取消".to_string());
     }
-    let mut stack = vec![(target.clone(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 3 {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let manifest = path.join("Cargo.toml");
+    let has_manifest = fs::symlink_metadata(&manifest)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false);
+    if has_manifest {
+        let base = crate::rustmod::probe_project_cancellable(path, &manifest, Some(cancel));
+        if let Some(err) = &base.error {
+            return WorktreeBuildState::Unknown(format!("无法解析 Cargo 构建目录：{err}"));
+        }
+        for d in [base.build_dir, base.target_dir].into_iter().flatten() {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    let default_target = path.join("target");
+    if default_target.is_dir() && !dirs.iter().any(|d| d == &default_target) {
+        dirs.push(default_target);
+    }
+    let mut worst: Option<String> = None;
+    for root in dirs {
+        if cancel() {
+            return WorktreeBuildState::Unknown("已取消".to_string());
+        }
+        if !root.is_dir() {
             continue;
         }
-        if matches!(probe_lock(&dir), LockState::Building) {
-            return true;
+        // Profile directories live at depth 1 (debug/release/custom) or
+        // depth 2 (triple/profile) under the build directory; target_dir can
+        // also contain the profile dirs for split build-dir layouts.
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut add = |dir: PathBuf| {
+            if candidates.len() < 128 {
+                candidates.push(dir);
+            }
+        };
+        if let Ok(entries) = fs::read_dir(&root) {
+            for e in entries.flatten() {
+                if let Ok(ft) = e.file_type() {
+                    if !ft.is_dir() {
+                        continue;
+                    }
+                    let d1 = e.path();
+                    if !d1.file_name().is_some_and(|n| n == "build" || n == "deps") {
+                        add(d1.clone());
+                    }
+                    if let Ok(sub) = fs::read_dir(&d1) {
+                        for c in sub.flatten() {
+                            if let Ok(cft) = c.file_type() {
+                                if cft.is_dir() {
+                                    add(c.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
-                        stack.push((entry.path(), depth + 1));
+        if dir_has_cargo_profile_markers(&root) {
+            add(root.clone());
+        }
+        for d in candidates {
+            if cancel() {
+                return WorktreeBuildState::Unknown("已取消".to_string());
+            }
+            if !dir_has_cargo_profile_markers(&d) {
+                continue;
+            }
+            match probe_lock(&d) {
+                LockState::Idle(_) => {}
+                LockState::Building => return WorktreeBuildState::Building,
+                LockState::Unknown(msg) => {
+                    if worst.is_none() {
+                        worst = Some(msg);
                     }
                 }
             }
         }
     }
-    false
+    match worst {
+        Some(msg) => WorktreeBuildState::Unknown(msg),
+        None => WorktreeBuildState::Idle,
+    }
 }
 
 pub struct LiveInspection {
@@ -568,13 +660,43 @@ pub fn revalidate_removal(
             "工作树分支或 HEAD 已变化，请重新扫描",
         ));
     }
+    // The repository/worktree Git metadata identity must still match the scan
+    // evidence; a repository replaced at the same path must not be acted on.
+    if raw.common_git_dir != item.common_git_dir
+        || (!item.git_dir.is_empty() && raw.git_dir != item.git_dir)
+    {
+        return Err(RemovalCheck::block(
+            "DIR_CHANGED",
+            "仓库 Worktree 元数据身份已变化，请重新扫描",
+        ));
+    }
     let (active_state, _active_agent) = active_state_for(&raw.path, active_tasks);
-    let building = worktree_building(&raw.path);
-    // Recompute ignored classification live: verified regenerable roots are
-    // re-derived from the current tree; if analysis cannot be trusted every
-    // ignored entry stays unknown (blocks removal).
-    let regen_roots = crate::worktree::regen_roots_for_worktree(&raw.path, policy, roots, cancel)
+    match worktree_build_state(&raw.path, cancel) {
+        WorktreeBuildState::Idle => {}
+        WorktreeBuildState::Building => {
+            return Err(RemovalCheck::block(
+                "BUILD_IN_PROGRESS",
+                "工作树正在构建（检测到被占用的 Cargo 构建锁）",
+            ));
+        }
+        WorktreeBuildState::Unknown(msg) => {
+            return Err(RemovalCheck::block(
+                "BUILD_STATE_UNKNOWN",
+                format!("无法确认工作树构建锁状态：{msg}"),
+            ));
+        }
+    }
+    // Recompute ignored classification live. A root may only authorize removal
+    // if it was proven regenerable at scan time AND still verifies now, so
+    // live revalidation can never expand the regenerable scope (no shared/
+    // custom target loosening).
+    let allowed_regen: HashSet<String> = item.verified_regen_roots.iter().cloned().collect();
+    let live_regens = crate::worktree::regen_roots_for_worktree(&raw.path, policy, roots, cancel)
         .unwrap_or_default();
+    let regen_roots: Vec<PathBuf> = live_regens
+        .into_iter()
+        .filter(|p| allowed_regen.contains(&display_path(p)))
+        .collect();
     let classified = crate::worktree::classify_ignored(&raw.path, &raw.ignored_items, &regen_roots);
     check_removable_info(
         &raw.path,
@@ -596,8 +718,9 @@ pub fn revalidate_removal(
         classified.unknown_count,
         raw.integration,
         &active_state,
-        building,
+        false,
         raw.branch_full.is_some(),
+        raw.has_submodule,
     )?;
     if raw.base_ref.is_none() {
         return Err(RemovalCheck::block("BASE_UNKNOWN", "基准分支已不可解析"));
@@ -866,6 +989,7 @@ pub struct PruneOutcome {
 pub fn prune_repo_registrations(
     items: &[(usize, WorktreeRemovalItem)],
     roots: &[PathBuf],
+    policy: &ProtectionPolicy,
     cancel: &dyn Fn() -> bool,
 ) -> Vec<PruneOutcome> {
     let make = |idx: usize, status: OutcomeStatus, code: &str, reason: &str| PruneOutcome {
@@ -891,6 +1015,32 @@ pub fn prune_repo_registrations(
             .collect();
     }
     let repo_root = PathBuf::from(&items[0].1.repo_root);
+    if let Some(reason) = policy.is_protected(&repo_root) {
+        return items
+            .iter()
+            .map(|(idx, _)| {
+                make(
+                    *idx,
+                    OutcomeStatus::Skipped,
+                    "PROTECTED",
+                    &format!("主仓库命中保护规则：{reason}"),
+                )
+            })
+            .collect();
+    }
+    if policy.is_excluded(&repo_root) {
+        return items
+            .iter()
+            .map(|(idx, _)| {
+                make(
+                    *idx,
+                    OutcomeStatus::Skipped,
+                    "PROTECTED",
+                    "主仓库路径已被排除",
+                )
+            })
+            .collect();
+    }
     if items
         .iter()
         .any(|(_, i)| i.repo_root != items[0].1.repo_root)
@@ -979,6 +1129,25 @@ pub fn prune_repo_registrations(
                 })
                 .collect();
         };
+        if let Some(reason) = policy.is_protected(path) {
+            return items
+                .iter()
+                .map(|(i, _)| {
+                    make(
+                        *i,
+                        OutcomeStatus::Skipped,
+                        "PROTECTED",
+                        &format!("失效注册路径命中保护规则：{reason}"),
+                    )
+                })
+                .collect();
+        }
+        if policy.is_excluded(path) {
+            return items
+                .iter()
+                .map(|(i, _)| make(*i, OutcomeStatus::Skipped, "PROTECTED", "路径已被排除"))
+                .collect();
+        }
         if *locked
             || !path_is_missing(path)
             || unavailable_mount_path(path)

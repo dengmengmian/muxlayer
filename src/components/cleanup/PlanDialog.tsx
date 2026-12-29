@@ -25,6 +25,7 @@ export function PlanDialog() {
   const open = useCleanup((s) => s.planDialogOpen);
   const plan = useCleanup((s) => s.plan);
   const executing = useCleanup((s) => s.executing);
+  const executionLost = useCleanup((s) => s.executionLost);
   const progress = useCleanup((s) => s.progress);
   const result = useCleanup((s) => s.result);
   const planBusy = useCleanup((s) => s.planBusy);
@@ -51,33 +52,18 @@ export function PlanDialog() {
     setAcknowledged(false);
   }, [plan?.id]);
 
-  // Polling fallback for missed events; stops automatically once the result lands.
+  // Polling fallback for missed events; stops automatically once the result
+  // lands or the store enters the terminal execution-lost state.
   useEffect(() => {
-    if (!open || !executing || !plan) return;
+    if (!open || !executing || !plan || result || executionLost) return;
     let stopped = false;
     let timer: number | undefined;
-    let failures = 0;
     const tick = async () => {
       if (stopped) return;
-      try {
-        const res = await pollPlanResult(plan.id);
-        if (stopped || res) return;
-        if (useCleanup.getState().planError) {
-          failures += 1;
-          if (failures >= 10) {
-            useCleanup.setState({ executing: false, planBusy: false });
-            return;
-          }
-        } else {
-          failures = 0;
-        }
-      } catch {
-        failures += 1;
-        if (failures >= 10) {
-          useCleanup.setState({ executing: false, planBusy: false });
-          return;
-        }
-      }
+      const res = await pollPlanResult(plan.id);
+      if (stopped || res) return;
+      const state = useCleanup.getState();
+      if (!state.executing || state.executionLost || state.result) return;
       timer = window.setTimeout(tick, 450);
     };
     timer = window.setTimeout(tick, 450);
@@ -85,17 +71,25 @@ export function PlanDialog() {
       stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [open, executing, plan, pollPlanResult]);
+  }, [open, executing, plan, result, executionLost, pollPlanResult]);
 
   const groupedItems = useMemo(() => {
     if (!plan) return [];
-    const groups = new Map<string, typeof plan.items>();
+    const groups = new Map<
+      string,
+      { projectId: string; projectName: string; items: typeof plan.items }
+    >();
     for (const item of plan.items) {
-      const list = groups.get(item.projectName) ?? [];
-      list.push(item);
-      groups.set(item.projectName, list);
+      const key = item.projectId || item.projectName;
+      const group = groups.get(key) ?? {
+        projectId: item.projectId,
+        projectName: item.projectName,
+        items: [],
+      };
+      group.items.push(item);
+      groups.set(key, group);
     }
-    return Array.from(groups.entries());
+    return Array.from(groups.values());
   }, [plan]);
   const assetItems = plan?.assetItems ?? [];
   const worktreeItems = plan?.worktreeItems ?? [];
@@ -106,17 +100,28 @@ export function PlanDialog() {
   const hasRecoveryAsset = assetItems.some(
     (a) => a.requiresReinstall || a.requiresRebuild || a.requiresNetwork
   );
+  const hasReinstallAsset = assetItems.some((a) => a.requiresReinstall);
+  const hasRebuildAsset = assetItems.some((a) => a.requiresRebuild);
+  const hasNetworkAsset = assetItems.some((a) => a.requiresNetwork);
+  const needsHighRiskAck =
+    isWorktreePlan ||
+    assetItems.some(
+      (a) => a.risk === "high" || a.requiresReinstall || a.requiresNetwork
+    );
   const hasMixedWorktreePlan =
     isWorktreePlan && (plan?.items.length ?? 0) + assetItems.length > 0;
 
   if (!plan) return null;
 
   const hasResult = Boolean(result);
+  const isLost = !hasResult && !executing && executionLost;
   const title = hasResult
     ? t("cleanup.plan.title.result")
     : executing || planBusy
       ? t("cleanup.plan.title.running")
-      : t("cleanup.plan.title.confirm");
+      : isLost
+        ? t("cleanup.plan.title.lost")
+        : t("cleanup.plan.title.confirm");
 
   const errorInfo = planError ? (
     <Notice tone="bad">
@@ -124,8 +129,58 @@ export function PlanDialog() {
     </Notice>
   ) : null;
 
+  // ---- terminal state: polling failed or plan no longer exists ----
+  if (isLost) {
+    return (
+      <Dialog
+        open={open}
+        title={title}
+        onClose={closePlan}
+        wide
+        focusKey="lost"
+        footer={
+          <>
+            <Button
+              kind="default"
+              onClick={() => {
+                closePlan();
+                navigate("/cleanup/history");
+              }}
+            >
+              {t("cleanup.plan.view_history")}
+            </Button>
+            <Button
+              kind="default"
+              onClick={() => {
+                void startScan();
+                closePlan();
+              }}
+            >
+              {t("cleanup.plan.rescan")}
+            </Button>
+            <Button kind="primary" onClick={closePlan}>
+              {t("cleanup.plan.close")}
+            </Button>
+          </>
+        }
+      >
+        {errorInfo}
+        <div
+          role="status"
+          aria-live="assertive"
+          tabIndex={-1}
+          data-autofocus
+          className="rounded-lg border border-border bg-card-secondary p-3 text-sm"
+        >
+          {t("cleanup.plan.lost_desc")}
+        </div>
+      </Dialog>
+    );
+  }
+
   // ---- confirmed state ----
   if (!result && !executing) {
+    const pureAssetPlan = plan.items.length === 0 && assetItems.length > 0;
     return (
       <Dialog
         open={open}
@@ -133,9 +188,15 @@ export function PlanDialog() {
         onClose={closePlan}
         wide
         locked={planBusy}
+        focusKey="confirm"
         footer={
           <>
-            <Button kind="default" onClick={closePlan} disabled={planBusy}>
+            <Button
+              kind="default"
+              onClick={closePlan}
+              disabled={planBusy}
+              data-autofocus
+            >
               {t("cleanup.plan.close")}
             </Button>
             <Button
@@ -144,7 +205,7 @@ export function PlanDialog() {
               disabled={
                 plan.items.length + assetItems.length + worktreeItems.length ===
                   0 ||
-                (isWorktreePlan && !acknowledged)
+                (needsHighRiskAck && !acknowledged)
               }
               onClick={() => void confirmPlan()}
             >
@@ -232,13 +293,25 @@ export function PlanDialog() {
           ) : (
             <>
               <li>{t("cleanup.plan.warning_irreversible")}</li>
-              <li>{t("cleanup.plan.warning_rebuild")}</li>
-              <li>{t("cleanup.plan.warning_safe")}</li>
+              {(plan.items.length > 0 || hasRebuildAsset) && (
+                <li>{t("cleanup.plan.warning_rebuild")}</li>
+              )}
+              {hasReinstallAsset && (
+                <li>{t("cleanup.plan.warning_reinstall")}</li>
+              )}
+              {hasNetworkAsset && <li>{t("cleanup.plan.warning_network")}</li>}
+              <li>
+                {t(
+                  pureAssetPlan
+                    ? "cleanup.plan.warning_safe_assets"
+                    : "cleanup.plan.warning_safe"
+                )}
+              </li>
               <li>{t("cleanup.plan.warning_estimate")}</li>
             </>
           )}
         </ul>
-        {isWorktreePlan && (
+        {needsHighRiskAck && (
           <label className="flex cursor-pointer items-start gap-2 rounded-md border border-warning/40 bg-warning/5 p-2.5 text-xs">
             <input
               type="checkbox"
@@ -249,7 +322,9 @@ export function PlanDialog() {
             <span>
               {isRemovePlan
                 ? t("cleanup.plan.ack.remove")
-                : t("cleanup.plan.ack.prune")}
+                : isPrunePlan
+                  ? t("cleanup.plan.ack.prune")
+                  : t("cleanup.plan.ack.high_risk")}
             </span>
           </label>
         )}
@@ -281,22 +356,25 @@ export function PlanDialog() {
             })}
           </div>
           <div className="max-h-[260px] overflow-y-auto">
-            {groupedItems.map(([projectName, items]) => (
+            {groupedItems.map((group) => (
               <div
-                key={projectName}
+                key={group.projectId}
                 className="border-b border-border last:border-b-0"
               >
                 <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
-                  <span>{projectName}</span>
+                  <span>{group.projectName}</span>
                   <span className="text-text-muted">
-                    {items.length} ·{" "}
+                    {group.items.length} ·{" "}
                     {formatBytes(
-                      items.reduce((sum, i) => sum + i.reclaimableBytes, 0)
+                      group.items.reduce(
+                        (sum, i) => sum + i.reclaimableBytes,
+                        0
+                      )
                     )}
                   </span>
                 </div>
                 <ul className="pb-1">
-                  {items.map((item) => (
+                  {group.items.map((item) => (
                     <li
                       key={item.candidateId}
                       className="flex items-start gap-2 px-3 py-1 text-xs"
@@ -481,11 +559,13 @@ export function PlanDialog() {
         onClose={() => undefined}
         wide
         locked
+        focusKey="running"
         footer={
           <>
             <Button
               kind="danger"
               disabled={cancelRequested}
+              data-autofocus
               onClick={() => {
                 setCancelRequested(true);
                 void cancelPlanExecution();
@@ -595,6 +675,7 @@ export function PlanDialog() {
       title={title}
       onClose={closePlan}
       wide
+      focusKey="result"
       footer={
         <>
           <Button
@@ -621,12 +702,18 @@ export function PlanDialog() {
         </>
       }
     >
-      <div className="flex items-center gap-2 text-base font-semibold">
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center gap-2 text-base font-semibold"
+      >
         <HeadIcon
           className={cn("size-5 flex-none", headlineTone)}
           aria-hidden="true"
         />
-        <span className={headlineTone}>{headline}</span>
+        <span tabIndex={-1} data-autofocus className={headlineTone}>
+          {headline}
+        </span>
       </div>
       {result.errorMessage && (
         <Notice tone="bad">

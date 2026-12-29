@@ -373,6 +373,7 @@ fn tool_probes_use_isolated_python_and_hardened_manager_env() {
     let home = root.join("home");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(home.join("Library/pnpm/store/v10")).unwrap();
     let log = home.join("spy.log");
     let write_logged = "LOG=\"$HOME/spy.log\"\n{ echo \"CMD $(basename \"$0\") $*\"; for v in GOTOOLCHAIN GOTELEMETRY RUSTUP_AUTO_INSTALL RUSTUP_NO_UPDATE_CHECK RUSTUP_TOOLCHAIN COREPACK_ENABLE_NETWORK COREPACK_ENABLE_DOWNLOAD_PROMPT npm_config_update_notifier npm_config_manage_package_manager_versions NO_UPDATE_NOTIFIER YARN_ENABLE_NETWORK YARN_ENABLE_TELEMETRY UV_OFFLINE PYTHONSAFEPATH PYTHONPATH PIP_DISABLE_PIP_VERSION_CHECK; do eval \"val=\\$$v\"; echo \"ENV $v=$val\"; done; } >> \"$LOG\"\n";
     write_script(
@@ -386,7 +387,7 @@ fn tool_probes_use_isolated_python_and_hardened_manager_env() {
     write_script(
         &bin.join("pnpm"),
         &format!(
-            "#!/bin/sh\n{write_logged}if [ \"$1\" = store ]; then echo \"$HOME/pnpm-store\"; else echo '10.0.0'; fi\n"
+            "#!/bin/sh\n{write_logged}if [ \"$1\" = store ]; then echo \"$HOME/Library/pnpm/store/v10\"; else echo '10.0.0'; fi\n"
         ),
     );
     write_script(
@@ -419,11 +420,15 @@ fn tool_probes_use_isolated_python_and_hardened_manager_env() {
             OsString::from("PYTHONPATH"),
             OsString::from("/tmp/should-not-leak"),
         ),
+        (
+            OsString::from("RUSTUP_TOOLCHAIN"),
+            OsString::from("1.95.0-aarch64-apple-darwin"),
+        ),
     ];
     let resolved = resolve_global_cache_env(&raw_env, &|| false);
     assert_eq!(
         resolved.pnpm_store.as_deref(),
-        Some(home.join("pnpm-store").as_path())
+        Some(home.join("Library/pnpm/store/v10").as_path())
     );
     assert!(resolved.pip_version.is_some());
     assert!(resolved.go_version.is_some());
@@ -452,10 +457,10 @@ fn tool_probes_use_isolated_python_and_hardened_manager_env() {
         );
     }
     assert!(env.get("RUSTUP_AUTO_INSTALL").map(String::as_str) == Some("0"));
-    assert!(!env
-        .get("RUSTUP_TOOLCHAIN")
-        .unwrap_or(&String::new())
-        .is_empty());
+    assert_eq!(
+        env.get("RUSTUP_TOOLCHAIN").map(String::as_str),
+        Some("1.95.0-aarch64-apple-darwin")
+    );
     assert_eq!(env.get("GOTOOLCHAIN").map(String::as_str), Some("local"));
     assert_eq!(env.get("GOTELEMETRY").map(String::as_str), Some("off"));
     assert_eq!(
@@ -587,4 +592,90 @@ fn full_scan_leaves_untrusted_projects_and_toolchain_state_unchanged() {
     let tools_after = rustup_toolchains().unwrap();
     assert_eq!(tools_before, tools_after, "scan changed rustup toolchains");
     assert!(tools_after.iter().all(|t| !t.contains("9.9.9")));
+}
+
+fn make_git_repo_with_filter_spy(dir: &Path, wt: &Path, marker: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let out = std::process::Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(dir, &["init", "-q", "-b", "main"]);
+    run_git(dir, &["config", "user.email", "test@example.invalid"]);
+    run_git(dir, &["config", "user.name", "test"]);
+    let spy = dir.join("filter-spy.sh");
+    write_script(
+        &spy,
+        &format!("#!/bin/sh\ntouch \"{}\"\ncat\n", marker.display()),
+    );
+    fs::write(dir.join(".gitattributes"), "*.dat filter=spy\n").unwrap();
+    fs::write(dir.join("data.dat"), "hello\n").unwrap();
+    fs::write(dir.join("README.md"), "readme\n").unwrap();
+    run_git(dir, &["config", "filter.spy.clean", spy.to_str().unwrap()]);
+    run_git(dir, &["config", "filter.spy.smudge", "cat"]);
+    run_git(dir, &["config", "filter.spy.required", "true"]);
+    run_git(dir, &["add", ".gitattributes", "data.dat", "README.md"]);
+    run_git(dir, &["commit", "-q", "-m", "init"]);
+    run_git(
+        dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "filter-branch",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let _ = fs::remove_file(marker);
+    // Make a tracked file in the linked worktree stat-dirty across a second
+    // boundary so a status refresh must run the clean filter.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(wt.join("data.dat"), "HELLO\n").unwrap();
+}
+
+#[test]
+fn git_probe_disables_clean_filters_and_repo_owned_external_programs() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let repo = root.join("repo");
+    let wt = root.join("wt-filter");
+    let marker = root.join("FILTER_RAN");
+    make_git_repo_with_filter_spy(&repo, &wt, &marker);
+    assert!(!marker.exists());
+    let policy = ProtectionPolicy::default();
+    let mut errors = Vec::new();
+    let repos = discover_worktrees(
+        std::slice::from_ref(&repo),
+        std::slice::from_ref(&root),
+        &policy,
+        &[],
+        &|| false,
+        &mut errors,
+    );
+    assert_eq!(repos.len(), 1);
+    assert!(!marker.exists(), "local git clean filter ran during scan");
+
+    // Positive control: a plain git status in the linked worktree triggers
+    // the configured filter.
+    let _ = std::process::Command::new("/usr/bin/git")
+        .args(["status", "--porcelain"])
+        .current_dir(&wt)
+        .output();
+    assert!(
+        marker.exists(),
+        "control failed: configured clean filter did not run"
+    );
 }

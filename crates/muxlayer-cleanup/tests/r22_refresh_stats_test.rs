@@ -110,7 +110,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
     let merged = merge_scoped_refresh(
         &full,
         &scoped,
-        &[a.clone()],
+        std::slice::from_ref(&a),
         &a.to_string_lossy(),
         false,
         "project:a",
@@ -118,7 +118,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
         2,
         "merged-1",
         &policy,
-        &[root.clone()],
+        std::slice::from_ref(&root),
     )
     .expect("merge ok");
 
@@ -191,7 +191,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
     let err = merge_scoped_refresh(
         &rescan,
         &cancelled,
-        &[a.clone()],
+        std::slice::from_ref(&a),
         &a.to_string_lossy(),
         false,
         "project:a",
@@ -199,7 +199,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
         4,
         "bad",
         &policy,
-        &[root.clone()],
+        std::slice::from_ref(&root),
     )
     .unwrap_err();
     assert_eq!(err, "SCAN_CANCELLED");
@@ -213,7 +213,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
     let merged2 = merge_scoped_refresh(
         &full,
         &scoped_with_error,
-        &[a.clone()],
+        std::slice::from_ref(&a),
         &a.to_string_lossy(),
         false,
         "project:a",
@@ -221,7 +221,7 @@ fn local_refresh_keeps_full_scan_stats_separate_and_merges_consistently() {
         5,
         "merged-2",
         &policy,
-        &[root.clone()],
+        std::slice::from_ref(&root),
     )
     .unwrap();
     assert!(merged2.incomplete);

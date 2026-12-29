@@ -43,7 +43,7 @@ export function Inspector({
       ref={ref}
       aria-label={typeof title === "string" ? title : undefined}
       className={cn(
-        "inspector flex-none overflow-y-auto border-l border-border bg-card",
+        "inspector min-w-0 flex-none overflow-y-auto border-l border-border bg-card",
         narrow ? "w-[288px]" : "w-[372px]"
       )}
     >

@@ -413,11 +413,12 @@ fn execute_command_asset(
         "pnpm_store_prune" => ("pnpm", vec!["store", "prune"], Vec::new()),
         "pip_cache_purge" => (
             "python3",
-            vec!["-m", "pip", "cache", "purge"],
+            vec!["-I", "-m", "pip", "cache", "purge"],
             vec![
                 ("PIP_CACHE_DIR", cache_path.to_string()),
                 ("PIP_DISABLE_PIP_VERSION_CHECK", "1".to_string()),
                 ("PYTHONSAFEPATH", "1".to_string()),
+                ("PYTHONNOUSERSITE", "1".to_string()),
             ],
         ),
         _ => {
@@ -1052,7 +1053,8 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
             }
         }
         for (_, list) in groups {
-            let results = prune_repo_registrations(&list, opts.authorized_roots, opts.cancel);
+            let results =
+                prune_repo_registrations(&list, opts.authorized_roots, opts.policy, opts.cancel);
             for result in results {
                 let item = &plan.worktree_items[result.item_index - worktree_start];
                 let mut o = worktree_base_outcome(item, result.status);
@@ -1192,4 +1194,103 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
         outcomes,
         totals,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn command_candidate(cache_path: &Path) -> AssetCandidate {
+        AssetCandidate {
+            id: "gc-pip-test".to_string(),
+            project_id: None,
+            project_name: "global".to_string(),
+            root: String::new(),
+            ecosystem: "pip".to_string(),
+            kind: "global_pip".to_string(),
+            scope: "global".to_string(),
+            display_name: "pip Cache".to_string(),
+            path: cache_path.to_string_lossy().to_string(),
+            targets: Vec::new(),
+            allocated_bytes: 0,
+            reclaimable_bytes: 0,
+            shared_hardlink_bytes: 0,
+            logical_bytes: 0,
+            files: 0,
+            newest_mtime_ms: None,
+            cleanable: true,
+            reasons: Vec::new(),
+            default_selected: false,
+            requires_rebuild: false,
+            requires_reinstall: false,
+            requires_network: false,
+            risk: "low".to_string(),
+            recovery: String::new(),
+            evidence: Vec::new(),
+            lock: None,
+            target_lock: None,
+            cargo_version: None,
+            manifest_path: None,
+            workspace_root: None,
+            target_dir: None,
+            build_dir: None,
+            command_action: Some("pip_cache_purge".to_string()),
+            command_cache_path: Some(cache_path.to_string_lossy().to_string()),
+            toolchain_pin: None,
+            unit_roots: Vec::new(),
+            units: Vec::new(),
+            residual_unknown_bytes: 0,
+            residual_unknown_files: 0,
+            residual_protected_bytes: 0,
+            residual_protected_files: 0,
+        }
+    }
+
+    #[test]
+    fn pip_purge_command_runs_with_isolated_python_mode() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let home = root.join("home");
+        let cache = home.join("Library/Caches/pip");
+        let bin = root.join("bin");
+        fs::create_dir_all(cache.join("http-v2")).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let log = root.join("args.log");
+        let script = bin.join("python3");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho \"SITE=$PYTHONNOUSERSITE\" >> \"{}\"\n",
+                log.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let env = GlobalCacheEnv {
+            home: home.clone(),
+            pip_cache: Some(cache.clone()),
+            tool_env: vec![
+                (
+                    "PATH".to_string(),
+                    format!("{}:/usr/bin:/bin", bin.display()),
+                ),
+                ("HOME".to_string(), home.to_string_lossy().to_string()),
+            ],
+            ..Default::default()
+        };
+        let candidate = command_candidate(&cache);
+        let outcome = execute_command_asset(&candidate, &env, &|| false);
+        assert_eq!(outcome.status, OutcomeStatus::Completed, "{outcome:?}");
+        let text = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            &lines[..4],
+            &["-I", "-m", "pip", "cache"],
+            "python must be isolated with -I: {text}"
+        );
+        assert!(lines.contains(&"SITE=1"), "{text}");
+    }
 }

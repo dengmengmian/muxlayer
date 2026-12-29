@@ -447,10 +447,12 @@ fn protected_global_command_cache_is_not_cleanable_or_plannable() {
     let gocache = root.join("go-build");
     fs::create_dir_all(&gocache).unwrap();
     fs::write(gocache.join("entry"), vec![1u8; 4096]).unwrap();
-    let mut env = GlobalCacheEnv::default();
-    env.home = root.clone();
-    env.go_version = Some("go version test".into());
-    env.go_cache = Some(gocache.clone());
+    let env = GlobalCacheEnv {
+        home: root.clone(),
+        go_version: Some("go version test".into()),
+        go_cache: Some(gocache.clone()),
+        ..Default::default()
+    };
     let rule = muxlayer_cleanup::types::ProtectionRule {
         id: "p-go".into(),
         kind: "path".into(),

@@ -18,6 +18,7 @@ import {
   formatDateTime,
   localizeBackendText,
   projectKindLabel,
+  refreshScopeLabel,
   relativeTime,
 } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
@@ -36,6 +37,10 @@ import {
   StatCard,
   projectStatusTone,
 } from "@/components/cleanup/Bits";
+import {
+  SnapshotNotice,
+  useSnapshotReadiness,
+} from "@/components/cleanup/Snapshot";
 import { WorktreesPanel } from "./WorktreesPanel";
 import { GlobalCachesPanel } from "./GlobalCachesPanel";
 
@@ -67,11 +72,10 @@ export function DevCleanupPage() {
   const saveDevRoots = useCleanup((s) => s.saveDevRoots);
   const startScan = useCleanup((s) => s.startScan);
   const cancelScan = useCleanup((s) => s.cancelScan);
-  const clearSelection = useCleanup((s) => s.clearSelection);
   const setSelection = useCleanup((s) => s.setSelection);
   const createPlan = useCleanup((s) => s.createPlan);
   const setDevScrollTop = useCleanup((s) => s.setDevScrollTop);
-  const loadSettings = useCleanup((s) => s.loadSettings);
+  const addProtectionsBatch = useCleanup((s) => s.addProtectionsBatch);
 
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
@@ -91,8 +95,7 @@ export function DevCleanupPage() {
     () => (viewingPartial ? partialScan.projects : (scan?.projects ?? [])),
     [viewingPartial, partialScan, scan]
   );
-  const snapshotUsable =
-    !scanning && !scan?.historical && !scan?.stale && !refreshing;
+  const { snapshotUsable } = useSnapshotReadiness();
 
   useEffect(() => {
     if (scanning) setCancelRequested(false);
@@ -199,8 +202,19 @@ export function DevCleanupPage() {
     safePage * PAGE_SIZE + PAGE_SIZE
   );
 
+  const effectiveSelectedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const project of projects) {
+      for (const id of candidateIdsForProject(project)) {
+        if (selected.has(id)) ids.add(id);
+      }
+    }
+    return Array.from(ids);
+  }, [projects, selected]);
+
   const hiddenSelection = useMemo(() => {
-    if (selected.size === 0) return { projects: 0, ids: [] as string[] };
+    if (effectiveSelectedIds.length === 0)
+      return { projects: 0, ids: [] as string[] };
     const visibleIds = new Set(filtered.map((p) => p.id));
     const ids: string[] = [];
     let projectCount = 0;
@@ -215,7 +229,7 @@ export function DevCleanupPage() {
       }
     }
     return { projects: projectCount, ids };
-  }, [projects, filtered, selected]);
+  }, [projects, filtered, selected, effectiveSelectedIds]);
 
   const selectedProjects = useMemo(
     () =>
@@ -226,9 +240,9 @@ export function DevCleanupPage() {
   );
   const selectedBytes = useMemo(() => {
     let sum = 0;
-    for (const id of selected) sum += candidateBytes.get(id) ?? 0;
+    for (const id of effectiveSelectedIds) sum += candidateBytes.get(id) ?? 0;
     return sum;
-  }, [selected, candidateBytes]);
+  }, [effectiveSelectedIds, candidateBytes]);
   const unavailableCount = useMemo(
     () => projects.filter((p) => candidateIdsForProject(p).length === 0).length,
     [projects]
@@ -237,6 +251,20 @@ export function DevCleanupPage() {
     () => filtered.filter((p) => candidateIdsForProject(p).length > 0).length,
     [filtered]
   );
+  const visibleSelectableIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const project of filtered) {
+      for (const id of candidateIdsForProject(project)) ids.add(id);
+    }
+    return Array.from(ids);
+  }, [filtered]);
+  const visibleSelectedCount = visibleSelectableIds.reduce(
+    (count, id) => count + (selected.has(id) ? 1 : 0),
+    0
+  );
+  const allVisibleSelected =
+    visibleSelectableIds.length > 0 &&
+    visibleSelectedCount === visibleSelectableIds.length;
 
   const inspectorProject = projects.find((p) => p.id === inspectorId) ?? null;
   const inspectorAssets = assetsForProject(inspectorProject);
@@ -277,24 +305,34 @@ export function DevCleanupPage() {
   };
 
   const protectSelected = async () => {
-    if (selectedProjects.length === 0) return;
+    if (selectedProjects.length === 0 || !snapshotUsable) return;
     setProtectBusy(true);
-    let added = 0;
-    let failure: string | null = null;
-    for (const project of selectedProjects) {
-      try {
-        await cleanupApi.protectionsAdd("path", project.path, "批量保护");
-        added += 1;
-      } catch (error) {
-        const msg = cleanupErrorText(error);
-        if (!msg.includes("已存在")) failure = msg;
-      }
-    }
-    await loadSettings();
+    const note = t("cleanup.dev.bulk_protect_note");
+    const result = await addProtectionsBatch(
+      selectedProjects.map((project) => ({
+        kind: "path",
+        value: project.path,
+        note,
+      }))
+    );
     setProtectBusy(false);
-    if (failure)
-      toast("error", t("cleanup.dev.protect_failed", { msg: failure }));
-    else toast("success", t("cleanup.dev.protect_done", { n: added }));
+    if (result.failed) {
+      const message = t(
+        `cleanup.error.${result.failed.code}`,
+        localizeBackendText(result.failed.message, locale)
+      );
+      toast("error", t("cleanup.dev.protect_failed", { msg: message }));
+    } else if (result.duplicates > 0) {
+      toast(
+        "success",
+        t("cleanup.dev.protect_done_dup", {
+          added: result.added,
+          duplicates: result.duplicates,
+        })
+      );
+    } else {
+      toast("success", t("cleanup.dev.protect_done", { n: result.added }));
+    }
   };
 
   const phaseKey = (phase: string) => t(`cleanup.scan_phase.${phase}`, phase);
@@ -350,7 +388,7 @@ export function DevCleanupPage() {
         </Button>
       }
     >
-      {scanError}
+      {localizeBackendText(scanError, locale)}
     </Notice>
   ) : null;
 
@@ -361,9 +399,17 @@ export function DevCleanupPage() {
         <div className="mt-1 text-[11px] text-text-secondary">
           {t("cleanup.scan_denied", { n: scan.errors.permissionDenied })}
           {scan.errors.metadataFailed > 0 &&
-            ` · metadata ${scan.errors.metadataFailed}`}
-          {scan.errors.notFound > 0 && ` · not found ${scan.errors.notFound}`}
-          {scan.errors.other > 0 && ` · other ${scan.errors.other}`}
+            ` · ${t("cleanup.snapshot.meta.metadata_failed", {
+              n: scan.errors.metadataFailed,
+            })}`}
+          {scan.errors.notFound > 0 &&
+            ` · ${t("cleanup.snapshot.meta.not_found", {
+              n: scan.errors.notFound,
+            })}`}
+          {scan.errors.other > 0 &&
+            ` · ${t("cleanup.snapshot.meta.other", {
+              n: scan.errors.other,
+            })}`}
         </div>
         {scan.errors.samples.length > 0 && (
           <details className="mt-1 text-[11px]">
@@ -376,7 +422,7 @@ export function DevCleanupPage() {
               {scan.errors.samples.slice(0, 8).map((sample, idx) => (
                 <li key={idx} className="break-all font-mono text-text-muted">
                   {sample.path ? `${sample.path} — ` : ""}
-                  {sample.message}
+                  {localizeBackendText(sample.message, locale)}
                 </li>
               ))}
             </ul>
@@ -486,30 +532,6 @@ export function DevCleanupPage() {
       )}
     </div>
   );
-
-  const snapshotNotice =
-    scan && (scan.historical || scan.stale) ? (
-      <Notice
-        tone="warn"
-        action={
-          <Button
-            kind="primary"
-            busy={scanning}
-            disabled={scanning}
-            onClick={() => void startScan()}
-          >
-            <RefreshCw className="size-3.5" />
-            {t("cleanup.refresh")}
-          </Button>
-        }
-      >
-        {scan.stale
-          ? t("cleanup.snapshot.stale")
-          : t("cleanup.snapshot.historical", {
-              time: formatDateTime(scan.createdAtMs, locale),
-            })}
-      </Notice>
-    ) : null;
 
   const summaryCards = (
     <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -640,7 +662,7 @@ export function DevCleanupPage() {
                 <Button
                   kind="default"
                   busy={scanning}
-                  disabled={scanning}
+                  disabled={scanning || !!refreshing}
                   onClick={() => void startScan()}
                 >
                   <RefreshCw className="size-3.5" />
@@ -649,7 +671,37 @@ export function DevCleanupPage() {
               </div>
             </div>
 
-            {snapshotNotice && <div className="mt-3">{snapshotNotice}</div>}
+            <div className="mt-3">
+              <SnapshotNotice />
+            </div>
+
+            {scan && (
+              <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-text-muted">
+                <span>
+                  {t("cleanup.snapshot.full_scan_meta", {
+                    time: formatDateTime(scan.createdAtMs, locale),
+                    elapsed: formatElapsed(scan.durationMs ?? 0),
+                  })}
+                </span>
+                {scan.refreshedAtMs && (
+                  <span>
+                    {t(
+                      scan.refreshDurationMs != null
+                        ? "cleanup.snapshot.refresh_meta"
+                        : "cleanup.snapshot.refresh_meta_no_elapsed",
+                      {
+                        time: formatDateTime(scan.refreshedAtMs, locale),
+                        scope: refreshScopeLabel(scan.refreshScope, locale),
+                        elapsed:
+                          scan.refreshDurationMs != null
+                            ? formatElapsed(scan.refreshDurationMs)
+                            : "",
+                      }
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="mt-3">
               <Segmented
@@ -670,14 +722,14 @@ export function DevCleanupPage() {
               <div className="mt-3">
                 {scanning && scanningBar}
                 {scanErrorNotice}
-                <GlobalCachesPanel />
+                <GlobalCachesPanel showSnapshotNotice={false} />
               </div>
             ) : devTab === "worktrees" ? (
               <div className="mt-3">
                 {scanning && scanningBar}
                 {scanErrorNotice}
                 {incompleteNotice}
-                <WorktreesPanel compact />
+                <WorktreesPanel compact showSnapshotNotice={false} />
               </div>
             ) : (
               <>
@@ -693,24 +745,9 @@ export function DevCleanupPage() {
                 </div>
 
                 <div className="mt-3">{summaryCards}</div>
-                {scan?.refreshedAtMs && (
-                  <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-text-muted">
-                    <span>
-                      {t("cleanup.snapshot.full_scan_meta", {
-                        time: formatDateTime(scan.createdAtMs, locale),
-                        elapsed: formatElapsed(scan.durationMs ?? 0),
-                      })}
-                    </span>
-                    <span>
-                      {t("cleanup.snapshot.refresh_meta", {
-                        time: formatDateTime(scan.refreshedAtMs, locale),
-                        scope: scan.refreshScope ?? "—",
-                        elapsed:
-                          scan.refreshDurationMs != null
-                            ? formatElapsed(scan.refreshDurationMs)
-                            : "—",
-                      })}
-                    </span>
+                {viewingPartial && (
+                  <div className="mt-1.5 text-[11px] text-text-muted">
+                    {t("cleanup.scan_partial_note")}
                   </div>
                 )}
 
@@ -865,40 +902,24 @@ export function DevCleanupPage() {
                           <tr className="border-b border-border bg-card-secondary text-xs text-text-secondary">
                             <th className="w-9 px-3 py-2 text-left">
                               <Checkbox
-                                checked={
-                                  filtered.length > 0 &&
-                                  filtered.every((p) => {
-                                    const ids = candidateIdsForProject(p);
-                                    return (
-                                      ids.length > 0 &&
-                                      ids.every((id) => selected.has(id))
-                                    );
-                                  })
-                                }
+                                checked={allVisibleSelected}
                                 indeterminate={
-                                  filtered.some((p) =>
-                                    candidateIdsForProject(p).some((id) =>
-                                      selected.has(id)
-                                    )
-                                  ) &&
-                                  !filtered.every((p) => {
-                                    const ids = candidateIdsForProject(p);
-                                    return (
-                                      ids.length > 0 &&
-                                      ids.every((id) => selected.has(id))
-                                    );
-                                  })
+                                  visibleSelectedCount > 0 &&
+                                  !allVisibleSelected
                                 }
                                 disabled={
-                                  eligibleCount === 0 || !snapshotUsable
+                                  visibleSelectableIds.length === 0 ||
+                                  !snapshotUsable
                                 }
                                 label={t("cleanup.dev.select_all_projects")}
-                                onChange={(next) => {
-                                  for (const project of filtered) {
-                                    const ids = candidateIdsForProject(project);
-                                    if (ids.length > 0) setSelection(ids, next);
-                                  }
-                                }}
+                                title={
+                                  snapshotUsable
+                                    ? t("cleanup.dev.select_all_projects")
+                                    : t("cleanup.snapshot.readonly_tip")
+                                }
+                                onChange={(next) =>
+                                  setSelection(visibleSelectableIds, next)
+                                }
                               />
                             </th>
                             <th className="px-2 py-2 text-left font-medium">
@@ -934,10 +955,12 @@ export function DevCleanupPage() {
                               eligible &&
                               ids.some((id) => selected.has(id)) &&
                               !checked;
-                            const disabledReason =
+                            const disabledReason = localizeBackendText(
                               project.protectedReasons[0] ??
-                              project.statusReasons[0] ??
-                              t("cleanup.dev.no_cleanable_note");
+                                project.statusReasons[0] ??
+                                t("cleanup.dev.no_cleanable_note"),
+                              locale
+                            );
                             const activity = relativeTime(
                               project.activityMs,
                               locale
@@ -1027,19 +1050,7 @@ export function DevCleanupPage() {
                                   <div className="flex flex-wrap gap-1">
                                     {project.kinds.map((kind) => (
                                       <Tag key={kind}>
-                                        {kind === "rust"
-                                          ? "Rust"
-                                          : kind === "node"
-                                            ? "Node"
-                                            : kind === "go"
-                                              ? "Go"
-                                              : kind === "python"
-                                                ? "Python"
-                                                : kind === "swift"
-                                                  ? "Swift"
-                                                  : kind === "git"
-                                                    ? "Git"
-                                                    : "Other"}
+                                        {projectKindLabel(kind, locale)}
                                       </Tag>
                                     ))}
                                     {project.isWorkspace && (
@@ -1088,7 +1099,11 @@ export function DevCleanupPage() {
                                     title={[
                                       ...project.protectedReasons,
                                       ...project.statusReasons,
-                                    ].join("；")}
+                                    ]
+                                      .map((reason) =>
+                                        localizeBackendText(reason, locale)
+                                      )
+                                      .join("；")}
                                   >
                                     <Tag
                                       tone={projectStatusTone(project.status)}
@@ -1168,11 +1183,11 @@ export function DevCleanupPage() {
           <div className="flex-none border-t border-border bg-bg px-5 py-2.5">
             <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-3 gap-y-2">
               <div className="min-w-0 flex-1">
-                {selected.size > 0 ? (
+                {effectiveSelectedIds.length > 0 ? (
                   <div className="text-sm text-text-secondary">
                     {t("cleanup.dev.selected_summary", {
                       projects: selectedProjects.length,
-                      objects: selected.size,
+                      objects: effectiveSelectedIds.length,
                       bytes: formatBytes(selectedBytes),
                     })}
                     {unavailableCount > 0 && (
@@ -1214,7 +1229,7 @@ export function DevCleanupPage() {
                 <Button
                   kind="default"
                   busy={protectBusy}
-                  disabled={selectedProjects.length === 0}
+                  disabled={selectedProjects.length === 0 || !snapshotUsable}
                   onClick={() => void protectSelected()}
                 >
                   <Shield className="size-3.5" />
@@ -1222,16 +1237,18 @@ export function DevCleanupPage() {
                 </Button>
                 <Button
                   kind="default"
-                  disabled={selected.size === 0}
-                  onClick={clearSelection}
+                  disabled={effectiveSelectedIds.length === 0}
+                  onClick={() => setSelection(effectiveSelectedIds, false)}
                 >
                   {t("cleanup.dev.clear_selection")}
                 </Button>
                 <Button
                   kind="primary"
                   busy={planBusy}
-                  disabled={selected.size === 0 || !snapshotUsable}
-                  onClick={() => void createPlan()}
+                  disabled={
+                    effectiveSelectedIds.length === 0 || !snapshotUsable
+                  }
+                  onClick={() => void createPlan(effectiveSelectedIds)}
                 >
                   {t("cleanup.dev.view_plan")}
                 </Button>
@@ -1257,7 +1274,9 @@ export function DevCleanupPage() {
                 {t("cleanup.dev.col.kind")}
               </dt>
               <dd>
-                {inspectorProject.kinds.map(projectKindLabel).join(" · ")}
+                {inspectorProject.kinds
+                  .map((kind) => projectKindLabel(kind, locale))
+                  .join(" · ")}
               </dd>
               {inspectorProject.repo && (
                 <>
@@ -1389,14 +1408,24 @@ export function DevCleanupPage() {
                       <div className="flex items-start gap-2">
                         <Checkbox
                           checked={selectedHere}
-                          disabled={!asset.cleanable}
+                          disabled={!asset.cleanable || !snapshotUsable}
                           label={asset.displayName}
                           title={
-                            asset.cleanable
-                              ? asset.displayName
-                              : asset.reasons[0]
+                            !snapshotUsable
+                              ? t("cleanup.snapshot.readonly_tip")
+                              : asset.cleanable
+                                ? asset.displayName
+                                : localizeBackendText(
+                                    asset.reasons[0] ??
+                                      t("cleanup.cache.readonly"),
+                                    locale
+                                  )
                           }
-                          onChange={(next) => setSelection([asset.id], next)}
+                          onChange={(next) => {
+                            if (snapshotUsable) {
+                              setSelection([asset.id], next);
+                            }
+                          }}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1420,7 +1449,9 @@ export function DevCleanupPage() {
                             {asset.path}
                           </div>
                           <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-text-secondary">
-                            <span>{formatAssetKindLabel(asset.kind)}</span>
+                            <span>
+                              {formatAssetKindLabel(asset.kind, locale)}
+                            </span>
                             <span>
                               {formatBytes(asset.allocatedBytes)} ·{" "}
                               {t("cleanup.dev.inspector.cleanable")}{" "}

@@ -84,7 +84,7 @@ fn scan_root(root: &Path, active: &Path) -> ScanSnapshot {
     snap
 }
 
-fn linked<'a>(snap: &'a ScanSnapshot) -> Vec<&'a WorktreeInfo> {
+fn linked(snap: &ScanSnapshot) -> Vec<&WorktreeInfo> {
     snap.worktrees.iter().filter(|w| !w.is_main).collect()
 }
 
@@ -410,7 +410,12 @@ fn git_remove_after_external_partial_state_reports_actual_result() {
     let policy = ProtectionPolicy::default();
     let prune_item =
         prune_item_from_info(info, &[root.to_path_buf()], &policy).expect("prune item");
-    let res = prune_repo_registrations(&[(0, prune_item)], &[root.to_path_buf()], &|| false);
+    let res = prune_repo_registrations(
+        &[(0, prune_item)],
+        &[root.to_path_buf()],
+        &ProtectionPolicy::default(),
+        &|| false,
+    );
     assert_eq!(res[0].status, OutcomeStatus::Completed, "{res:?}");
     assert_eq!(res[0].reason_code, "WORKTREE_PRUNED");
 }
@@ -459,7 +464,12 @@ fn git_prune_failure_is_not_reported_as_success() {
     // post-verification must catch it) and the outcome must not claim success.
     let reg_dir = repo.join(".git/worktrees/wt-stale2");
     chflags(&reg_dir, "uchg");
-    let failed = prune_repo_registrations(&[(0, item.clone())], &[root.to_path_buf()], &|| false);
+    let failed = prune_repo_registrations(
+        &[(0, item.clone())],
+        &[root.to_path_buf()],
+        &ProtectionPolicy::default(),
+        &|| false,
+    );
     chflags(&reg_dir, "nouchg");
     assert_ne!(failed[0].status, OutcomeStatus::Completed, "{failed:?}");
     assert!(
@@ -480,7 +490,12 @@ fn git_prune_failure_is_not_reported_as_success() {
     );
 
     // Cancel before starting: reported cancelled, nothing executed.
-    let cancelled = prune_repo_registrations(&[(0, item.clone())], &[root.to_path_buf()], &|| true);
+    let cancelled = prune_repo_registrations(
+        &[(0, item.clone())],
+        &[root.to_path_buf()],
+        &ProtectionPolicy::default(),
+        &|| true,
+    );
     assert_eq!(
         cancelled[0].status,
         OutcomeStatus::Cancelled,
@@ -488,11 +503,63 @@ fn git_prune_failure_is_not_reported_as_success() {
     );
 
     // After restoring permission the same prune succeeds and branches remain.
-    let ok = prune_repo_registrations(&[(0, item)], &[root.to_path_buf()], &|| false);
+    let ok = prune_repo_registrations(
+        &[(0, item)],
+        &[root.to_path_buf()],
+        &ProtectionPolicy::default(),
+        &|| false,
+    );
     assert_eq!(ok[0].status, OutcomeStatus::Completed, "{ok:?}");
     assert_eq!(ok[0].reason_code, "WORKTREE_PRUNED");
     assert!(git_status(
         &repo,
         &["rev-parse", "--verify", "refs/heads/wt-stale2"]
     ));
+}
+
+#[test]
+fn revalidation_rejects_replaced_repository_identity() {
+    use muxlayer_cleanup::protection::ProtectionPolicy;
+    use muxlayer_cleanup::worktree_remove::{
+        removal_item_from_info, revalidate_removal, RemovalCheck,
+    };
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp).join("root");
+    fs::create_dir_all(&root).unwrap();
+    let repo = init_repo(&root);
+    let wt = root.join("wt-id");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat-id",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    fs::write(wt.join("f.txt"), "x\n").unwrap();
+    git(&wt, &["add", "."]);
+    git(&wt, &["commit", "-q", "-m", "feat"]);
+    git(&repo, &["merge", "--no-ff", "-q", "-m", "merge", "feat-id"]);
+
+    let snap = scan_root(&root, &root.join("__none__"));
+    let info = linked(&snap)
+        .into_iter()
+        .find(|w| w.path.ends_with("/wt-id"))
+        .expect("linked worktree");
+    let policy = ProtectionPolicy::builtins();
+    let roots = vec![root.clone()];
+    let mut item = removal_item_from_info(info, &roots, &policy)
+        .unwrap_or_else(|e: RemovalCheck| panic!("expected removable: {e:?}"));
+    let active = vec![(root.join("__none__"), MANAGED_QUERY_SENTINEL.to_string())];
+    assert!(revalidate_removal(&item, &roots, &policy, &active, &|| false).is_ok());
+    item.git_dir = "/tmp/not-the-real-git-dir".to_string();
+    let err = revalidate_removal(&item, &roots, &policy, &active, &|| false)
+        .err()
+        .expect("mismatched git dir must be rejected");
+    assert_eq!(err.reason_code, "DIR_CHANGED");
+    assert_eq!(err.status, muxlayer_cleanup::types::OutcomeStatus::Skipped);
 }

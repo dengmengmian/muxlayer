@@ -565,9 +565,8 @@ fn added_file_after_scan_or_plan_blocks_unit_cleanup_without_deleting() {
 
     // A new file appearing after the scan invalidates plan creation.
     fs::write(deps.join("second-unknown"), b"u2").unwrap();
-    let err = plan_for(&snap, &[asset_id.clone()], &root)
-        .err()
-        .expect("plan must be rejected");
+    let err =
+        plan_for(&snap, std::slice::from_ref(&asset_id), &root).expect_err("plan must be rejected");
     assert_eq!(err.code, "DIR_CHANGED", "{err:?}");
     assert!(deps.join("first-unknown").exists() && deps.join("second-unknown").exists());
 

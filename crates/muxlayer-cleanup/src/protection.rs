@@ -69,10 +69,24 @@ pub fn builtin_rules() -> Vec<BuiltinRule> {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProtectionPolicy {
-    user_paths: Vec<(String, PathBuf)>,
+    /// Each rule stores its lexical path and, when resolvable, the canonical
+    /// target, so symlinked protection aliases match without canonicalizing
+    /// every candidate path on the hot scan path.
+    user_paths: Vec<(String, Vec<PathBuf>)>,
     user_patterns: Vec<(String, String)>,
     excluded: Vec<(String, PathBuf)>,
-    extra_protected: Vec<PathBuf>,
+    extra_protected: Vec<Vec<PathBuf>>,
+}
+
+fn normalized_variants(path: &Path) -> Vec<PathBuf> {
+    let normalized = lexical_normalize(path);
+    let mut out = vec![normalized.clone()];
+    if let Ok(canon) = std::fs::canonicalize(&normalized) {
+        if !out.contains(&canon) {
+            out.push(canon);
+        }
+    }
+    out
 }
 
 impl ProtectionPolicy {
@@ -89,10 +103,9 @@ impl ProtectionPolicy {
                     if !path.is_absolute() || has_parent_or_root_weird(path) {
                         continue;
                     }
-                    let normalized = lexical_normalize(path);
                     policy
                         .user_paths
-                        .push((format!("user-path:{}", rule.id), normalized));
+                        .push((format!("user-path:{}", rule.id), normalized_variants(path)));
                 }
                 "pattern" => {
                     if value.chars().count() > 512 {
@@ -107,17 +120,16 @@ impl ProtectionPolicy {
                     if !path.is_absolute() || has_parent_or_root_weird(path) {
                         continue;
                     }
-                    let normalized = lexical_normalize(path);
                     policy
                         .excluded
-                        .push((format!("user-exclude:{}", rule.id), normalized));
+                        .push((format!("user-exclude:{}", rule.id), lexical_normalize(path)));
                 }
                 _ => {}
             }
         }
         for path in extra_protected {
-            if path.is_absolute() {
-                policy.extra_protected.push(lexical_normalize(path));
+            if path.is_absolute() && !has_parent_or_root_weird(path) {
+                policy.extra_protected.push(normalized_variants(path));
             }
         }
         policy
@@ -127,20 +139,23 @@ impl ProtectionPolicy {
         Self::default()
     }
 
-    /// Returns a human-readable reason when `path` must not be touched by any
-    /// cleanup operation.
-    pub fn is_protected(&self, path: &Path) -> Option<String> {
+    /// Lexical-only protection check for paths whose every ancestor was
+    /// enumerated without following symlinks (TreeSnapshot / O_NOFOLLOW tree
+    /// walks). Such a path cannot resolve into a different protected directory
+    /// via a symlink component; protected rule paths themselves are still
+    /// matched against both their lexical and canonical forms. General paths
+    /// must use `is_protected`, which also canonicalizes the query path.
+    pub fn is_protected_lexical(&self, path: &Path) -> Option<String> {
         if let Some(reason) = builtin_protection_reason(path) {
             return Some(reason.to_string());
         }
-        for protected in &self.extra_protected {
-            if path_under_any(path, protected) {
+        for variants in &self.extra_protected {
+            if path_under_variants(path, variants) {
                 return Some("MuxLayer 自身或内置保护路径".to_string());
             }
         }
-        for (id, protected) in &self.user_paths {
-            if path_under_any(path, protected) {
-                let _ = id;
+        for (_id, variants) in &self.user_paths {
+            if path_under_variants(path, variants) {
                 return Some("用户保护目录".to_string());
             }
         }
@@ -152,10 +167,36 @@ impl ProtectionPolicy {
         None
     }
 
+    /// Returns a human-readable reason when `path` must not be touched by any
+    /// cleanup operation.
+    pub fn is_protected(&self, path: &Path) -> Option<String> {
+        if let Some(reason) = self.is_protected_lexical(path) {
+            return Some(reason);
+        }
+        // Symlinked query aliases: check the canonical query path too (once).
+        if self.extra_protected.is_empty() && self.user_paths.is_empty() {
+            return None;
+        }
+        let Ok(canon_path) = std::fs::canonicalize(path) else {
+            return None;
+        };
+        for variants in &self.extra_protected {
+            if path_under_variants(&canon_path, variants) {
+                return Some("MuxLayer 自身或内置保护路径".to_string());
+            }
+        }
+        for (_id, variants) in &self.user_paths {
+            if path_under_variants(&canon_path, variants) {
+                return Some("用户保护目录".to_string());
+            }
+        }
+        None
+    }
+
     /// True when the path is excluded from scanning.
     pub fn is_excluded(&self, path: &Path) -> bool {
         for (_id, excluded) in &self.excluded {
-            if path_under_any(path, excluded) {
+            if components_under(path, excluded) {
                 return true;
             }
         }
@@ -169,6 +210,25 @@ impl ProtectionPolicy {
             return Some(reason);
         }
         if let Some(reason) = self.is_protected(unit_path) {
+            return Some(reason);
+        }
+        if self.is_excluded(profile_dir) || self.is_excluded(unit_path) {
+            return Some("路径已被排除".to_string());
+        }
+        None
+    }
+
+    /// Lexical variant of `candidate_block_reason` for paths produced by a
+    /// no-follow tree walk (see `is_protected_lexical`).
+    pub fn candidate_block_reason_lexical(
+        &self,
+        profile_dir: &Path,
+        unit_path: &Path,
+    ) -> Option<String> {
+        if let Some(reason) = self.is_protected_lexical(profile_dir) {
+            return Some(reason);
+        }
+        if let Some(reason) = self.is_protected_lexical(unit_path) {
             return Some(reason);
         }
         if self.is_excluded(profile_dir) || self.is_excluded(unit_path) {
@@ -207,111 +267,131 @@ pub fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 /// Component-wise, ASCII case-insensitive containment (`child` == `parent` or
-/// below it). Also tries canonicalized variants when they exist so a symlinked
-/// alias cannot bypass a user protection rule.
-fn path_under_any(path: &Path, protected: &Path) -> bool {
-    let path_norm = lexical_normalize(path);
-    if components_under(&path_norm, protected) {
-        return true;
-    }
-    let Ok(canon_path) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    if components_under(&canon_path, protected) {
-        return true;
-    }
-    if let Ok(canon_protected) = std::fs::canonicalize(protected) {
-        if components_under(&canon_path, &canon_protected) {
-            return true;
+/// below it).
+fn components_under(child: &Path, parent: &Path) -> bool {
+    let mut c = child.components().filter_map(|c| match c {
+        Component::Normal(p) => Some(p),
+        _ => None,
+    });
+    let mut p_len = 0usize;
+    for expected in parent.components().filter_map(|c| match c {
+        Component::Normal(s) => Some(s),
+        _ => None,
+    }) {
+        p_len += 1;
+        let Some(actual) = c.next() else {
+            return false;
+        };
+        if !actual
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy())
+        {
+            return false;
         }
-        if components_under(&path_norm, &canon_protected) {
-            return true;
-        }
     }
-    false
+    p_len > 0
 }
 
-fn components_under(child: &Path, parent: &Path) -> bool {
-    let c: Vec<String> = child
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(p) => Some(p.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect();
-    let p: Vec<String> = parent
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect();
-    if p.is_empty() || c.len() < p.len() {
+fn path_under_variants(path: &Path, variants: &[PathBuf]) -> bool {
+    variants
+        .iter()
+        .any(|protected| components_under(path, protected))
+}
+
+fn components_under_lower(path: &Path, parent: &[&str]) -> bool {
+    if parent.is_empty() {
         return false;
     }
-    c[..p.len()] == p[..]
+    let mut comps = path.components().filter_map(|c| match c {
+        Component::Normal(p) => Some(p),
+        _ => None,
+    });
+    for expected in parent {
+        let Some(actual) = comps.next() else {
+            return false;
+        };
+        if !actual.to_string_lossy().eq_ignore_ascii_case(expected) {
+            return false;
+        }
+    }
+    true
 }
 
 fn builtin_protection_reason(path: &Path) -> Option<&'static str> {
     // System prefixes (with the documented /usr/local exception).
-    const SYSTEM_PREFIXES: &[&str] = &[
-        "/System",
-        "/Library",
-        "/private/etc",
-        "/etc",
-        "/bin",
-        "/sbin",
-        "/dev",
-        "/Applications",
+    const SYSTEM_PREFIXES: &[&[&str]] = &[
+        &["Library"],
+        &["private", "etc"],
+        &["etc"],
+        &["bin"],
+        &["sbin"],
+        &["dev"],
+        &["Applications"],
     ];
-    if components_under(path, Path::new("/usr")) && !components_under(path, Path::new("/usr/local"))
-    {
+    if components_under_lower(path, &["usr"]) && !components_under_lower(path, &["usr", "local"]) {
         return Some("系统关键路径");
     }
     for prefix in SYSTEM_PREFIXES {
-        if components_under(path, Path::new(prefix)) {
+        if components_under_lower(path, prefix) {
             return Some("系统关键路径");
         }
+    }
+    if components_under_lower(path, &["System"]) {
+        return Some("系统关键路径");
     }
 
     for comp in path.components() {
         if let Component::Normal(os) = comp {
-            let name = os.to_string_lossy().to_ascii_lowercase();
-            if name == ".git" {
+            let name = os.to_string_lossy();
+            if name.eq_ignore_ascii_case(".git") {
                 return Some("Git 管理目录");
             }
-            if name == ".ssh" || name == ".gnupg" {
+            if name.eq_ignore_ascii_case(".ssh") || name.eq_ignore_ascii_case(".gnupg") {
                 return Some("SSH/GPG 目录");
             }
-            if matches!(
-                name.as_str(),
-                ".claude" | ".codex" | ".cursor" | ".muxlayer" | "mindspace"
-            ) {
+            if name.eq_ignore_ascii_case(".claude")
+                || name.eq_ignore_ascii_case(".codex")
+                || name.eq_ignore_ascii_case(".cursor")
+                || name.eq_ignore_ascii_case(".muxlayer")
+                || name.eq_ignore_ascii_case("mindspace")
+            {
                 return Some("AI Agent 数据/记忆目录");
             }
         }
     }
 
-    let file_name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
-    if file_name == "claude.md" || file_name == "agents.md" {
+    let file_name = path.file_name()?.to_string_lossy();
+    if file_name.eq_ignore_ascii_case("claude.md") || file_name.eq_ignore_ascii_case("agents.md") {
         return Some("AI Agent 指令/配置");
     }
-    if file_name.starts_with(".env") {
+    let bytes = file_name.as_bytes();
+    let starts_ci = |prefix: &str| {
+        bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    };
+    if starts_ci(".env") {
         return Some("环境变量/密钥文件");
     }
-    if file_name.starts_with("id_rsa")
-        || file_name.starts_with("id_ed25519")
-        || file_name.starts_with("id_ecdsa")
-        || file_name.starts_with("id_dsa")
-        || file_name.starts_with("credentials")
+    if starts_ci("id_rsa")
+        || starts_ci("id_ed25519")
+        || starts_ci("id_ecdsa")
+        || starts_ci("id_dsa")
+        || starts_ci("credentials")
     {
         return Some("密钥/凭据文件");
     }
-    if let Some(ext) = Path::new(&file_name).extension().and_then(|e| e.to_str()) {
-        if matches!(
-            ext,
-            "pem" | "key" | "p12" | "p8" | "jks" | "keystore" | "mobileprovision"
-        ) {
+    if let Some((_, ext)) = file_name.rsplit_once('.') {
+        if [
+            "pem",
+            "key",
+            "p12",
+            "p8",
+            "jks",
+            "keystore",
+            "mobileprovision",
+        ]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+        {
             return Some("密钥/证书文件");
         }
     }

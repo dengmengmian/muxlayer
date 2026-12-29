@@ -5,15 +5,18 @@ import { formatBytes } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { StatCard } from "@/components/cleanup/Bits";
+import {
+  SnapshotNotice,
+  useSnapshotReadiness,
+} from "@/components/cleanup/Snapshot";
 import { candidateIdsForProject } from "@/types/cleanup";
 
 export function DiskBasicPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const scan = useCleanup((s) => s.scan);
-  const status = useCleanup((s) => s.status);
   const startScan = useCleanup((s) => s.startScan);
-  const scanning = status?.state === "running";
+  const { scanning, refreshing } = useSnapshotReadiness();
 
   if (!scan) {
     return (
@@ -43,6 +46,7 @@ export function DiskBasicPage() {
               <Button
                 kind="default"
                 busy={scanning}
+                disabled={scanning || !!refreshing}
                 onClick={() => void startScan()}
               >
                 <RefreshCw className="size-3.5" />
@@ -104,12 +108,16 @@ export function DiskBasicPage() {
           <Button
             kind="default"
             busy={scanning}
-            disabled={scanning}
+            disabled={scanning || !!refreshing}
             onClick={() => void startScan()}
           >
             <RefreshCw className="size-3.5" />
             {t("cleanup.refresh")}
           </Button>
+        </div>
+
+        <div className="mt-3">
+          <SnapshotNotice />
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -149,93 +157,95 @@ export function DiskBasicPage() {
               {projects.length}
             </span>
           </div>
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-border text-xs text-text-secondary">
-                <th className="px-3 py-2 text-left font-medium">
-                  {t("cleanup.disk.col.project")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.total")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.source")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.build")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.deps")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.other")}
-                </th>
-                <th className="px-2 py-2 text-right font-medium">
-                  {t("cleanup.disk.col.cleanable")}
-                </th>
-                <th className="px-3 py-2 text-right font-medium" />
-              </tr>
-            </thead>
-            <tbody>
-              {projects.map((p) => (
-                <tr
-                  key={p.id}
-                  className="border-b border-border align-top last:border-b-0"
-                >
-                  <td className="max-w-[320px] px-3 py-2">
-                    <div className="font-medium">{p.name}</div>
-                    <div className="break-all font-mono text-[11px] text-text-muted">
-                      {p.path}
-                    </div>
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
-                    {formatBytes(p.totalBytes)}
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
-                    {formatBytes(p.sourceBytes)}
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
-                    {formatBytes(p.buildBytes)}
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
-                    {formatBytes(p.depsBytes)}
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
-                    {formatBytes(p.otherBytes)}
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
-                    {candidateIdsForProject(p).length > 0
-                      ? formatBytes(p.cleanableBytes)
-                      : "—"}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right">
-                    {p.rust ? (
-                      <Button
-                        kind="ghost"
-                        onClick={() =>
-                          navigate(
-                            `/cleanup/dev/rust?project=${encodeURIComponent(p.id)}`
-                          )
-                        }
-                      >
-                        {t("cleanup.disk.view_rust")}
-                      </Button>
-                    ) : null}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-text-secondary">
+                  <th className="px-3 py-2 text-left font-medium">
+                    {t("cleanup.disk.col.project")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.total")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.source")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.build")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.deps")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.other")}
+                  </th>
+                  <th className="px-2 py-2 text-right font-medium">
+                    {t("cleanup.disk.col.cleanable")}
+                  </th>
+                  <th className="px-3 py-2 text-right font-medium" />
                 </tr>
-              ))}
-              {projects.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={8}
-                    className="px-3 py-8 text-center text-xs text-text-secondary"
+              </thead>
+              <tbody>
+                {projects.map((p) => (
+                  <tr
+                    key={p.id}
+                    className="border-b border-border align-top last:border-b-0"
                   >
-                    {t("cleanup.dev.empty")}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                    <td className="max-w-[320px] px-3 py-2">
+                      <div className="font-medium">{p.name}</div>
+                      <div className="break-all font-mono text-[11px] text-text-muted">
+                        {p.path}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                      {formatBytes(p.totalBytes)}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
+                      {formatBytes(p.sourceBytes)}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
+                      {formatBytes(p.buildBytes)}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
+                      {formatBytes(p.depsBytes)}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-text-secondary">
+                      {formatBytes(p.otherBytes)}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                      {candidateIdsForProject(p).length > 0
+                        ? formatBytes(p.cleanableBytes)
+                        : "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right">
+                      {p.rust ? (
+                        <Button
+                          kind="ghost"
+                          onClick={() =>
+                            navigate(
+                              `/cleanup/dev/rust?project=${encodeURIComponent(p.id)}`
+                            )
+                          }
+                        >
+                          {t("cleanup.disk.view_rust")}
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+                {projects.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="px-3 py-8 text-center text-xs text-text-secondary"
+                    >
+                      {t("cleanup.dev.empty")}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div className="mt-3 overflow-hidden rounded-lg border border-border bg-card">

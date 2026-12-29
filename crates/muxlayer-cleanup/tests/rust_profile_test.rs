@@ -344,17 +344,38 @@ fn deps_artifacts_require_fingerprint_and_hardlink_ownership_evidence() {
     );
     fs::remove_file(deps.join("shapes-bbbbbbbbbbbbbbbb.rlib")).unwrap();
 
-    // A dSYM bundle whose crate-hash matches a real fingerprint unit is accepted.
+    // A structurally valid dSYM bundle whose crate-hash matches a verified
+    // fingerprint unit is accepted.
     let fp = proj.join("target/debug/.fingerprint/shapes-aaaaaaaaaaaaaaaa");
     fs::create_dir_all(&fp).unwrap();
-    fs::write(fp.join("output-lib-shapes"), b"diag").unwrap();
-    let dsym = deps.join("shapes-aaaaaaaaaaaaaaaa.dSYM/Contents/Resources/DWARF");
+    fs::write(fp.join("lib-shapes"), b"x").unwrap();
+    fs::write(
+        fp.join("lib-shapes.json"),
+        r#"{"rustc":1,"features":"[]","declared_features":"[]","target":2,"profile":3,"path":4,"deps":[],"local":[],"rustflags":[]}"#,
+    )
+    .unwrap();
+    let dsym_root = deps.join("shapes-aaaaaaaaaaaaaaaa.dSYM");
+    let dsym = dsym_root.join("Contents/Resources/DWARF");
     fs::create_dir_all(&dsym).unwrap();
-    fs::write(dsym.join("shapes"), b"dwarf").unwrap();
+    fs::create_dir_all(dsym_root.join("Contents/Resources/Relocations/aarch64")).unwrap();
+    fs::write(
+        dsym_root.join("Contents/Info.plist"),
+        b"<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict/></plist>\n",
+    )
+    .unwrap();
+    let mut dwarf = vec![0u8; 32];
+    dwarf[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    dwarf[12..16].copy_from_slice(&10u32.to_le_bytes());
+    fs::write(dsym.join("shapes-aaaaaaaaaaaaaaaa"), &dwarf).unwrap();
+    fs::write(
+        dsym_root.join("Contents/Resources/Relocations/aarch64/shapes-aaaaaaaaaaaaaaaa.yml"),
+        b"---\ntriple: arm64\n",
+    )
+    .unwrap();
     let snap = scan_root(&root);
     assert!(
         shapes_cleanable(&snap),
-        "matched dSYM should not block: {}",
+        "matched valid dSYM should not block: {}",
         shapes_block_reasons(&snap)
     );
 

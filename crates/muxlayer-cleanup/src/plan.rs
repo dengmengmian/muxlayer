@@ -344,6 +344,16 @@ pub fn revalidate_asset(
         if let Err(reason) = validate_command_path(action, cache_path, env) {
             return Err(PlanSkipReason::new("DIR_CHANGED", reason));
         }
+        let cache_path_ref = Path::new(cache_path);
+        if let Some(reason) = opts.policy.is_protected(cache_path_ref) {
+            return Err(PlanSkipReason::new(
+                "PROTECTED",
+                format!("命中保护规则：{reason}"),
+            ));
+        }
+        if opts.policy.is_excluded(cache_path_ref) {
+            return Err(PlanSkipReason::new("PROTECTED", "路径已被排除"));
+        }
         return Ok(());
     }
     if candidate.kind == "rust_profile_artifacts" || candidate.kind == "rust_build_artifacts" {

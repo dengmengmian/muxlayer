@@ -110,3 +110,38 @@ fn hardlink_sibling_removed_before_delete_counts_actual_freed_blocks() {
     assert_eq!(outcome.freed_bytes, 8192, "last link frees the blocks");
     assert_eq!(outcome.shared_hardlink_bytes, 0);
 }
+
+#[test]
+fn cancelled_tree_delete_reports_consistent_deleted_and_remaining_counts() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let target = root.join("node_modules");
+    fs::create_dir_all(target.join("pkg")).unwrap();
+    for i in 0..30 {
+        fs::write(target.join(format!("pkg/f{i:02}.txt")), b"x").unwrap();
+    }
+    let snap = tree_snapshot(&target).unwrap();
+    let total = snap.files + snap.symlinks;
+    assert_eq!(total, 30);
+    // Cancel once a mid-list file has been removed (after snapshot checks).
+    let probe = target.join("pkg/f10.txt");
+    assert!(probe.exists());
+    let cancel = || !probe.exists();
+    let outcome = delete_tree(&target, &snap, &cancel);
+    assert_ne!(
+        outcome.status,
+        muxlayer_cleanup::types::OutcomeStatus::Completed,
+        "{outcome:?}"
+    );
+    assert!(
+        outcome.files_deleted > 0 && outcome.files_deleted < total,
+        "expected partial deletion: {outcome:?}"
+    );
+    assert_eq!(
+        outcome.files_deleted + outcome.files_remaining,
+        total,
+        "deleted + remaining must equal snapshot total: {outcome:?}"
+    );
+    assert!(outcome.cancelled || outcome.reason_code.as_deref() == Some("CANCELLED"));
+    assert!(target.exists());
+}

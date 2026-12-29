@@ -12,6 +12,10 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { Checkbox } from "@/components/cleanup/Bits";
+import {
+  SnapshotNotice,
+  useSnapshotReadiness,
+} from "@/components/cleanup/Snapshot";
 import { cn } from "@/lib/utils";
 import { findProjectById, type RustRow, type RowStatus } from "@/types/cleanup";
 
@@ -52,6 +56,7 @@ export function RustArtifactsPage() {
   const planError = useCleanup((s) => s.planError);
   const planDialogOpen = useCleanup((s) => s.planDialogOpen);
   const startScan = useCleanup((s) => s.startScan);
+  const { snapshotUsable, scanning, refreshing } = useSnapshotReadiness();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [mode, setMode] = useState<"light" | "standard" | "full" | "custom">(
     "light"
@@ -82,11 +87,19 @@ export function RustArtifactsPage() {
     return map;
   }, [scan]);
 
-  const selectedBytes = useMemo(() => {
-    let sum = 0;
-    for (const id of selected) sum += candidateMap.get(id)?.bytes ?? 0;
-    return sum;
-  }, [selected, candidateMap]);
+  const projectCandidateIds = project?.rust
+    ? project.rust.profiles
+        .flatMap((profile) => profile.rows)
+        .filter((row) => row.status === "cleanable" && row.candidateId !== null)
+        .map((row) => row.candidateId as string)
+    : [];
+  const effectiveSelectedIds = projectCandidateIds.filter((id) =>
+    selected.has(id)
+  );
+  let selectedBytes = 0;
+  for (const id of effectiveSelectedIds) {
+    selectedBytes += candidateMap.get(id)?.bytes ?? 0;
+  }
   let otherProjectSelected = 0;
   if (projectId) {
     for (const id of selected) {
@@ -111,7 +124,12 @@ export function RustArtifactsPage() {
             <h2 className="text-sm font-semibold">
               {t("cleanup.rust.project_not_found")}
             </h2>
-            <Button kind="primary" onClick={() => void startScan()}>
+            <Button
+              kind="primary"
+              busy={scanning}
+              disabled={scanning || !!refreshing}
+              onClick={() => void startScan()}
+            >
               <RefreshCw className="size-3.5" />
               {t("cleanup.refresh")}
             </Button>
@@ -133,6 +151,9 @@ export function RustArtifactsPage() {
             <ChevronLeft className="size-3.5" />
             {t("cleanup.rust.back_projects")}
           </button>
+          <div className="mt-3">
+            <SnapshotNotice />
+          </div>
           <div className="mt-6">
             <Notice tone="warn">{t("cleanup.rust.project_not_found")}</Notice>
           </div>
@@ -159,10 +180,11 @@ export function RustArtifactsPage() {
     (r) => r.status === "blocked" || r.status === "unknown"
   );
   const allHereSelected =
-    cleanable.length > 0 &&
-    cleanable.every((r) => r.candidateId && selected.has(r.candidateId));
+    projectCandidateIds.length > 0 &&
+    effectiveSelectedIds.length === projectCandidateIds.length;
 
   const switchMode = (next: "light" | "standard" | "full" | "custom") => {
+    if (!snapshotUsable) return;
     setMode(next);
     clearSelection();
     if (next !== "custom") {
@@ -190,15 +212,20 @@ export function RustArtifactsPage() {
           <div className="mt-0.5">
             <Checkbox
               checked={checked}
-              disabled={!isCleanable}
+              disabled={!isCleanable || !snapshotUsable}
               label={`${row.name} (${row.profile}${row.triple ? ` / ${row.triple}` : ""})`}
               title={
-                isCleanable
-                  ? row.name
-                  : (row.reasons[0] ?? t("cleanup.rust.mode_suffix"))
+                !snapshotUsable
+                  ? t("cleanup.snapshot.readonly_tip")
+                  : isCleanable
+                    ? row.name
+                    : localizeBackendText(
+                        row.reasons[0] ?? t("cleanup.rust.mode_suffix"),
+                        locale
+                      )
               }
               onChange={() => {
-                if (row.candidateId) {
+                if (row.candidateId && snapshotUsable) {
                   if (mode !== "custom") setMode("custom");
                   toggleCandidate(row.candidateId);
                 }
@@ -303,7 +330,9 @@ export function RustArtifactsPage() {
                 </dt>
                 <dd className="tabular-nums">
                   {formatBytes(row.allocatedBytes)} ·{" "}
-                  {row.logicalBytes.toLocaleString()} bytes logical
+                  {t("cleanup.rust.detail_logical", {
+                    n: row.logicalBytes.toLocaleString(),
+                  })}
                 </dd>
                 {isCleanable && (
                   <>
@@ -370,6 +399,9 @@ export function RustArtifactsPage() {
               <span className="text-text-primary">
                 {t("cleanup.rust.title")}
               </span>
+            </div>
+            <div className="mt-3">
+              <SnapshotNotice />
             </div>
             <div className="mt-1 flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
@@ -493,10 +525,16 @@ export function RustArtifactsPage() {
                       <button
                         key={value}
                         type="button"
+                        disabled={!snapshotUsable}
+                        title={
+                          snapshotUsable
+                            ? undefined
+                            : t("cleanup.snapshot.readonly_tip")
+                        }
                         onClick={() => switchMode(value)}
                         aria-pressed={mode === value}
                         className={cn(
-                          "rounded-md border px-2.5 py-1 text-xs",
+                          "rounded-md border px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50",
                           mode === value
                             ? "border-accent bg-selected font-medium text-text-primary"
                             : "border-border bg-card text-text-secondary hover:bg-hover"
@@ -561,10 +599,10 @@ export function RustArtifactsPage() {
           <div className="flex-none border-t border-border bg-bg px-5 py-2.5">
             <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-3 gap-y-2">
               <div className="min-w-0 flex-1">
-                {selected.size > 0 ? (
+                {effectiveSelectedIds.length > 0 ? (
                   <div className="text-sm text-text-secondary">
                     {t("cleanup.rust.selected_summary", {
-                      n: selected.size,
+                      n: effectiveSelectedIds.length,
                       bytes: formatBytes(selectedBytes),
                     })}
                     {otherProjectSelected > 0 && (
@@ -591,7 +629,9 @@ export function RustArtifactsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   kind="default"
-                  disabled={cleanable.length === 0 || allHereSelected}
+                  disabled={
+                    cleanable.length === 0 || allHereSelected || !snapshotUsable
+                  }
                   onClick={() => {
                     const ids = cleanable
                       .map((r) => r.candidateId)
@@ -603,8 +643,8 @@ export function RustArtifactsPage() {
                 </Button>
                 <Button
                   kind="default"
-                  disabled={selected.size === 0}
-                  onClick={clearSelection}
+                  disabled={effectiveSelectedIds.length === 0}
+                  onClick={() => setSelection(effectiveSelectedIds, false)}
                 >
                   {t("cleanup.rust.clear_selection")}
                 </Button>
@@ -614,8 +654,10 @@ export function RustArtifactsPage() {
                 <Button
                   kind="primary"
                   busy={planBusy}
-                  disabled={selected.size === 0}
-                  onClick={() => void createPlan()}
+                  disabled={
+                    effectiveSelectedIds.length === 0 || !snapshotUsable
+                  }
+                  onClick={() => void createPlan(effectiveSelectedIds)}
                 >
                   {t("cleanup.rust.generate_plan")}
                 </Button>

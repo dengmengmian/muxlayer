@@ -109,15 +109,6 @@ fn collect_reader(rx: Option<Receiver<Vec<u8>>>, grace: Duration) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-fn place_in_own_process_group(child: &std::process::Child) {
-    // Put only the freshly spawned child in its own group. The pid cannot be
-    // reused while the Child handle still owns the process/zombie.
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::setpgid(Some(pid), Some(pid));
-    }
-}
-
-#[cfg(unix)]
 fn kill_own_process_group(child: &mut std::process::Child) {
     // Only the child created by this invocation and its descendants are
     // signalled: the child is in its own process group whose id equals its
@@ -128,9 +119,6 @@ fn kill_own_process_group(child: &mut std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
-
-#[cfg(not(unix))]
-fn place_in_own_process_group(_child: &std::process::Child) {}
 
 #[cfg(not(unix))]
 fn kill_own_process_group(child: &mut std::process::Child) {
@@ -173,6 +161,14 @@ pub fn run_command_cancellable(
     for (key, value) in env {
         cmd.env(key, value);
     }
+    // Set the child's process group in the child before exec (safe
+    // CommandExt API). Forked grandchildren therefore stay in the same group
+    // and are reaped on timeout/cancel; no post-spawn setpgid race.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     COMMANDS_EXECUTED.fetch_add(1, Ordering::Relaxed);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -183,7 +179,6 @@ pub fn run_command_cancellable(
             };
         }
     };
-    place_in_own_process_group(&child);
     let (stdout_reader, stdout_truncated) = match child.stdout.take() {
         Some(p) => {
             let (rx, f) = spawn_reader(p, max_output);
@@ -325,6 +320,27 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "grandchild kept pipe open for {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn timeout_kills_grandchild_before_it_can_write_a_marker() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let marker = tmp.path().join("grandchild-ran");
+        let script = format!("(sleep 1; echo ran > \"{}\" ) & wait", marker.display());
+        let out = run_command(
+            OsStr::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from(script)],
+            None,
+            &env_of(&[("PATH", "/usr/bin:/bin")]),
+            Duration::from_millis(150),
+            1024,
+        );
+        assert!(out.timed_out);
+        std::thread::sleep(Duration::from_millis(1300));
+        assert!(
+            !marker.exists(),
+            "grandchild survived process-group kill and wrote its marker"
         );
     }
 

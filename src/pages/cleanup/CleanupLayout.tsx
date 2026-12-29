@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   Brush,
   Clock,
@@ -55,10 +55,16 @@ interface PlanFinishedPayload {
 
 export function CleanupLayout() {
   const { t } = useI18n();
+  const location = useLocation();
 
   useEffect(() => {
     void useCleanup.getState().init();
   }, []);
+
+  // Selection is scoped to a page; route changes never carry it across views.
+  useEffect(() => {
+    useCleanup.getState().clearSelection();
+  }, [location.pathname]);
 
   useEffect(() => {
     const listeners = [

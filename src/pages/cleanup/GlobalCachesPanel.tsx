@@ -4,7 +4,12 @@ import { Button, Notice, Tag } from "@/components/ui";
 import { formatBytes, localizeBackendText } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
+import { cn } from "@/lib/utils";
 import { Checkbox } from "@/components/cleanup/Bits";
+import {
+  SnapshotNotice,
+  useSnapshotReadiness,
+} from "@/components/cleanup/Snapshot";
 
 const ECOSYSTEM_ORDER = [
   "rust",
@@ -33,22 +38,21 @@ function cacheStateTone(state: string): "live" | "warn" | "wait" | "neutral" {
   }
 }
 
-export function GlobalCachesPanel() {
+export function GlobalCachesPanel({
+  showSnapshotNotice = true,
+}: {
+  showSnapshotNotice?: boolean;
+}) {
   const { t, locale } = useI18n();
-  const scan = useCleanup((s) => s.scan);
+  const { scan, snapshotUsable, refreshing } = useSnapshotReadiness();
   const selected = useCleanup((s) => s.selected);
   const setSelection = useCleanup((s) => s.setSelection);
-  const clearSelection = useCleanup((s) => s.clearSelection);
   const createPlan = useCleanup((s) => s.createPlan);
   const planBusy = useCleanup((s) => s.planBusy);
   const planError = useCleanup((s) => s.planError);
   const planDialogOpen = useCleanup((s) => s.planDialogOpen);
   const startScan = useCleanup((s) => s.startScan);
   const refreshGlobal = useCleanup((s) => s.refreshGlobal);
-  const refreshing = useCleanup((s) => s.refreshing);
-  const scanning = useCleanup((s) => s.status?.state === "running");
-  const snapshotUsable =
-    !!scan && !scan.historical && !scan.stale && !refreshing && !scanning;
 
   const caches = useMemo(() => scan?.globalCaches ?? [], [scan]);
   const candidateBytes = useMemo(() => {
@@ -59,15 +63,25 @@ export function GlobalCachesPanel() {
     return map;
   }, [caches]);
 
+  const selectedCacheIds = useMemo(
+    () =>
+      caches
+        .filter(
+          (cache) =>
+            cache.cleanable &&
+            cache.candidateId !== null &&
+            selected.has(cache.candidateId)
+        )
+        .map((cache) => cache.candidateId as string),
+    [caches, selected]
+  );
+  const selectedCaches = selectedCacheIds.length;
+
   const selectedBytes = useMemo(() => {
     let sum = 0;
-    for (const id of selected) sum += candidateBytes.get(id) ?? 0;
+    for (const id of selectedCacheIds) sum += candidateBytes.get(id) ?? 0;
     return sum;
-  }, [selected, candidateBytes]);
-
-  const selectedCaches = caches.filter(
-    (cache) => cache.candidateId && selected.has(cache.candidateId)
-  );
+  }, [selectedCacheIds, candidateBytes]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, typeof caches>();
@@ -111,7 +125,17 @@ export function GlobalCachesPanel() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[1320px] pb-6">
-          <div className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+          {showSnapshotNotice && (
+            <div className="pt-3">
+              <SnapshotNotice />
+            </div>
+          )}
+          <div
+            className={cn(
+              "rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs",
+              showSnapshotNotice ? "mt-3" : "mt-0"
+            )}
+          >
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
               <span className="font-medium">
                 {t("cleanup.cache.summary", {
@@ -187,7 +211,10 @@ export function GlobalCachesPanel() {
                           title={
                             cache.cleanable
                               ? t("cleanup.cache.select_hint")
-                              : (cache.notes[0] ?? t("cleanup.cache.readonly"))
+                              : localizeBackendText(
+                                  cache.notes[0] ?? t("cleanup.cache.readonly"),
+                                  locale
+                                )
                           }
                           onChange={(next) => {
                             if (cache.candidateId) {
@@ -273,9 +300,9 @@ export function GlobalCachesPanel() {
       <div className="flex-none border-t border-border bg-bg px-5 py-2.5">
         <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-2">
           <div className="min-w-0 flex-1 text-sm text-text-secondary">
-            {selectedCaches.length > 0 ? (
+            {selectedCaches > 0 ? (
               t("cleanup.cache.selected", {
-                n: selectedCaches.length,
+                n: selectedCaches,
                 bytes: formatBytes(selectedBytes),
               })
             ) : (
@@ -291,16 +318,16 @@ export function GlobalCachesPanel() {
           </div>
           <Button
             kind="default"
-            disabled={selected.size === 0}
-            onClick={clearSelection}
+            disabled={selectedCaches === 0}
+            onClick={() => setSelection(selectedCacheIds, false)}
           >
             {t("cleanup.dev.clear_selection")}
           </Button>
           <Button
             kind="primary"
             busy={planBusy}
-            disabled={selected.size === 0 || !snapshotUsable}
-            onClick={() => void createPlan()}
+            disabled={selectedCaches === 0 || !snapshotUsable}
+            onClick={() => void createPlan(selectedCacheIds)}
           >
             {t("cleanup.cache.generate_plan")}
           </Button>

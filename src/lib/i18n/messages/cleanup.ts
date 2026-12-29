@@ -93,6 +93,30 @@ export const cleanup: MessageTable = {
     "目标不在授权扫描范围内",
     "Target is outside the authorized scan scope",
   ],
+  "cleanup.error.INTERNAL_ERROR": [
+    "内部错误，请稍后重试",
+    "Internal error; please retry",
+  ],
+  "cleanup.error.DATABASE_ERROR": [
+    "数据库操作失败，请稍后重试",
+    "Database operation failed; please retry",
+  ],
+  "cleanup.error.FAILED": ["操作失败", "Operation failed"],
+  "cleanup.error.COMMAND_FAILED": [
+    "官方清理命令执行失败",
+    "Official cleanup command failed",
+  ],
+  "cleanup.error.UNSUPPORTED_PLATFORM": [
+    "当前平台暂不支持该操作",
+    "Not supported on this platform",
+  ],
+  "cleanup.error.PAYLOAD_INVALID": [
+    "清理中心返回了无法解析的数据",
+    "Cleanup Center returned unreadable data",
+  ],
+  "cleanup.error.VALIDATION_ERROR": ["输入无效", "Invalid input"],
+  "cleanup.error.NETWORK_ERROR": ["网络操作失败", "Network operation failed"],
+  "cleanup.error.UNKNOWN": ["未知错误", "Unknown error"],
 
   "cleanup.dev.subtitle": [
     "多项目占用分析、Rust 构建产物清理、Worktree 安全管理与多语言缓存清理。",
@@ -174,13 +198,18 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.dev.cancel_hidden": ["取消隐藏已选", "Deselect hidden"],
   "cleanup.dev.select_all_projects": [
-    "选择当前全部可清理项目",
-    "Select all cleanable projects in view",
+    "选择当前筛选结果中的全部可清理项目",
+    "Select all cleanable projects in the filtered results",
   ],
   "cleanup.dev.bulk_protect": ["批量保护", "Protect selected"],
+  "cleanup.dev.bulk_protect_note": ["批量保护", "Bulk protection"],
   "cleanup.dev.protect_done": [
     "已为 {n} 个项目添加保护规则",
     "Added protection rules for {n} projects",
+  ],
+  "cleanup.dev.protect_done_dup": [
+    "已为 {added} 个项目添加保护规则（{duplicates} 个已存在）",
+    "Added protection rules for {added} projects ({duplicates} already existed)",
   ],
   "cleanup.dev.protect_failed": [
     "批量保护失败：{msg}",
@@ -211,8 +240,8 @@ export const cleanup: MessageTable = {
   "cleanup.dev.inspector.protected": ["受保护/保留", "Protected / kept"],
   "cleanup.dev.inspector.impact": ["清理影响", "Cleanup impact"],
   "cleanup.dev.inspector.impact_text": [
-    "仅清理经校验的 Rust 增量缓存；直接删除且不可恢复，下次构建可能需要更长时间。不会删除源代码、最终二进制与其他文件。",
-    "Only verified Rust incremental caches are removed. Deletion is permanent; the next build may take longer. Source, final binaries and other files are never deleted.",
+    "仅清理经校验的构建缓存、依赖与可再生缓存（Rust 增量/Profile/构建单元与多语言依赖缓存）；直接删除且不可恢复，下次构建或安装可能需要重新下载或编译。不会删除源代码、最终二进制、受保护内容或计划之外的文件。",
+    "Only verified build caches, dependencies and regenerable caches are removed (Rust incremental/profile/build units and multi-ecosystem dependency caches). Deletion is permanent; the next build or install may take longer or need network access. Source code, final binaries, protected content and out-of-plan files are never deleted.",
   ],
   "cleanup.dev.inspector.reasons": ["原因说明", "Notes"],
   "cleanup.dev.inspector.open_rust": [
@@ -306,6 +335,7 @@ export const cleanup: MessageTable = {
   "cleanup.rust.detail_mtime": ["最近文件修改", "Newest file mtime"],
   "cleanup.rust.detail_lock": ["构建锁", "Build lock"],
   "cleanup.rust.detail_lock_present": ["已读取并验证", "Read and verified"],
+  "cleanup.rust.detail_logical": ["{n} 字节（逻辑大小）", "{n} bytes logical"],
   "cleanup.rust.selected_summary": [
     "已选 {n} 项 · 预计释放 {bytes}（直接删除；可重新构建，不可恢复）",
     "{n} selected · about {bytes} reclaimable (permanent delete; regenerable, not recoverable)",
@@ -337,8 +367,8 @@ export const cleanup: MessageTable = {
   "cleanup.rust.status.unknown": ["未知", "Unknown"],
   "cleanup.rust.custom_dir_note": ["自定义构建目录", "Custom build directory"],
   "cleanup.rust.selection_cleared": [
-    "当前没有可选择的增量缓存",
-    "No selectable incremental cache",
+    "当前没有可清理的对象",
+    "No cleanable objects currently",
   ],
 
   "cleanup.wt.title": ["Git Worktree", "Git Worktree"],
@@ -383,7 +413,7 @@ export const cleanup: MessageTable = {
   "cleanup.wt.git.building": ["正在编译", "Building"],
   "cleanup.wt.git.unknown": ["状态未知", "Status unknown"],
   "cleanup.wt.git.locked": ["已锁定", "Locked"],
-  "cleanup.wt.git.detached": ["Detached HEAD", "Detached HEAD"],
+  "cleanup.wt.git.detached": ["分离 HEAD", "Detached HEAD"],
   "cleanup.wt.git.prunable": ["失效注册记录", "Prunable"],
   "cleanup.wt.action.clean_build": ["仅清理构建产物", "Clean build cache"],
   "cleanup.wt.action.readonly": ["只读分析", "Read-only"],
@@ -443,7 +473,7 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.wt.select_all_visible": [
     "选择当前筛选结果中可安全处理的工作树",
-    "Select all safely actionable worktrees in the current view",
+    "Select all safely actionable worktrees in the filtered results",
   ],
   "cleanup.wt.hidden_selected": [
     "另有 {n} 个已选工作树不在当前筛选结果中",
@@ -506,7 +536,10 @@ export const cleanup: MessageTable = {
   "cleanup.history.col.time": ["时间", "Time"],
   "cleanup.history.col.status": ["状态", "Status"],
   "cleanup.history.col.items": ["对象", "Items"],
-  "cleanup.history.col.freed": ["已删除占用", "Freed"],
+  "cleanup.history.col.freed": [
+    "已清理文件占用（估算）",
+    "Cleaned usage (est.)",
+  ],
   "cleanup.history.col.delta": ["卷可用空间变化", "Volume delta"],
   "cleanup.history.col.skipped": ["跳过/失败", "Skipped / failed"],
   "cleanup.history.detail.title": ["历史详情", "History detail"],
@@ -530,16 +563,16 @@ export const cleanup: MessageTable = {
     "Interrupted (needs review)",
   ],
   "cleanup.history.detail.freed_bytes": [
-    "已删除文件占用（实际释放累计）",
-    "Deleted file usage (freed by items)",
+    "已清理文件计入空间（累计分配估算）",
+    "Cleaned file usage (cumulative allocated estimate)",
   ],
   "cleanup.history.detail.observed": [
     "观察到的卷可用空间变化（仅供参考）",
     "Observed volume free-space change (reference only)",
   ],
   "cleanup.history.detail.hardlink": [
-    "共享硬链接未计入释放",
-    "Shared hardlink blocks not counted as freed",
+    "共享硬链接未计入已清理空间",
+    "Shared hardlink blocks excluded from cleaned usage",
   ],
   "cleanup.history.detail.note": [
     "卷可用空间受其他进程、系统快照与未释放句柄影响，不作为本次释放的保证。",
@@ -583,6 +616,11 @@ export const cleanup: MessageTable = {
   "cleanup.plan.title.confirm": ["确认清理计划", "Confirm cleanup plan"],
   "cleanup.plan.title.running": ["正在清理", "Cleaning"],
   "cleanup.plan.title.result": ["清理结果", "Cleanup result"],
+  "cleanup.plan.title.lost": ["执行结果无法确认", "Execution result unknown"],
+  "cleanup.plan.lost_desc": [
+    "无法确认清理计划的执行结果（轮询持续失败或计划已失效）。请关闭后重新扫描查看当前状态；不会再次提供确认按钮。",
+    "The cleanup result could not be confirmed (polling kept failing or the plan expired). Close and rescan to inspect the current state; confirmation is disabled.",
+  ],
   "cleanup.plan.summary": [
     "将清理 {items} 个对象 · 预计释放 {bytes}",
     "{items} items · about {bytes} reclaimable",
@@ -607,9 +645,21 @@ export const cleanup: MessageTable = {
     "不会删除源代码、最终二进制、未知文件或受保护内容。",
     "Source code, final binaries, unknown files and protected content are never deleted.",
   ],
+  "cleanup.plan.warning_safe_assets": [
+    "不会删除项目源代码、受保护内容或计划之外的文件；仅清理计划列出的缓存与依赖。",
+    "Project source code, protected content and out-of-plan files are never deleted; only listed caches and dependencies are cleaned.",
+  ],
+  "cleanup.plan.warning_reinstall": [
+    "依赖需要重新安装，恢复时可能需要联网并受离线/私有源影响。",
+    "Dependencies must be reinstalled; recovery may need network access and can be affected by offline/private registries.",
+  ],
+  "cleanup.plan.warning_network": [
+    "部分操作需要联网重新下载。",
+    "Some actions require network access to download content again.",
+  ],
   "cleanup.plan.warning_estimate": [
-    "预计释放不含与其他位置共享的硬链接块；实际释放以卷可用空间变化参考为准。",
-    "The estimate excludes shared hardlink blocks; the observed volume delta is reference only.",
+    "预计释放不含与其他位置共享的硬链接块；卷可用空间变化仅作参考，不保证等于本次清理计入的空间。",
+    "The estimate excludes shared hardlink blocks; the observed volume delta is reference only, not a guarantee of cleaned file usage.",
   ],
   "cleanup.plan.skipped_title": ["已跳过 / 不可清理 {n} 项", "{n} skipped"],
   "cleanup.plan.skipped_hint": [
@@ -657,22 +707,22 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.plan.result.cancelled_items": ["另有 {n} 项已取消", "{n} cancelled"],
   "cleanup.plan.result.deleted_bytes": [
-    "实际释放占用（累计）",
-    "Actual freed usage (cumulative)",
+    "已清理文件计入空间（累计分配估算）",
+    "Cleaned file usage (cumulative allocated estimate)",
   ],
   "cleanup.plan.result.volume_delta": [
     "观察到的卷可用空间变化（参考）",
     "Observed volume available change (reference)",
   ],
   "cleanup.plan.result.hardlink": [
-    "共享硬链接未计入释放：{bytes}",
-    "Shared hardlink blocks not counted as freed: {bytes}",
+    "共享硬链接未计入已清理空间：{bytes}",
+    "Shared hardlink blocks excluded from cleaned usage: {bytes}",
   ],
   "cleanup.plan.result.skipped": ["跳过 {n}", "{n} skipped"],
   "cleanup.plan.result.failed_count": ["失败 {n}", "{n} failed"],
   "cleanup.plan.result.volume_note": [
-    "卷可用空间受其他进程、系统快照与未释放句柄影响，仅作对照，不保证等于本次释放量。",
-    "Volume free space is affected by other processes, snapshots and open handles; it is reference only.",
+    "卷可用空间受其他进程、系统快照与未释放句柄影响，仅作对照，不保证等于本次清理文件计入的空间。",
+    "Volume free space is affected by other processes, snapshots and open handles; it is reference only and not a guarantee of cleaned file usage.",
   ],
   "cleanup.plan.result.cancel_note": [
     "取消前已删除的对象不会恢复。",
@@ -1140,6 +1190,10 @@ export const cleanup: MessageTable = {
     "未合并或集成状态未知",
     "Unmerged or integration unknown",
   ],
+  "cleanup.wt.block.unmerged": [
+    "存在未合并提交，不能移除",
+    "Unmerged commits present — cannot remove",
+  ],
   "cleanup.wt.block.base_unknown": [
     "基准分支/HEAD 无法确认",
     "Base branch or HEAD unconfirmed",
@@ -1148,6 +1202,22 @@ export const cleanup: MessageTable = {
   "cleanup.wt.block.mount": [
     "外部卷/网络挂载禁止 prune",
     "External volume/network mount cannot be pruned",
+  ],
+  "cleanup.wt.block.pre_clean": [
+    "含可再生的构建产物，请先清理构建产物后再移除",
+    "Contains regenerable build output — clean build artifacts before removal",
+  ],
+  "cleanup.wt.block.not_applicable": [
+    "该工作树不适用移除操作",
+    "Removal is not applicable to this worktree",
+  ],
+  "cleanup.wt.block.needs_review": [
+    "需要人工复核后才能移除",
+    "Manual review required before removal",
+  ],
+  "cleanup.wt.block.blocked": [
+    "当前不满足安全移除条件",
+    "Current state does not meet safe removal criteria",
   ],
   "cleanup.plan.confirm.remove": [
     "移除 {n} 个工作树并保留分支",
@@ -1211,6 +1281,10 @@ export const cleanup: MessageTable = {
   "cleanup.plan.ack.prune": [
     "我确认仅清理同一仓库内已确认缺失目录的失效注册；仍存在的目录和外部卷不会被清理。",
     "I confirm pruning only confirmed-missing registrations in this repository; existing paths and external mounts are never touched.",
+  ],
+  "cleanup.plan.ack.high_risk": [
+    "我确认执行这些高成本操作（需要重新安装、重新构建或联网下载）",
+    "I understand these high-cost actions require reinstall, rebuild or network access",
   ],
   "cleanup.plan.high_risk_note": [
     "本计划包含需要重新安装/重新构建或需联网的高成本操作，执行前请查看每项影响。",
@@ -1467,11 +1541,33 @@ export const cleanup: MessageTable = {
     "{done} of {total} processed",
   ],
   "cleanup.reason.FAILED": ["执行失败", "Execution failed"],
+  "cleanup.reason.IGNORED_PROTECTED": [
+    "存在受保护的 Git ignored 内容，永久阻止移除",
+    "Protected Git ignored content present; removal permanently blocked",
+  ],
+  "cleanup.reason.IGNORED_UNKNOWN": [
+    "存在无法确认是否可再生的 Git ignored 内容",
+    "Git ignored content cannot be proven regenerable",
+  ],
+  "cleanup.reason.INTERNAL": ["内部错误", "Internal error"],
+  "cleanup.reason.UNSUPPORTED_PLATFORM": [
+    "当前平台不支持该操作",
+    "Unsupported on this platform",
+  ],
+  "cleanup.reason.PRUNE_REQUIRES_REPO_SELECTION": [
+    "请选择该仓库的全部失效注册后再执行 prune",
+    "Select every stale registration in the repository before pruning",
+  ],
+  "cleanup.reason.INVALID_INPUT": ["输入无效", "Invalid input"],
 
   "cleanup.scan_phase.analyzing": ["正在分析项目", "Analyzing projects"],
   "cleanup.scan_partial_ready": [
     "已有 {n} 个项目可查看",
     "{n} projects ready to view",
+  ],
+  "cleanup.scan_partial_note": [
+    "扫描尚未完成：概览卡片基于上次完整扫描，项目列表与候选数为扫描中的部分结果，完成后会统一刷新。",
+    "Scan still running: summary cards use the previous full scan while the project list and candidate counts are partial until completion.",
   ],
   "cleanup.snapshot.stale": [
     "扫描结果已过期（开发目录、保护规则或设置已变化），仅用于查看；请重新扫描后再清理。",
@@ -1489,6 +1585,16 @@ export const cleanup: MessageTable = {
     "最近局部刷新：{time} · 范围 {scope}（用时 {elapsed}，不代表完整扫描）",
     "Last local refresh: {time} · scope {scope} ({elapsed}; not a full-scan timing)",
   ],
+  "cleanup.snapshot.refresh_meta_no_elapsed": [
+    "最近局部刷新：{time} · 范围 {scope}（不代表完整扫描）",
+    "Last local refresh: {time} · scope {scope} (not a full-scan timing)",
+  ],
+  "cleanup.snapshot.meta.metadata_failed": [
+    "元数据失败 {n}",
+    "{n} metadata failures",
+  ],
+  "cleanup.snapshot.meta.not_found": ["路径不存在 {n}", "{n} not found"],
+  "cleanup.snapshot.meta.other": ["其他错误 {n}", "{n} other errors"],
   "cleanup.snapshot.readonly_tip": [
     "当前为历史/过期快照，仅可查看；请先重新扫描",
     "Historical/stale snapshot is view-only; rescan first",

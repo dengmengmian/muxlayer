@@ -530,6 +530,13 @@ h3 {
     box-shadow: var(--shadow-pop);
   }
 }
+@container main (max-width: 560px) {
+  .inspector {
+    width: 100% !important;
+    max-width: 100%;
+    border-left: 0;
+  }
+}
 
 [role="dialog"]:focus-visible,
 [role="menu"]:focus-visible {

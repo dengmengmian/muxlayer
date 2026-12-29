@@ -4,14 +4,20 @@ import {
   cleanupErrorCode,
   cleanupErrorText,
 } from "@/lib/cleanupApi";
-import { findProjectById } from "@/types/cleanup";
+import {
+  candidateIdsForProject,
+  findProjectById,
+  worktreeRemovableState,
+} from "@/types/cleanup";
 import type {
+  AssetView,
   CleanupSettingsInput,
   CleanupSettingsView,
   ExecutionResultView,
   HistoryDetail,
   HistorySummary,
   PlanView,
+  Project,
   ProtectionsView,
   ScanPartialView,
   ScanSnapshot,
@@ -30,6 +36,18 @@ export interface DevFilters {
 export interface ApiErrorInfo {
   code: string;
   message: string;
+}
+
+export interface AddProtectionEntry {
+  kind: string;
+  value: string;
+  note?: string;
+}
+
+export interface AddProtectionsResult {
+  added: number;
+  duplicates: number;
+  failed: ApiErrorInfo | null;
 }
 
 interface CleanupState {
@@ -51,6 +69,8 @@ interface CleanupState {
   planBusy: boolean;
   planError: ApiErrorInfo | null;
   executing: boolean;
+  executionLost: boolean;
+  planPollFailures: number;
   progress: {
     doneItems: number;
     totalItems: number;
@@ -120,7 +140,7 @@ interface CleanupState {
   setSelection(ids: string[], selected: boolean): void;
   clearSelection(): void;
 
-  createPlan(): Promise<boolean>;
+  createPlan(ids?: string[]): Promise<boolean>;
   confirmPlan(): Promise<void>;
   handlePlanProgress(payload: {
     plan_id: string;
@@ -144,6 +164,9 @@ interface CleanupState {
   saveDevRoots(roots: string[]): Promise<boolean>;
   saveSettings(input: CleanupSettingsInput): Promise<boolean>;
   addProtection(kind: string, value: string, note?: string): Promise<boolean>;
+  addProtectionsBatch(
+    entries: AddProtectionEntry[]
+  ): Promise<AddProtectionsResult>;
   removeProtection(id: string): Promise<void>;
   setDevFilters(patch: Partial<DevFilters>): void;
   setDevTab(tab: "projects" | "worktrees" | "caches"): void;
@@ -170,54 +193,145 @@ let settleInFlight: string | null = null;
 // Monotonic guard for scan-result loads: a response that belongs to an older
 // scan/root configuration must never overwrite the current snapshot.
 let scanLoadSeq = 0;
-let partialTimer: ReturnType<typeof setInterval> | null = null;
+let partialTimer: ReturnType<typeof setTimeout> | null = null;
+let partialPollToken = 0;
+let partialPollingActive = false;
 
 function stopPartialPolling() {
+  partialPollToken += 1;
+  partialPollingActive = false;
   if (partialTimer !== null) {
-    clearInterval(partialTimer);
+    clearTimeout(partialTimer);
     partialTimer = null;
   }
+}
+
+function partialFingerprint(partial: ScanPartialView | null): string {
+  if (!partial) return "";
+  return [
+    partial.scanId,
+    partial.generation,
+    partial.phase,
+    partial.projects
+      .map(
+        (p) =>
+          `${p.id}:${p.status}:${p.totalBytes}:${p.buildBytes}:${p.cleanableBytes}:${p.cleanableCount}:${p.rust?.profiles.length ?? 0}:${p.assets?.length ?? 0}`
+      )
+      .join(","),
+  ].join("|");
+}
+
+function normalizeProject(project: Project, assets: AssetView[]): Project {
+  return {
+    ...project,
+    assets,
+    rust: project.rust
+      ? {
+          ...project.rust,
+          profileCleanableBytes: project.rust.profileCleanableBytes ?? 0,
+          profileCleanableCount: project.rust.profileCleanableCount ?? 0,
+          standardCleanableBytes: project.rust.standardCleanableBytes ?? 0,
+          standardCleanableCount: project.rust.standardCleanableCount ?? 0,
+          profiles: project.rust.profiles.map((profile) => ({
+            ...profile,
+            rows: profile.rows.map((row) => ({
+              ...row,
+              cleanupMode: row.cleanupMode ?? "",
+              requiresRebuild: row.requiresRebuild ?? false,
+            })),
+          })),
+        }
+      : null,
+  };
+}
+
+function normalizePartial(
+  partial: ScanPartialView,
+  previous: ScanSnapshot | null
+): ScanPartialView {
+  const assetsByProject = new Map<string, AssetView[]>();
+  for (const asset of previous?.assets ?? []) {
+    if (!asset.projectId) continue;
+    const list = assetsByProject.get(asset.projectId) ?? [];
+    list.push(asset);
+    assetsByProject.set(asset.projectId, list);
+  }
+  return {
+    ...partial,
+    projects: partial.projects.map((project) =>
+      normalizeProject(
+        project,
+        project.assets && project.assets.length > 0
+          ? project.assets
+          : (assetsByProject.get(project.id) ?? [])
+      )
+    ),
+  };
 }
 
 function startPartialPolling(
   get: () => CleanupState,
   set: (patch: Partial<CleanupState>) => void
 ) {
-  if (partialTimer !== null) return;
-  const poll = async () => {
-    const status = get().status;
-    if (!status || status.state !== "running") {
-      stopPartialPolling();
-      return;
-    }
-    try {
-      const partial = await cleanupApi.scanPartial();
-      const latest = get().status;
-      if (
-        latest &&
-        latest.state === "running" &&
-        partial.generation === latest.generation
-      ) {
-        set({ partialScan: partial });
-      }
-    } catch {
-      // NOT_FOUND between polls is expected when a scan finishes.
-    }
+  if (partialPollingActive) return;
+  partialPollingActive = true;
+  const token = ++partialPollToken;
+  const schedule = () => {
+    if (token !== partialPollToken) return;
+    // Serial polling: the next poll is scheduled only after the previous
+    // request settles, so slow calls never pile up.
+    partialTimer = setTimeout(() => {
+      partialTimer = null;
+      void (async () => {
+        if (token !== partialPollToken) return;
+        const status = get().status;
+        if (!status || status.state !== "running") {
+          if (token === partialPollToken) stopPartialPolling();
+          return;
+        }
+        try {
+          const partial = await cleanupApi.scanPartial();
+          if (token !== partialPollToken) return;
+          const latest = get().status;
+          if (
+            latest &&
+            latest.state === "running" &&
+            partial.generation === latest.generation
+          ) {
+            const normalized = normalizePartial(partial, get().scan);
+            if (
+              partialFingerprint(normalized) !==
+              partialFingerprint(get().partialScan)
+            ) {
+              set({ partialScan: normalized });
+            }
+          }
+        } catch {
+          // NOT_FOUND between polls is expected when a scan finishes.
+        }
+        if (token === partialPollToken) schedule();
+      })();
+    }, 400);
   };
-  partialTimer = setInterval(() => {
-    void poll();
-  }, 400);
-  void poll();
+  schedule();
 }
 
 function normalizeSnapshot(scan: ScanSnapshot): ScanSnapshot {
+  const assets = scan.assets ?? [];
+  const assetsByProject = new Map<string, AssetView[]>();
+  for (const asset of assets) {
+    if (!asset.projectId) continue;
+    const list = assetsByProject.get(asset.projectId) ?? [];
+    list.push(asset);
+    assetsByProject.set(asset.projectId, list);
+  }
   return {
     ...scan,
     historical: scan.historical ?? false,
     stale: scan.stale ?? false,
     refreshedAtMs: scan.refreshedAtMs ?? null,
     refreshScope: scan.refreshScope ?? null,
-    assets: scan.assets ?? [],
+    assets,
     globalCaches: scan.globalCaches ?? [],
     worktrees: (scan.worktrees ?? []).map((w) => ({
       ...w,
@@ -232,30 +346,73 @@ function normalizeSnapshot(scan: ScanSnapshot): ScanSnapshot {
         class: e.class ?? (e.protected ? "protected" : "unknown"),
       })),
     })),
-    projects: scan.projects.map((project) => ({
-      ...project,
-      assets: (scan.assets ?? []).filter(
-        (asset) => asset.projectId === project.id
-      ),
-      rust: project.rust
-        ? {
-            ...project.rust,
-            profileCleanableBytes: project.rust.profileCleanableBytes ?? 0,
-            profileCleanableCount: project.rust.profileCleanableCount ?? 0,
-            standardCleanableBytes: project.rust.standardCleanableBytes ?? 0,
-            standardCleanableCount: project.rust.standardCleanableCount ?? 0,
-            profiles: project.rust.profiles.map((profile) => ({
-              ...profile,
-              rows: profile.rows.map((row) => ({
-                ...row,
-                cleanupMode: row.cleanupMode ?? "",
-                requiresRebuild: row.requiresRebuild ?? false,
-              })),
-            })),
-          }
-        : null,
-    })),
+    projects: scan.projects.map((project) =>
+      normalizeProject(project, assetsByProject.get(project.id) ?? [])
+    ),
   };
+}
+
+const DUPLICATE_PROTECTION_CODES = new Set([
+  "ALREADY_EXISTS",
+  "PROTECTION_EXISTS",
+  "PROTECTION_DUPLICATE",
+  "DUPLICATE_PROTECTION",
+  "PROTECTION_ALREADY_EXISTS",
+  "PROTECTION_DUPLICATED",
+  "PROTECTION_CONFLICT",
+  "DUPLICATE",
+]);
+
+function scopedSelectedIds(state: {
+  scan: ScanSnapshot | null;
+  selected: Set<string>;
+  devTab: "projects" | "worktrees" | "caches";
+  worktreeMode: "clean" | "remove" | "prune";
+}): string[] {
+  const { scan, selected, devTab, worktreeMode } = state;
+  if (!scan) return [];
+  if (devTab === "caches") {
+    return scan.globalCaches
+      .filter(
+        (cache) =>
+          cache.cleanable &&
+          cache.candidateId !== null &&
+          selected.has(cache.candidateId)
+      )
+      .map((cache) => cache.candidateId as string);
+  }
+  if (devTab === "worktrees") {
+    if (worktreeMode === "clean") {
+      const ids = new Set<string>();
+      for (const w of scan.worktrees) {
+        for (const id of candidateIdsForProject(
+          findProjectById(scan, w.projectId)
+        )) {
+          if (selected.has(id)) ids.add(id);
+        }
+      }
+      return Array.from(ids);
+    }
+    const ids: string[] = [];
+    for (const w of scan.worktrees) {
+      const stateName = worktreeRemovableState(w);
+      if (worktreeMode === "remove") {
+        const id = `wt:${w.id}`;
+        if (stateName === "removable" && selected.has(id)) ids.push(id);
+      } else {
+        const id = `wtp:${w.id}`;
+        if (stateName === "prunable" && selected.has(id)) ids.push(id);
+      }
+    }
+    return ids;
+  }
+  const ids = new Set<string>();
+  for (const project of scan.projects) {
+    for (const id of candidateIdsForProject(project)) {
+      if (selected.has(id)) ids.add(id);
+    }
+  }
+  return Array.from(ids);
 }
 
 export const useCleanup = create<CleanupState>((set, get) => ({
@@ -277,6 +434,8 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   planBusy: false,
   planError: null,
   executing: false,
+  executionLost: false,
+  planPollFailures: 0,
   progress: null,
   result: null,
 
@@ -331,9 +490,18 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   },
 
   async startScan() {
-    if (get().status?.state === "running") return;
+    if (get().status?.state === "running" || get().refreshing) return;
     scanLoadSeq += 1;
-    set({ scanError: null, planError: null, partialScan: null });
+    stopPartialPolling();
+    const currentScan = get().scan;
+    set({
+      scanError: null,
+      planError: null,
+      partialScan: null,
+      scanLoading: false,
+      selected: new Set<string>(),
+      ...(currentScan ? { scan: { ...currentScan, stale: true } } : {}),
+    });
     try {
       await cleanupApi.scanStart();
       await get().refreshStatus();
@@ -406,9 +574,16 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       scanError: payload.error_message,
     });
     stopPartialPolling();
-    set({ partialScan: null });
     if (state === "completed") {
+      set({ partialScan: null });
       await get().loadScanResult();
+    } else {
+      const scan = get().scan;
+      set({
+        partialScan: null,
+        selected: new Set<string>(),
+        ...(scan ? { scan: { ...scan, stale: true } } : {}),
+      });
     }
     // keep `settings.lastScanAtMs` fresh in Settings view
     void get().loadSettings();
@@ -420,7 +595,10 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     set({ scanLoading: true });
     try {
       const scan = await cleanupApi.scanResult();
-      if (seq !== scanLoadSeq) return;
+      if (seq !== scanLoadSeq) {
+        set({ scanLoading: false });
+        return;
+      }
       const status = get().status;
       if (!status || (expectedScanId && status.scanId !== expectedScanId)) {
         set({ scanLoading: false });
@@ -429,20 +607,29 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       const normalizedScan = normalizeSnapshot(scan);
       const previous = get().scan;
       const changed = !previous || previous.scanId !== normalizedScan.scanId;
+      const readonly =
+        normalizedScan.historical === true || normalizedScan.stale === true;
       set({
         scan: normalizedScan,
         scanLoading: false,
-        selected: changed ? new Set<string>() : get().selected,
+        selected: changed || readonly ? new Set<string>() : get().selected,
         inspectorProjectId:
           changed &&
           get().inspectorProjectId &&
-          !findProjectById(scan, get().inspectorProjectId)
+          !findProjectById(normalizedScan, get().inspectorProjectId)
             ? null
             : get().inspectorProjectId,
       });
     } catch (error) {
-      if (seq !== scanLoadSeq) return;
+      if (seq !== scanLoadSeq) {
+        set({ scanLoading: false });
+        return;
+      }
       set({ scanLoading: false, scanError: cleanupErrorText(error) });
+    } finally {
+      if (seq === scanLoadSeq && get().scanLoading) {
+        set({ scanLoading: false });
+      }
     }
   },
 
@@ -461,6 +648,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         plan: null,
         planDialogOpen: false,
         planError: null,
+        executionLost: false,
+        planPollFailures: 0,
+        result: null,
+        progress: null,
+        executing: false,
       });
       await get().refreshStatus();
     } catch (error) {
@@ -485,6 +677,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         plan: null,
         planDialogOpen: false,
         planError: null,
+        executionLost: false,
+        planPollFailures: 0,
+        result: null,
+        progress: null,
+        executing: false,
       });
       await get().refreshStatus();
     } catch (error) {
@@ -509,6 +706,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         plan: null,
         planDialogOpen: false,
         planError: null,
+        executionLost: false,
+        planPollFailures: 0,
+        result: null,
+        progress: null,
+        executing: false,
       });
       await get().refreshStatus();
     } catch (error) {
@@ -533,6 +735,11 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         plan: null,
         planDialogOpen: false,
         planError: null,
+        executionLost: false,
+        planPollFailures: 0,
+        result: null,
+        progress: null,
+        executing: false,
       });
       await get().refreshStatus();
     } catch (error) {
@@ -566,8 +773,18 @@ export const useCleanup = create<CleanupState>((set, get) => ({
     set({ selected: new Set<string>() });
   },
 
-  async createPlan() {
-    const selected = Array.from(get().selected);
+  async createPlan(ids) {
+    const state = get();
+    const selected = ids
+      ? Array.from(new Set(ids)).filter((id) => state.selected.has(id))
+      : scopedSelectedIds(state);
+    if (selected.length === 0) {
+      set({
+        planBusy: false,
+        planError: { code: "EMPTY_SELECTION", message: "" },
+      });
+      return false;
+    }
     set({ planBusy: true, planError: null });
     try {
       const plan = await cleanupApi.planCreate(selected);
@@ -578,6 +795,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         planError: null,
         progress: null,
         result: null,
+        executing: false,
+        executionLost: false,
+        planPollFailures: 0,
       });
       return true;
     } catch (error) {
@@ -593,14 +813,24 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   },
 
   async confirmPlan() {
-    const plan = get().plan;
-    if (!plan) return;
-    set({ planBusy: true, planError: null });
+    const state = get();
+    const plan = state.plan;
+    if (
+      !plan ||
+      state.planBusy ||
+      state.executing ||
+      state.result ||
+      state.executionLost
+    )
+      return;
+    set({ planBusy: true, planError: null, planPollFailures: 0 });
     try {
       await cleanupApi.planExecute(plan.id, plan.confirmToken);
       set({
         executing: true,
         planBusy: false,
+        executionLost: false,
+        planPollFailures: 0,
         progress: {
           doneItems: 0,
           totalItems: plan.totals.itemCount,
@@ -645,13 +875,21 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   async pollPlanResult(planId) {
     try {
       const result = await cleanupApi.planResult(planId);
-      if (!result) return null;
+      if (!result) {
+        if (get().planPollFailures !== 0) {
+          set({ planPollFailures: 0 });
+        }
+        return null;
+      }
       const plan = get().plan;
       if (plan && plan.id === planId) {
         set({
           result,
           executing: false,
           planBusy: false,
+          executionLost: false,
+          planPollFailures: 0,
+          planError: null,
           selected: new Set<string>(),
         });
         const settings = get().settings;
@@ -670,13 +908,20 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       }
       return result;
     } catch (error) {
+      const plan = get().plan;
+      if (plan && plan.id !== planId) return null;
       const code = cleanupErrorCode(error);
+      const failures = get().planPollFailures + 1;
+      const lost = code === "NOT_FOUND" || failures >= 10;
       set({
         planError: {
           code,
           message: cleanupErrorText(error),
         },
-        ...(code === "NOT_FOUND" ? { executing: false, planBusy: false } : {}),
+        planPollFailures: failures,
+        ...(lost
+          ? { executing: false, planBusy: false, executionLost: true }
+          : {}),
       });
       return null;
     }
@@ -698,9 +943,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
   },
 
   closePlan() {
-    const { executing, plan, result } = get();
+    const { executing, plan, result, executionLost } = get();
     if (executing) return;
-    if (plan && !result) {
+    if (plan && !result && !executionLost) {
       // Invalidate an unexecuted plan server-side; ignoring failure is safe
       // because the plan expires automatically and was never run.
       void cleanupApi.planCancel(plan.id).catch(() => undefined);
@@ -713,6 +958,8 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       progress: null,
       result: null,
       executing: false,
+      executionLost: false,
+      planPollFailures: 0,
     });
   },
 
@@ -772,6 +1019,14 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         scanLoading: false,
         selected: new Set<string>(),
         inspectorProjectId: null,
+        plan: null,
+        planDialogOpen: false,
+        planError: null,
+        result: null,
+        progress: null,
+        executing: false,
+        executionLost: false,
+        planPollFailures: 0,
       });
       if (effective.length > 0) {
         await get().startScan();
@@ -793,7 +1048,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         input.keepDays !== get().settings?.keepDays;
       set({
         settings: settingsView,
-        ...(scan && keepDaysChanged ? { scan: { ...scan, stale: true } } : {}),
+        ...(scan && keepDaysChanged
+          ? { scan: { ...scan, stale: true }, selected: new Set<string>() }
+          : {}),
       });
       return true;
     } catch (error) {
@@ -810,13 +1067,69 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       const scan = get().scan;
       set({
         protections,
-        ...(scan ? { scan: { ...scan, stale: true } } : {}),
+        ...(scan
+          ? { scan: { ...scan, stale: true }, selected: new Set<string>() }
+          : {}),
       });
       return true;
     } catch (error) {
       set({ settingsError: cleanupErrorText(error) });
       return false;
     }
+  },
+
+  async addProtectionsBatch(entries) {
+    set({ settingsError: null });
+    let added = 0;
+    let duplicates = 0;
+    let failed: ApiErrorInfo | null = null;
+    const protectionsBefore = get().protections;
+    const seen = new Set<string>();
+    for (const rule of protectionsBefore?.user ?? []) {
+      seen.add(`${rule.kind}\u0000${rule.value}`);
+    }
+    for (const rule of protectionsBefore?.builtin ?? []) {
+      seen.add(`${rule.kind}\u0000${rule.value}`);
+    }
+    for (const entry of entries) {
+      const key = `${entry.kind}\u0000${entry.value}`;
+      if (seen.has(key)) {
+        duplicates += 1;
+        continue;
+      }
+      try {
+        await cleanupApi.protectionsAdd(entry.kind, entry.value, entry.note);
+        added += 1;
+        seen.add(key);
+      } catch (error) {
+        const code = cleanupErrorCode(error);
+        if (DUPLICATE_PROTECTION_CODES.has(code)) {
+          duplicates += 1;
+          seen.add(key);
+        } else if (!failed) {
+          failed = { code, message: cleanupErrorText(error) };
+        }
+      }
+    }
+    try {
+      const protections = await cleanupApi.protectionsList();
+      const scan = get().scan;
+      set({
+        protections,
+        ...(scan
+          ? { scan: { ...scan, stale: true }, selected: new Set<string>() }
+          : {}),
+      });
+    } catch (error) {
+      if (!failed) {
+        failed = {
+          code: cleanupErrorCode(error),
+          message: cleanupErrorText(error),
+        };
+      }
+      set({ settingsError: cleanupErrorText(error) });
+    }
+    return { added, duplicates, failed };
   },
 
   async removeProtection(id) {
@@ -827,7 +1140,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
       const scan = get().scan;
       set({
         protections,
-        ...(scan ? { scan: { ...scan, stale: true } } : {}),
+        ...(scan
+          ? { scan: { ...scan, stale: true }, selected: new Set<string>() }
+          : {}),
       });
     } catch (error) {
       set({ settingsError: cleanupErrorText(error) });

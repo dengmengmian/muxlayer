@@ -731,14 +731,17 @@ pub fn delete_selected_entries(
             );
         }
     };
-    let current = match snapshot_from_fd(&leaf_fd, None) {
+    let current = match snapshot_from_fd(&leaf_fd, Some(cancel)) {
         Ok(s) => s,
         Err(e) => {
+            if e.kind == "cancelled" {
+                return skipped("CANCELLED", "已取消".to_string(), OutcomeStatus::Cancelled);
+            }
             return skipped(
                 "DIR_CHANGED",
                 format!("无法复核目标内容: {}", e.message),
                 OutcomeStatus::Skipped,
-            )
+            );
         }
     };
     if !tree_snapshots_match(&current, snapshot) {
@@ -1101,18 +1104,31 @@ pub fn delete_tree(
             };
         }
     };
-    let current = match snapshot_from_fd(&leaf_fd, None) {
+    let current = match snapshot_from_fd(&leaf_fd, Some(cancel)) {
         Ok(s) => s,
         Err(e) => {
+            let cancelled = e.kind == "cancelled";
             return DeleteOutcome {
-                status: OutcomeStatus::Skipped,
-                reason_code: Some("DIR_CHANGED".to_string()),
-                reason: Some(format!("无法复核目标内容: {}", e.message)),
+                status: if cancelled {
+                    OutcomeStatus::Cancelled
+                } else {
+                    OutcomeStatus::Skipped
+                },
+                reason_code: Some(if cancelled {
+                    "CANCELLED".to_string()
+                } else {
+                    "DIR_CHANGED".to_string()
+                }),
+                reason: Some(if cancelled {
+                    "已取消".to_string()
+                } else {
+                    format!("无法复核目标内容: {}", e.message)
+                }),
                 freed_bytes: 0,
                 shared_hardlink_bytes: 0,
                 files_deleted: 0,
-                files_remaining: 0,
-                cancelled: false,
+                files_remaining: snapshot.files + snapshot.symlinks,
+                cancelled,
             };
         }
     };
@@ -1145,14 +1161,12 @@ pub fn delete_tree(
         symlinks_deleted: 0,
     };
     if let Err(mut failure) = remove_children(&leaf_fd, "", &children, cancel, &mut acc) {
-        if failure.status == OutcomeStatus::PartiallyCompleted
-            || failure.status == OutcomeStatus::Cancelled
-        {
-            // Keep whatever was actually deleted in the failure accounting.
-        }
         failure.freed_bytes = acc.freed;
         failure.shared_hardlink_bytes = acc.shared;
-        failure.files_deleted = acc.files_deleted + acc.symlinks_deleted;
+        let deleted = acc.files_deleted + acc.symlinks_deleted;
+        failure.files_deleted = deleted;
+        let total = snapshot.files + snapshot.symlinks;
+        failure.files_remaining = total.saturating_sub(deleted);
         return failure;
     }
     if count_entries(&leaf_fd).unwrap_or(1) != 0 {

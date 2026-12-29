@@ -145,7 +145,16 @@ export function HistoryPage() {
                             </button>
                           </td>
                           <td className="px-2 py-2.5">
-                            <span title={row.status}>
+                            <span
+                              title={t(
+                                historyDisplayStatus(
+                                  row.status,
+                                  row.itemsCompleted,
+                                  row.itemsSkipped,
+                                  row.itemsFailed
+                                ).key
+                              )}
+                            >
                               <Tag
                                 tone={
                                   historyDisplayStatus(
@@ -212,7 +221,16 @@ export function HistoryPage() {
             <>
               <InspectorSection title={t("cleanup.history.col.status")}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span title={detail.summary.status}>
+                  <span
+                    title={t(
+                      historyDisplayStatus(
+                        detail.summary.status,
+                        detail.summary.itemsCompleted,
+                        detail.summary.itemsSkipped,
+                        detail.summary.itemsFailed
+                      ).key
+                    )}
+                  >
                     <Tag
                       tone={
                         historyDisplayStatus(

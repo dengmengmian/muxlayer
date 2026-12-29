@@ -349,7 +349,7 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         asset_candidates: &snap.asset_candidates,
         worktrees: &snap.worktrees,
         policy: &policy,
-        authorized_roots: &[root.clone()],
+        authorized_roots: std::slice::from_ref(&root),
         now_ms: now_ms(),
         ttl_ms: 60_000,
         cargo_verified: true,
@@ -485,22 +485,39 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
         String::from_utf8_lossy(&out.stderr)
     );
     let deps = proj.join("target/debug/deps");
-    let macho_magic: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01, 0, 0, 0, 0];
+    // Valid 32-byte Mach-O 64 LE MH_OBJECT header.
+    let mut macho_buf = vec![0u8; 32];
+    macho_buf[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    macho_buf[12..16].copy_from_slice(&1u32.to_le_bytes());
+    let macho_magic: &[u8] = &macho_buf;
     let cleanable = |snap: &muxlayer_cleanup::types::ScanSnapshot| {
         snap.asset_candidates
             .values()
             .any(|a| a.kind == "rust_profile_artifacts" && a.cleanable)
+    };
+    let write_fp = |pkg: &str, hash: &str, target: &str| {
+        let fp = proj
+            .join("target/debug/.fingerprint")
+            .join(format!("{pkg}-{hash}"));
+        fs::create_dir_all(&fp).unwrap();
+        fs::write(fp.join(format!("lib-{target}")), b"x").unwrap();
+        fs::write(
+            fp.join(format!("lib-{target}.json")),
+            r#"{"rustc":1,"features":"[]","declared_features":"[]","target":2,"profile":3,"path":4,"deps":[],"local":[],"rustflags":[]}"#,
+        )
+        .unwrap();
     };
     let legacy_name =
         "asn1_rs_derive-cd75144258b3cf23.asn1_rs_derive.a8e0f3b8c497fc9b-cgu.0.rcgu.o";
     fs::write(deps.join(legacy_name), macho_magic).unwrap();
     // Without a matching fingerprint unit this must be blocked.
     assert!(!cleanable(&scan_root(&root)));
-    let fp = proj.join("target/debug/.fingerprint/asn1_rs_derive-cd75144258b3cf23");
-    fs::create_dir_all(&fp).unwrap();
-    fs::write(fp.join("lib-asn1_rs_derive"), b"x").unwrap();
+    write_fp("asn1_rs_derive", "cd75144258b3cf23", "asn1_rs_derive");
     // Correct legacy name + fingerprint + object header => owned.
-    assert!(cleanable(&scan_root(&root)));
+    assert!(
+        cleanable(&scan_root(&root)),
+        "valid synthetic fingerprint+object should keep profile cleanable"
+    );
     // Internal crate name mismatch is rejected.
     fs::remove_file(deps.join(legacy_name)).unwrap();
     fs::write(
@@ -520,13 +537,15 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
     // Stale current-format CGU object (no incremental hardlink): requires a
     // matching fingerprint hash AND valid object header; text is rejected.
     fs::remove_file(deps.join(legacy_name)).unwrap();
+    // The synthetic fingerprint unit with no remaining artifacts is residual;
+    // remove it so the profile can be fully covered by the remaining units.
+    fs::remove_dir_all(proj.join("target/debug/.fingerprint/asn1_rs_derive-cd75144258b3cf23"))
+        .unwrap();
     let rcgu_name = "asn1_rs_derive-0000000000000000.0123456789abcdef.abc123.rcgu.o";
     let rcgu = deps.join(rcgu_name);
     fs::write(&rcgu, macho_magic).unwrap();
     assert!(!cleanable(&scan_root(&root)), "hash without fingerprint");
-    let fp2 = proj.join("target/debug/.fingerprint/asn1_rs_derive-0000000000000000");
-    fs::create_dir_all(&fp2).unwrap();
-    fs::write(fp2.join("lib-asn1_rs_derive"), b"x").unwrap();
+    write_fp("asn1_rs_derive", "0000000000000000", "asn1_rs_derive");
     fs::write(&rcgu, b"plain text not object").unwrap();
     assert!(!cleanable(&scan_root(&root)), "non-object content");
     fs::write(&rcgu, macho_magic).unwrap();

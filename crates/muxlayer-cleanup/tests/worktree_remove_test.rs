@@ -677,7 +677,7 @@ fn proven_regenerable_ignored_artifacts_allow_clean_then_remove_flow() {
                 && a.project_id.as_deref() == Some(project.id.as_str())
         })
         .expect("node_modules asset");
-    let clean_plan = make_plan(&snap, &[asset.id.clone()], &root);
+    let clean_plan = make_plan(&snap, std::slice::from_ref(&asset.id), &root);
     let clean_report = execute(&snap, &clean_plan, &root, &repo);
     assert_eq!(
         clean_report.status,
@@ -759,7 +759,7 @@ fn protected_env_survives_artifact_cleanup_and_still_blocks_removal() {
                 && a.project_id.as_deref() == Some(project.id.as_str())
         })
         .expect("profile bundle asset");
-    let clean_plan = make_plan(&snap, &[asset.id.clone()], &root);
+    let clean_plan = make_plan(&snap, std::slice::from_ref(&asset.id), &root);
     let clean_report = execute(&snap, &clean_plan, &root, &repo);
     assert_eq!(
         clean_report.status,

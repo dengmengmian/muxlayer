@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::accounting::summarize_dir;
+use crate::accounting::{summarize_dir, summarize_dir_cancellable};
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{display_path, path_within_roots};
@@ -125,10 +125,20 @@ fn sanitized_tool_env(env: &HashMap<String, String>) -> Vec<(OsString, OsString)
         "GOENV",
         "CARGO_HOME",
         "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
         "NPM_CONFIG_CACHE",
         "YARN_CACHE_FOLDER",
     ] {
         if let Some(value) = env.get(key) {
+            if key == "RUSTUP_TOOLCHAIN"
+                && (value.is_empty()
+                    || value.len() > 128
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+            {
+                continue;
+            }
             // Path-like variables must be absolute; relative values would
             // otherwise resolve against the probe/command working directory.
             let path_like = matches!(
@@ -202,7 +212,10 @@ fn sanitized_tool_env(env: &HashMap<String, String>) -> Vec<(OsString, OsString)
     out.push((OsString::from("YARN_ENABLE_TELEMETRY"), OsString::from("0")));
     out.push((OsString::from("UV_OFFLINE"), OsString::from("1")));
     out.push((OsString::from("UV_NO_PROGRESS"), OsString::from("1")));
-    if !map_has_key(env, "RUSTUP_TOOLCHAIN") {
+    if !out
+        .iter()
+        .any(|(k, _)| k == std::ffi::OsStr::new("RUSTUP_TOOLCHAIN"))
+    {
         if let Some(toolchain) = crate::rustmod::active_rustup_toolchain() {
             out.push((
                 OsString::from("RUSTUP_TOOLCHAIN"),
@@ -211,10 +224,6 @@ fn sanitized_tool_env(env: &HashMap<String, String>) -> Vec<(OsString, OsString)
         }
     }
     out
-}
-
-fn map_has_key(env: &HashMap<String, String>, key: &str) -> bool {
-    env.contains_key(key)
 }
 
 fn abs_map_path(map: &HashMap<String, String>, key: &str) -> Option<PathBuf> {
@@ -279,12 +288,9 @@ pub fn resolve_global_cache_env(
         )
         .and_then(|s| {
             let p = PathBuf::from(s.lines().next()?.trim());
-            if p.is_absolute() {
-                Some(p)
-            } else {
-                None
-            }
-        });
+            p.is_absolute().then_some(p)
+        })
+        .and_then(|p| valid_pnpm_store(&p, &home));
     }
     if let Some(ver) = run_probe(
         "yarn",
@@ -334,6 +340,10 @@ pub fn resolve_global_cache_env(
             resolved.go_cache = abs_map_path(&map, "GOCACHE")
                 .or_else(|| Some(home.join("Library/Caches/go-build")));
         }
+        resolved.go_cache = resolved
+            .go_cache
+            .take()
+            .and_then(|p| valid_go_build_cache(&p, &home));
         if resolved.go_mod_cache.is_none() {
             resolved.go_mod_cache =
                 abs_map_path(&map, "GOMODCACHE").or_else(|| Some(home.join("go/pkg/mod")));
@@ -362,6 +372,10 @@ pub fn resolve_global_cache_env(
         })
         .or_else(|| abs_map_path(&map, "PIP_CACHE_DIR"))
         .or_else(|| Some(home.join("Library/Caches/pip")));
+        resolved.pip_cache = resolved
+            .pip_cache
+            .take()
+            .and_then(|p| valid_pip_cache(&p, &home));
     }
     if let Some(ver) = run_probe(
         "uv",
@@ -402,6 +416,111 @@ fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|m| m.file_type().is_dir())
         .unwrap_or(false)
+}
+
+fn path_ancestor_of_home(canon: &Path, home: &Path) -> bool {
+    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    canon == Path::new("/") || canon == home || home.starts_with(canon)
+}
+
+fn cache_base_ok(path: &Path, home: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !is_real_dir(path) {
+        return None;
+    }
+    let canon = fs::canonicalize(path).ok()?;
+    if path_ancestor_of_home(&canon, home) {
+        return None;
+    }
+    Some(canon)
+}
+
+fn valid_go_build_cache(path: &Path, home: &Path) -> Option<PathBuf> {
+    let canon = cache_base_ok(path, home)?;
+    let readme = canon.join("README");
+    let meta = fs::symlink_metadata(&readme).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let text = fs::read(&readme).ok()?;
+    if !text.starts_with(b"This directory holds cached build artifacts from the Go build system.") {
+        return None;
+    }
+    Some(canon)
+}
+
+fn valid_pip_cache(path: &Path, home: &Path) -> Option<PathBuf> {
+    let canon = cache_base_ok(path, home)?;
+    let name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let name_ok =
+        name == "pip" || name == "pip-cache" || name.starts_with("pip-") || name.ends_with("-pip");
+    let under_known = {
+        let home_c = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        canon == home_c.join("Library/Caches/pip") || canon == home_c.join(".cache/pip")
+    };
+    if !(name_ok || under_known) {
+        return None;
+    }
+    let has_marker = ["http-v2", "http", "wheels", "selfcheck.json"]
+        .iter()
+        .any(|m| fs::symlink_metadata(canon.join(m)).is_ok());
+    if !has_marker {
+        return None;
+    }
+    Some(canon)
+}
+
+fn valid_pnpm_store(path: &Path, home: &Path) -> Option<PathBuf> {
+    // pnpm may report its default store path before it has been created on
+    // first use, so validate the path shape; existence/symlink checks happen
+    // at scan/execute time.
+    if !path.is_absolute() {
+        return None;
+    }
+    let normalized = crate::protection::lexical_normalize(path);
+    let has_pnpm = normalized
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("pnpm"));
+    let has_store = normalized.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("store")
+    });
+    if !has_pnpm || !has_store {
+        return None;
+    }
+    let home_norm = crate::protection::lexical_normalize(home);
+    if normalized == Path::new("/") || normalized == home_norm || home_norm.starts_with(&normalized)
+    {
+        return None;
+    }
+    match fs::symlink_metadata(&normalized) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return None;
+            }
+            let canon = fs::canonicalize(&normalized).ok()?;
+            if path_ancestor_of_home(&canon, home) {
+                return None;
+            }
+            Some(canon)
+        }
+        Err(_) => Some(normalized),
+    }
+}
+
+/// Only well-known cache locations (or directories positively identified as
+/// the tool's own cache by content markers/path shape) may be acted on by an
+/// official cleanup command. Arbitrary env-provided paths stay read-only.
+pub fn cache_path_allowed(action: &str, path: &Path, home: &Path) -> bool {
+    match action {
+        "go_clean_cache" | "go" => valid_go_build_cache(path, home).is_some(),
+        "pip_cache_purge" | "pip" => valid_pip_cache(path, home).is_some(),
+        "pnpm_store_prune" | "pnpm" => valid_pnpm_store(path, home).is_some(),
+        _ => false,
+    }
 }
 
 /// Global cache paths that may ever be deleted as tree snapshots (allow-list).
@@ -1265,6 +1384,19 @@ pub fn scan_global_caches(
     keep_days: u32,
     now_ms: i64,
 ) -> (Vec<GlobalCacheInfo>, Vec<AssetCandidate>) {
+    scan_global_caches_cancellable(env, policy, keep_days, now_ms, &|| false)
+}
+
+pub fn scan_global_caches_cancellable(
+    env: &GlobalCacheEnv,
+    policy: &ProtectionPolicy,
+    keep_days: u32,
+    now_ms: i64,
+    cancel: &dyn Fn() -> bool,
+) -> (Vec<GlobalCacheInfo>, Vec<AssetCandidate>) {
+    if cancel() {
+        return (Vec::new(), Vec::new());
+    }
     let mut infos: Vec<GlobalCacheInfo> = Vec::new();
     let mut assets: Vec<AssetCandidate> = Vec::new();
     let allowed_trees = allowlisted_global_tree_paths(env);
@@ -1325,10 +1457,18 @@ pub fn scan_global_caches(
 
     // pnpm content-addressable store: official `pnpm store prune`.
     if let Some(store) = &env.pnpm_store {
-        if env.pnpm_version.is_some() && store.is_dir() {
+        if env.pnpm_version.is_some()
+            && store.is_dir()
+            && cache_path_allowed("pnpm_store_prune", store, &env.home)
+            && policy.is_protected(store).is_none()
+            && !policy.is_excluded(store)
+        {
             let canon = fs::canonicalize(store).unwrap_or_else(|_| store.clone());
             let id = format!("gc:pnpm:store:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir(&canon, &|_| false);
+            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            if cancel() || summary.error.as_deref() == Some("已取消") {
+                return (Vec::new(), Vec::new());
+            }
             let asset = global_asset(
                 env,
                 &id,
@@ -1428,7 +1568,10 @@ pub fn scan_global_caches(
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
                     let canon = fs::canonicalize(&dir).unwrap_or(dir);
-                    let summary = summarize_dir(&canon, &|_| false);
+                    let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+                    if cancel() || summary.error.as_deref() == Some("已取消") {
+                        return (Vec::new(), Vec::new());
+                    }
                     let id = format!(
                         "gc:pnpm:store-sibling:{}",
                         fnv(display_path(&canon).as_bytes())
@@ -1501,10 +1644,18 @@ pub fn scan_global_caches(
 
     // Go build cache: official `go clean -cache`, isolated by GOCACHE in tests.
     if let Some(go_build) = &env.go_cache {
-        if env.go_version.is_some() && go_build.is_dir() {
+        if env.go_version.is_some()
+            && go_build.is_dir()
+            && cache_path_allowed("go_clean_cache", go_build, &env.home)
+            && policy.is_protected(go_build).is_none()
+            && !policy.is_excluded(go_build)
+        {
             let canon = fs::canonicalize(go_build).unwrap_or_else(|_| go_build.clone());
             let id = format!("gc:go:build:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir(&canon, &|_| false);
+            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            if cancel() || summary.error.as_deref() == Some("已取消") {
+                return (Vec::new(), Vec::new());
+            }
             let mut asset = global_asset(
                 env,
                 &id,
@@ -1606,10 +1757,18 @@ pub fn scan_global_caches(
 
     // pip cache: official `pip cache purge` when pip and path are verified.
     if let Some(pip) = &env.pip_cache {
-        if env.pip_version.is_some() && pip.is_dir() {
+        if env.pip_version.is_some()
+            && pip.is_dir()
+            && cache_path_allowed("pip_cache_purge", pip, &env.home)
+            && policy.is_protected(pip).is_none()
+            && !policy.is_excluded(pip)
+        {
             let canon = fs::canonicalize(pip).unwrap_or_else(|_| pip.clone());
             let id = format!("gc:pip:cache:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir(&canon, &|_| false);
+            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            if cancel() || summary.error.as_deref() == Some("已取消") {
+                return (Vec::new(), Vec::new());
+            }
             let mut asset = global_asset(
                 env,
                 &id,
@@ -1851,6 +2010,9 @@ pub fn scan_global_caches(
         }
     }
 
+    if cancel() {
+        return (Vec::new(), Vec::new());
+    }
     (infos, assets)
 }
 
@@ -1875,6 +2037,9 @@ pub fn validate_command_path(
     }
     if !canon.is_dir() {
         return Err("缓存目录不存在".to_string());
+    }
+    if !cache_path_allowed(action, &canon, &live.home) {
+        return Err("缓存目录不在允许的官方缓存路径范围内".to_string());
     }
     Ok(())
 }

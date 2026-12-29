@@ -182,17 +182,166 @@ function wt(over: Partial<WorktreeInfo>): WorktreeInfo {
 
 describe("worktreeRemovableState (legacy snapshot fallback)", () => {
   it("maps exclusive primary states consistently with the backend model", () => {
-    expect(worktreeRemovableState(wt({ isMain: true, removableState: undefined }))).toBe("not_applicable");
-    expect(worktreeRemovableState(wt({ removableState: undefined }))).toBe("removable");
-    expect(worktreeRemovableState(wt({ outsideRoots: true, removableState: undefined }))).toBe("inaccessible");
-    expect(worktreeRemovableState(wt({ prunable: true, removableState: undefined }))).toBe("prunable");
-    expect(worktreeRemovableState(wt({ dirtyCount: 1, removableState: undefined }))).toBe("blocked");
-    expect(worktreeRemovableState(wt({ detached: true, branch: null, branchFull: null, integration: "unknown", removableState: undefined }))).toBe("needs_review");
-    expect(worktreeRemovableState(wt({ integration: "unknown", removableState: undefined }))).toBe("needs_review");
-    expect(worktreeRemovableState(wt({ integration: "unmerged", removableState: undefined }))).toBe("blocked");
-    expect(worktreeRemovableState(wt({ ignoredUnknownCount: 2, buildCandidates: 1, removableState: undefined }))).toBe("pre_clean");
-    expect(worktreeRemovableState(wt({ ignoredUnknownCount: 2, buildCandidates: 0, removableState: undefined }))).toBe("blocked");
+    expect(
+      worktreeRemovableState(wt({ isMain: true, removableState: undefined }))
+    ).toBe("not_applicable");
+    expect(worktreeRemovableState(wt({ removableState: undefined }))).toBe(
+      "removable"
+    );
+    expect(
+      worktreeRemovableState(
+        wt({ outsideRoots: true, removableState: undefined })
+      )
+    ).toBe("inaccessible");
+    expect(
+      worktreeRemovableState(wt({ prunable: true, removableState: undefined }))
+    ).toBe("prunable");
+    expect(
+      worktreeRemovableState(wt({ dirtyCount: 1, removableState: undefined }))
+    ).toBe("blocked");
+    expect(
+      worktreeRemovableState(
+        wt({
+          detached: true,
+          branch: null,
+          branchFull: null,
+          integration: "unknown",
+          removableState: undefined,
+        })
+      )
+    ).toBe("needs_review");
+    expect(
+      worktreeRemovableState(
+        wt({ integration: "unknown", removableState: undefined })
+      )
+    ).toBe("needs_review");
+    expect(
+      worktreeRemovableState(
+        wt({ integration: "unmerged", removableState: undefined })
+      )
+    ).toBe("blocked");
+    expect(
+      worktreeRemovableState(
+        wt({
+          ignoredUnknownCount: 2,
+          buildCandidates: 1,
+          removableState: undefined,
+        })
+      )
+    ).toBe("pre_clean");
+    expect(
+      worktreeRemovableState(
+        wt({
+          ignoredUnknownCount: 2,
+          buildCandidates: 0,
+          removableState: undefined,
+        })
+      )
+    ).toBe("blocked");
     // Backend-provided state always wins.
-    expect(worktreeRemovableState(wt({ removableState: "pre_clean" }))).toBe("pre_clean");
+    expect(worktreeRemovableState(wt({ removableState: "pre_clean" }))).toBe(
+      "pre_clean"
+    );
+  });
+});
+
+describe("candidateIdsForProject parity (F05)", () => {
+  it("includes cleanable profile/unit rows and project-scope assets", () => {
+    const base = project({
+      manifestPath: "/tmp/demo/Cargo.toml",
+      workspaceRoot: "/tmp/demo",
+      targetDir: "/tmp/demo/target",
+      buildDir: "/tmp/demo/target",
+      sameDir: true,
+      shared: false,
+      outsideAuthorized: false,
+      buildState: "idle",
+      buildStateReasons: [],
+      cargoVersion: "1.95.0",
+      cargoVersionVerified: true,
+      error: null,
+      cleanableBytes: 2048,
+      cleanableCount: 2,
+      profileCleanableBytes: 1024,
+      profileCleanableCount: 1,
+      standardCleanableBytes: 0,
+      standardCleanableCount: 0,
+      customDir: false,
+      profiles: [
+        {
+          dir: "/tmp/demo/target/debug",
+          label: "debug",
+          triple: null,
+          lockPath: "/tmp/demo/target/debug/.cargo-lock",
+          targetLockPath: null,
+          buildState: "idle",
+          buildStateReasons: [],
+          incrementalBytes: 0,
+          fingerprintBytes: 1024,
+          depsBytes: 0,
+          buildBytes: 0,
+          docBytes: 0,
+          examplesBytes: 0,
+          binaryBytes: 0,
+          unknownBytes: 0,
+          cleanableBytes: 1024,
+          cleanableCount: 1,
+          rows: [
+            {
+              id: "pf1-row",
+              candidateId: "pf1",
+              kind: "profile_artifacts",
+              name: "deps + fingerprint + build",
+              path: "/tmp/demo/target/debug",
+              profile: "debug",
+              triple: null,
+              status: "cleanable",
+              allocatedBytes: 1024,
+              reclaimableBytes: 1024,
+              sharedHardlinkBytes: 0,
+              logicalBytes: 1024,
+              files: 5,
+              newestMtimeMs: 1,
+              reasons: [],
+              defaultSelected: true,
+              cleanupMode: "full",
+              requiresRebuild: true,
+            },
+          ],
+        },
+      ],
+    });
+    const withAsset = {
+      ...base,
+      assets: [
+        {
+          id: "a1",
+          projectId: "p1",
+          projectName: "demo",
+          root: "/tmp/demo",
+          ecosystem: "node",
+          kind: "node_modules",
+          scope: "project" as const,
+          displayName: "node_modules",
+          path: "/tmp/demo/node_modules",
+          allocatedBytes: 1024,
+          reclaimableBytes: 1024,
+          sharedHardlinkBytes: 0,
+          files: 3,
+          newestMtimeMs: 1,
+          cleanable: true,
+          reasons: [],
+          defaultSelected: false,
+          requiresRebuild: false,
+          requiresReinstall: true,
+          requiresNetwork: true,
+          risk: "medium" as const,
+          recovery: "",
+          evidence: [],
+          commandAction: null,
+        },
+      ],
+    };
+    expect(candidateIdsForProject(withAsset)).toEqual(["pf1", "a1"]);
   });
 });

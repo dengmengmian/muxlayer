@@ -22,6 +22,8 @@ interface DialogProps {
   wide?: boolean;
   /// 正在提交时不允许用 ESC / 遮罩关掉，避免不知道结果。
   locked?: boolean;
+  /// 状态切换时重设焦点（例如确认 → 运行 → 结果）。
+  focusKey?: string | number;
 }
 
 export function Dialog({ open, ...rest }: DialogProps) {
@@ -36,9 +38,13 @@ function DialogBody({
   footer,
   wide,
   locked = false,
+  focusKey,
 }: Omit<DialogProps, "open">) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(false);
+  const lastFocusKey = useRef<string | number | undefined>(undefined);
   const close = () => {
     if (!locked) onClose();
   };
@@ -46,15 +52,69 @@ function DialogBody({
 
   useEffect(() => {
     const node = ref.current;
-    if (!node || node.contains(document.activeElement)) return;
-    const target = node.querySelector<HTMLElement>(
-      "[data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled])"
+    if (!node) return;
+    const firstRun = !mountedRef.current;
+    const keyChanged = lastFocusKey.current !== focusKey;
+    mountedRef.current = true;
+    lastFocusKey.current = focusKey;
+    if (!firstRun && !keyChanged) return;
+    if (
+      firstRun &&
+      node.contains(document.activeElement) &&
+      document.activeElement !== node
+    )
+      return;
+    const preferred = node.querySelector<HTMLElement>(
+      "[data-autofocus]:not([disabled])"
     );
-    (target ?? node).focus();
+    const fallback = firstRun
+      ? node.querySelector<HTMLElement>(
+          "input:not([disabled]), textarea:not([disabled]), select:not([disabled])"
+        )
+      : null;
+    (preferred ?? fallback ?? node).focus();
+  }, [focusKey]);
+
+  // Mark everything behind the dialog inert so Tab cannot escape into the
+  // background even when the active element is outside the dialog. Layout
+  // cleanup restores inert before passive focus-restoration runs on unmount.
+  useLayoutEffect(() => {
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    const hidden: { el: HTMLElement; inert: boolean; hadAttr: boolean }[] = [];
+    for (const child of Array.from(document.body.children)) {
+      if (
+        child === overlay ||
+        child.contains(overlay) ||
+        !(child instanceof HTMLElement) ||
+        child.tagName === "SCRIPT" ||
+        child.tagName === "STYLE"
+      )
+        continue;
+      const el = child as HTMLElement & { inert?: boolean };
+      hidden.push({
+        el,
+        inert: Boolean(el.inert),
+        hadAttr: el.hasAttribute("inert"),
+      });
+      el.inert = true;
+      el.setAttribute("inert", "");
+    }
+    return () => {
+      for (const item of hidden) {
+        (item.el as HTMLElement & { inert?: boolean }).inert = item.inert;
+        if (item.hadAttr) item.el.setAttribute("inert", "");
+        else item.el.removeAttribute("inert");
+      }
+    };
   }, []);
 
   return createPortal(
-    <div className="fixed inset-0 z-[130] flex items-start justify-center px-4 pb-4 pt-[9vh]">
+    <div
+      ref={overlayRef}
+      data-dialog-overlay="true"
+      className="fixed inset-0 z-[130] flex items-start justify-center px-4 pb-4 pt-[9vh]"
+    >
       <div className="absolute inset-0 bg-shade" onClick={close} />
       <div
         ref={ref}

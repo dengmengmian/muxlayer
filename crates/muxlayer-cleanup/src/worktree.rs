@@ -45,7 +45,139 @@ fn git_env() -> Vec<(OsString, OsString)> {
         OsString::from("GIT_PROTOCOL_FROM_USER"),
         OsString::from("0"),
     ));
+    // Never load user/system Git config or system attributes: repository-owned
+    // filter/fsmonitor/external programs must not be executed by read-only
+    // probes. Repository-local filters are additionally neutralised below.
+    env.push((
+        OsString::from("GIT_CONFIG_GLOBAL"),
+        OsString::from("/dev/null"),
+    ));
+    env.push((OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")));
+    env.push((OsString::from("GIT_ATTR_NOSYSTEM"), OsString::from("1")));
     env
+}
+
+fn resolve_config_path(base: &Path, value: &str) -> PathBuf {
+    let p = Path::new(value.trim());
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    }
+}
+
+fn worktree_config_paths(cwd: &Path) -> Vec<PathBuf> {
+    let dotgit = cwd.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&dotgit) else {
+        return Vec::new();
+    };
+    let (git_dir, common_dir) = if meta.file_type().is_dir() {
+        (dotgit.clone(), dotgit)
+    } else if meta.file_type().is_file() {
+        let Ok(text) = fs::read_to_string(&dotgit) else {
+            return Vec::new();
+        };
+        if text.len() > 4096 {
+            return Vec::new();
+        }
+        let Some(gitdir) = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("gitdir:").map(|s| s.trim()))
+        else {
+            return Vec::new();
+        };
+        let resolved = resolve_config_path(cwd, gitdir);
+        let canonical = crate::rustmod::canon_path(&resolved);
+        let mut common = canonical.clone();
+        if let Ok(rel) = fs::read_to_string(canonical.join("commondir")) {
+            if rel.len() <= 4096 {
+                if let Some(line) = rel.lines().next() {
+                    common = crate::rustmod::canon_path(&resolve_config_path(&canonical, line));
+                }
+            }
+        }
+        (canonical, common)
+    } else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let gd_config = git_dir.join("config");
+    if gd_config.is_file() {
+        out.push(gd_config);
+    }
+    let common_config = common_dir.join("config");
+    if common_config.is_file() && !out.contains(&common_config) {
+        out.push(common_config);
+    }
+    out
+}
+
+fn parse_config_section(inner: &str) -> (String, String) {
+    let inner = inner.trim();
+    if let Some(quote) = inner.find('"') {
+        let sec = inner[..quote].trim().to_string();
+        let sub = inner[quote + 1..].trim().trim_end_matches('"').to_string();
+        return (sec, sub);
+    }
+    if let Some((a, b)) = inner.split_once('.') {
+        return (a.trim().to_string(), b.trim().to_string());
+    }
+    (inner.to_string(), String::new())
+}
+
+fn collect_filter_names(
+    path: &Path,
+    out: &mut std::collections::BTreeSet<String>,
+    depth: usize,
+    budget: &mut usize,
+) {
+    if depth > 4 || *budget == 0 || out.len() >= 64 {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+        return;
+    }
+    *budget -= 1;
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let mut in_include = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let (sec, sub) = parse_config_section(&line[1..line.len() - 1]);
+            in_include =
+                sec.eq_ignore_ascii_case("include") || sec.eq_ignore_ascii_case("includeif");
+            if sec.eq_ignore_ascii_case("filter") && !sub.is_empty() && sub.len() <= 128 {
+                out.insert(sub);
+            }
+            continue;
+        }
+        if in_include {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("path") {
+                let inc = resolve_config_path(path.parent().unwrap_or(path), value);
+                collect_filter_names(&inc, out, depth + 1, budget);
+            }
+        }
+    }
+}
+
+fn local_filter_driver_names(cwd: &Path) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut budget = 32usize;
+    for cfg in worktree_config_paths(cwd) {
+        collect_filter_names(&cfg, &mut names, 0, &mut budget);
+    }
+    names.into_iter().collect()
 }
 
 fn run_git_c(
@@ -54,7 +186,21 @@ fn run_git_c(
     timeout_ms: u64,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> CmdOutput {
-    let mut full: Vec<OsString> = vec![
+    let mut full: Vec<OsString> = Vec::new();
+    if let Some(cwd) = cwd {
+        for name in local_filter_driver_names(cwd) {
+            for (key, value) in [
+                (format!("filter.{name}.clean"), "cat"),
+                (format!("filter.{name}.smudge"), "cat"),
+                (format!("filter.{name}.process"), ""),
+                (format!("filter.{name}.required"), "false"),
+            ] {
+                full.push(OsString::from("-c"));
+                full.push(OsString::from(format!("{key}={value}")));
+            }
+        }
+    }
+    full.extend([
         OsString::from("-c"),
         OsString::from("core.fsmonitor=false"),
         OsString::from("-c"),
@@ -69,7 +215,7 @@ fn run_git_c(
         OsString::from("maintenance.auto=false"),
         OsString::from("-c"),
         OsString::from("core.pager=cat"),
-    ];
+    ]);
     full.extend(args.iter().map(OsString::from));
     crate::proc::run_command_cancellable(
         std::ffi::OsStr::new("/usr/bin/git"),
@@ -168,6 +314,7 @@ pub struct RawWorktree {
     pub active_agent: String,
     pub active_state: String,
     pub protected_reasons: Vec<String>,
+    pub has_submodule: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -730,6 +877,34 @@ pub fn discover_worktrees(
                     active_state.1
                 ));
             }
+            let mut has_submodule = false;
+            if accessible && !is_main {
+                if fs::symlink_metadata(path.join(".gitmodules")).is_ok() {
+                    has_submodule = true;
+                } else {
+                    let ls_out = run_git_c(
+                        &["ls-files", "--stage", "-z"],
+                        Some(&path),
+                        GIT_TIMEOUT_MS,
+                        Some(cancel),
+                    );
+                    if ls_out.ok() {
+                        has_submodule = ls_out
+                            .stdout
+                            .split(|&b| b == 0)
+                            .any(|rec| rec.starts_with(b"160000 "));
+                    } else if ls_out.truncated || ls_out.timed_out || ls_out.spawn_error.is_some() {
+                        protected_reasons.push("无法确认工作树是否包含 Git submodule".to_string());
+                        has_submodule = true;
+                    }
+                }
+                if has_submodule {
+                    protected_reasons.push(
+                        "包含 Git submodule；其内部未跟踪/ignored 内容无法通过顶层状态确认，禁止自动移除"
+                            .to_string(),
+                    );
+                }
+            }
             let mut status_unknown = false;
             let mut status = StatusSummary {
                 dirty: 0,
@@ -846,6 +1021,7 @@ pub fn discover_worktrees(
                 active_agent: active_state.1.clone(),
                 active_state: active_state.0.clone(),
                 protected_reasons,
+                has_submodule,
             });
         }
         // main worktree first, then deterministic path order
@@ -1169,6 +1345,11 @@ pub fn attach_worktrees(
                 .as_ref()
                 .and_then(|id| regen_roots_by_project.get(id))
                 .unwrap_or(&empty_regens);
+            let verified_regen_roots: Vec<String> = regen_roots
+                .iter()
+                .filter(|r| r.starts_with(&raw.path))
+                .map(|r| crate::rustmod::display_path(r))
+                .collect();
             let classified = classify_ignored(&raw.path, &raw.ignored_items, regen_roots);
             let mut ignored_entries = classified.entries;
             ignored_entries.extend(raw.untracked_protected.clone());
@@ -1329,6 +1510,8 @@ pub fn attach_worktrees(
                 protected_reasons,
                 is_rust,
                 removable_state: String::new(),
+                has_submodule: raw.has_submodule,
+                verified_regen_roots,
             });
         }
     }
@@ -1349,6 +1532,6 @@ pub(crate) fn raw_id(repository_id: &str, path: &Path) -> String {
     let mut bytes: Vec<u8> = Vec::with_capacity(repository_id.len() + 1 + path_bytes.len());
     bytes.extend_from_slice(repository_id.as_bytes());
     bytes.push(b'|');
-    bytes.extend_from_slice(&path_bytes);
+    bytes.extend_from_slice(path_bytes);
     stable_id("d", &bytes)
 }

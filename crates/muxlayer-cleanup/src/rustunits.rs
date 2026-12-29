@@ -49,6 +49,10 @@ pub struct ProfileUnitBuild {
     pub residual_unknown_files: u64,
     pub residual_protected_bytes: u64,
     pub residual_protected_files: u64,
+    /// Top-level entries in deps/.fingerprint/build that were neither
+    /// attributed to a verified unit nor otherwise accounted (including empty
+    /// directories). Zero only when every entry has verified ownership.
+    pub residual_entries: u64,
     pub reasons: Vec<String>,
 }
 
@@ -226,7 +230,7 @@ fn parse_fp_bare(bare: &str) -> Option<FpParsed> {
     })
 }
 
-fn parse_fp_units(fp_snapshot: &TreeSnapshot) -> Vec<FpUnit> {
+fn parse_fp_units(fp_dir: &Path, fp_snapshot: &TreeSnapshot) -> Vec<FpUnit> {
     let mut children: BTreeMap<&str, Vec<&TreeEntry>> = BTreeMap::new();
     let mut top: Vec<&TreeEntry> = Vec::new();
     for e in &fp_snapshot.entries {
@@ -283,6 +287,15 @@ fn parse_fp_units(fp_snapshot: &TreeSnapshot) -> Vec<FpUnit> {
                 Some(x) => (x, true),
                 None => (sub, false),
             };
+            if is_json {
+                // A fingerprint JSON must be a real Cargo fingerprint document;
+                // a truncated/crafted placeholder is not valid ownership evidence.
+                let json_path = fp_dir.join(&name).join(sub);
+                if !validate_fp_json(&json_path, c, !core.starts_with("dep-")) {
+                    problem = Some(format!("指纹 JSON 内容无效 {sub}"));
+                    break;
+                }
+            }
             let is_dep = core.starts_with("dep-");
             let bare = core.strip_prefix("dep-").unwrap_or(core);
             let Some(parsed) = parse_fp_bare(bare) else {
@@ -492,7 +505,238 @@ fn is_relocatable_object_header(head: &[u8]) -> bool {
     }
 }
 
-fn validate_cgu_object(path: &Path, entry: &TreeEntry, cgu: &str, workspace_root: &str) -> bool {
+/// Word-at-a-time first-byte search. The SWAR zero-byte probe is used only
+/// as a fast skip: when it fires we fall back to a byte scan from the same
+/// index, so false positives never change the result.
+fn find_byte(haystack: &[u8], needle: u8) -> Option<usize> {
+    let mut i = 0usize;
+    let repeated = (needle as u64).wrapping_mul(0x0101_0101_0101_0101);
+    while i + 8 <= haystack.len() {
+        let mut arr = [0u8; 8];
+        arr.copy_from_slice(&haystack[i..i + 8]);
+        let x = u64::from_le_bytes(arr) ^ repeated;
+        let has_zero = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+        if has_zero != 0 {
+            break;
+        }
+        i += 8;
+    }
+    while i < haystack.len() {
+        if haystack[i] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut start = 0usize;
+    while start <= last_start {
+        let Some(pos) = find_byte(&haystack[start..=last_start], first) else {
+            return false;
+        };
+        let idx = start + pos;
+        if &haystack[idx..idx + needle.len()] == needle {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn fill_buffer(file: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+fn lock_identity_matches_meta(entry: &TreeEntry, meta: &fs::Metadata) -> bool {
+    meta.file_type().is_file()
+        && meta.dev() == entry.dev
+        && meta.ino() == entry.ino
+        && meta.len() == entry.size
+        && mtime_ns_of(meta) == entry.mtime_ns
+}
+
+fn stat_matches_entry(path: &Path, entry: &TreeEntry) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    lock_identity_matches_meta(entry, &meta)
+}
+
+/// Open `path`, verify the opened descriptor is the exact snapshotted inode,
+/// read at most `max_read` bytes, and re-verify the path still references the
+/// same inode/mtime/size afterwards.
+fn read_verified_prefix(
+    path: &Path,
+    entry: &TreeEntry,
+    max_read: usize,
+) -> Option<(Vec<u8>, fs::File)> {
+    use std::io::Read;
+    if !stat_matches_entry(path, entry) {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !lock_identity_matches_meta(entry, &meta) {
+        return None;
+    }
+    let want = usize::try_from(entry.size).ok()?.min(max_read);
+    let mut buf = vec![0u8; want.max(1).min(max_read.max(1))];
+    let mut filled = 0usize;
+    while filled < want {
+        match file.read(&mut buf[filled..want]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    buf.truncate(filled);
+    if filled < want {
+        return None;
+    }
+    if !stat_matches_entry(path, entry) {
+        return None;
+    }
+    Some((buf, file))
+}
+
+fn validate_fp_json(path: &Path, entry: &TreeEntry, require_keys: bool) -> bool {
+    use std::io::Read;
+    if entry.size == 0 || entry.size > 4 * 1024 * 1024 || !stat_matches_entry(path, entry) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !lock_identity_matches_meta(entry, &meta) {
+        return false;
+    }
+    let mut data = Vec::with_capacity(entry.size as usize);
+    if file.read_to_end(&mut data).is_err() || data.len() as u64 != entry.size {
+        return false;
+    }
+    if !stat_matches_entry(path, entry) {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if !require_keys {
+        return !obj.is_empty();
+    }
+    // Cargo fingerprint JSON documents (round-trip deps) carry these fields
+    // across the verified Cargo 1.90/1.94/1.95/1.98 versions.
+    obj.get("rustc")
+        .map(|v| v.is_i64() || v.is_u64())
+        .unwrap_or(false)
+        && obj.get("features").map(|v| v.is_string()).unwrap_or(false)
+        && obj
+            .get("target")
+            .map(|v| v.is_i64() || v.is_u64())
+            .unwrap_or(false)
+        && obj
+            .get("profile")
+            .map(|v| v.is_i64() || v.is_u64())
+            .unwrap_or(false)
+        && obj
+            .get("path")
+            .map(|v| v.is_i64() || v.is_u64())
+            .unwrap_or(false)
+}
+
+fn macho_filetype(head: &[u8]) -> Option<u32> {
+    if head.len() < 16 {
+        return None;
+    }
+    let magic = [head[0], head[1], head[2], head[3]];
+    match magic {
+        [0xcf, 0xfa, 0xed, 0xfe] | [0xce, 0xfa, 0xed, 0xfe] => {
+            Some(u32::from_le_bytes([head[12], head[13], head[14], head[15]]))
+        }
+        [0xfe, 0xed, 0xfa, 0xcf] | [0xfe, 0xed, 0xfa, 0xce] => {
+            Some(u32::from_be_bytes([head[12], head[13], head[14], head[15]]))
+        }
+        _ => None,
+    }
+}
+
+fn elf_etype(head: &[u8]) -> Option<u16> {
+    if head.len() < 18 || head[0..4] != [0x7f, 0x45, 0x4c, 0x46] {
+        return None;
+    }
+    if head[5] == 1 {
+        Some(u16::from_le_bytes([head[16], head[17]]))
+    } else if head[5] == 2 {
+        Some(u16::from_be_bytes([head[16], head[17]]))
+    } else {
+        None
+    }
+}
+
+/// Content-format check for hashed deps artifacts. Name+hash matching alone is
+/// not sufficient: user files that reuse a valid Cargo artifact name (or a
+/// hardlink to external data) must not be attributed.
+fn artifact_content_matches(path: &Path, entry: &TreeEntry, suffix: &str) -> bool {
+    if entry.kind != "file" {
+        return false;
+    }
+    let max_read = if suffix == ".d" { 8192 } else { 64 };
+    let Some((head, _file)) = read_verified_prefix(path, entry, max_read) else {
+        return false;
+    };
+    match suffix {
+        "" => macho_filetype(&head) == Some(2) || matches!(elf_etype(&head), Some(2 | 3)),
+        ".dylib" | ".so" => {
+            matches!(macho_filetype(&head), Some(6 | 8)) || elf_etype(&head) == Some(3)
+        }
+        ".rlib" | ".a" => head.starts_with(b"!<arch>\n") || head.starts_with(b"!<thin>\n"),
+        ".rmeta" => head.len() >= 8 && head.starts_with(b"rust"),
+        ".d" => {
+            // Cargo dep-info: first line is `<absolute target path>: <sources>`.
+            let first_line_end = head.iter().position(|&b| b == b'\n').unwrap_or(head.len());
+            let first = &head[..first_line_end];
+            !first.is_empty()
+                && first[0] == b'/'
+                && first.windows(2).any(|w| w == b": ")
+                && head.windows(3).any(|w| w == b".rs")
+        }
+        _ => false,
+    }
+}
+
+fn validate_cgu_object(
+    path: &Path,
+    entry: &TreeEntry,
+    cgu: &str,
+    workspace_root: &str,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -503,25 +747,80 @@ fn validate_cgu_object(path: &Path, entry: &TreeEntry, cgu: &str, workspace_root
     {
         return false;
     }
-    if entry.size == 0 || entry.size > 512 * 1024 * 1024 {
+    if entry.size == 0 {
         return false;
     }
     let ws = workspace_root.as_bytes();
     if ws.len() < 2 {
         return false;
     }
-    let Ok(data) = fs::read(path) else {
-        return false;
-    };
-    if data.len() as u64 != entry.size || !is_relocatable_object_header(&data) {
-        return false;
-    }
     let marker = format!("@/{cgu}");
     let mb = marker.as_bytes();
-    if !data.windows(mb.len()).any(|w| w == mb) {
+    if mb.is_empty() {
         return false;
     }
-    if !data.windows(ws.len()).any(|w| w == ws) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    // Re-check on the opened descriptor so a path swap between lstat/open cannot
+    // feed bytes from a different file into validation.
+    let Ok(fmeta) = file.metadata() else {
+        return false;
+    };
+    if fmeta.dev() != entry.dev || fmeta.ino() != entry.ino || fmeta.len() != entry.size {
+        return false;
+    }
+    // Bounded streaming scan: at most one chunk (+ pattern overlap) in memory.
+    // The overlap preserves matches that straddle a chunk boundary.
+    const CHUNK: usize = 256 * 1024;
+    let overlap = mb.len().max(ws.len()).saturating_sub(1);
+    let mut buf = vec![0u8; CHUNK + overlap];
+    let mut carry = 0usize;
+    let mut header_checked = false;
+    let mut found_marker = false;
+    let mut found_ws = false;
+    let mut total_read = 0u64;
+    let mut reached_eof = false;
+    loop {
+        if cancel.map(|f| f()).unwrap_or(false) {
+            return false;
+        }
+        let n = match fill_buffer(&mut file, &mut buf[carry..]) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if n == 0 {
+            reached_eof = true;
+            break;
+        }
+        total_read += n as u64;
+        let filled = carry + n;
+        let slice = &buf[..filled];
+        if !header_checked {
+            if !is_relocatable_object_header(slice) {
+                return false;
+            }
+            header_checked = true;
+        }
+        if !found_marker && contains_subslice(slice, mb) {
+            found_marker = true;
+        }
+        if !found_ws && contains_subslice(slice, ws) {
+            found_ws = true;
+        }
+        if found_marker && found_ws {
+            break;
+        }
+        let keep = overlap.min(filled);
+        if keep > 0 {
+            buf.copy_within(filled - keep..filled, 0);
+        }
+        carry = keep;
+    }
+    if !header_checked || !found_marker || !found_ws {
+        return false;
+    }
+    if reached_eof && total_read != entry.size {
         return false;
     }
     let Ok(meta2) = fs::symlink_metadata(path) else {
@@ -565,7 +864,11 @@ fn is_valid_object_header(path: &Path, entry: &TreeEntry) -> bool {
 // subtree validation helpers
 // ---------------------------------------------------------------------------
 
-fn validate_dsym_subtree(top_name: &str, descendants: &[&TreeEntry]) -> Result<(), String> {
+fn validate_dsym_subtree(
+    root_dir: &Path,
+    top_name: &str,
+    descendants: &[&TreeEntry],
+) -> Result<(), String> {
     let stem = top_name
         .strip_suffix(".dSYM")
         .ok_or_else(|| "目录名不是 .dSYM".to_string())?;
@@ -574,6 +877,9 @@ fn validate_dsym_subtree(top_name: &str, descendants: &[&TreeEntry]) -> Result<(
     let mut saw_resources = false;
     let mut saw_dwarf_dir = false;
     let mut saw_dwarf_file = false;
+    let mut plist_entry: Option<&TreeEntry> = None;
+    let mut dwarf_entry: Option<&TreeEntry> = None;
+    let mut reloc_entries: Vec<&TreeEntry> = Vec::new();
     let dwarf_rel = format!("{top_name}/Contents/Resources/DWARF/{stem}");
     for e in descendants {
         let Some(sub) = e.rel_path.strip_prefix(top_name) else {
@@ -582,10 +888,16 @@ fn validate_dsym_subtree(top_name: &str, descendants: &[&TreeEntry]) -> Result<(
         let sub = sub.trim_start_matches('/');
         match (e.kind.as_str(), sub) {
             ("dir", "Contents") => saw_contents = true,
-            ("file", "Contents/Info.plist") => saw_plist = true,
+            ("file", "Contents/Info.plist") => {
+                saw_plist = true;
+                plist_entry = Some(e);
+            }
             ("dir", "Contents/Resources") => saw_resources = true,
             ("dir", "Contents/Resources/DWARF") => saw_dwarf_dir = true,
-            ("file", _) if e.rel_path == dwarf_rel => saw_dwarf_file = true,
+            ("file", _) if e.rel_path == dwarf_rel => {
+                saw_dwarf_file = true;
+                dwarf_entry = Some(e);
+            }
             ("dir", "Contents/Resources/Relocations") => {}
             ("dir", p)
                 if p.starts_with("Contents/Resources/Relocations/")
@@ -601,15 +913,53 @@ fn validate_dsym_subtree(top_name: &str, descendants: &[&TreeEntry]) -> Result<(
                 {
                     return Err(format!("无法识别的 dSYM 重定位文件 {p}"));
                 }
+                reloc_entries.push(e);
             }
             (kind, p) => return Err(format!("dSYM 中出现未识别内容 {p}（{kind}）")),
         }
     }
-    if saw_contents && saw_plist && saw_resources && saw_dwarf_dir && saw_dwarf_file {
-        Ok(())
-    } else {
-        Err("dSYM 结构不完整".to_string())
+    if !(saw_contents && saw_plist && saw_resources && saw_dwarf_dir && saw_dwarf_file) {
+        return Err("dSYM 结构不完整".to_string());
     }
+    let Some(plist) = plist_entry else {
+        return Err("dSYM 缺少 Info.plist".to_string());
+    };
+    let Some((plist_head, _)) = read_verified_prefix(&root_dir.join(&plist.rel_path), plist, 64)
+    else {
+        return Err("dSYM Info.plist 无法读取或身份已变化".to_string());
+    };
+    let plist_trim: &[u8] = {
+        let start = plist_head
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(plist_head.len());
+        &plist_head[start..]
+    };
+    if !(plist_trim.starts_with(b"<?xml") || plist_trim.starts_with(b"bplist")) {
+        return Err("dSYM Info.plist 内容不是 plist".to_string());
+    }
+    let Some(dwarf) = dwarf_entry else {
+        return Err("dSYM 缺少 DWARF 文件".to_string());
+    };
+    let Some((dwarf_head, _)) = read_verified_prefix(&root_dir.join(&dwarf.rel_path), dwarf, 32)
+    else {
+        return Err("dSYM DWARF 文件无法读取或身份已变化".to_string());
+    };
+    if macho_filetype(&dwarf_head) != Some(10) {
+        return Err("dSYM DWARF 文件不是 Mach-O dSYM 文件".to_string());
+    }
+    for reloc in reloc_entries {
+        let Some((head, _)) = read_verified_prefix(&root_dir.join(&reloc.rel_path), reloc, 512)
+        else {
+            return Err("dSYM 重定位文件无法读取或身份已变化".to_string());
+        };
+        let text = String::from_utf8_lossy(&head);
+        let trimmed = text.trim_start();
+        if !trimmed.starts_with("---") || !trimmed.contains("triple") {
+            return Err("dSYM 重定位文件内容无效".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn norm_path_components(path: &Path) -> Option<Vec<OsString>> {
@@ -641,7 +991,35 @@ fn validate_build_subtree(
     descendants: &[&TreeEntry],
 ) -> Result<(), String> {
     let unit_root = root_dir.join(top_name);
+    let top_hash = top_name.rsplit_once('-').map(|(_, h)| h).unwrap_or("");
     for e in descendants {
+        let Some(sub) = e.rel_path.strip_prefix(top_name) else {
+            return Err(format!("构建目录条目路径异常 {}", e.rel_path));
+        };
+        let sub = sub.strip_prefix('/').unwrap_or(sub);
+        if sub.is_empty() {
+            return Err(format!("构建目录条目路径异常 {}", e.rel_path));
+        }
+        let (first, rest) = match sub.split_once('/') {
+            Some((a, b)) => (a, Some(b)),
+            None => (sub, None),
+        };
+        let allowed = match first {
+            "out" => rest.is_some() || e.kind == "dir",
+            "output" | "root-output" | "stderr" | "invoked.timestamp" | "build-script-build" => {
+                rest.is_none() && e.kind == "file"
+            }
+            _ if top_hash.len() == 16
+                && (first == format!("build_script_build-{top_hash}")
+                    || first == format!("build_script_build-{top_hash}.d")) =>
+            {
+                rest.is_none() && e.kind == "file"
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(format!("构建目录中出现未知条目 {sub}"));
+        }
         match e.kind.as_str() {
             "file" | "dir" => {}
             "symlink" => {
@@ -746,13 +1124,15 @@ fn policy_hit_for_entry(
 ) -> Option<String> {
     let check = |rel: &str| -> Option<String> {
         let p = root_dir.join(rel);
-        if let Some(r) = policy.is_protected(&p) {
+        // Every `rel` comes from a TreeSnapshot built with O_NOFOLLOW walks, so
+        // no path component is a symlink and lexical matching is equivalent.
+        if let Some(r) = policy.is_protected_lexical(&p) {
             return Some(format!("命中保护规则：{r}"));
         }
         if policy.is_excluded(&p) {
             return Some("已被排除".to_string());
         }
-        if let Some(r) = policy.candidate_block_reason(profile_dir, &p) {
+        if let Some(r) = policy.candidate_block_reason_lexical(profile_dir, &p) {
             return Some(format!("命中保护规则：{r}"));
         }
         None
@@ -820,7 +1200,7 @@ impl ResidualCollector {
 /// verified build units and the residual (protected/unknown) accounting.
 pub fn build_profile_units(
     profile_dir: &Path,
-    roots: &[(String, PathBuf, TreeSnapshot)],
+    roots: Vec<(String, PathBuf, TreeSnapshot)>,
     workspace_root: &Path,
     policy: &ProtectionPolicy,
     cancel: Option<&dyn Fn() -> bool>,
@@ -869,7 +1249,7 @@ pub fn build_profile_units(
 
     // ---- parse fingerprint units ----
     let fp_units: Vec<FpUnit> = match &fp_view {
-        Some(v) => parse_fp_units(v.snapshot),
+        Some(v) => parse_fp_units(v.dir, v.snapshot),
         None => Vec::new(),
     };
     let mut hash_counts: HashMap<&str, usize> = HashMap::new();
@@ -998,8 +1378,7 @@ pub fn build_profile_units(
             }
             let name = top.rel_path.as_str();
             if top.kind == "dir" {
-                if name.ends_with(".dSYM") {
-                    let stem = &name[..name.len() - 5];
+                if let Some(stem) = name.strip_suffix(".dSYM") {
                     if let Some((crate_name, hash, rest)) = split_hashed(stem) {
                         if rest.is_empty() {
                             if let Some(idx) = find_unit(hash, crate_name, &unit_policy_blocked)
@@ -1010,7 +1389,7 @@ pub fn build_profile_units(
                             {
                                 let descendants: &[&TreeEntry] =
                                     view.children.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
-                                if validate_dsym_subtree(name, descendants).is_ok() {
+                                if validate_dsym_subtree(view.dir, name, descendants).is_ok() {
                                     if attribute(
                                         idx,
                                         "deps",
@@ -1051,7 +1430,7 @@ pub fn build_profile_units(
             if top.kind != "file" {
                 let acct = account_subtree(view.snapshot, top, &[]);
                 // symlink / special file: policy-protected or unknown residual
-                if policy.is_protected(&view.dir.join(name)).is_some() {
+                if policy.is_protected_lexical(&view.dir.join(name)).is_some() {
                     residual.add_protected("deps", "符号链接/特殊文件", acct.files, acct.alloc);
                 } else {
                     residual.add_unknown("deps", "符号链接/特殊文件", acct.files, acct.alloc);
@@ -1126,16 +1505,26 @@ pub fn build_profile_units(
                         raw_name
                     };
                     if let Some(idx) = find_unit(hash, base, &unit_policy_blocked) {
-                        attribute(
-                            idx,
-                            "deps",
-                            view,
-                            top,
-                            &mut accums,
-                            &mut attributed,
-                            &mut residual,
-                            &mut unit_policy_blocked,
-                        );
+                        if artifact_content_matches(&view.dir.join(name), top, rest) {
+                            attribute(
+                                idx,
+                                "deps",
+                                view,
+                                top,
+                                &mut accums,
+                                &mut attributed,
+                                &mut residual,
+                                &mut unit_policy_blocked,
+                            );
+                        } else {
+                            let acct = account_subtree(view.snapshot, top, &[]);
+                            residual.add_unknown(
+                                "deps",
+                                "内容校验未通过的文件",
+                                acct.files,
+                                acct.alloc,
+                            );
+                        }
                         continue;
                     }
                     let acct = account_subtree(view.snapshot, top, &[]);
@@ -1181,7 +1570,9 @@ pub fn build_profile_units(
             }
             let top = view.top[ti];
             let probed = all_targets.contains(&norm_ident(&krate));
-            if probed && validate_cgu_object(&view.dir.join(&top.rel_path), top, &cgu, &ws_text) {
+            if probed
+                && validate_cgu_object(&view.dir.join(&top.rel_path), top, &cgu, &ws_text, cancel)
+            {
                 loose_groups.entry(krate).or_default().push(ti);
             } else {
                 rcgu_unverified.push((top.rel_path.clone(), "deps", top.blocks * 512));
@@ -1373,11 +1764,7 @@ pub fn build_profile_units(
         accums[idx].newest = None;
         for e in entries {
             attributed.remove(&(root_key_static(&e.root), e.rel_path.clone()));
-            if let Some((root, dir, snapshot)) = roots
-                .iter()
-                .find(|(k, _, _)| k == &e.root)
-                .map(|r| (r.0.clone(), r.1.clone(), r.2.clone()))
-            {
+            if let Some((root, _dir, snapshot)) = roots.iter().find(|(k, _, _)| k == &e.root) {
                 let top_entry = snapshot
                     .entries
                     .iter()
@@ -1388,24 +1775,83 @@ pub fn build_profile_units(
                     .filter(|te| te.rel_path.starts_with(&format!("{}/", e.rel_path)))
                     .collect();
                 if let Some(top_entry) = top_entry {
-                    let acct = account_subtree(&snapshot, top_entry, &descendants);
+                    let acct = account_subtree(snapshot, top_entry, &descendants);
                     residual.add_protected(
-                        root_key_static(&root),
+                        root_key_static(root),
                         &e.rel_path,
                         acct.files,
                         acct.alloc,
                     );
                 } else {
                     residual.add_protected(
-                        root_key_static(&root),
+                        root_key_static(root),
                         &e.rel_path,
                         1,
                         e.blocks.saturating_mul(512),
                     );
                 }
-                let _ = dir;
             } else {
                 residual.add_protected("deps", &e.rel_path, 1, e.blocks.saturating_mul(512));
+            }
+        }
+    }
+
+    // Build-script units coupled to a blocked/failed build dir keep every
+    // attributed entry as residual (atomic per coupled package).
+    let blocked_build_units: Vec<usize> = fp_units
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, u)| {
+            let is_build_unit =
+                u.kinds.contains("build-script") || u.kinds.contains("run-build-script");
+            if u.problem.is_none()
+                && is_build_unit
+                && blocked_build_packages.contains(&norm_ident(&u.base))
+                && !accums[idx].entries.is_empty()
+            {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .collect();
+    for idx in blocked_build_units {
+        let entries = std::mem::take(&mut accums[idx].entries);
+        accums[idx].alloc = 0;
+        accums[idx].reclaim = 0;
+        accums[idx].shared = 0;
+        accums[idx].files = 0;
+        accums[idx].newest = None;
+        for e in entries {
+            attributed.remove(&(root_key_static(&e.root), e.rel_path.clone()));
+            if let Some((root, _dir, snapshot)) = roots.iter().find(|(k, _, _)| k == &e.root) {
+                let top_entry = snapshot
+                    .entries
+                    .iter()
+                    .find(|te| te.rel_path == e.rel_path && !te.rel_path.contains('/'));
+                let descendants: Vec<&TreeEntry> = snapshot
+                    .entries
+                    .iter()
+                    .filter(|te| te.rel_path.starts_with(&format!("{}/", e.rel_path)))
+                    .collect();
+                if let Some(top_entry) = top_entry {
+                    let acct = account_subtree(snapshot, top_entry, &descendants);
+                    residual.add_unknown(
+                        root_key_static(root),
+                        "耦合保护构建目录",
+                        acct.files,
+                        acct.alloc,
+                    );
+                } else {
+                    residual.add_unknown(
+                        root_key_static(root),
+                        "耦合保护构建目录",
+                        1,
+                        e.blocks.saturating_mul(512),
+                    );
+                }
+            } else {
+                residual.add_unknown("deps", "耦合保护构建目录", 1, e.blocks.saturating_mul(512));
             }
         }
     }
@@ -1556,6 +2002,21 @@ pub fn build_profile_units(
         return out;
     }
 
+    // Count top-level entries that no unit owns (including empty dirs).
+    let mut residual_entries = 0u64;
+    for (key, _, snap) in &roots {
+        if !matches!(key.as_str(), "deps" | ".fingerprint" | "build") {
+            continue;
+        }
+        let root_key = root_key_static(key);
+        for e in &snap.entries {
+            if !e.rel_path.contains('/') && !attributed.contains(&(root_key, e.rel_path.clone())) {
+                residual_entries += 1;
+            }
+        }
+    }
+    out.residual_entries = residual_entries;
+
     // ---- snapshot roots: `.fingerprint` is always part of the evidence
     // context (needed to re-verify ownership); other roots only when they
     // hold at least one verified entry.
@@ -1563,11 +2024,11 @@ pub fn build_profile_units(
         let has_entry = out
             .units
             .iter()
-            .any(|u| u.entries.iter().any(|e| e.root == *key));
+            .any(|u| u.entries.iter().any(|e| e.root == key));
         if has_entry || key == ".fingerprint" {
             out.roots.push(TreeTarget {
-                path: display_path(dir),
-                snapshot: snap.clone(),
+                path: display_path(&dir),
+                snapshot: snap,
             });
         }
     }
@@ -1587,7 +2048,7 @@ pub fn build_profile_units(
             continue;
         }
         let mut sorted = items.clone();
-        sorted.sort_by(|a, b| b.2.cmp(&a.2));
+        sorted.sort_by_key(|(_, _, b)| std::cmp::Reverse(*b));
         let samples: Vec<String> = sorted
             .iter()
             .take(3)
@@ -1702,7 +2163,7 @@ pub fn revalidate_unit_artifact_candidate(
     }
     let fresh = build_profile_units(
         profile_dir,
-        &roots,
+        roots,
         Path::new(&workspace),
         policy,
         cancel,
@@ -1844,49 +2305,302 @@ mod tests {
         }
     }
 
+    fn real_entry(root: &Path, rel: &str, kind: &str) -> TreeEntry {
+        let path = root.join(rel);
+        let meta = fs::symlink_metadata(&path).unwrap();
+        TreeEntry {
+            rel_path: rel.to_string(),
+            kind: kind.to_string(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_ns: mtime_ns_of(&meta),
+            nlink: meta.nlink(),
+            blocks: meta.blocks(),
+        }
+    }
+
     #[test]
     fn dsym_subtree_validation_positive_and_negative() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
         let top = "libfoo-0123456789abcdef.dSYM";
         let stem = "libfoo-0123456789abcdef";
-        let ok: Vec<TreeEntry> = vec![
-            te(&format!("{top}/Contents"), "dir"),
-            te(&format!("{top}/Contents/Info.plist"), "file"),
-            te(&format!("{top}/Contents/Resources"), "dir"),
-            te(&format!("{top}/Contents/Resources/DWARF"), "dir"),
-            te(&format!("{top}/Contents/Resources/DWARF/{stem}"), "file"),
-            te(&format!("{top}/Contents/Resources/Relocations"), "dir"),
-            te(
-                &format!("{top}/Contents/Resources/Relocations/aarch64"),
+        let dwarf_rel = format!("{top}/Contents/Resources/DWARF/{stem}");
+        let yml_rel = format!("{top}/Contents/Resources/Relocations/aarch64/{stem}.yml");
+        for dir in [
+            format!("{top}/Contents"),
+            format!("{top}/Contents/Resources"),
+            format!("{top}/Contents/Resources/DWARF"),
+            format!("{top}/Contents/Resources/Relocations"),
+            format!("{top}/Contents/Resources/Relocations/aarch64"),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join(format!("{top}/Contents/Info.plist")),
+            b"<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict/></plist>\n",
+        )
+        .unwrap();
+        let mut dwarf = vec![0u8; 64];
+        dwarf[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        dwarf[12..16].copy_from_slice(&10u32.to_le_bytes()); // MH_DSYM
+        fs::write(root.join(&dwarf_rel), &dwarf).unwrap();
+        fs::write(root.join(&yml_rel), b"---\ntriple: arm64\n").unwrap();
+
+        let rels = [
+            (format!("{top}/Contents"), "dir"),
+            (format!("{top}/Contents/Info.plist"), "file"),
+            (format!("{top}/Contents/Resources"), "dir"),
+            (format!("{top}/Contents/Resources/DWARF"), "dir"),
+            (dwarf_rel.clone(), "file"),
+            (format!("{top}/Contents/Resources/Relocations"), "dir"),
+            (
+                format!("{top}/Contents/Resources/Relocations/aarch64"),
                 "dir",
             ),
-            te(
-                &format!("{top}/Contents/Resources/Relocations/aarch64/{stem}.yml"),
-                "file",
-            ),
+            (yml_rel.clone(), "file"),
         ];
+        let ok: Vec<TreeEntry> = rels
+            .iter()
+            .map(|(rel, kind)| real_entry(&root, rel, kind))
+            .collect();
         let refs: Vec<&TreeEntry> = ok.iter().collect();
-        assert!(validate_dsym_subtree(top, &refs).is_ok());
-        // symlink inside dSYM is rejected
+        assert!(validate_dsym_subtree(&root, top, &refs).is_ok());
+
+        // Wrong DWARF file type is rejected.
+        let mut bad_dwarf = dwarf.clone();
+        bad_dwarf[12..16].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(root.join(&dwarf_rel), &bad_dwarf).unwrap();
+        let refs: Vec<TreeEntry> = rels
+            .iter()
+            .map(|(rel, kind)| real_entry(&root, rel, kind))
+            .collect();
+        let ok_refs: Vec<&TreeEntry> = refs.iter().collect();
+        assert!(validate_dsym_subtree(&root, top, &ok_refs).is_err());
+        // Restore valid DWARF; corrupt plist content.
+        fs::write(root.join(&dwarf_rel), &dwarf).unwrap();
+        fs::write(
+            root.join(format!("{top}/Contents/Info.plist")),
+            b"not a plist at all",
+        )
+        .unwrap();
+        let refs: Vec<TreeEntry> = rels
+            .iter()
+            .map(|(rel, kind)| real_entry(&root, rel, kind))
+            .collect();
+        let ok_refs: Vec<&TreeEntry> = refs.iter().collect();
+        assert!(validate_dsym_subtree(&root, top, &ok_refs).is_err());
+
+        // Unsupported extra file inside a valid dSYM structure.
         let mut bad = ok.clone();
-        bad.push(te(&format!("{top}/Contents/evil-link"), "symlink"));
+        bad.push(te(&format!("{top}/Contents/evil.txt"), "file"));
         let refs: Vec<&TreeEntry> = bad.iter().collect();
-        assert!(validate_dsym_subtree(top, &refs).is_err());
-        // unknown file is rejected
-        let mut bad2 = ok.clone();
-        bad2.push(te(&format!("{top}/Contents/Resources/user.txt"), "file"));
-        let refs: Vec<&TreeEntry> = bad2.iter().collect();
-        assert!(validate_dsym_subtree(top, &refs).is_err());
-        // missing DWARF file is rejected
+        assert!(validate_dsym_subtree(&root, top, &refs).is_err());
+        // Symlink inside dSYM is rejected.
+        let mut bad_link = ok.clone();
+        bad_link.push(te(&format!("{top}/Contents/evil-link"), "symlink"));
+        let refs: Vec<&TreeEntry> = bad_link.iter().collect();
+        assert!(validate_dsym_subtree(&root, top, &refs).is_err());
+        // Missing DWARF file is rejected.
         let partial: Vec<TreeEntry> = ok
             .iter()
             .filter(|e| !e.rel_path.contains("/DWARF/"))
             .cloned()
             .collect();
         let refs: Vec<&TreeEntry> = partial.iter().collect();
-        assert!(validate_dsym_subtree(top, &refs).is_err());
-        // lib-prefixed dSYM stem maps to the bare target name
+        assert!(validate_dsym_subtree(&root, top, &refs).is_err());
+        // lib-prefixed dSYM stem maps to the bare target name.
         assert_eq!(raw_stem_strip_lib(top), Some("foo"));
         assert_eq!(raw_stem_strip_lib("foo-0123456789abcdef.dSYM"), None);
+    }
+
+    #[test]
+    fn fingerprint_json_must_be_a_real_cargo_document() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let path = root.join("lib-foo.json");
+        let valid = r#"{"rustc":1,"features":"[]","declared_features":"[]","target":2,"profile":3,"path":4,"deps":[],"local":[],"rustflags":[]}"#;
+        fs::write(&path, valid).unwrap();
+        let entry = real_entry(&root, "lib-foo.json", "file");
+        assert!(validate_fp_json(&path, &entry, true));
+        assert!(validate_fp_json(&path, &entry, false));
+        fs::write(&path, r#"{"unrelated":true}"#).unwrap();
+        let entry = real_entry(&root, "lib-foo.json", "file");
+        assert!(!validate_fp_json(&path, &entry, true));
+        assert!(validate_fp_json(&path, &entry, false));
+        fs::write(&path, "{broken").unwrap();
+        let entry = real_entry(&root, "lib-foo.json", "file");
+        assert!(!validate_fp_json(&path, &entry, true));
+        // Entry metadata mismatch (stale snapshot) fails even for valid JSON.
+        let stale = real_entry(&root, "lib-foo.json", "file");
+        assert!(!validate_fp_json(
+            &path,
+            &TreeEntry {
+                size: stale.size + 1,
+                ..stale
+            },
+            true
+        ));
+    }
+
+    #[test]
+    fn artifact_content_checks_reject_lookalike_user_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let make = |name: &str, bytes: &[u8]| -> (PathBuf, TreeEntry) {
+            let p = root.join(name);
+            fs::write(&p, bytes).unwrap();
+            let e = real_entry(&root, name, "file");
+            (p, e)
+        };
+        let mut macho_exec = vec![0u8; 32];
+        macho_exec[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho_exec[12..16].copy_from_slice(&2u32.to_le_bytes());
+        let (p, e) = make("exe", &macho_exec);
+        assert!(artifact_content_matches(&p, &e, ""));
+        let (p, e) = make("script", b"#!/bin/sh\necho hi\n");
+        assert!(!artifact_content_matches(&p, &e, ""));
+        let (p, e) = make("lib.rlib", b"!<arch>\n/ 0 0 0 0 0 0 0\n");
+        assert!(artifact_content_matches(&p, &e, ".rlib"));
+        let (p, e) = make("fake.rlib", b"user notes stored here");
+        assert!(!artifact_content_matches(&p, &e, ".rlib"));
+        let (p, e) = make("lib.rmeta", b"rust\0\0\0\n#rustc 1.95\0");
+        assert!(artifact_content_matches(&p, &e, ".rmeta"));
+        let (p, e) = make("fake.rmeta", b"user notes");
+        assert!(!artifact_content_matches(&p, &e, ".rmeta"));
+        let mut macho_dylib = vec![0u8; 32];
+        macho_dylib[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho_dylib[12..16].copy_from_slice(&6u32.to_le_bytes());
+        let (p, e) = make("lib.dylib", &macho_dylib);
+        assert!(artifact_content_matches(&p, &e, ".dylib"));
+        let (p, e) = make("dep.d", b"/abs/target/debug/deps/foo: src/lib.rs\n");
+        assert!(artifact_content_matches(&p, &e, ".d"));
+        let (p, e) = make("fake.d", b"user notes without colon");
+        assert!(!artifact_content_matches(&p, &e, ".d"));
+    }
+
+    #[test]
+    fn build_dir_rejects_unknown_top_level_entries() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let hash = "0123456789abcdef";
+        let top = format!("pkg-{hash}");
+        for dir in [
+            format!("build/{top}/out/sub"),
+            format!("build/{top}/out"),
+            format!("build/{top}"),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let allowed = [
+            (format!("build/{top}/out"), "dir"),
+            (format!("build/{top}/out/sub"), "dir"),
+            (format!("build/{top}/out/sub/blob.bin"), "file"),
+            (format!("build/{top}/output"), "file"),
+            (format!("build/{top}/root-output"), "file"),
+            (format!("build/{top}/stderr"), "file"),
+            (format!("build/{top}/invoked.timestamp"), "file"),
+            (format!("build/{top}/build-script-build"), "file"),
+            (format!("build/{top}/build_script_build-{hash}"), "file"),
+            (format!("build/{top}/build_script_build-{hash}.d"), "file"),
+        ];
+        for (rel, kind) in &allowed {
+            if *kind == "file" {
+                fs::write(root.join(rel), b"x").unwrap();
+            }
+        }
+        let build_root = root.join("build");
+        let entries: Vec<TreeEntry> = allowed
+            .iter()
+            .map(|(rel, kind)| real_entry(&build_root, rel.strip_prefix("build/").unwrap(), kind))
+            .collect();
+        let refs: Vec<&TreeEntry> = entries.iter().collect();
+        let res = validate_build_subtree(&build_root, &top, &refs);
+        assert!(res.is_ok(), "unexpected error: {res:?}");
+        fs::write(root.join(format!("build/{top}/user-note.txt")), b"user").unwrap();
+        let mut with_user = entries.clone();
+        with_user.push(real_entry(
+            &build_root,
+            &format!("{top}/user-note.txt"),
+            "file",
+        ));
+        let refs: Vec<&TreeEntry> = with_user.iter().collect();
+        assert!(validate_build_subtree(&build_root, &top, &refs).is_err());
+    }
+
+    #[test]
+    fn streaming_cgu_validation_accepts_markers_split_across_chunks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("crate.cgu.tag.rcgu.o");
+        let mut data = Vec::new();
+        // Mach-O 64 LE object header.
+        data.extend_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        data.extend_from_slice(&[0u8; 8]);
+        data.extend_from_slice(&1u32.to_le_bytes());
+        // Pad so the marker starts one byte before the first chunk boundary.
+        let chunk = 256 * 1024;
+        data.resize(chunk - 1, 0u8);
+        data.extend_from_slice(b"@/cgu12345");
+        data.extend_from_slice(&vec![0u8; chunk]);
+        data.extend_from_slice(b"/workspace/project\0");
+        fs::write(&path, &data).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let entry = TreeEntry {
+            rel_path: "crate.cgu.tag.rcgu.o".to_string(),
+            kind: "file".to_string(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_ns: mtime_ns_of(&meta),
+            nlink: meta.nlink(),
+            blocks: meta.blocks(),
+        };
+        assert!(validate_cgu_object(
+            &path,
+            &entry,
+            "cgu12345",
+            "/workspace/project",
+            None
+        ));
+        // Missing workspace marker is rejected.
+        assert!(!validate_cgu_object(
+            &path,
+            &entry,
+            "cgu12345",
+            "/other/workspace",
+            None
+        ));
+        // Wrong header is rejected even when both strings exist.
+        let mut bad = data.clone();
+        bad[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
+        fs::write(&path, &bad).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let entry = TreeEntry {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_ns: mtime_ns_of(&meta),
+            nlink: meta.nlink(),
+            blocks: meta.blocks(),
+            kind: "file".to_string(),
+            rel_path: "crate.cgu.tag.rcgu.o".to_string(),
+        };
+        assert!(!validate_cgu_object(
+            &path,
+            &entry,
+            "cgu12345",
+            "/workspace/project",
+            None
+        ));
+        // Cancellation is observed.
+        assert!(!validate_cgu_object(
+            &path,
+            &entry,
+            "cgu12345",
+            "/workspace/project",
+            Some(&|| true)
+        ));
     }
 
     #[test]

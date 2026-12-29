@@ -1377,6 +1377,7 @@ pub fn analyze_rust(
                 BuildState::Idle
             };
         let mut profile_reasons = Vec::new();
+        let profile_general_safe;
         if build_state == BuildState::Building {
             profile_reasons.push("正在编译（Cargo 构建锁被占用）".to_string());
         } else if build_state == BuildState::Unknown {
@@ -1596,16 +1597,18 @@ pub fn analyze_rust(
                                             status = RowStatus::Protected;
                                             blockers.push("共享构建目录，默认保护".to_string());
                                         }
-                                        if let Some(reason) = ctx
-                                            .policy
-                                            .candidate_block_reason(&p.build_profile, &unit_path)
+                                        if let Some(reason) =
+                                            ctx.policy.candidate_block_reason_lexical(
+                                                &p.build_profile,
+                                                &unit_path,
+                                            )
                                         {
                                             status = RowStatus::Protected;
                                             blockers.push(reason);
                                         }
                                         if status == RowStatus::Cleanable {
                                             if let Some(reason) =
-                                                ctx.policy.is_protected(&base.project_dir)
+                                                ctx.policy.is_protected_lexical(&base.project_dir)
                                             {
                                                 status = RowStatus::Protected;
                                                 blockers
@@ -1816,7 +1819,7 @@ pub fn analyze_rust(
         // snapshot serves display statistics, structural validation and the
         // deletion evidence (no second traversal).
         let mut root_unknown_count = 0u64;
-        let mut bundle_targets: Vec<TreeTarget> = Vec::new();
+        let mut bundle_has_valid = false;
         let mut bundle_blockers: Vec<String> = Vec::new();
         let mut bundle_alloc = 0u64;
         let mut bundle_reclaim = 0u64;
@@ -1875,7 +1878,7 @@ pub fn analyze_rust(
             }
             match tree_snapshot_cancellable(&dir, ctx.cancel) {
                 Ok(snap) => {
-                    let mut r = row(
+                    let r = row(
                         kind,
                         label,
                         &dir,
@@ -1945,6 +1948,7 @@ pub fn analyze_rust(
                 bundle_blockers.push(format!("{} 包含受保护内容：{}", dir_name_of(dir), hit));
                 continue;
             }
+            bundle_has_valid = true;
             bundle_alloc = bundle_alloc.saturating_add(snap.allocated_bytes);
             bundle_reclaim = bundle_reclaim.saturating_add(snap.reclaimable_bytes);
             bundle_shared = bundle_shared.saturating_add(snap.shared_hardlink_bytes);
@@ -1956,10 +1960,6 @@ pub fn analyze_rust(
                     bundle_newest.map_or(snap.newest_mtime_ms, |n| n.max(snap.newest_mtime_ms)),
                 );
             }
-            bundle_targets.push(TreeTarget {
-                path: display_path(dir),
-                snapshot: snap.clone(),
-            });
         }
         for r in stat_dir_rows {
             prof.rows.push(r);
@@ -1981,7 +1981,7 @@ pub fn analyze_rust(
         }
         {
             let profile_has_blocks = !bundle_blockers.is_empty();
-            let raw_bundle_blockers = bundle_blockers;
+            let mut raw_bundle_blockers = bundle_blockers;
             let mut blockers: Vec<String> = raw_bundle_blockers.clone();
             let mut general_blockers: Vec<String> = Vec::new();
             if ctx.shared {
@@ -1989,7 +1989,7 @@ pub fn analyze_rust(
                 general_blockers.push(s.clone());
                 blockers.push(s);
             }
-            if let Some(reason) = ctx.policy.is_protected(&p.build_profile) {
+            if let Some(reason) = ctx.policy.is_protected_lexical(&p.build_profile) {
                 let s = format!("Profile 目录命中保护规则：{reason}");
                 general_blockers.push(s.clone());
                 blockers.push(s);
@@ -2012,104 +2012,132 @@ pub fn analyze_rust(
                 }
                 BuildState::NotApplicable => {}
             }
-            if let Some(reason) = ctx.policy.is_protected(&base.project_dir) {
+            if let Some(reason) = ctx.policy.is_protected_lexical(&base.project_dir) {
                 let s = format!("项目命中保护规则：{reason}");
                 general_blockers.push(s.clone());
                 blockers.push(s);
             }
-            if !bundle_targets.is_empty() {
+            profile_general_safe = general_blockers.is_empty();
+            if bundle_has_valid {
                 let newest_ms = bundle_newest.unwrap_or(0);
                 let keep_cutoff = ctx.now_ms - i64::from(ctx.keep_days) * 86_400_000;
                 let stale = ctx.keep_days > 0 && newest_ms > 0 && newest_ms <= keep_cutoff;
-                let cleanable = blockers.is_empty() && !profile_has_blocks;
+                let mut cleanable = blockers.is_empty() && !profile_has_blocks;
+                let mut ub_opt: Option<crate::rustunits::ProfileUnitBuild> = None;
+                let mut full_covered_targets: Option<Vec<TreeTarget>> = None;
 
-                // R2.2-B: bundle is blocked, but the blockers are content-level
-                // (unknown files / symlinks / stale CGU) rather than a general
-                // block (build lock, shared dir, unverified toolchain, policy).
-                // Narrow the scope to individually verified Cargo build units
-                // and leave every unattributed file untouched.
-                let mut unit_outcome: Option<(RustRow, AssetCandidate)> = None;
-                if !cleanable
-                    && profile_has_blocks
-                    && general_blockers.is_empty()
+                // Build-unit evidence is computed once per profile whenever no
+                // general blocker applies. A whole-profile bundle is only
+                // reported cleanable when EVERY entry in deps/.fingerprint/
+                // build is owned by a verified unit (zero residual entries,
+                // files or protected content); otherwise only the verified
+                // units are offered and every unattributed entry is preserved.
+                if general_blockers.is_empty()
                     && (same_dir || target_identity.is_some())
-                    && ctx.cancel.map(|f| f()).unwrap_or(false) == false
+                    && !ctx.cancel.map(|f| f()).unwrap_or(false)
                 {
-                    let roots: Vec<(String, PathBuf, TreeSnapshot)> = bundle_snapshots
-                        .iter()
-                        .filter_map(|(kind, dir, snap)| match kind.as_str() {
-                            "deps" => Some(("deps".to_string(), dir.clone(), snap.clone())),
-                            "fingerprint" => {
-                                Some((".fingerprint".to_string(), dir.clone(), snap.clone()))
-                            }
-                            "build" => Some(("build".to_string(), dir.clone(), snap.clone())),
-                            _ => None,
-                        })
-                        .collect();
+                    // Consume the snapshot values directly: the verified unit
+                    // evidence owns them (no deep clone of every TreeEntry).
+                    let roots: Vec<(String, PathBuf, TreeSnapshot)> =
+                        std::mem::take(&mut bundle_snapshots)
+                            .into_iter()
+                            .filter_map(|(kind, dir, snap)| match kind.as_str() {
+                                "deps" => Some(("deps".to_string(), dir, snap)),
+                                "fingerprint" => Some((".fingerprint".to_string(), dir, snap)),
+                                "build" => Some(("build".to_string(), dir, snap)),
+                                _ => None,
+                            })
+                            .collect();
                     let ub = crate::rustunits::build_profile_units(
                         &p.build_profile,
-                        &roots,
+                        roots,
                         &base.workspace_root,
                         ctx.policy,
                         ctx.cancel,
                         Some(&inc_inodes),
                     );
-                    if !ub.units.is_empty() {
-                        let unit_alloc: u64 = ub
-                            .units
-                            .iter()
-                            .map(|u| u.allocated_bytes)
-                            .fold(0u64, |a, b| a.saturating_add(b));
-                        let unit_reclaim: u64 = ub
-                            .units
-                            .iter()
-                            .map(|u| u.reclaimable_bytes)
-                            .fold(0u64, |a, b| a.saturating_add(b));
-                        let unit_shared: u64 = ub
-                            .units
-                            .iter()
-                            .map(|u| u.shared_hardlink_bytes)
-                            .fold(0u64, |a, b| a.saturating_add(b));
-                        let unit_files: u64 = ub
-                            .units
-                            .iter()
-                            .map(|u| u.files)
-                            .fold(0u64, |a, b| a.saturating_add(b));
-                        let unit_newest: Option<i64> =
-                            ub.units.iter().filter_map(|u| u.newest_mtime_ms).max();
-                        let unit_newest_ms = unit_newest.unwrap_or(0);
-                        let unit_stale = ctx.keep_days > 0
-                            && unit_newest_ms > 0
-                            && unit_newest_ms <= keep_cutoff;
-                        let id = asset_stable_id(
-                            crate::rustunits::KIND_RUST_BUILD_ARTIFACTS,
-                            &display_path(&p.build_profile),
-                        );
-                        let mut unit_reasons = ub.reasons.clone();
-                        for b in &raw_bundle_blockers {
-                            unit_reasons.push(format!("无法整体清理：{b}"));
+                    if cleanable {
+                        let fully_covered = !ub.units.is_empty()
+                            && ub.residual_unknown_files == 0
+                            && ub.residual_protected_files == 0
+                            && ub.residual_entries == 0;
+                        if fully_covered {
+                            full_covered_targets = Some(ub.roots);
+                        } else {
+                            let msg =
+                                "存在未归属内容或无法完整验证的条目，无法整组清理".to_string();
+                            raw_bundle_blockers.push(msg.clone());
+                            blockers.push(msg);
+                            cleanable = false;
+                            ub_opt = Some(ub);
                         }
-                        let mut r = row(
-                            RowKind::UnitArtifacts,
-                            "verified build artifacts",
-                            &p.build_profile,
-                            &p.relative,
-                            &p.triple,
-                            RowStatus::Cleanable,
-                            unit_alloc,
-                            unit_alloc,
-                            unit_files,
-                            unit_newest,
-                            unit_reasons.clone(),
-                        );
-                        r.candidate_id = Some(id.clone());
-                        r.reclaimable_bytes = unit_reclaim;
-                        r.shared_hardlink_bytes = unit_shared;
-                        r.cleanup_mode = "full".to_string();
-                        r.requires_rebuild = true;
-                        r.default_selected = unit_stale;
-                        r.unit_count = ub.units.len();
-                        let mut evidence = vec![
+                    } else {
+                        ub_opt = Some(ub);
+                    }
+                }
+                let mut unit_outcome: Option<(RustRow, AssetCandidate)> = None;
+                if !cleanable
+                    && general_blockers.is_empty()
+                    && (same_dir || target_identity.is_some())
+                    && !ctx.cancel.map(|f| f()).unwrap_or(false)
+                {
+                    if let Some(ub) = ub_opt.take() {
+                        if !ub.units.is_empty() {
+                            let unit_alloc: u64 = ub
+                                .units
+                                .iter()
+                                .map(|u| u.allocated_bytes)
+                                .fold(0u64, |a, b| a.saturating_add(b));
+                            let unit_reclaim: u64 = ub
+                                .units
+                                .iter()
+                                .map(|u| u.reclaimable_bytes)
+                                .fold(0u64, |a, b| a.saturating_add(b));
+                            let unit_shared: u64 = ub
+                                .units
+                                .iter()
+                                .map(|u| u.shared_hardlink_bytes)
+                                .fold(0u64, |a, b| a.saturating_add(b));
+                            let unit_files: u64 = ub
+                                .units
+                                .iter()
+                                .map(|u| u.files)
+                                .fold(0u64, |a, b| a.saturating_add(b));
+                            let unit_newest: Option<i64> =
+                                ub.units.iter().filter_map(|u| u.newest_mtime_ms).max();
+                            let unit_newest_ms = unit_newest.unwrap_or(0);
+                            let unit_stale = ctx.keep_days > 0
+                                && unit_newest_ms > 0
+                                && unit_newest_ms <= keep_cutoff;
+                            let id = asset_stable_id(
+                                crate::rustunits::KIND_RUST_BUILD_ARTIFACTS,
+                                &display_path(&p.build_profile),
+                            );
+                            let mut unit_reasons = ub.reasons.clone();
+                            for b in &raw_bundle_blockers {
+                                unit_reasons.push(format!("无法整体清理：{b}"));
+                            }
+                            let mut r = row(
+                                RowKind::UnitArtifacts,
+                                "verified build artifacts",
+                                &p.build_profile,
+                                &p.relative,
+                                &p.triple,
+                                RowStatus::Cleanable,
+                                unit_alloc,
+                                unit_alloc,
+                                unit_files,
+                                unit_newest,
+                                unit_reasons.clone(),
+                            );
+                            r.candidate_id = Some(id.clone());
+                            r.reclaimable_bytes = unit_reclaim;
+                            r.shared_hardlink_bytes = unit_shared;
+                            r.cleanup_mode = "full".to_string();
+                            r.requires_rebuild = true;
+                            r.default_selected = unit_stale;
+                            r.unit_count = ub.units.len();
+                            let mut evidence = vec![
                             "Cargo .fingerprint 构建单元：哈希与目标名和 deps 产物交叉校验"
                                 .to_string(),
                             "deps 产物按指纹哈希与目标名校验；.rcgu.o 校验目标文件头，dSYM 校验目录结构；未归属文件逐个保留"
@@ -2117,8 +2145,8 @@ pub fn analyze_rust(
                             "cdylib/staticlib 增量对象须为有效目标文件且包含与文件名一致的内置 CGU 路径标识及项目工作区路径"
                                 .to_string(),
                         ];
-                        evidence.extend(unit_reasons.clone());
-                        let asset = AssetCandidate {
+                            evidence.extend(unit_reasons.clone());
+                            let asset = AssetCandidate {
                             id: id.clone(),
                             project_id: Some(ctx.project_id.to_string()),
                             project_name: ctx.project_name.to_string(),
@@ -2165,14 +2193,15 @@ pub fn analyze_rust(
                             command_action: None,
                             command_cache_path: None,
                             toolchain_pin: pin_key.clone(),
-                            unit_roots: ub.roots.clone(),
-                            units: ub.units.clone(),
+                            unit_roots: ub.roots,
+                            units: ub.units,
                             residual_unknown_bytes: ub.residual_unknown_bytes,
                             residual_unknown_files: ub.residual_unknown_files,
                             residual_protected_bytes: ub.residual_protected_bytes,
                             residual_protected_files: ub.residual_protected_files,
                         };
-                        unit_outcome = Some((r, asset));
+                            unit_outcome = Some((r, asset));
+                        }
                     }
                 }
                 if let Some((r, asset)) = unit_outcome {
@@ -2212,7 +2241,7 @@ pub fn analyze_rust(
                         );
                         let mut evidence = vec![
                             "Cargo Profile 生成的 deps/.fingerprint/build 目录".to_string(),
-                            "deps 产物哈希与 .fingerprint 构建单元逐一交叉校验".to_string(),
+                            "全部顶层与嵌套条目均经指纹 JSON、哈希/目标名、产物内容格式与构建单元交叉校验，无未归属内容".to_string(),
                             format!("构建目录：{}", display_path(&p.build_profile)),
                         ];
                         if ctx.keep_days > 0 {
@@ -2222,6 +2251,8 @@ pub fn analyze_rust(
                                 ctx.keep_days
                             ));
                         }
+                        let bundle_targets: Vec<TreeTarget> =
+                            full_covered_targets.take().unwrap_or_default();
                         let asset = AssetCandidate {
                             id: id.clone(),
                             project_id: Some(ctx.project_id.to_string()),
@@ -2333,7 +2364,7 @@ pub fn analyze_rust(
                     *root_unknown_count += 1;
                     continue;
                 };
-                let protected_reason = ctx.policy.is_protected(&path);
+                let protected_reason = ctx.policy.is_protected_lexical(&path);
                 if ft.is_file() {
                     if let Some(reason) = protected_reason {
                         let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
@@ -2471,10 +2502,20 @@ pub fn analyze_rust(
             // After a pre-clean the bundle dirs are gone; only recognized Cargo
             // root outputs (final binary, dep-info / metadata) may remain. They
             // are verified generated outputs, never unknown user files.
+            // Only verified Cargo root binaries/dep-infos may remain after a
+            // successful pre-clean. Non-empty doc/examples directories are
+            // NOT provably regenerable (they are stat-only) and block the
+            // worktree regenerable verdict until emptied by the user.
+            let empty_doc_examples_row = |r: &RustRow| {
+                matches!(r.kind, RowKind::Doc | RowKind::Examples | RowKind::Build)
+                    && r.status == RowStatus::Stat
+                    && r.files == 0
+                    && r.allocated_bytes == 0
+                    && r.logical_bytes == 0
+            };
             let known_root_output = |r: &RustRow| {
                 (r.kind == RowKind::Binary && r.status == RowStatus::Protected)
-                    || (matches!(r.kind, RowKind::Build | RowKind::Examples | RowKind::Doc)
-                        && r.status == RowStatus::Stat)
+                    || empty_doc_examples_row(r)
             };
             let only_known_root_outputs = !prof.rows.is_empty()
                 && !prof
@@ -2482,11 +2523,22 @@ pub fn analyze_rust(
                     .iter()
                     .any(|r| r.kind == RowKind::Unknown || r.status == RowStatus::Unknown)
                 && prof.rows.iter().all(known_root_output);
-            let fully_cleanable_now = bundle_cleanable
+            let general_safe = profile_general_safe
+                && profile_state == BuildState::Idle
+                && cleanup_cargo_verified
+                && !ctx.shared
+                && !ctx.cancel.map(|f| f()).unwrap_or(false);
+            let fully_cleanable_now = general_safe
+                && bundle_cleanable
                 && incremental_cleanable
                 && doc_examples_empty
                 && root_unknown_count == 0;
-            if fully_cleanable_now || (only_known_root_outputs && root_unknown_count == 0) {
+            if fully_cleanable_now
+                || (general_safe
+                    && only_known_root_outputs
+                    && doc_examples_empty
+                    && root_unknown_count == 0)
+            {
                 analysis
                     .fully_regenerable_dirs
                     .push(display_path(&p.build_profile));
@@ -2968,8 +3020,10 @@ fn protected_tree_entry(
         return Some(r);
     }
     for e in &snapshot.entries {
+        // Snapshot entries were enumerated with O_NOFOLLOW and never traverse a
+        // symlink component; lexical matching is equivalent for them.
         let p = root.join(&e.rel_path);
-        if let Some(r) = policy.is_protected(&p) {
+        if let Some(r) = policy.is_protected_lexical(&p) {
             return Some(format!("{}（{}）", r, e.rel_path));
         }
         if policy.is_excluded(&p) {

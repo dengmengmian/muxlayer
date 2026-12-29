@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -15,18 +15,26 @@ export function useDialogA11y(
   containerRef: RefObject<HTMLElement | null>
 ) {
   const onCloseRef = useRef(onClose);
+  const previousRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     onCloseRef.current = onClose;
   });
+
+  // Capture the previously focused element before dialog layers mark the
+  // background inert, so focus restoration runs after inert is removed.
+  useLayoutEffect(() => {
+    if (!open) return;
+    previousRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const stackId = Symbol("dialog");
     dialogStack.push(stackId);
-    const previous =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+    const previous = previousRef.current;
     const onKey = (event: KeyboardEvent) => {
       if (dialogStack[dialogStack.length - 1] !== stackId) return;
       if (event.key === "Escape") {
@@ -39,7 +47,12 @@ export function useDialogA11y(
       if (!container) return;
       const focusable = Array.from(
         container.querySelectorAll<HTMLElement>(FOCUSABLE)
-      ).filter((node) => !node.hasAttribute("disabled"));
+      ).filter(
+        (node) =>
+          !node.hasAttribute("disabled") &&
+          !node.closest("[inert]") &&
+          node.getAttribute("aria-hidden") !== "true"
+      );
       if (focusable.length === 0) {
         event.preventDefault();
         container.focus();
@@ -48,7 +61,19 @@ export function useDialogA11y(
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
-      if (event.shiftKey && (active === first || active === container)) {
+      const inside =
+        active instanceof HTMLElement && container.contains(active);
+      if (!inside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (active === container) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {

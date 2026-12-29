@@ -318,16 +318,7 @@ impl CleanupManager {
         snapshot.authorized_roots = Self::authorized_roots(&settings.dev_roots);
         snapshot.historical = true;
         snapshot.stale = !valid;
-        let mut st = match self.state.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        st.generation = snapshot.generation;
-        st.current = Some(CurrentScan {
-            snapshot: Arc::new(snapshot.clone()),
-            stale: !valid,
-        });
-        st.status = Some(ScanStatusView {
+        let status = ScanStatusView {
             scan_id: Some(snapshot.scan_id.clone()),
             generation: snapshot.generation,
             state: ScanState::Completed,
@@ -360,7 +351,17 @@ impl CleanupManager {
             elapsed_ms: snapshot.duration_ms,
             incomplete: snapshot.incomplete,
             error_message: None,
+        };
+        let mut st = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        st.generation = snapshot.generation;
+        st.current = Some(CurrentScan {
+            snapshot: Arc::new(snapshot),
+            stale: !valid,
         });
+        st.status = Some(status);
     }
 
     fn persist_snapshot(
@@ -372,10 +373,9 @@ impl CleanupManager {
         let Ok(conn) = self.conn() else {
             return;
         };
-        let mut view = snapshot.clone();
-        view.historical = false;
-        view.stale = false;
-        let json = match serde_json::to_string(&view) {
+        // Runs on the freshly completed scan snapshot (historical/stale false);
+        // serializing the reference avoids cloning all backend-only units.
+        let json = match serde_json::to_string(snapshot) {
             Ok(j) => j,
             Err(e) => {
                 eprintln!("[cleanup] failed to serialize scan snapshot: {e}");
@@ -387,7 +387,7 @@ impl CleanupManager {
         if let Err(e) = store::save_scan_snapshot(
             &conn,
             &json,
-            &view.scan_id,
+            &snapshot.scan_id,
             CLEANUP_SCANNER_VERSION,
             &fp,
             &roots_json,
@@ -895,7 +895,7 @@ impl CleanupManager {
                         }
                     }
                     ScanPartialEvent::ProjectReady(project) => {
-                        p.projects.insert(project.path.clone(), project);
+                        p.projects.insert(project.path.clone(), *project);
                     }
                 }
             }
@@ -1065,8 +1065,7 @@ impl CleanupManager {
         };
         // Historical / stale snapshots are returned for display with explicit
         // flags; planning and execution reject them.
-        let mut view = (*current.snapshot).clone();
-        view.stale = current.stale || view.stale;
+        let view = current.snapshot.display_view(current.stale);
         to_json(&view)
     }
 

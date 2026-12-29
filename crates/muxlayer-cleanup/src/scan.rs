@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
-use crate::ecosystem::{analyze_project_assets, scan_global_caches, GlobalCacheEnv};
+use crate::ecosystem::{analyze_project_assets, GlobalCacheEnv};
 use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
@@ -56,7 +56,7 @@ pub enum ScanPartialEvent {
     /// Project skeletons discovered by Phase 1 (status `analyzing`).
     Skeleton(Vec<Project>),
     /// A project finished analysis (may be emitted in any order).
-    ProjectReady(Project),
+    ProjectReady(Box<Project>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -857,7 +857,7 @@ pub fn merge_scoped_refresh(
         if in_walk(&a.path) {
             return false;
         }
-        !(!a.targets.is_empty() && a.targets.iter().all(|t| in_walk(&t.path)))
+        a.targets.is_empty() || !a.targets.iter().all(|t| in_walk(&t.path))
     });
     for (k, a) in &scoped.asset_candidates {
         merged.asset_candidates.insert(k.clone(), a.clone());
@@ -1393,7 +1393,9 @@ pub fn scan_with_observer(
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(done) => {
-                        observer(ScanPartialEvent::ProjectReady(done.project.clone()));
+                        observer(ScanPartialEvent::ProjectReady(Box::new(
+                            done.project.clone(),
+                        )));
                         let idx = done.idx;
                         analyzed[idx] = Some(done);
                         if last_progress.elapsed() >= Duration::from_millis(100) {
@@ -1470,14 +1472,24 @@ pub fn scan_with_observer(
     let phase_start = Instant::now();
     let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     if let Some(env) = &options.global_cache_env {
-        let (infos, global_assets) =
-            scan_global_caches(env, &policy, options.keep_days, options.now_ms);
+        let (infos, global_assets) = crate::ecosystem::scan_global_caches_cancellable(
+            env,
+            &policy,
+            options.keep_days,
+            options.now_ms,
+            cancel,
+        );
         for a in global_assets {
             asset_candidates.insert(a.id.clone(), a);
         }
         global_caches = infos;
     }
     stats.global_ms = phase_start.elapsed().as_millis() as u64;
+    if cancel() {
+        stats.total_ms = started.elapsed().as_millis() as u64;
+        stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+        return empty_cancelled(errors, &stats);
+    }
 
     // ---- Phase 7: attach worktree sizes / identity ----
     let phase_start = Instant::now();
