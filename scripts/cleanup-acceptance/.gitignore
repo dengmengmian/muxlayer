@@ -1,0 +1,6 @@
+# Built helper binaries (rebuild with ./build_tools.sh)
+r3ui
+r3win
+r2-3/r23ui
+# Large generated lab/evidence artifacts
+evidence/
