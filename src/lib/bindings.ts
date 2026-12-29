@@ -1890,6 +1890,46 @@ async screenshotAction(action: ScreenshotAction) : Promise<Result<string | null,
     else return { status: "error", error: e  as any };
 }
 },
+async screenshotRecognize() : Promise<Result<ShotRecognition, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_recognize") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async screenshotTranslate(lines: string[], target: string) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("screenshot_translate", { lines, target }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async clipboardStatus() : Promise<Result<ClipboardStatus, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_status") };
@@ -1933,30 +1973,6 @@ async clipboardIgnoredAppIcons() : Promise<Result<Partial<{ [key in string]: str
 async clipboardSourceIcons(names: string[]) : Promise<Result<Partial<{ [key in string]: string }>, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("clipboard_source_icons", { names }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutCheck(combination: string) : Promise<Result<ShortcutConflict | null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_check", { combination }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutAction(action: ShortcutAction) : Promise<Result<null, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_action", { action }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async shortcutRecord(onShortcut: TAURI_CHANNEL<string>) : Promise<Result<boolean, AppError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("shortcut_record", { onShortcut }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4679,6 +4695,8 @@ effective_from: string | null }
 export type ShortcutAction = "recording_permission" | "end_recording"
 export type ShortcutConflict = { owner: string | null; evidence: ShortcutEvidence }
 export type ShortcutEvidence = "registered" | "system" | "configured" | "unknown"
+export type ShotLine = { text: string; rect: [number, number, number, number] }
+export type ShotRecognition = { png: string; lines: ShotLine[]; remote: boolean }
 /**
  * 一个本地 skill（归一后的展示形态）。
  */

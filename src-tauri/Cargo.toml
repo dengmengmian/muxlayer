@@ -13,6 +13,7 @@ autobins = false
 default = ["desktop", "clipboard-history", "screenshot"]
 screenshot = [
     "desktop",
+    "dep:windows",
     "dep:tauri-plugin-global-shortcut",
     "dep:arboard",
     "dep:image",
@@ -143,6 +144,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSArray
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSImage", "NSBitmapImageRep", "NSWindow", "NSPanel"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", optional = true, features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Win32_System_WinRT"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
 arboard = { version = "3.6", optional = true }
 windows-sys = { version = "0.61", features = [

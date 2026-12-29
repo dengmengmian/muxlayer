@@ -372,6 +372,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::show_pet_context_menu,
             screenshot::screenshot_settings,
             screenshot::screenshot_action,
+            screenshot::text::screenshot_recognize,
+            screenshot::text::screenshot_translate,
             shortcuts::shortcut_check,
             shortcuts::shortcut_action,
             shortcuts::shortcut_record,
@@ -1148,7 +1150,7 @@ pub fn run() {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let label = window.label();
-                    if label == "clipboard-settings" {
+                    if label == "clipboard-settings" || label.starts_with("shot-") {
                         return;
                     }
                     if label == "pet" {

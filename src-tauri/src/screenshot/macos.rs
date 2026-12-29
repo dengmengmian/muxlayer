@@ -1,6 +1,7 @@
 use super::ScreenshotSettings;
 use std::ffi::{c_char, CStr, CString};
 extern "C" {
+    fn mux_shot_set_text_handler(handler: unsafe extern "C" fn(*const u8, usize, bool) -> bool);
     fn mux_shot_start(json: *const c_char);
     fn mux_shot_stop();
     fn mux_shot_authorized() -> bool;
@@ -8,11 +9,22 @@ extern "C" {
     fn mux_shot_folder() -> *const c_char;
 }
 
+unsafe extern "C" fn open_text(bytes: *const u8, len: usize, translate: bool) -> bool {
+    if bytes.is_null() || len == 0 {
+        return false;
+    }
+    let png = std::slice::from_raw_parts(bytes, len).to_vec();
+    super::super::text::open(png, translate).is_ok()
+}
+
 pub fn start(s: &ScreenshotSettings) -> Result<(), String> {
     let bytes = serde_json::to_vec(s).map_err(|e| e.to_string())?;
     let json = CString::new(bytes).map_err(|e| e.to_string())?;
     // The native entry point copies options before starting the asynchronous capture.
-    unsafe { mux_shot_start(json.as_ptr()) };
+    unsafe {
+        mux_shot_set_text_handler(open_text);
+        mux_shot_start(json.as_ptr());
+    }
     Ok(())
 }
 

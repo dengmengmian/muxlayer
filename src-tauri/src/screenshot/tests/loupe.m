@@ -1,9 +1,33 @@
-// Render a synthetic frame at 2x. Verify the magnifier without reading the desktop.
+// Render synthetic frames at 1x and 2x without reading the desktop.
+#import <AppKit/AppKit.h>
+static NSPasteboard *board;
+@implementation NSPasteboard (LoupeTest)
++ (NSPasteboard *)loupeTestBoard { return board; }
+@end
+#define generalPasteboard loupeTestBoard
 #import "../macos.m"
+#undef generalPasteboard
+
+static void press(MuxShotCanvas *view, NSString *key, NSEventModifierFlags flags) {
+    [view keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:flags timestamp:0 windowNumber:0 context:nil characters:key
+        charactersIgnoringModifiers:key isARepeat:NO keyCode:[key.lowercaseString isEqual:@"h"]?4:15]];
+}
+
+@interface LoupeCanvas : MuxShotCanvas
+@property(strong) NSColor *sample;
+@end
+@implementation LoupeCanvas
+- (NSColor *)sampleAtX:(NSInteger)x y:(NSInteger)y {
+    self.sample=[super sampleAtX:x y:y];
+    return self.sample;
+}
+@end
 
 static BOOL checkLoupe(MuxShotCanvas *view, NSPoint p, NSInteger x, NSInteger top) {
     view.pointer=p;
-    NSBitmapImageRep *output=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:600 pixelsHigh:480
+    NSBitmapImageRep *output=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil
+        pixelsWide:NSWidth(view.bounds) pixelsHigh:NSHeight(view.bounds)
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:32];
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:output];
@@ -38,8 +62,10 @@ int main(void) {
         CGContextFillRect(ctx,CGRectMake(0,0,1200,960));
         CGContextSetRGBFillColor(ctx,35./255,130./255,231./255,1);
         CGContextFillRect(ctx,CGRectMake(120,960-120-1,1,1));
+        CGContextFillRect(ctx,CGRectMake(1199,0,1,1));
         CGImageRef cg=CGBitmapContextCreateImage(ctx);
         NSImage *image=[[NSImage alloc] initWithCGImage:cg size:NSMakeSize(600,480)];
+        NSImage *oneX=[[NSImage alloc] initWithCGImage:cg size:NSMakeSize(1200,960)];
         CGImageRelease(cg);
         CGContextRelease(ctx);
         CGColorSpaceRelease(srgb);
@@ -55,5 +81,43 @@ int main(void) {
         if (!checkLoupe(view,NSMakePoint(60,420),80,80) ||
             !checkLoupe(view,NSMakePoint(599,1),401,257) ||
             !checkLoupe(view,NSMakePoint(0,480),20,20)) return 1;
+
+        // A 1x capture on a Retina Mac can have a 2x NSCGImageSnapshotRep.
+        LoupeCanvas *native=[[LoupeCanvas alloc] initWithFrame:(NSRect){NSZeroPoint,oneX.size}
+            image:oneX options:@{}];
+        if (!checkLoupe(native,NSMakePoint(1200,0),1002,738)) return 1;
+        if (!native.sample || ![native.sample isEqual:c]) {
+            fprintf(stderr,"Expected #2382E7 at the 1x bottom-right edge, got %s (scale %.1f)\n",
+                native.sample ? native.sample.description.UTF8String : "no color",native.scale);
+            return 1;
+        }
+        board=[NSPasteboard pasteboardWithUniqueName];
+        view.options=@{@"magnifier":@YES};
+        view.pointer=NSMakePoint(60,420);
+        overlay=panel(frame);
+        press(view,@"h",0);
+        assert([[board stringForType:NSPasteboardTypeString] isEqual:@"#2382E7"] && !overlay);
+
+        overlay=panel(frame);
+        press(view,@"r",NSEventModifierFlagCommand);
+        view.selection=NSMakeRect(0,0,80,80);
+        press(view,@"r",0);
+        view.selection=NSZeroRect;
+        view.options=@{@"magnifier":@NO};
+        press(view,@"r",0);
+        assert([[board stringForType:NSPasteboardTypeString] isEqual:@"#2382E7"] && overlay);
+
+        view.options=@{@"magnifier":@YES};
+        press(view,@"r",0);
+        assert([[board stringForType:NSPasteboardTypeString] isEqual:@"35, 130, 231"] && !overlay);
+        for (NSNumber *flags in @[@(NSEventModifierFlagShift),@(NSEventModifierFlagCapsLock)]) {
+            overlay=panel(frame);
+            press(view,@"H",flags.unsignedIntegerValue);
+            assert([[board stringForType:NSPasteboardTypeString] isEqual:@"#2382E7"] && !overlay);
+            overlay=panel(frame);
+            press(view,@"R",flags.unsignedIntegerValue);
+            assert([[board stringForType:NSPasteboardTypeString] isEqual:@"35, 130, 231"] && !overlay);
+        }
+        [board releaseGlobally];
     }
 }
