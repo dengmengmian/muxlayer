@@ -184,6 +184,11 @@ impl Recovery {
                 due.push(id.clone());
             }
         }
+        due.retain(|id| {
+            self.connectors
+                .get(id)
+                .is_some_and(|c| c.ready_for_background_probe())
+        });
         due.sort_by_key(|id| {
             let h = &s.nodes[id];
             (h.next == 0 && h.failures == 0, h.next)

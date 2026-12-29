@@ -35,10 +35,6 @@ export const network: MessageTable = {
   "net.apps.no_evidence": ["暂无可验证的连接", "No verified connection yet"],
   "net.load_failed": ["读取网络数据失败", "Failed to load network data"],
   "net.empty": ["暂无数据", "No data yet"],
-  "net.list.show_more": [
-    "显示更多（{shown}/{total}）",
-    "Show more ({shown}/{total})",
-  ],
   "net.copy": ["复制", "Copy"],
   "net.cancel": ["取消", "Cancel"],
   "net.save": ["保存", "Save"],
@@ -93,6 +89,9 @@ export const network: MessageTable = {
   "net.mode.global": ["全局代理", "Global"],
   "net.mode.direct": ["全部直连", "Direct"],
 
+  "net.list.title": ["{title}（共 {count} 个）", "{title} ({count} total)"],
+  "net.proxy.view_members": ["查看节点（{count}）", "View nodes ({count})"],
+  "net.proxy.source_count": ["{name}（{count}）", "{name} ({count})"],
   "net.proxy.nodes": ["节点", "Nodes"],
   "net.proxy.groups": ["节点组", "Policy groups"],
   "net.proxy.subscriptions": ["订阅", "Subscriptions"],
@@ -213,7 +212,7 @@ export const network: MessageTable = {
   ],
   "net.apps.status.disabled": ["已停用", "Disabled"],
   "net.apps.status.quota_exceeded": ["配额已用尽", "Quota exceeded"],
-  "net.apps.ingress": ["专用本地入口", "Dedicated local ingress"],
+  "net.apps.ingress": ["统一代理入口", "Shared proxy entry"],
   "net.apps.upload_limit": ["上传限速 (KB/s)", "Upload limit (KB/s)"],
   "net.apps.download_limit": ["下载限速 (KB/s)", "Download limit (KB/s)"],
   "net.apps.max_connections": ["并发连接上限", "Max connections"],
@@ -227,6 +226,15 @@ export const network: MessageTable = {
   "net.apps.conn_count": ["连接 {n}", "{n} conns"],
 
   "net.connections.http": ["HTTP 请求", "HTTP requests"],
+  "net.connections.repeat": ["{count} 次", "{count} occurrences"],
+  "net.connections.upstream_eof": [
+    "上游连接提前关闭",
+    "Upstream connection closed early",
+  ],
+  "net.connections.upstream_eof_detail": [
+    "读取上游数据时连接已断开。仅凭这条记录无法确定断开位置。若应用持续无法访问，先检查节点连通性，再换节点重试同一网站。",
+    "The connection ended while reading upstream data. This record cannot identify where it closed. If access keeps failing, test the node and retry the same site through another node.",
+  ],
   "net.connections.failed": ["失败记录", "Failures"],
   "net.connections.target": ["目标", "Target"],
   "net.connections.app": ["应用", "App"],
@@ -281,14 +289,15 @@ export const network: MessageTable = {
   "net.rules.global": ["全局规则", "Global rules"],
   "net.rules.sets": ["规则集", "Rule sets"],
   "net.rules.groups": ["节点组", "Policy groups"],
+  "net.rules.batchAdd": ["批量添加", "Add in bulk"],
   "net.rules.add_rule": ["添加规则", "Add rule"],
   "net.rules.kind": ["类型", "Type"],
   "net.rules.value": ["匹配值", "Value"],
   "net.rules.target": ["目标", "Target"],
   "net.rules.enabled": ["启用", "Enabled"],
   "net.rules.priority_hint": [
-    "优先级：安全/防环 → 应用阻止 → 应用专属规则 → 应用默认策略 → 全局规则 → 默认分流 → 默认线路（自上而下，命中即止）",
-    "Priority: safety/loop guard → app block → app rules → app default → global rules → default routing → default exit (first match wins)",
+    "规则从上到下匹配，第一条命中的规则生效。",
+    "Rules run from top to bottom. The first match wins.",
   ],
   "net.rules.move_up": ["上移", "Move up"],
   "net.rules.move_down": ["下移", "Move down"],
@@ -618,9 +627,26 @@ export const network: MessageTable = {
     "Recovery check completed",
   ],
 
+  "net.apps.shared": [
+    "系统代理入口 {address}。识别到应用后按应用策略分流，未匹配时使用默认规则。不使用系统代理的连接不会自动进入此入口。",
+    "System proxy {address}. Identified apps use their policies. Unmatched connections follow default rules. Apps bypassing the system proxy may not reach this entry.",
+  ],
+  "net.apps.shared_wait": [
+    "等待通过系统代理的新连接",
+    "Waiting for a new system proxy connection",
+  ],
+  "net.apps.check_proxy": ["请检查系统代理", "Check the system proxy"],
+  "net.apps.overridden": [
+    "系统代理已被其他软件改写，请在自动代理中重新接管。",
+    "The system proxy changed. Re-enable auto proxy to take control.",
+  ],
+  "net.apps.occupied": [
+    "其他代理正在使用系统代理设置，请在自动代理中检查。",
+    "Another proxy is active. Check auto proxy settings.",
+  ],
   "net.apps.scope_short": [
-    "仅接入专用代理入口的应用受策略控制",
-    "Policies apply only to apps using their dedicated proxy",
+    "开启自动代理后，使用系统代理的应用可共用一个入口",
+    "Enable auto proxy to share one entry across apps using the system proxy",
   ],
   "net.apps.filter_active": ["正在联网", "Online"],
   "net.apps.filter_running": ["运行中", "Running"],
@@ -665,8 +691,8 @@ export const network: MessageTable = {
   ],
   "net.apps.desc.direct": ["无论规则如何都直连", "Always connect directly"],
   "net.apps.desc.fixed": [
-    "始终使用指定节点或节点组，失败不回退直连",
-    "Always use a node/group; failures never fall back to DIRECT",
+    "本机回环地址直连。指定节点或节点组不可用时，仅按默认规则直连局域网和国内目标，恢复后自动切回。",
+    "Loopback connects directly. While the selected node or group is down, only default LAN and mainland China direct rules apply. Routing switches back automatically.",
   ],
   "net.apps.desc.custom": [
     "应用专属规则，未命中时可回退或继承全局",
@@ -689,6 +715,9 @@ export const network: MessageTable = {
     "Matching by process name can be imprecise; prefer a Bundle ID from installed or observed apps.",
   ],
 
+  "net.connections.pages": ["列表分页", "List pages"],
+  "net.connections.prev": ["上一页", "Previous"],
+  "net.connections.next": ["下一页", "Next"],
   "net.connections.tab.all": ["全部", "All"],
   "net.connections.tab.controlled": ["已接管", "Controlled"],
   "net.connections.tab.observed": ["仅观测", "Observed"],
@@ -793,17 +822,13 @@ export const network: MessageTable = {
     "国内直连，其他代理",
     "Direct in China, proxy elsewhere",
   ],
-  "net.rules.smart_title": [
-    "国内直连，其他走默认线路",
-    "Direct in China, default exit elsewhere",
+  "net.rules.imported_match": [
+    "导入的 MATCH / FINAL 规则将未匹配的流量全部送往默认线路，包括国内流量。",
+    "The imported MATCH / FINAL rule sends all unmatched traffic, including China traffic, to the default exit.",
   ],
   "net.rules.smart_desc": [
-    "优先匹配上方规则。其余流量中，局域网、国内域名和国内 IP 直连。",
-    "Rules above take priority. Remaining LAN, China domains and China IPs connect directly.",
-  ],
-  "net.rules.custom_only": [
-    "只使用上方规则和默认线路。",
-    "Use only the rules above and the default exit.",
+    "应用指定的线路优先，其次按顺序匹配规则。未命中时，局域网和国内直连，其他流量走默认线路。",
+    "App overrides take priority, followed by rules in order. Unmatched LAN and China traffic connects directly. Other traffic uses the default exit.",
   ],
   "net.rules.no_nodes": [
     "暂无代理节点，默认直连。",
@@ -824,8 +849,8 @@ export const network: MessageTable = {
   ],
   "net.rules.builtin_sets": ["内置规则集", "Built-in rule sets"],
   "net.rules.builtin_note": [
-    "内置 v2fly 国内域名（MIT）与 APNIC 国内 IP 段；只读，可用于规则或 Clash GEOIP/GEOSITE 导入。",
-    "Built-in v2fly CN domains (MIT) and APNIC CN prefixes; read-only, usable in rules and Clash GEOIP/GEOSITE import.",
+    "内置规则集包含本机和局域网地址、v2fly 国内域名（MIT）与 APNIC 国内 IP 段。可添加规则覆盖个别地址。",
+    "Built-in sets cover local and LAN addresses, v2fly CN domains (MIT) and APNIC CN prefixes. Add rules for individual exceptions.",
   ],
   "net.rules.entries": ["{n} 条", "{n} entries"],
   "net.rules.missing": [
@@ -937,8 +962,6 @@ export const network: MessageTable = {
     "Record and body limits must be positive integers",
   ],
 
-  "net.rules.builtin_tag": ["内置", "Built-in"],
-
   "net.apps.smart_exit": [
     "国内直连 · 其他 → {exit}",
     "CN direct · others → {exit}",
@@ -1018,6 +1041,17 @@ export const network: MessageTable = {
   "net.apps.guide_running": [
     "检测到该应用正在运行（PID {pids}）。请重启应用或把应用自身的代理设置为 127.0.0.1:{port}；不要启动第二份实例。",
     "This app is running (PID {pids}). Restart it or set its own proxy to 127.0.0.1:{port}; do not launch a second instance.",
+  ],
+  "net.apps.restart_app": ["重启应用", "Restart app"],
+  "net.apps.restart_confirm_title": ["重启 {app}？", "Restart {app}?"],
+  "net.apps.restart_confirm_body": [
+    "将退出正在运行的 {app}（PID {pids}），再通过统一代理入口重新启动。未保存的内容可能丢失。",
+    "This quits the running {app} (PID {pids}) and relaunches it through the shared proxy. Unsaved work may be lost.",
+  ],
+  "net.apps.restart_confirm_action": ["重启", "Restart"],
+  "net.apps.restart_done": [
+    "已重启 {app}；在应用内发起请求后，以“当前线路”确认是否生效。",
+    "{app} was relaunched; send a request and verify the route in the exit column.",
   ],
   "net.apps.guide_not_running": [
     "未检测到该应用的活动连接。可把应用自身的代理设置为 127.0.0.1:{port}，或在终端用下方启动环境启动。",
@@ -1954,8 +1988,8 @@ export const network: MessageTable = {
   "net.apps.rates": ["本机流量", "Device traffic"],
   "net.apps.identity_more": ["高级身份设置", "Advanced identity"],
   "net.apps.inactive": [
-    "设置已保存。当前方式无法自动识别所有应用，已有专用代理入口仍可使用。",
-    "Settings saved. This method can’t identify every app automatically. Dedicated listeners still work.",
+    "设置已保存。开启自动代理后，使用系统代理的应用可自动匹配策略。",
+    "Settings saved. Enable auto proxy to match apps that use the system proxy.",
   ],
   "net.apps.toSmart": ["切换到智能代理", "Switch to smart proxy"],
   "net.apps.noConnection": ["暂无连接", "No connections"],
@@ -1965,17 +1999,25 @@ export const network: MessageTable = {
     "Installed apps couldn’t be read. You can still select active apps.",
   ],
   "net.apps.more": ["更多设置", "More settings"],
-  "net.rules.website": ["添加网站规则", "Add website rule"],
-  "net.rules.domainName": ["网站域名", "Website domain"],
+  "net.rules.loopback": [
+    "本机地址 127.0.0.1、localhost 和 ::1 默认直连，指定节点的应用也会绕过代理。",
+    "Local addresses 127.0.0.1, localhost and ::1 connect directly by default, even for apps pinned to a node.",
+  ],
+  "net.rules.custom_desc": [
+    "应用指定的线路优先，其次按顺序匹配规则。下方修改会保存为规则，已有规则保留原顺序。",
+    "App overrides take priority, followed by rules in order. Changes below are saved as rules without reordering existing ones.",
+  ],
+  "net.rules.batchHint": [
+    "可一次粘贴多条，用换行、逗号或空格分隔，共用同一条线路。",
+    "Paste multiple entries separated by newlines, commas or spaces to use the same route.",
+  ],
+  "net.rules.domainName": ["域名、IP 或网段", "Domain, IP or CIDR"],
   "net.rules.subdomains": ["包含子域名", "Include subdomains"],
   "net.rules.line": ["使用线路", "Use route"],
-  "net.rules.domainError": [
-    "请输入有效域名，或在高级规则中配置 IP 地址。",
-    "Enter a valid domain, or use advanced rules for IP addresses.",
-  ],
+  "net.rules.domainError": ["地址无效：{value}", "Invalid address: {value}"],
   "net.rules.first": [
-    "新规则排在首位，优先于已有规则。",
-    "This rule will be checked before existing rules.",
+    "新规则按输入顺序排在已有规则之前。",
+    "New rules are checked in input order before existing rules.",
   ],
   "net.rules.advanced": ["高级匹配与排序", "Advanced matching & priority"],
   "net.rules.paused": [

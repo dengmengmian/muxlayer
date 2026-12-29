@@ -2212,6 +2212,7 @@ dependencies = [
  "nix",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",

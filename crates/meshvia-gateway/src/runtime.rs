@@ -56,6 +56,9 @@ pub const DEFAULT_PROBE_TARGET: &str = "example.com:80";
 /// Errors are surfaced; there is no in-memory or file fallback hidden here.
 #[async_trait]
 pub trait SecretResolver: Send + Sync {
+    fn may_prompt(&self) -> bool {
+        false
+    }
     async fn resolve(&self, reference: &str) -> Result<Zeroizing<String>, MeshError>;
 }
 
@@ -278,6 +281,13 @@ pub enum AppIngressPolicy {
     Reject,
     /// Fixed exit: a node or a policy group.
     Target { target: RuleTarget },
+    /// Apply bypass rules first. When the pinned exit is unavailable, only
+    /// allow named global direct rules, never the catch-all exit.
+    Pinned {
+        target: RuleTarget,
+        bypass: Vec<GatewayRuleConfig>,
+        direct_rule_ids: Vec<String>,
+    },
     /// Application-specific rules evaluated first; unmatched connections use
     /// `fallback` when present, otherwise the global policy.
     Custom {
@@ -288,7 +298,7 @@ pub enum AppIngressPolicy {
     },
 }
 
-/// A dedicated loopback ingress bound to one application policy. The stable
+/// A shared or explicitly bound ingress for one application policy. The stable
 /// `id` is the native application policy id; `app_key` is the stable identity
 /// key (`bundle:...`, `path:...`, `name:...`, `launch:...`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -297,7 +307,7 @@ pub struct GatewayAppIngressConfig {
     pub app_key: String,
     pub label: String,
     #[serde(default)]
-    pub listen_port: u16,
+    pub listen_port: Option<u16>,
     pub policy: AppIngressPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_limit_bps: Option<u64>,
@@ -596,16 +606,17 @@ impl GatewayConfig {
                     "应用入口名称需为 1..=64 个字符",
                 ));
             }
-            if ingress.listen_port != 0 && !ingress_ports.insert(ingress.listen_port) {
+            let port = ingress.listen_port.unwrap_or(0);
+            if port != 0 && !ingress_ports.insert(port) {
                 return Err(MeshError::with_context(
                     ErrorCode::InvalidConfiguration,
-                    format!("应用入口端口 {} 重复", ingress.listen_port),
+                    format!("应用入口端口 {} 重复", port),
                 ));
             }
-            if ingress.listen_port != 0 && ingress.listen_port == self.listen_port {
+            if port != 0 && port == self.listen_port {
                 return Err(MeshError::with_context(
                     ErrorCode::InvalidConfiguration,
-                    format!("应用入口端口 {} 与主入口端口冲突", ingress.listen_port),
+                    format!("应用入口端口 {} 与主入口端口冲突", port),
                 ));
             }
             if ingress
@@ -640,6 +651,18 @@ impl GatewayConfig {
                 }
                 AppIngressPolicy::Target { target } => {
                     validate_target_with_groups(target, &ids, &group_ids)?;
+                }
+                AppIngressPolicy::Pinned { target, bypass, .. } => {
+                    validate_target_with_groups(target, &ids, &group_ids)?;
+                    CompiledPolicy::compile_with_extensions(
+                        GatewayMode::Rule,
+                        bypass,
+                        target,
+                        None,
+                        &compiled_outbounds,
+                        &self.rule_sets,
+                        &self.groups,
+                    )?;
                 }
                 AppIngressPolicy::Custom { rules, fallback } => {
                     if rules.is_empty() && fallback.is_none() {
@@ -1560,7 +1583,7 @@ impl IngressRouter for GatewayRouting {
         process_paths: &[String],
     ) -> Option<RouteDecision> {
         // LAN bypass applies to the default exit only. The caller supplies an
-        // IP literal, so classification cannot trigger a DNS request.
+        // private destination. Classification must never trigger a DNS request.
         match self
             .policy
             .decide_with_identity_for_dns(target, &[], process_names, process_paths)
@@ -1595,6 +1618,10 @@ impl IngressRouter for GatewayRouting {
 enum AppRoutingPolicy {
     Inherit,
     Fixed(CompiledTarget),
+    Pinned {
+        policy: CompiledPolicy,
+        direct_rule_ids: Vec<String>,
+    },
     Custom {
         policy: CompiledPolicy,
         has_fallback: bool,
@@ -1616,7 +1643,7 @@ struct BuiltAppIngress {
 
 fn extra_restart_key(config: &GatewayAppIngressConfig) -> String {
     format!(
-        "{}|{}|{:?}|{:?}|{:?}",
+        "{}|{:?}|{:?}|{:?}|{:?}",
         config.id,
         config.listen_port,
         config.upload_limit_bps,
@@ -1697,6 +1724,14 @@ impl AppGatewayRouting {
             AppIngressPolicy::Target { target } => {
                 AppRoutingPolicy::Fixed(compile_fixed_target(&base, target)?)
             }
+            AppIngressPolicy::Pinned {
+                target,
+                bypass,
+                direct_rule_ids,
+            } => AppRoutingPolicy::Pinned {
+                policy: compile_custom_policy(&base, bypass, Some(target), rule_sets, groups)?,
+                direct_rule_ids: direct_rule_ids.clone(),
+            },
             AppIngressPolicy::Custom { rules, fallback } => {
                 let compiled =
                     compile_custom_policy(&base, rules, fallback.as_ref(), rule_sets, groups)?;
@@ -1722,7 +1757,9 @@ impl AppGatewayRouting {
 impl AppGatewayRouting {
     fn needs_process_identity(&self) -> bool {
         match &self.policy {
-            AppRoutingPolicy::Inherit => self.base.policy.uses_process_identity(),
+            AppRoutingPolicy::Inherit | AppRoutingPolicy::Pinned { .. } => {
+                self.base.policy.uses_process_identity()
+            }
             AppRoutingPolicy::Fixed(_) => false,
             AppRoutingPolicy::Custom {
                 policy,
@@ -1748,6 +1785,76 @@ impl AppGatewayRouting {
             .await
     }
 
+    async fn route_pinned(
+        &self,
+        policy: &CompiledPolicy,
+        direct_rule_ids: &[String],
+        destination: &ProxyTarget,
+        names: &[String],
+        paths: &[String],
+    ) -> Result<RouteDecision, RouteFailure> {
+        // Bypass rules are literal loopback matches. Never resolve a hostname
+        // just to decide whether it may leave the pinned route.
+        let (rule_id, rule_label, target, resolved_ips) = self
+            .base
+            .route_with_policy_for_dns(policy, destination, names, paths)
+            .await?;
+        if rule_id != DEFAULT_RULE_ID {
+            return self.base.route_to_target(
+                Self::policy_rule(rule_id, rule_label),
+                &target,
+                resolved_ips,
+            );
+        }
+        let rule = Self::policy_rule(
+            format!("app:{}:fallback", self.ingress_id),
+            format!("应用 {} → {}", self.label, target.label),
+        );
+        let failure = match self.base.route_to_target(rule, &target, resolved_ips) {
+            Err(failure)
+                if failure.kind == RouteFailureKind::OutboundUnavailable
+                    && failure.outbound.is_none()
+                    && self.base.recovery.is_some() =>
+            {
+                failure
+            }
+            other => return other,
+        };
+        if let PolicyDecision::Matched {
+            rule_id,
+            rule_label,
+            target,
+            resolved_ips,
+        } = self
+            .base
+            .policy
+            .decide_with_identity(destination, &[], names, paths)
+        {
+            if rule_id == DEFAULT_RULE_ID
+                && !direct_rule_ids.is_empty()
+                && destination.host.parse::<IpAddr>().is_err()
+                && crate::dns_ingress::is_private_name(
+                    &destination.host.trim_end_matches('.').to_ascii_lowercase(),
+                )
+            {
+                if let Some(route) = self.base.private_direct_route(destination, names, paths) {
+                    return Ok(route);
+                }
+            }
+            if target.is_direct() && direct_rule_ids.contains(&rule_id) {
+                return self.base.route_to_target(
+                    Self::policy_rule(
+                        rule_id,
+                        format!("{} · 节点不可用，{}", self.label, rule_label),
+                    ),
+                    &target,
+                    resolved_ips,
+                );
+            }
+        }
+        Err(failure)
+    }
+
     async fn route_context_with_names(
         &self,
         target: &ProxyTarget,
@@ -1759,6 +1866,19 @@ impl AppGatewayRouting {
                 self.base
                     .route_for_process_names(target, process_names, process_paths)
                     .await
+            }
+            AppRoutingPolicy::Pinned {
+                policy,
+                direct_rule_ids,
+            } => {
+                self.route_pinned(
+                    policy,
+                    direct_rule_ids,
+                    target,
+                    process_names,
+                    process_paths,
+                )
+                .await
             }
             AppRoutingPolicy::Fixed(fixed) => {
                 let rule = Self::policy_rule(
@@ -1806,6 +1926,19 @@ impl AppGatewayRouting {
                 self.base
                     .route_for_process_names_for_dns(target, process_names, process_paths)
                     .await
+            }
+            AppRoutingPolicy::Pinned {
+                policy,
+                direct_rule_ids,
+            } => {
+                self.route_pinned(
+                    policy,
+                    direct_rule_ids,
+                    target,
+                    process_names,
+                    process_paths,
+                )
+                .await
             }
             AppRoutingPolicy::Fixed(fixed) => {
                 let rule = Self::policy_rule(
@@ -1893,6 +2026,7 @@ impl IngressRouter for AppGatewayRouting {
     fn udp_capable(&self) -> bool {
         match &self.policy {
             AppRoutingPolicy::Inherit => self.base.udp_capable(),
+            AppRoutingPolicy::Pinned { .. } => true,
             AppRoutingPolicy::Fixed(fixed) => self.base.target_udp(fixed),
             AppRoutingPolicy::Custom {
                 policy,
@@ -1943,7 +2077,7 @@ struct ActiveExtra {
     counters: Arc<InboundCounters>,
     cancel: CancellationToken,
     cancel_requested: Arc<AtomicBool>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
     /// Shared traffic shaper for the loopback listener and transparent flows
     /// owned by this application policy.
     rate: Option<Arc<RateController>>,
@@ -1987,6 +2121,82 @@ impl Default for GatewayOptions {
     }
 }
 
+// Share the current lookup and cache successful connectors. A short client
+// timeout must not cancel the lookup or queue another Keychain dialog.
+type ConnectorResult = Result<Arc<dyn InboundOutbound>, MeshError>;
+struct InteractiveOutbound {
+    id: OutboundId,
+    config: GatewayOutboundConfig,
+    runtime: Weak<GatewayRuntime>,
+    result: StdMutex<Option<tokio::sync::watch::Receiver<Option<ConnectorResult>>>>,
+}
+
+impl InteractiveOutbound {
+    async fn connector(&self) -> ConnectorResult {
+        let mut rx = {
+            let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+            // The store remembers a denial until the user retries. Do not
+            // retain a second, permanent denial after the store is unlocked.
+            if slot.as_ref().is_some_and(|rx| {
+                matches!(rx.borrow().as_ref(),
+                Some(Err(error)) if error.code == ErrorCode::SecretStoreFailed)
+            }) {
+                *slot = None;
+            }
+            slot.get_or_insert_with(|| {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                let runtime = self.runtime.clone();
+                let config = self.config.clone();
+                tokio::spawn(async move {
+                    if let Some(runtime) = runtime.upgrade() {
+                        let endpoint = runtime.resolve_outbound_endpoint(&config).await;
+                        tx.send_replace(Some(runtime.build_outbound(&config, &endpoint).await));
+                    }
+                });
+                rx
+            })
+            .clone()
+        };
+        loop {
+            if let Some(result) = rx.borrow_and_update().clone() {
+                return result;
+            }
+            rx.changed().await.map_err(|_| {
+                MeshError::with_context(ErrorCode::SecretStoreFailed, "节点凭据读取任务已停止")
+            })?;
+        }
+    }
+}
+
+#[async_trait]
+impl InboundOutbound for InteractiveOutbound {
+    fn outbound_id(&self) -> &OutboundId {
+        &self.id
+    }
+    fn ready_for_background_probe(&self) -> bool {
+        self.result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|rx| matches!(rx.borrow().as_ref(), Some(Ok(_))))
+    }
+    async fn connect(
+        &self,
+        target: &ProxyTarget,
+    ) -> Result<crate::inbound::ProxyStream, MeshError> {
+        self.connector().await?.connect(target).await
+    }
+    fn udp_supported(&self) -> bool {
+        matches!(
+            self.config.kind,
+            GatewayOutboundKind::Shadowsocks | GatewayOutboundKind::Socks5
+        )
+    }
+    async fn udp_associate(&self) -> Result<Arc<dyn crate::inbound::OutboundUdp>, MeshError> {
+        self.connector().await?.udp_associate().await
+    }
+}
+
 pub struct GatewayRuntime {
     secrets: Arc<dyn SecretResolver>,
     options: GatewayOptions,
@@ -1996,7 +2206,66 @@ pub struct GatewayRuntime {
     https_debug: Arc<crate::https_intercept::HttpsDebugRuntime>,
 }
 
-struct Inner {
+type BundleResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+pub(crate) struct MixedRoute {
+    pub router: Arc<RouterSlot>,
+    pub tag: IngressTag,
+    pub rate: Option<Arc<RateController>>,
+    pub counters: Arc<InboundCounters>,
+    pub limit: Option<u32>,
+}
+
+impl Inner {
+    pub(crate) async fn mixed_route(&self, peer: SocketAddr) -> Option<MixedRoute> {
+        let listener = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|a| a.extras.iter().any(|e| e.request.listen_port.is_none()))
+            .map(|a| a.listen)?;
+        let process = self
+            .process_lookup
+            .lookup_connection(peer, listener)
+            .await?;
+        let mut keys = Vec::new();
+        if let Some(path) = process.executable_path {
+            if path.contains(".app/") {
+                let resolve = self.bundle_resolver.clone();
+                let exe = path.clone();
+                if let Some(id) = tokio::task::spawn_blocking(move || resolve(&exe))
+                    .await
+                    .ok()?
+                {
+                    keys.push(format!("bundle:{id}"));
+                }
+            }
+            keys.push(format!("path:{path}"));
+        }
+        keys.push(format!("name:{}", process.name));
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let extras = &active.as_ref()?.extras;
+        let extra = keys.iter().find_map(|key| {
+            extras
+                .iter()
+                .find(|e| e.request.listen_port.is_none() && e.request.app_key == *key)
+        })?;
+        Some(MixedRoute {
+            router: extra.router.clone(),
+            tag: IngressTag {
+                ingress: "mixed".to_owned(),
+                ..IngressTag::app(&extra.id, &extra.request.app_key, &extra.request.label)
+            },
+            rate: extra.rate.clone(),
+            counters: extra.counters.clone(),
+            limit: extra.request.max_connections,
+        })
+    }
+}
+
+pub(crate) struct Inner {
+    bundle_resolver: BundleResolver,
     /// Serializes apply/stop and the monitor's failure transition.
     op: Mutex<()>,
     /// Both mutexes are only held across pure state reads/writes. Keeping them
@@ -2056,12 +2325,26 @@ impl ServerExit {
 
 impl GatewayRuntime {
     pub fn new(secrets: Arc<dyn SecretResolver>, options: GatewayOptions) -> Arc<Self> {
-        let process_lookup = default_process_lookup();
+        Self::new_with_identity(
+            secrets,
+            options,
+            default_process_lookup(),
+            Arc::new(|_| None),
+        )
+    }
+
+    pub fn new_with_identity(
+        secrets: Arc<dyn SecretResolver>,
+        options: GatewayOptions,
+        process_lookup: Arc<dyn ProcessLookup>,
+        bundle_resolver: BundleResolver,
+    ) -> Arc<Self> {
         Arc::new(Self {
             secrets,
             options,
             https_debug: Arc::new(crate::https_intercept::HttpsDebugRuntime::default()),
             inner: Arc::new(Inner {
+                bundle_resolver,
                 op: Mutex::new(()),
                 active: StdMutex::new(None),
                 registry: Arc::new(StdMutex::new(OutboundRegistry::new())),
@@ -2361,7 +2644,7 @@ impl GatewayRuntime {
                     let mut new_extras = Vec::new();
                     let mut start_error = None;
                     for built in &built_apps {
-                        match self.spawn_extra(built, tx.clone()).await {
+                        match self.spawn_extra(built, listen, tx.clone()).await {
                             Ok(extra) => new_extras.push(extra),
                             Err(error) => {
                                 start_error = Some(error);
@@ -2429,7 +2712,7 @@ impl GatewayRuntime {
 
         let slot = RouterSlot::new(routing);
         let bind = SocketAddr::from(([127, 0, 0, 1], config.listen_port));
-        let server = match InboundServer::bind_routed_with_debug(
+        let mut server = match InboundServer::bind_routed_with_debug(
             bind,
             slot.clone(),
             InboundLimits {
@@ -2447,6 +2730,7 @@ impl GatewayRuntime {
                 return Err(error);
             }
         };
+        server.mixed_runtime = Some(Arc::downgrade(&self.inner));
         let listen = match server.local_addr() {
             Ok(listen) => listen,
             Err(error) => {
@@ -2473,7 +2757,10 @@ impl GatewayRuntime {
         let mut extras = Vec::new();
         let mut start_error = None;
         for built in &built_apps {
-            match self.spawn_extra(built, extra_failure_tx.clone()).await {
+            match self
+                .spawn_extra(built, listen, extra_failure_tx.clone())
+                .await
+            {
                 Ok(extra) => extras.push(extra),
                 Err(error) => {
                     start_error = Some(error);
@@ -2847,7 +3134,7 @@ impl GatewayRuntime {
     }
 
     async fn build_routing(
-        &self,
+        self: &Arc<Self>,
         config: &GatewayConfig,
         options: Option<RecoveryOptions>,
     ) -> Result<Arc<GatewayRouting>, MeshError> {
@@ -2863,6 +3150,18 @@ impl GatewayRuntime {
         ));
         let mut outbounds: BTreeMap<String, Arc<dyn InboundOutbound>> = BTreeMap::new();
         for outbound in config.outbounds.iter().filter(|outbound| outbound.enabled) {
+            if outbound.secret_reference.is_some() && self.secrets.may_prompt() {
+                outbounds.insert(
+                    outbound.id.clone(),
+                    Arc::new(InteractiveOutbound {
+                        id: OutboundId::parse(&outbound.id)?,
+                        config: outbound.clone(),
+                        runtime: Arc::downgrade(self),
+                        result: Default::default(),
+                    }),
+                );
+                continue;
+            }
             let endpoint = self.resolve_outbound_endpoint(outbound).await;
             outbounds.insert(
                 outbound.id.clone(),
@@ -3143,6 +3442,7 @@ impl GatewayRuntime {
     async fn spawn_extra(
         &self,
         built: &BuiltAppIngress,
+        mixed: SocketAddr,
         failure_tx: watch::Sender<Option<MeshError>>,
     ) -> Result<ActiveExtra, MeshError> {
         let config = &built.config;
@@ -3163,37 +3463,42 @@ impl GatewayRuntime {
         let stored_rate = rate.clone();
         let router: Arc<dyn IngressRouter> = built.router.clone();
         let slot = RouterSlot::new(router);
-        let bind = SocketAddr::from(([127, 0, 0, 1], config.listen_port));
-        let server = InboundServer::bind_routed_with_ingress(
-            bind,
-            slot.clone(),
-            limits,
-            self.inner.tracker.clone(),
-            Some(self.https_debug.clone()),
-            tag,
-            rate,
-        )
-        .await?;
-        let listen = server.local_addr()?;
-        let counters = server.counters();
         let cancel = CancellationToken::new();
         let cancel_requested = Arc::new(AtomicBool::new(false));
-        let server_cancel = cancel.clone();
-        let flag = cancel_requested.clone();
-        let tx = failure_tx;
-        let task = tokio::spawn(async move {
-            let result = server.run(server_cancel).await;
-            if !flag.load(Ordering::SeqCst) {
-                let error = match result {
-                    Err(error) => error,
-                    Ok(()) => MeshError::with_context(
-                        ErrorCode::InternalError,
-                        "an application ingress stopped unexpectedly",
-                    ),
-                };
-                let _ = tx.send(Some(error));
-            }
-        });
+        let (listen, counters, task) = if let Some(port) = config.listen_port {
+            let bind = SocketAddr::from(([127, 0, 0, 1], port));
+            let server = InboundServer::bind_routed_with_ingress(
+                bind,
+                slot.clone(),
+                limits,
+                self.inner.tracker.clone(),
+                Some(self.https_debug.clone()),
+                tag,
+                rate,
+            )
+            .await?;
+            let listen = server.local_addr()?;
+            let counters = server.counters();
+            let server_cancel = cancel.clone();
+            let flag = cancel_requested.clone();
+            let tx = failure_tx;
+            let task = tokio::spawn(async move {
+                let result = server.run(server_cancel).await;
+                if !flag.load(Ordering::SeqCst) {
+                    let error = match result {
+                        Err(error) => error,
+                        Ok(()) => MeshError::with_context(
+                            ErrorCode::InternalError,
+                            "an application ingress stopped unexpectedly",
+                        ),
+                    };
+                    let _ = tx.send(Some(error));
+                }
+            });
+            (listen, counters, Some(task))
+        } else {
+            (mixed, Arc::new(InboundCounters::default()), None)
+        };
         Ok(ActiveExtra {
             id: config.id.clone(),
             request: config.clone(),
@@ -3216,11 +3521,14 @@ impl GatewayRuntime {
             extra.cancel.cancel();
         }
         for extra in &mut extras {
-            let finished = tokio::time::timeout(self.options.stop_timeout, &mut extra.task)
+            let Some(task) = extra.task.as_mut() else {
+                continue;
+            };
+            let finished = tokio::time::timeout(self.options.stop_timeout, &mut *task)
                 .await
                 .is_ok();
             if !finished {
-                extra.task.abort();
+                task.abort();
                 return Err(MeshError::with_context(
                     ErrorCode::StopTimeout,
                     "an application ingress did not stop within the shutdown bound",
@@ -3748,6 +4056,105 @@ mod tests {
                     MeshError::with_context(ErrorCode::SecretStoreFailed, "missing test secret")
                 })
         }
+    }
+
+    #[tokio::test]
+    async fn interactive_credentials_are_only_requested_once_on_first_use() {
+        struct Interactive(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl SecretResolver for Interactive {
+            fn may_prompt(&self) -> bool {
+                true
+            }
+            async fn resolve(&self, _: &str) -> Result<Zeroizing<String>, MeshError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                Ok(Zeroizing::new(PASSWORD.into()))
+            }
+        }
+        let echo = spawn_tcp_echo().await;
+        let (server, cancel) = spawn_shadowsocks_tcp_server(METHOD, PASSWORD).await;
+        let (mut config, id) = shadowsocks_config(server, PASSWORD);
+        config.mode = GatewayMode::Rule;
+        config.default_target = RuleTarget::Outbound { id };
+        add_shadowsocks_node(
+            &mut config,
+            "idle",
+            SocketAddr::from(([127, 0, 0, 1], 5011)),
+        );
+        let secrets = Arc::new(Interactive(Default::default()));
+        let runtime = GatewayRuntime::new(secrets.clone(), options_for(echo));
+        let status = runtime
+            .apply_with_recovery(
+                config,
+                Some(RecoveryOptions {
+                    auto_select: true,
+                    fallback_direct: false,
+                    interval_seconds: 5,
+                }),
+            )
+            .await
+            .unwrap();
+        let listen = status.listen.unwrap();
+        let recovery = runtime.recovery().unwrap();
+        assert_eq!(
+            secrets.0.load(Ordering::SeqCst),
+            0,
+            "opening the listener must not prompt"
+        );
+        assert!(
+            recovery.batch(1).1.is_empty(),
+            "background probes must not prompt"
+        );
+        let (a, b) = tokio::join!(
+            socks5_round_trip(listen, echo),
+            socks5_round_trip(listen, echo)
+        );
+        assert_eq!(a, b"ping");
+        assert_eq!(b, b"ping");
+        assert_eq!(secrets.0.load(Ordering::SeqCst), 1);
+        assert_eq!(recovery.batch(2).1.len(), 1);
+        runtime.stop().await.unwrap();
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn interactive_credential_denial_recovers_without_reapplying_routes() {
+        struct Locked(AtomicBool);
+        #[async_trait]
+        impl SecretResolver for Locked {
+            fn may_prompt(&self) -> bool {
+                true
+            }
+            async fn resolve(&self, _: &str) -> Result<Zeroizing<String>, MeshError> {
+                if self.0.load(Ordering::SeqCst) {
+                    return Err(MeshError::with_context(
+                        ErrorCode::SecretStoreFailed,
+                        "authorization denied",
+                    ));
+                }
+                Ok(Zeroizing::new(PASSWORD.into()))
+            }
+        }
+        let echo = spawn_tcp_echo().await;
+        let (server, cancel) = spawn_shadowsocks_tcp_server(METHOD, PASSWORD).await;
+        let (config, id) = shadowsocks_config(server, PASSWORD);
+        let secrets = Arc::new(Locked(AtomicBool::new(true)));
+        let runtime = GatewayRuntime::new(secrets.clone(), options_for(echo));
+        let router = runtime.build_routing(&config, None).await.unwrap();
+        let connector = &router.outbounds[&id];
+        let target = ProxyTarget::new(echo.ip().to_string(), echo.port()).unwrap();
+        assert!(
+            matches!(connector.connect(&target).await,Err(e) if e.code==ErrorCode::SecretStoreFailed)
+        );
+        // A user-initiated probe has now unlocked the same credential store.
+        secrets.0.store(false, Ordering::SeqCst);
+        let mut stream = connector.connect(&target).await.unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut buf = [0; 4];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+        cancel.cancel();
     }
 
     #[tokio::test]

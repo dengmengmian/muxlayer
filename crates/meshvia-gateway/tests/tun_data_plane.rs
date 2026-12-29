@@ -3363,3 +3363,101 @@ async fn dns_fake_ip_routes_shared_ip_domains_and_quarantines_on_stop() {
     );
     harness.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn outage_keeps_tun_direct_stream_and_local_dns_alive() {
+    use meshvia_gateway::runtime::recovery::{Observation, RecoveryOptions};
+    let echo = spawn_echo_ipv4().await;
+    let proxy = spawn_http_proxy(echo.addr).await;
+    let outbound = http_outbound("proxy", proxy.addr);
+    let id = outbound.id.clone();
+    let mut config = direct_config();
+    config.outbounds = vec![outbound];
+    config.default_target = RuleTarget::Outbound { id: id.clone() };
+    config.rules = vec![
+        domain_rule("deny", "blocked.lan", RuleTarget::Reject),
+        domain_rule("smart_cn_domains", "baidu.com", RuleTarget::Direct),
+        port_rule("direct", echo.addr.port(), RuleTarget::Direct),
+    ];
+    let resolver = Arc::new(TestResolver::default());
+    resolver.record("router.lan", "192.168.1.1", 60);
+    resolver.record("www.baidu.com", "203.0.113.7", 60);
+    let runtime = GatewayRuntime::new(Arc::new(NoSecrets), GatewayOptions::default());
+    runtime.set_host_resolver(resolver);
+    runtime.set_dns_config(GatewayDnsConfig {
+        ingress_enabled: true,
+        fake_ip: true,
+        ..Default::default()
+    });
+    runtime
+        .apply_with_recovery(
+            config,
+            Some(RecoveryOptions {
+                auto_select: true,
+                fallback_direct: false,
+                interval_seconds: 5,
+            }),
+        )
+        .await
+        .unwrap();
+    let mut harness = TunHarness::start(runtime.clone(), test_config()).await;
+    let mut peer = PeerStack::new();
+    let handle = peer.tcp_connect(echo.addr, 16 * 1024);
+    assert!(
+        pump_until(
+            &mut peer,
+            &mut harness,
+            Duration::from_secs(3),
+            |peer, _| peer.tcp(handle).may_send()
+        )
+        .await
+    );
+    for byte in [1u8, 2] {
+        if byte == 2 {
+            let health = runtime.recovery().unwrap();
+            let (epoch, _) = health.batch(1);
+            for i in 1..=2 {
+                health.record(epoch, &id, Observation::Failed("timeout"), i);
+            }
+        }
+        peer.tcp(handle).send_slice(&[byte]).unwrap();
+        let mut buf = [0];
+        assert!(
+            pump_until(
+                &mut peer,
+                &mut harness,
+                Duration::from_secs(3),
+                |peer, _| peer.tcp(handle).recv_slice(&mut buf).ok() == Some(1)
+            )
+            .await
+        );
+        assert_eq!(buf, [byte]);
+    }
+    let (udp, _) = peer.udp_bind(Some(53000), 64 * 1024);
+    let server = "192.0.2.53:53".parse().unwrap();
+    for (name, code) in [
+        ("outside.test", 2),
+        ("blocked.lan", 5),
+        ("www.baidu.com", 0),
+        ("router.lan", 0),
+    ] {
+        let resp = dns_udp_exchange(
+            &mut peer,
+            &mut harness,
+            udp,
+            server,
+            dns_query_bytes(1, name, 1),
+        )
+        .await;
+        assert_eq!(resp.rcode, code, "{name}");
+        if code == 0 {
+            assert!(resp
+                .answers
+                .iter()
+                .filter_map(|a| a.address)
+                .any(|ip| FakeIpPool::is_fake_ip(ip) == (name == "www.baidu.com")));
+        }
+    }
+    harness.stop().await.unwrap();
+    runtime.stop().await.unwrap();
+}

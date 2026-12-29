@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems, PAGE_SIZE } from "./NetworkPager";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import jsQR from "jsqr";
@@ -12,6 +13,7 @@ import { terminalCommand } from "./Settings";
 import { LocalProxyPort, parsePort, PortConflict } from "./LocalProxyPort";
 import {
   Check,
+  ChevronRight,
   Ellipsis,
   Gauge,
   Star,
@@ -299,6 +301,8 @@ export function Proxy({ section }: { section: string }) {
     section,
   ]);
   const submit = useSubmit();
+  const batchProbe = useSubmit();
+  const singleProbe = useSubmit();
   const [setupView, setSetupView] = useState<TakeoverView | null>(null);
   const [confirmTakeover, setConfirmTakeover] = useState(false);
   const [portEditor, setPortEditor] = useState<{
@@ -312,14 +316,19 @@ export function Proxy({ section }: { section: string }) {
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
   const [ask, confirmDialog] = useConfirm();
-  const [showGroups, setShowGroups] = useState(section === "groups");
-  const [favorites, setFavorites] = useState(false);
+  const [activeTab, setActiveTab] = useState(
+    section === "groups" ? "groups" : "all"
+  );
+  const showGroups = activeTab === "groups";
+  const pendingSource = useRef<string | null>(null);
   const [switching, setSwitching] = useState(false);
-  const NODE_WINDOW_STEP = 100;
-  const [visibleNodeLimit, setVisibleNodeLimit] = useState(NODE_WINDOW_STEP);
-  useEffect(() => {
-    setVisibleNodeLimit(NODE_WINDOW_STEP);
-  }, [search]);
+  const [groupPage, setGroupPage] = useState(1);
+  const [subscriptionPage, setSubscriptionPage] = useState(1);
+  const [nodePage, setNodePage] = useState(1);
+  const [expandedPages, setExpandedPages] = useState<Record<string, number>>(
+    {}
+  );
+  useEffect(() => setNodePage(1), [search]);
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
   const [nodeError, setNodeError] = useState<string | null>(null);
   const [groupForm, setGroupForm] = useState<ProxyGroup | null>(null);
@@ -935,10 +944,38 @@ export function Proxy({ section }: { section: string }) {
     }
   };
 
+  const isLocalOutline = (node: (typeof center.nodes)[number]) =>
+    !node.subscription_id && node.source === "outline";
+  const sources = new Map(center.subscriptions.map((s) => [s.id, s.name]));
+  const sourceOf = (node: (typeof center.nodes)[number]) =>
+    node.subscription_id
+      ? "source:" + node.subscription_id
+      : isLocalOutline(node)
+        ? "outline"
+        : "local";
+  const sourceName = (node: (typeof center.nodes)[number]) =>
+    node.subscription_id
+      ? (sources.get(node.subscription_id) ?? t("net.tab.subscriptions"))
+      : isLocalOutline(node)
+        ? "Outline"
+        : t("net.home.custom");
+  const hasOutline = center.nodes.some(isLocalOutline);
+  const tabs = [
+    { id: "all", label: t("net.home.all") },
+    { id: "favorite", label: t("net.proxy.favorite") },
+  ];
+  if (
+    hasOutline ||
+    center.subscriptions.length ||
+    center.nodes.length > 1 ||
+    profile.groups.length ||
+    showGroups
+  )
+    tabs.push({ id: "groups", label: t("net.home.groups") });
   const filteredNodes = center.nodes.filter((node) => {
-    if (favorites && !node.favorite) return false;
+    if (activeTab === "favorite" && !node.favorite) return false;
     const q = search.trim().toLowerCase();
-    if (!q) return true;
+    if (showGroups || !q) return true;
     return [
       node.label,
       node.protocol,
@@ -957,7 +994,62 @@ export function Proxy({ section }: { section: string }) {
     if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
     return left.label.localeCompare(right.label);
   });
-  const visibleNodes = sortedNodes.slice(0, visibleNodeLimit);
+  const grouped =
+    activeTab === "all" &&
+    !search.trim() &&
+    (hasOutline || center.subscriptions.length > 0);
+  const bySource = new Map<string, typeof sortedNodes>();
+  if (grouped || showGroups) {
+    for (const node of sortedNodes) {
+      const key = sourceOf(node);
+      const members = bySource.get(key);
+      if (members) members.push(node);
+      else bySource.set(key, [node]);
+    }
+  }
+  const sourceGroups = Array.from(bySource, ([key, members]) => ({
+    key,
+    name: sourceName(members[0]),
+    members,
+  }));
+  const pagedGroups = grouped
+    ? sourceGroups.filter(
+        ({ key, members }) =>
+          expandedPages[key] > 0 && members.length > PAGE_SIZE
+      )
+    : [];
+  const sourceByStrategy = new Map<string, (typeof sourceGroups)[number]>();
+  const displayGroups = [
+    ...sourceGroups.filter((source) => {
+      if (source.key === "local") return false;
+      const ids = new Set(source.members.map((node) => node.id));
+      const strategy = profile.groups.find(
+        (group) =>
+          group.id.startsWith("auto_") &&
+          group.name === source.name &&
+          group.members.length === ids.size &&
+          group.members.every((id) => ids.has(id))
+      );
+      if (!strategy) return true;
+      sourceByStrategy.set(strategy.id, source);
+      return false;
+    }),
+    ...profile.groups,
+  ];
+  const openMembers = (source: (typeof sourceGroups)[number]) => (
+    <Button
+      kind="ghost"
+      onClick={() => {
+        pendingSource.current = source.key;
+        setActiveTab("all");
+        setExpandedPages({ [source.key]: 1 });
+        setSearch("");
+        setNodePage(1);
+      }}
+    >
+      {t("net.proxy.view_members", { count: source.members.length })}
+    </Button>
+  );
 
   const startModes = takeoverModes(profile.inbound, t);
   const recoveryStatus = (
@@ -975,10 +1067,183 @@ export function Proxy({ section }: { section: string }) {
     </div>
   );
   const nodeMap = new Map(profile.nodes.map((n) => [n.id, n]));
-  const sources = new Map(center.subscriptions.map((s) => [s.id, s.name]));
   const manual = () => {
     setNodeError(null);
     setNodeForm(emptyNode());
+  };
+  const renderNode = (node: (typeof center.nodes)[number]) => {
+    const full = nodeMap.get(node.id);
+    const selected =
+      defaultTarget.kind === "outbound" && defaultTarget.id === node.id;
+    const inUse =
+      !!node.gateway_id &&
+      center.recovery?.node === node.gateway_id &&
+      ["healthy", "switched", "partial"].includes(center.recovery.state);
+    const health = node.health;
+    const measured =
+      health &&
+      (health.down ||
+        (health.checked_at_ms ?? 0) >= (node.probe?.checked_at_ms ?? 0))
+        ? {
+            available: !health.down && !health.reason,
+            latency_ms: health.latency_ms,
+            uncertain: !health.down && !!health.reason,
+          }
+        : node.probe;
+    const disabled = submit.busy || !node.enabled || !full || selected;
+    const choose = () => {
+      if (!disabled) void setDefaultExit({ kind: "outbound", id: node.id });
+    };
+    return (
+      <tr
+        key={node.id}
+        className={
+          "border-t border-border " +
+          (inUse || (selected && !center.recovery)
+            ? "bg-success-soft"
+            : disabled
+              ? ""
+              : "cursor-pointer hover:bg-hover")
+        }
+        onClick={(event) => {
+          if (!(event.target as HTMLElement).closest("button,[role=menu]"))
+            choose();
+        }}
+      >
+        <td>
+          {(inUse || selected) && (
+            <Check className="mx-auto size-4 text-success" />
+          )}
+        </td>
+        <td>
+          <div className="flex items-center gap-2 pr-3">
+            <button
+              className="truncate py-3 text-left font-medium"
+              title={node.label}
+              aria-label={t("net.proxy.use_node") + " · " + node.label}
+              disabled={disabled}
+              onClick={choose}
+            >
+              {node.label}
+            </button>
+            {(selected || inUse) && (
+              <Tag tone={inUse ? "live" : "neutral"}>
+                {t(inUse && !selected ? "net.home.inUse" : "net.home.selected")}
+              </Tag>
+            )}
+            {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
+          </div>
+        </td>
+        <td className="truncate pr-3 text-text-secondary">
+          {sourceName(node)}
+        </td>
+        <td>
+          <button
+            aria-label={t("net.proxy.probe")}
+            disabled={submit.busy || batchProbe.busy || singleProbe.busy}
+            className="flex max-w-full items-center gap-1.5 truncate py-2 hover:underline"
+            title={t("net.proxy.probe")}
+            onClick={() =>
+              void singleProbe
+                .run(() => networkApi.probeNode(node.id))
+                .then(refresh)
+            }
+          >
+            {measured && (
+              <Dot
+                tone={
+                  "uncertain" in measured && measured.uncertain
+                    ? "wait"
+                    : measured.available
+                      ? "live"
+                      : "bad"
+                }
+              />
+            )}
+            {!measured
+              ? t("net.proxy.not_probed")
+              : "uncertain" in measured && measured.uncertain
+                ? t("net.recovery.unverified")
+                : measured.available && measured.latency_ms != null
+                  ? measured.latency_ms + " ms"
+                  : t("net.proxy.unavailable")}
+          </button>
+        </td>
+        <td>
+          <div className="flex items-center gap-1">
+            <Button
+              kind="ghost"
+              aria-label={t("net.proxy.favorite")}
+              aria-pressed={node.favorite}
+              disabled={!full || submit.busy}
+              onClick={() => full && void toggleFavorite(full, !node.favorite)}
+            >
+              <Star
+                className={
+                  "size-4 " +
+                  (node.favorite
+                    ? "fill-current text-warning"
+                    : "text-text-muted")
+                }
+              />
+            </Button>
+            <Menu
+              label={node.label}
+              trigger={(props) => (
+                <Button {...props} kind="ghost" aria-label={t("net.home.more")}>
+                  <Ellipsis className="size-4" />
+                </Button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <MenuItem
+                    disabled={!full}
+                    onClick={() => {
+                      close();
+                      if (full) {
+                        setNodeError(null);
+                        setNodeForm(nodeToForm(full));
+                      }
+                    }}
+                  >
+                    {t("net.edit")}
+                  </MenuItem>
+                  {!node.subscription_id && (
+                    <MenuItem
+                      danger
+                      disabled={submit.busy || !full}
+                      onClick={() => {
+                        close();
+                        ask({
+                          title: t("net.delete"),
+                          body: t("net.home.delete", {
+                            name: node.label,
+                          }),
+                          danger: true,
+                          confirmLabel: t("net.delete"),
+                          run: async () => {
+                            await networkApi.saveProfile({
+                              ...profile,
+                              nodes: profile.nodes.filter(
+                                (n) => n.id !== node.id
+                              ),
+                            });
+                            refresh();
+                          },
+                        });
+                      }}
+                    >
+                      {t("net.delete")}
+                    </MenuItem>
+                  )}
+                </>
+              )}
+            </Menu>
+          </div>
+        </td>
+      </tr>
+    );
   };
   const nodeList =
     (section === "proxy" || section === "groups") &&
@@ -1015,7 +1280,10 @@ export function Proxy({ section }: { section: string }) {
         {sortedNodes.length === 0 ? (
           <Empty>{t("net.empty")}</Empty>
         ) : (
-          <div className="surface-scroll max-h-[max(280px,calc(100dvh-430px))] overflow-auto rounded-xl border border-border">
+          <div
+            key={nodePage}
+            className="min-w-0 max-h-[max(280px,calc(100dvh-430px))] overflow-auto rounded-xl border border-border"
+          >
             <table className="w-full table-fixed border-collapse text-left text-[13px]">
               <thead className="sticky top-0 z-[1] bg-card-secondary text-xs text-text-secondary">
                 <tr>
@@ -1032,235 +1300,102 @@ export function Proxy({ section }: { section: string }) {
                   <th className="w-[88px]" />
                 </tr>
               </thead>
-              <tbody>
-                {visibleNodes.map((node) => {
-                  const full = nodeMap.get(node.id);
-                  const selected =
-                    defaultTarget.kind === "outbound" &&
-                    defaultTarget.id === node.id;
-                  const inUse =
-                    !!node.gateway_id &&
-                    center.recovery?.node === node.gateway_id &&
-                    ["healthy", "switched", "partial"].includes(
-                      center.recovery.state
-                    );
-                  const health = node.health;
-                  const measured =
-                    health &&
-                    (health.down ||
-                      (health.checked_at_ms ?? 0) >=
-                        (node.probe?.checked_at_ms ?? 0))
-                      ? {
-                          available: !health.down && !health.reason,
-                          latency_ms: health.latency_ms,
-                          uncertain: !health.down && !!health.reason,
-                        }
-                      : node.probe;
-                  const disabled =
-                    submit.busy || !node.enabled || !full || selected;
-                  const choose = () => {
-                    if (!disabled)
-                      void setDefaultExit({ kind: "outbound", id: node.id });
-                  };
+              {grouped ? (
+                sourceGroups.map(({ key, name, members }) => {
+                  const page = expandedPages[key] ?? 0;
+                  const label = t("net.proxy.source_count", {
+                    name,
+                    count: members.length,
+                  });
+                  const setPage = (value: number) =>
+                    setExpandedPages((prev) => ({ ...prev, [key]: value }));
                   return (
-                    <tr
-                      key={node.id}
-                      className={
-                        "border-t border-border " +
-                        (inUse || (selected && !center.recovery)
-                          ? "bg-success-soft"
-                          : disabled
-                            ? ""
-                            : "cursor-pointer hover:bg-hover")
-                      }
-                      onClick={(event) => {
-                        if (
-                          !(event.target as HTMLElement).closest(
-                            "button,[role=menu]"
-                          )
-                        )
-                          choose();
-                      }}
-                    >
-                      <td>
-                        {(inUse || selected) && (
-                          <Check className="mx-auto size-4 text-success" />
-                        )}
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-2 pr-3">
-                          <button
-                            className="truncate py-3 text-left font-medium"
-                            title={node.label}
-                            aria-label={
-                              t("net.proxy.use_node") + " · " + node.label
-                            }
-                            disabled={disabled}
-                            onClick={choose}
-                          >
-                            {node.label}
-                          </button>
-                          {(selected || inUse) && (
-                            <Tag tone={inUse ? "live" : "neutral"}>
-                              {t(
-                                inUse && !selected
-                                  ? "net.home.inUse"
-                                  : "net.home.selected"
-                              )}
-                            </Tag>
-                          )}
-                          {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
-                        </div>
-                      </td>
-                      <td className="truncate pr-3 text-text-secondary">
-                        {node.subscription_id
-                          ? (sources.get(node.subscription_id) ??
-                            t("net.tab.subscriptions"))
-                          : t("net.home.custom")}
-                      </td>
-                      <td>
-                        <button
-                          aria-label={t("net.proxy.probe")}
-                          disabled={submit.busy}
-                          className="flex max-w-full items-center gap-1.5 truncate py-2 hover:underline"
-                          title={t("net.proxy.probe")}
-                          onClick={() =>
-                            void submit
-                              .run(() => networkApi.probeNode(node.id))
-                              .then(refresh)
+                    <tbody key={key}>
+                      <tr
+                        className="scroll-mt-10 border-t border-border bg-card-secondary/50"
+                        ref={(row) => {
+                          if (row && pendingSource.current === key) {
+                            pendingSource.current = null;
+                            row.scrollIntoView?.({ block: "start" });
                           }
+                        }}
+                      >
+                        <th
+                          scope="rowgroup"
+                          colSpan={5}
+                          className="font-medium"
                         >
-                          {measured && (
-                            <Dot
-                              tone={
-                                "uncertain" in measured && measured.uncertain
-                                  ? "wait"
-                                  : measured.available
-                                    ? "live"
-                                    : "bad"
-                              }
-                            />
+                          {members.length === 1 ? (
+                            <div className="py-2 pl-10">{label}</div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-expanded={page > 0}
+                              onClick={() => {
+                                if (!page) pendingSource.current = key;
+                                setPage(page ? 0 : 1);
+                              }}
+                              className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-hover"
+                            >
+                              <ChevronRight
+                                aria-hidden
+                                className={page ? "size-4 rotate-90" : "size-4"}
+                              />
+                              {label}
+                            </button>
                           )}
-                          {!measured
-                            ? t("net.proxy.not_probed")
-                            : "uncertain" in measured && measured.uncertain
-                              ? t("net.recovery.unverified")
-                              : measured.available &&
-                                  measured.latency_ms != null
-                                ? measured.latency_ms + " ms"
-                                : t("net.proxy.unavailable")}
-                        </button>
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            kind="ghost"
-                            aria-label={t("net.proxy.favorite")}
-                            aria-pressed={node.favorite}
-                            disabled={!full || submit.busy}
-                            onClick={() =>
-                              full && void toggleFavorite(full, !node.favorite)
-                            }
-                          >
-                            <Star
-                              className={
-                                "size-4 " +
-                                (node.favorite
-                                  ? "fill-current text-warning"
-                                  : "text-text-muted")
-                              }
-                            />
-                          </Button>
-                          <Menu
-                            label={node.label}
-                            trigger={(props) => (
-                              <Button
-                                {...props}
-                                kind="ghost"
-                                aria-label={t("net.home.more")}
-                              >
-                                <Ellipsis className="size-4" />
-                              </Button>
-                            )}
-                          >
-                            {(close) => (
-                              <>
-                                <div className="break-all px-2 py-2 text-xs text-text-secondary">
-                                  {PROTOCOL_TEXT[node.protocol] ??
-                                    node.protocol}{" "}
-                                  · {node.host}:{node.port}
-                                  <br />
-                                  {node.tags.join(", ")}
-                                </div>
-                                <MenuItem
-                                  disabled={!full}
-                                  onClick={() => {
-                                    close();
-                                    if (full) {
-                                      setNodeError(null);
-                                      setNodeForm(nodeToForm(full));
-                                    }
-                                  }}
-                                >
-                                  {t("net.edit")}
-                                </MenuItem>
-                                {!node.subscription_id && (
-                                  <MenuItem
-                                    danger
-                                    disabled={submit.busy || !full}
-                                    onClick={() => {
-                                      close();
-                                      ask({
-                                        title: t("net.delete"),
-                                        body: t("net.home.delete", {
-                                          name: node.label,
-                                        }),
-                                        danger: true,
-                                        confirmLabel: t("net.delete"),
-                                        run: async () => {
-                                          await networkApi.saveProfile({
-                                            ...profile,
-                                            nodes: profile.nodes.filter(
-                                              (n) => n.id !== node.id
-                                            ),
-                                          });
-                                          refresh();
-                                        },
-                                      });
-                                    }}
-                                  >
-                                    {t("net.delete")}
-                                  </MenuItem>
-                                )}
-                              </>
-                            )}
-                          </Menu>
-                        </div>
-                      </td>
-                    </tr>
+                        </th>
+                      </tr>
+                      {members.length === 1
+                        ? renderNode(members[0])
+                        : page > 0 && pageItems(members, page).map(renderNode)}
+                    </tbody>
                   );
-                })}
-              </tbody>
+                })
+              ) : (
+                <tbody>
+                  {pageItems(sortedNodes, nodePage).map(renderNode)}
+                </tbody>
+              )}
             </table>
           </div>
         )}
-        {sortedNodes.length > visibleNodes.length && (
-          <Button
-            onClick={() =>
-              setVisibleNodeLimit((limit) => limit + NODE_WINDOW_STEP)
-            }
-          >
-            {t("net.list.show_more", {
-              shown: visibleNodes.length,
-              total: sortedNodes.length,
-            })}
-          </Button>
+        {(pagedGroups.length > 0 ||
+          (!grouped && sortedNodes.length > PAGE_SIZE)) && (
+          <div className="sticky bottom-0 z-[2] flex flex-wrap items-center justify-center gap-3 bg-card py-2">
+            {grouped ? (
+              pagedGroups.map(({ key, name, members }) => (
+                <div key={key} className="flex items-center gap-2">
+                  {pagedGroups.length > 1 && (
+                    <span className="text-xs text-text-secondary">{name}</span>
+                  )}
+                  <NetworkPager
+                    page={expandedPages[key]}
+                    total={members.length}
+                    onChange={(page) => {
+                      pendingSource.current = key;
+                      setExpandedPages((prev) => ({ ...prev, [key]: page }));
+                    }}
+                  />
+                </div>
+              ))
+            ) : (
+              <NetworkPager
+                page={nodePage}
+                total={sortedNodes.length}
+                onChange={setNodePage}
+              />
+            )}
+          </div>
         )}
       </>
     ));
   const groupList = showGroups && (
     <Panel
-      title={`${t("net.proxy.groups")} (${profile.groups.length})`}
+      title={t("net.list.title", {
+        title: t("net.proxy.groups"),
+        count: displayGroups.length,
+      })}
       actions={
         <Button
           onClick={() => {
@@ -1283,11 +1418,53 @@ export function Proxy({ section }: { section: string }) {
         </Button>
       }
     >
-      {profile.groups.length === 0 ? (
+      {displayGroups.length === 0 ? (
         <Empty>{t("net.proxy.no_groups")}</Empty>
       ) : (
         <div className="flex flex-col gap-2">
-          {profile.groups.map((group) => {
+          {pageItems(displayGroups, groupPage).map((group) => {
+            if ("key" in group) {
+              const single =
+                group.members.length === 1 ? group.members[0] : null;
+              const current =
+                single &&
+                defaultTarget.kind === "outbound" &&
+                defaultTarget.id === single.id;
+              return (
+                <div
+                  key={group.key}
+                  className="rounded-lg border border-border px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-medium">{group.name}</span>
+                    <Tag>{t("net.home.source")}</Tag>
+                    {current && <Tag tone="live">{t("net.proxy.in_use")}</Tag>}
+                    <span className="flex-1" />
+                    {single && !current && single.enabled && (
+                      <Button
+                        kind="ghost"
+                        disabled={submit.busy}
+                        onClick={() =>
+                          void setDefaultExit({
+                            kind: "outbound",
+                            id: single.id,
+                          })
+                        }
+                      >
+                        {t("net.proxy.use_node")}
+                      </Button>
+                    )}
+                    {openMembers(group)}
+                  </div>
+                  {single && (
+                    <div className="text-xs text-text-secondary">
+                      {single.label}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            const source = sourceByStrategy.get(group.id);
             const inUse =
               profile.runtime.default_target.kind === "group" &&
               profile.runtime.default_target.id === group.id;
@@ -1306,6 +1483,7 @@ export function Proxy({ section }: { section: string }) {
                   {inUse && <Tag tone="live">{t("net.proxy.in_use")}</Tag>}
                   {!group.enabled && <Tag>{t("net.disabled")}</Tag>}
                   <span className="flex-1" />
+                  {source && openMembers(source)}
                   {!inUse && group.enabled && (
                     <Button
                       kind="ghost"
@@ -1332,7 +1510,7 @@ export function Proxy({ section }: { section: string }) {
                     {t("net.delete")}
                   </Button>
                 </div>
-                {group.group_type === "select" ? (
+                {source ? null : group.group_type === "select" ? (
                   <div className="flex flex-wrap gap-1.5">
                     {group.members.map((member) => (
                       <button
@@ -1360,11 +1538,19 @@ export function Proxy({ section }: { section: string }) {
           })}
         </div>
       )}
+      <NetworkPager
+        page={groupPage}
+        total={displayGroups.length}
+        onChange={setGroupPage}
+      />
     </Panel>
   );
   const subscriptionList = section === "subscriptions" && (
     <Panel
-      title={`${t("net.proxy.subscriptions")} (${center.subscriptions.length})`}
+      title={t("net.list.title", {
+        title: t("net.proxy.subscriptions"),
+        count: center.subscriptions.length,
+      })}
       hint={t("net.proxy.subscriptions_hint")}
       actions={
         <Button disabled={submit.busy} onClick={() => setImportOpen(true)}>
@@ -1376,7 +1562,12 @@ export function Proxy({ section }: { section: string }) {
         <Empty>{t("net.empty")}</Empty>
       ) : (
         <div className="flex flex-col gap-2">
-          {center.subscriptions.map((sub) => (
+          {pageItems(
+            [...center.subscriptions].sort(
+              (a, b) => b.updated_at_ms - a.updated_at_ms
+            ),
+            subscriptionPage
+          ).map((sub) => (
             <div
               key={sub.id}
               className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2"
@@ -1497,6 +1688,11 @@ export function Proxy({ section }: { section: string }) {
           ))}
         </div>
       )}
+      <NetworkPager
+        page={subscriptionPage}
+        total={center.subscriptions.length}
+        onChange={setSubscriptionPage}
+      />
     </Panel>
   );
   const renderTakeover = () => {
@@ -2636,12 +2832,15 @@ export function Proxy({ section }: { section: string }) {
     "unsupported",
     "permission_missing",
   ].includes(takeover.modes.transparent.state);
-  const compatible = smartUnavailable && takeover.modes.system_proxy.supported;
+  const compatible = takeover.modes.system_proxy.supported;
+  const preferSystem =
+    compatible &&
+    (smartUnavailable || takeover.modes.transparent.state !== "ready");
   const method =
     activeAutoMode ??
     (selected === "local_proxy" ||
     (selected === "transparent" && smartUnavailable)
-      ? compatible
+      ? preferSystem
         ? "system_proxy"
         : "transparent"
       : selected);
@@ -2649,6 +2848,7 @@ export function Proxy({ section }: { section: string }) {
     !serviceRunning &&
     !activeAutoMode &&
     smartUnavailable &&
+    !compatible &&
     selectedMode == null &&
     (selected === "local_proxy" || selected === "transparent");
   const hint = (mode: TakeoverModeValue) =>
@@ -3020,16 +3220,18 @@ export function Proxy({ section }: { section: string }) {
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="mr-auto text-base font-semibold">
-                  {t("net.proxy.nodes")}{" "}
-                  <span className="text-sm font-normal text-text-muted">
-                    {center.nodes.length}
-                  </span>
+                  {t("net.list.title", {
+                    title: t("net.proxy.nodes"),
+                    count: center.nodes.length,
+                  })}
                 </h2>
                 <Button
-                  busy={submit.busy}
-                  disabled={!nodes.length}
+                  busy={batchProbe.busy}
+                  disabled={!nodes.length || submit.busy || singleProbe.busy}
                   onClick={() =>
-                    void submit.run(() => networkApi.probeAll()).then(refresh)
+                    void batchProbe
+                      .run(() => networkApi.probeAll())
+                      .then(refresh)
                   }
                 >
                   <Gauge className="size-4" />
@@ -3067,31 +3269,23 @@ export function Proxy({ section }: { section: string }) {
                 </Menu>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex rounded-lg bg-card-secondary p-1">
-                  {["all", "favorite", "groups"].map((key) => (
+                <div className="flex min-w-0 flex-wrap rounded-lg bg-card-secondary p-1">
+                  {tabs.map(({ id, label }) => (
                     <button
-                      key={key}
+                      key={id}
+                      aria-pressed={activeTab === id}
                       className={
-                        "rounded-md px-3 py-1 text-[13px] " +
-                        ((showGroups
-                          ? "groups"
-                          : favorites
-                            ? "favorite"
-                            : "all") === key
+                        "max-w-full truncate rounded-md px-3 py-1 text-[13px] " +
+                        (activeTab === id
                           ? "bg-card font-medium shadow-sm"
                           : "text-text-secondary hover:text-text-primary")
                       }
                       onClick={() => {
-                        setShowGroups(key === "groups");
-                        setFavorites(key === "favorite");
-                        setVisibleNodeLimit(NODE_WINDOW_STEP);
+                        setActiveTab(id);
+                        setNodePage(1);
                       }}
                     >
-                      {t(
-                        key === "favorite"
-                          ? "net.proxy.favorite"
-                          : `net.home.${key}`
-                      )}
+                      {label}
                     </button>
                   ))}
                 </div>
@@ -3755,7 +3949,7 @@ export function Proxy({ section }: { section: string }) {
 
                 <div className="border-t border-border pt-1.5 text-text-secondary">
                   {pvProfile.runtime.mode === "rule" &&
-                    pvProfile.runtime.smart_defaults &&
+                    !pvProfile.runtime.imported_match &&
                     (pvProfile.runtime.default_target.kind === "group" ||
                       pvProfile.runtime.default_target.kind === "outbound") &&
                     pvProfile.nodes.some((node) => node.enabled) && (

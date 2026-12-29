@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -8,7 +9,6 @@ import {
   LoadFailed,
   Loading,
   Notice,
-  Switch,
   Tag,
 } from "@/components/ui";
 import { networkApi } from "@/lib/networkApi";
@@ -46,6 +46,45 @@ const BUILTIN_SETS: { id: string; nameKey: string; kind: RuleSet["kind"] }[] = [
   },
 ];
 
+function parseDestination(value: string, domainKind: string) {
+  if (value === "localhost") return { kind: "domain", value };
+  if (value.includes(":") || /^[\d.]+(?:\/.*)?$/.test(value)) {
+    const [host, prefix, extra] = value.split("/");
+    const ipv6 = host.includes(":");
+    const bits = ipv6 ? 128 : 32;
+    if (
+      extra !== undefined ||
+      (prefix !== undefined &&
+        (!/^\d{1,3}$/.test(prefix) || Number(prefix) > bits))
+    )
+      return null;
+    if (ipv6) {
+      if (!/^[a-f0-9:.]+$/.test(host) || !URL.canParse("http://[" + host + "]"))
+        return null;
+    } else if (
+      host.split(".").length !== 4 ||
+      host
+        .split(".")
+        .some((part) => !/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255)
+    )
+      return null;
+    return {
+      kind: "ip_cidr",
+      value: host + "/" + (prefix === undefined ? bits : Number(prefix)),
+      no_resolve: true,
+    };
+  }
+  if (
+    value.length > 253 ||
+    !value.includes(".") ||
+    value
+      .split(".")
+      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  )
+    return null;
+  return { kind: domainKind, value };
+}
+
 const loadRules = () =>
   Promise.all([
     networkApi.getActiveProfile(),
@@ -67,7 +106,10 @@ export function Rules() {
   const [rulesDraft, setRulesDraft] = useState<Rule[] | null>(null);
   const [setForm, setSetForm] = useState<RuleSetForm | null>(null);
   const [website, setWebsite] = useState<Rule | null>(null);
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState("");
+  const [groupPage, setGroupPage] = useState(1);
+  const [ruleSetPage, setRuleSetPage] = useState(1);
+  const [page, setPage] = useState(1);
   const [advanced, setAdvanced] = useState(false);
   const focusId = searchParams.get("focus");
 
@@ -96,17 +138,30 @@ export function Rules() {
   const nodes = configNodes(profile.nodes);
   const groups = configGroups(profile.groups);
   const rules = rulesDraft ?? profile.rules;
-  const smart = profile.runtime.smart_defaults ?? true;
   const rejectDefault = profile.runtime.default_target.kind === "reject";
-  const splitLabel = t(
-    profile.runtime.default_target.kind === "group" ||
-      profile.runtime.default_target.kind === "outbound"
-      ? "net.rules.proxy_split"
-      : "net.rules.smart_title"
+  const proxyDefault =
+    !rejectDefault &&
+    profile.runtime.default_target.kind !== "direct" &&
+    nodes.length > 0;
+  const showDefaults =
+    profile.runtime.mode === "rule" &&
+    proxyDefault &&
+    !profile.runtime.imported_match;
+  const builtinRule = (id: string) =>
+    profile.rules.find(
+      (rule) => rule.enabled && rule.kind === "rule_set" && rule.value === id
+    );
+  const hasCustomDefaults = BUILTIN_SETS.some(
+    (set) => (builtinRule(set.id)?.target.kind ?? "direct") !== "direct"
   );
   const defaultFocus =
     !!focusId &&
-    ["smart_private", "smart_cn_domains", "smart_cn_cidr"].includes(focusId) &&
+    [
+      "smart_localhost",
+      "smart_private",
+      "smart_cn_domains",
+      "smart_cn_cidr",
+    ].includes(focusId) &&
     !rules.some((rule) => rule.id === focusId);
   const detailed = advanced || !!focusId || !!rulesDraft;
   const ruleSetOptions: RuleSet[] = [
@@ -193,7 +248,7 @@ export function Rules() {
               kind="primary"
               disabled={!!rulesDraft || submit.busy}
               onClick={() => {
-                setInvalid(false);
+                setInvalid("");
                 setWebsite({
                   id: newId("rule"),
                   kind: "domain_suffix",
@@ -203,21 +258,22 @@ export function Rules() {
                 });
               }}
             >
-              {t("net.rules.website")}
+              {t(detailed ? "net.rules.batchAdd" : "net.rules.add_rule")}
             </Button>
             {rulesDraft && (
-              <Button kind="ghost" onClick={() => setRulesDraft(null)}>
-                {t("net.cancel")}
-              </Button>
+              <>
+                <Button kind="ghost" onClick={() => setRulesDraft(null)}>
+                  {t("net.cancel")}
+                </Button>
+                <Button
+                  kind="primary"
+                  busy={submit.busy}
+                  onClick={() => void saveRules()}
+                >
+                  {t("net.save")}
+                </Button>
+              </>
             )}
-            <Button
-              kind={rulesDraft ? "primary" : "default"}
-              busy={submit.busy}
-              disabled={rulesDraft === null}
-              onClick={() => void saveRules()}
-            >
-              {t("net.save")}
-            </Button>
           </>
         }
       >
@@ -240,7 +296,7 @@ export function Rules() {
         )}
         {!detailed ? (
           <div className="divide-y divide-border text-[13px]">
-            {rules.slice(0, 100).map((rule) => (
+            {pageItems(rules, page).map((rule) => (
               <button
                 key={rule.id}
                 className="grid w-full grid-cols-[1fr_1fr_auto] gap-2 py-3 text-left hover:bg-hover"
@@ -263,11 +319,7 @@ export function Rules() {
                 </span>
               </button>
             ))}
-            {rules.length > 100 && (
-              <Button onClick={() => setAdvanced(true)}>
-                {t("net.list.show_more", { shown: 100, total: rules.length })}
-              </Button>
-            )}
+            <NetworkPager page={page} total={rules.length} onChange={setPage} />
           </div>
         ) : (
           <>
@@ -275,6 +327,7 @@ export function Rules() {
               {t("net.rules.priority_hint")}
             </p>
             <RuleEditor
+              initialPage={page}
               focusId={focusId}
               rules={rules}
               onChange={setRulesDraft}
@@ -292,33 +345,68 @@ export function Rules() {
           tabIndex={defaultFocus ? -1 : undefined}
           className="flex items-center gap-3 rounded-md border-t border-border pt-3 aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent"
         >
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium">{splitLabel}</div>
-            <p className="mt-1 text-xs text-text-secondary">
+          {profile.runtime.mode === "rule" && (
+            <p className="text-[13px] text-text-secondary">
               {rejectDefault
                 ? t("net.rules.reject_default")
                 : nodes.length === 0
                   ? t("net.rules.no_nodes")
-                  : profile.runtime.default_target.kind === "direct"
-                    ? t("net.rules.direct_default")
-                    : smart
-                      ? t("net.rules.smart_desc")
-                      : t("net.rules.custom_only")}
+                  : proxyDefault
+                    ? profile.runtime.imported_match
+                      ? t("net.rules.imported_match")
+                      : hasCustomDefaults
+                        ? t("net.rules.custom_desc")
+                        : t("net.rules.smart_desc")
+                    : t("net.rules.direct_default")}
             </p>
-          </div>
-          <Switch
-            label={splitLabel}
-            checked={smart}
-            disabled={
-              submit.busy || profile.runtime.mode !== "rule" || rejectDefault
-            }
-            onChange={(checked) =>
-              void persist({
-                runtime: { ...profile.runtime, smart_defaults: checked },
-              })
-            }
-          />
+          )}
         </div>
+        {showDefaults && (
+          <div className="space-y-2">
+            <p className="text-xs text-text-secondary">
+              {t("net.rules.loopback")}
+            </p>
+            {BUILTIN_SETS.map((set) => {
+              const override = builtinRule(set.id);
+              return (
+                <div key={set.id} className="flex items-center gap-2 text-xs">
+                  <span className="w-28 font-medium">{t(set.nameKey)}</span>
+                  <fieldset
+                    className="w-[200px]"
+                    disabled={!!rulesDraft || submit.busy}
+                  >
+                    <TargetSelect
+                      label={t(set.nameKey)}
+                      nodes={nodes}
+                      groups={groups}
+                      value={override?.target ?? { kind: "direct" }}
+                      onChange={(target) => {
+                        const next = override
+                          ? profile.rules.map((rule) =>
+                              rule.id === override.id
+                                ? { ...rule, target }
+                                : rule
+                            )
+                          : [
+                              ...profile.rules,
+                              {
+                                id: newId("rule"),
+                                kind: "rule_set",
+                                value: set.id,
+                                enabled: true,
+                                no_resolve: set.kind === "ip_cidr",
+                                target,
+                              },
+                            ];
+                        void persist({ rules: next });
+                      }}
+                    />
+                  </fieldset>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <div
           aria-current={focusId === "__default__" ? "true" : undefined}
           ref={focusId === "__default__" ? focusMatchedRule : undefined}
@@ -326,7 +414,7 @@ export function Rules() {
           className="mt-1 flex scroll-m-4 flex-wrap items-center gap-2 rounded-md aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent border-t border-border pt-3 text-xs text-text-secondary"
         >
           <span className="font-medium text-text-primary">
-            {t("net.rules.default_rule")}
+            {t("net.proxy.default_exit_col")}
           </span>
           <div className="w-[200px]">
             <TargetSelect
@@ -356,7 +444,7 @@ export function Rules() {
       </Panel>
 
       <Dialog
-        title={t("net.rules.website")}
+        title={t("net.rules.add_rule")}
         open={!!website}
         onClose={() => setWebsite(null)}
         locked={submit.busy}
@@ -364,29 +452,37 @@ export function Rules() {
           <Button
             kind="primary"
             busy={submit.busy}
+            disabled={!website?.value.replace(/[\s,，;；]/g, "")}
             onClick={async () => {
               if (!website) return;
-              const value = website.value.trim().toLowerCase();
-              if (
-                value.length > 253 ||
-                !value.includes(".") ||
-                /^[0-9.]+$/.test(value) ||
-                value
-                  .split(".")
-                  .some(
-                    (part) =>
-                      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)
-                  )
-              ) {
-                setInvalid(true);
-                return;
+              const values = website.value
+                .trim()
+                .toLowerCase()
+                .split(/[\s,，;；]+/)
+                .filter(Boolean);
+              const additions: Rule[] = [];
+              const seen = new Set<string>();
+              for (const value of values) {
+                const parsed = parseDestination(value, website.kind);
+                if (!parsed) {
+                  setInvalid(value);
+                  return;
+                }
+                if (seen.has(parsed.value)) continue;
+                seen.add(parsed.value);
+                additions.push({
+                  ...website,
+                  ...parsed,
+                  id: additions.length ? newId("rule") : website.id,
+                });
               }
               if (
-                await persist({
-                  rules: [{ ...website, value }, ...profile.rules],
-                })
-              )
+                additions.length &&
+                (await persist({ rules: [...additions, ...profile.rules] }))
+              ) {
+                setPage(1);
                 setWebsite(null);
+              }
             }}
           >
             {t("net.save")}
@@ -397,19 +493,25 @@ export function Rules() {
           <>
             <label className="space-y-2 text-[13px]">
               {t("net.rules.domainName")}
-              <input
-                className="form-input"
-                maxLength={253}
+              <textarea
+                className="form-input min-h-[132px] font-mono text-xs"
+                aria-label={t("net.rules.domainName")}
+                rows={5}
                 value={website.value}
-                placeholder="github.com"
+                placeholder={"github.com\n192.168.1.10\n10.0.0.0/8"}
                 onChange={(e) => {
-                  setInvalid(false);
+                  setInvalid("");
                   setWebsite({ ...website, value: e.target.value });
                 }}
               />
             </label>
+            <p className="text-xs text-text-secondary">
+              {t("net.rules.batchHint")}
+            </p>
             {invalid && (
-              <Notice tone="bad">{t("net.rules.domainError")}</Notice>
+              <Notice tone="bad">
+                {t("net.rules.domainError", { value: invalid })}
+              </Notice>
             )}
             <label className="flex items-center gap-2 text-[13px]">
               <input
@@ -444,27 +546,9 @@ export function Rules() {
         <summary className="cursor-pointer text-[13px] font-medium">
           {t("net.rules.builtin_sets")} · {t("net.home.groups")}
         </summary>
-        <Panel
-          title={t("net.rules.builtin_sets")}
-          hint={t("net.rules.builtin_note")}
-        >
-          <div className="flex flex-col gap-1.5">
-            {BUILTIN_SETS.map((set) => (
-              <div
-                key={set.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-[13px]"
-              >
-                <span className="font-medium">{t(set.nameKey)}</span>
-                <Tag>{set.kind === "domain" ? "DOMAIN" : "IP-CIDR"}</Tag>
-                <Tag tone="live">{t("net.rules.builtin_tag")}</Tag>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-muted">
-                  {set.id}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Panel>
-
+        <p className="text-xs text-text-secondary">
+          {t("net.rules.builtin_note")}
+        </p>
         <Panel
           title={t("net.rules.sets")}
           actions={
@@ -486,7 +570,7 @@ export function Rules() {
             <Empty>{t("net.empty")}</Empty>
           ) : (
             <div className="flex flex-col gap-2">
-              {profile.rule_sets.map((set) => (
+              {pageItems(profile.rule_sets, ruleSetPage).map((set) => (
                 <div
                   key={set.id}
                   className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2 text-[13px]"
@@ -520,6 +604,11 @@ export function Rules() {
               ))}
             </div>
           )}
+          <NetworkPager
+            page={ruleSetPage}
+            total={profile.rule_sets.length}
+            onChange={setRuleSetPage}
+          />
         </Panel>
 
         <Panel title={t("net.rules.groups")}>
@@ -527,7 +616,7 @@ export function Rules() {
             <Empty>{t("net.empty")}</Empty>
           ) : (
             <div className="flex flex-col gap-1.5 text-[13px]">
-              {profile.groups.map((group) => (
+              {pageItems(profile.groups, groupPage).map((group) => (
                 <div
                   key={group.id}
                   className="flex flex-wrap items-center gap-2"
@@ -546,6 +635,11 @@ export function Rules() {
               {t("net.proxy.groups")} →
             </Link>
           </div>
+          <NetworkPager
+            page={groupPage}
+            total={profile.groups.length}
+            onChange={setGroupPage}
+          />
         </Panel>
       </details>
 

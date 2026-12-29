@@ -1,8 +1,10 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { NetworkDrawer } from "./NetworkDrawer";
 import { Search, ChevronRight } from "lucide-react";
 import { CopyAction } from "@/components/common/CopyAction";
+import { toast } from "@/components/common/Toast";
 import {
   Button,
   Dialog,
@@ -93,7 +95,7 @@ function newPolicyForm(identityKey = "", label = ""): PolicyForm {
     identityKind: parsed.kind,
     identityRest: parsed.rest,
     label,
-    mode: "smart",
+    mode: "fixed",
     target: null,
     rules: [],
     routeAfter: null,
@@ -173,7 +175,8 @@ export function Apps() {
   const [focusedApp, focusApp] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedApp = searchParams.get("app");
-  const [limit, setLimit] = useState(100);
+  const [page, setPage] = useState(1);
+  const [pickerPage, setPickerPage] = useState(1);
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [filter, setFilter] = useState<"active" | "policies" | "all">(
     linkedApp ? "all" : "active"
@@ -273,6 +276,25 @@ export function Apps() {
       />
     );
   const { view, profile, overview, processes } = res.data;
+  const proxy = overview.system_proxy;
+  const shared = proxy.state === "active" && proxy.owned;
+  const conflict = proxy.state === "overridden" || proxy.state === "occupied";
+  const proxyAddresses = [
+    ...new Set(
+      proxy.endpoints
+        .filter(
+          (endpoint) => endpoint.enabled && endpoint.host && endpoint.port
+        )
+        .map((endpoint) => `${endpoint.host}:${endpoint.port}`)
+    ),
+  ].join(", ");
+  const sharedHint = conflict
+    ? t(
+        proxy.state === "overridden"
+          ? "net.apps.overridden"
+          : "net.apps.occupied"
+      ) + (proxyAddresses ? " " + proxyAddresses : "")
+    : t("net.apps.shared", { address: overview.gateway.listen ?? "—" });
   const nodes = configNodes(profile.nodes);
   const groups = configGroups(profile.groups);
   const refresh = () => void res.refreshSilent();
@@ -554,6 +576,11 @@ export function Apps() {
     if (state.kind === "saved") {
       return { hint: t("net.apps.next.connect_first") };
     }
+    if (!transparentActive && (shared || conflict)) {
+      return {
+        hint: t(conflict ? "net.apps.check_proxy" : "net.apps.shared_wait"),
+      };
+    }
     const pids = runningPidsOf(entry);
     if (pids.length > 0) {
       return {
@@ -597,6 +624,12 @@ export function Apps() {
   };
 
   const selectedState = selected ? statusOf(selected) : null;
+  const selectedPids = selected ? runningPidsOf(selected) : [];
+  const selectedPort = (
+    selected?.policyView?.listen ??
+    selected?.policyView?.planned_listen ??
+    "—"
+  ).replace(/^.*:/, "");
   const latest = selectedState?.connection;
   const success = selected?.policyView?.last_success;
   const earlierTraffic =
@@ -646,6 +679,7 @@ export function Apps() {
   const openCreate = () => {
     setFormError(null);
     setPickerQuery("");
+    setPickerPage(1);
     setForm(newPolicyForm());
   };
 
@@ -761,6 +795,7 @@ export function Apps() {
       const existing = entry.policy;
       setFormError(null);
       setPickerQuery("");
+      setPickerPage(1);
       setForm(
         existing
           ? { ...policyToForm(existing), mode }
@@ -908,7 +943,13 @@ export function Apps() {
             {t("net.apps.targetUnavailable")}
           </option>
         )}
-        {MODES.map((mode) => (
+        {MODES.filter(
+          (mode) =>
+            mode === "default" ||
+            mode === "direct" ||
+            mode === "block" ||
+            mode === value
+        ).map((mode) => (
           <option key={mode} value={mode}>
             {t(`net.apps.mode.${mode}`)}
           </option>
@@ -952,9 +993,16 @@ export function Apps() {
         </div>
         {!transparentActive && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card-secondary px-3 py-2 text-xs text-text-secondary">
-            {t("net.apps.scope_short")}
-            <Link className="link" to="/network/takeover?method=transparent">
-              {t("net.apps.toSmart")} →
+            {shared || conflict ? sharedHint : t("net.apps.scope_short")}
+            <Link
+              className="link"
+              to={
+                conflict
+                  ? "/network/takeover"
+                  : "/network/takeover?method=transparent"
+              }
+            >
+              {t(conflict ? "net.tab.takeover" : "net.apps.toSmart")} →
             </Link>
           </div>
         )}
@@ -981,7 +1029,7 @@ export function Apps() {
             ]}
             onChange={(v) => {
               setFilter(v);
-              setLimit(100);
+              setPage(1);
             }}
           />
           <div className="relative">
@@ -993,12 +1041,15 @@ export function Apps() {
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setLimit(100);
+                setPage(1);
               }}
             />
           </div>
         </div>
-        <section className="surface-scroll min-h-0 overflow-auto rounded-xl border border-border bg-card">
+        <section
+          key={page}
+          className="surface-scroll min-h-0 overflow-auto rounded-xl border border-border bg-card"
+        >
           {!visible.length ? (
             <Empty>{t("net.empty")}</Empty>
           ) : (
@@ -1018,7 +1069,7 @@ export function Apps() {
                 </tr>
               </thead>
               <tbody>
-                {visible.slice(0, limit).map((entry) => {
+                {pageItems(visible, page).map((entry) => {
                   const state = statusOf(entry);
                   const next = nextStepOf(entry, state);
                   const current = active(entry);
@@ -1098,12 +1149,8 @@ export function Apps() {
               </tbody>
             </table>
           )}
-          {visible.length > limit && (
-            <Button onClick={() => setLimit((n) => n + 100)}>
-              {t("net.list.show_more", { shown: limit, total: visible.length })}
-            </Button>
-          )}
         </section>
+        <NetworkPager page={page} total={visible.length} onChange={setPage} />
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
           <Link className="link" to="/network/processes">
             {t("net.home.processes")} →
@@ -1142,7 +1189,7 @@ export function Apps() {
                 </Button>
               )}
             </div>
-            {!transparentActive && selected.policy && (
+            {!transparentActive && !shared && !conflict && selected.policy && (
               <Notice tone="neutral">
                 {t("net.apps.inactive")}{" "}
                 <Link
@@ -1215,9 +1262,11 @@ export function Apps() {
               </div>
               <KeyValue label={t("net.apps.ingress")} mono>
                 {selected.policy
-                  ? (selected.policyView?.listen ??
-                    selected.policyView?.planned_listen ??
-                    "—")
+                  ? shared || conflict
+                    ? (overview.gateway.listen ?? "—")
+                    : (selected.policyView?.listen ??
+                      selected.policyView?.planned_listen ??
+                      "—")
                   : "—"}
               </KeyValue>
               {!selected.policy &&
@@ -1413,7 +1462,9 @@ export function Apps() {
                   title={
                     transparentActive
                       ? t("net.apps.guide_title_transparent")
-                      : t("net.apps.guide_title")
+                      : shared || conflict
+                        ? t("net.apps.ingress")
+                        : t("net.apps.guide_title")
                   }
                 >
                   {transparentActive ? (
@@ -1429,6 +1480,10 @@ export function Apps() {
                         {t("net.apps.guide_limit_transparent")}
                       </Notice>
                     </>
+                  ) : shared || conflict ? (
+                    <Notice tone={conflict ? "warn" : "neutral"}>
+                      {sharedHint}
+                    </Notice>
                   ) : selected.policyView.launch_env ? (
                     <div className="flex items-start gap-2">
                       <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-card-secondary p-2 font-mono text-[11px] leading-4">
@@ -1445,36 +1500,26 @@ export function Apps() {
                       {t("net.apps.guide_env_missing")}
                     </Notice>
                   )}
-                  {!transparentActive && (
+                  {!transparentActive && !shared && !conflict && (
                     <>
-                      {(() => {
-                        const pids = runningPidsOf(selected);
-                        const listen =
-                          selected.policyView?.listen ??
-                          selected.policyView?.planned_listen ??
-                          "—";
-                        const port = listen.replace(/^.*:/, "");
-                        return pids.length > 0 ? (
-                          <Notice tone="warn">
-                            {t("net.apps.guide_running", {
-                              pids: pids.join(", "),
-                              port,
-                            })}
-                          </Notice>
-                        ) : (
-                          <Notice tone="neutral">
-                            {t("net.apps.guide_not_running", { port })}
-                          </Notice>
-                        );
-                      })()}
+                      {selectedPids.length > 0 ? (
+                        <Notice tone="warn">
+                          {t("net.apps.guide_running", {
+                            pids: selectedPids.join(", "),
+                            port: selectedPort,
+                          })}
+                        </Notice>
+                      ) : (
+                        <Notice tone="neutral">
+                          {t("net.apps.guide_not_running", {
+                            port: selectedPort,
+                          })}
+                        </Notice>
+                      )}
                       <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-text-secondary">
                         <li>
                           {t("net.apps.guide_step1", {
-                            port: (
-                              selected.policyView.listen ??
-                              selected.policyView.planned_listen ??
-                              "—"
-                            ).replace(/^.*:/, ""),
+                            port: selectedPort,
                           })}
                         </li>
                         <li>{t("net.apps.guide_step2")}</li>
@@ -1482,6 +1527,45 @@ export function Apps() {
                       <Notice tone="warn">{t("net.apps.guide_limit")}</Notice>
                     </>
                   )}
+                  {!transparentActive &&
+                    selectedPids.length > 0 &&
+                    selected.policy?.enabled &&
+                    (selected.identityKey.startsWith("bundle:") ||
+                      selected.identityKey.startsWith("path:")) && (
+                      <div>
+                        <Button
+                          onClick={() => {
+                            const policy = selected.policy;
+                            if (!policy) return;
+                            ask({
+                              title: t("net.apps.restart_confirm_title", {
+                                app: selected.label,
+                              }),
+                              confirmLabel: t(
+                                "net.apps.restart_confirm_action"
+                              ),
+                              danger: true,
+                              body: t("net.apps.restart_confirm_body", {
+                                app: selected.label,
+                                pids: selectedPids.join(", "),
+                              }),
+                              run: async () => {
+                                await networkApi.restartApp(policy.id);
+                                toast(
+                                  "success",
+                                  t("net.apps.restart_done", {
+                                    app: selected.label,
+                                  })
+                                );
+                                void res.refreshSilent();
+                              },
+                            });
+                          }}
+                        >
+                          {t("net.apps.restart_app")}
+                        </Button>
+                      </div>
+                    )}
                 </InspectorSection>
               </>
             ) : (
@@ -1494,6 +1578,7 @@ export function Apps() {
                   onClick={() => {
                     setFormError(null);
                     setPickerQuery("");
+                    setPickerPage(1);
                     setForm(
                       newPolicyForm(selected.identityKey, selected.label)
                     );
@@ -1546,17 +1631,23 @@ export function Apps() {
                       className="form-input h-8 w-full py-1 pl-7! text-xs"
                       placeholder={t("net.apps.pick_search")}
                       value={pickerQuery}
-                      onChange={(event) => setPickerQuery(event.target.value)}
+                      onChange={(event) => {
+                        setPickerQuery(event.target.value);
+                        setPickerPage(1);
+                      }}
                     />
                   </div>
                 </div>
-                <div className="surface-scroll flex max-h-[140px] flex-col divide-y divide-border overflow-y-auto rounded-md border border-border">
+                <div
+                  key={pickerPage}
+                  className="surface-scroll flex max-h-[140px] flex-col divide-y divide-border overflow-y-auto rounded-md border border-border"
+                >
                   {pickerEntries.length === 0 ? (
                     <div className="px-3 py-3 text-center text-xs text-text-muted">
                       {t("net.apps.no_match")}
                     </div>
                   ) : (
-                    pickerEntries.slice(0, 80).map((item) => {
+                    pageItems(pickerEntries, pickerPage).map((item) => {
                       const parsed = parseIdentity(item.key);
                       const current =
                         form.identityRest === parsed.rest &&
@@ -1593,6 +1684,11 @@ export function Apps() {
                     })
                   )}
                 </div>
+                <NetworkPager
+                  page={pickerPage}
+                  total={pickerEntries.length}
+                  onChange={setPickerPage}
+                />
               </div>
             )}
             <details className="space-y-2 text-[13px]">
@@ -1668,7 +1764,9 @@ export function Apps() {
                     setForm({ ...form, mode: e.target.value as AppPolicyMode })
                   }
                 >
-                  {MODES.map((mode) => (
+                  {MODES.filter(
+                    (mode) => mode !== "smart" || form.mode === "smart"
+                  ).map((mode) => (
                     <option key={mode} value={mode}>
                       {t(`net.apps.mode.${mode}`)}
                     </option>

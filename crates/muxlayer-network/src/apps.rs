@@ -257,11 +257,523 @@ pub fn proxy_environment_text(host: &str, port: u16, excluded: &[String]) -> Str
 /// Opt the ChatGPT desktop bundle's supported Node requests into the launch
 /// proxy. This has no effect on native sockets or already-running processes.
 pub(crate) fn app_proxy_environment_text(identity_key: &str, host: &str, port: u16) -> String {
-    let mut env = proxy_environment_text(host, port, &[]);
+    app_proxy_environment(identity_key, host, port)
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn app_proxy_environment(
+    identity_key: &str,
+    host: &str,
+    port: u16,
+) -> Vec<(String, String)> {
+    let mut env = proxy_environment(host, port, &[]);
     if identity_key == "bundle:com.openai.codex" {
-        env.push_str(" NODE_USE_ENV_PROXY=1");
+        env.push(("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned()));
     }
     env
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLaunchTarget {
+    pub executable: String,
+    pub bundle_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRestartProcessOutcome {
+    pub was_running: bool,
+    pub terminated: u32,
+    pub launched: bool,
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppRestartResult {
+    pub policy_id: String,
+    pub label: String,
+    pub was_running: bool,
+    pub terminated: u32,
+    pub launched: bool,
+    pub pid: Option<u32>,
+    pub executable: String,
+}
+
+/// Resolve the executable and bundle of an installed app from its stable
+/// identity key. Name/launch identities cannot be turned into a safe launch
+/// target and return `None`.
+pub fn resolve_app_launch_target(
+    identity_key: &str,
+    installed: &[InstalledApp],
+) -> Option<AppLaunchTarget> {
+    if let Some(path) = identity_key.strip_prefix("path:") {
+        let path = path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        return Some(AppLaunchTarget {
+            executable: path.to_owned(),
+            bundle_path: app_bundle_path(path).map(|bundle| bundle.to_string_lossy().into_owned()),
+        });
+    }
+    if let Some(bundle_id) = identity_key.strip_prefix("bundle:") {
+        let app = installed
+            .iter()
+            .find(|app| app.bundle_id.as_deref() == Some(bundle_id))?;
+        let bundle_path = (!app.bundle_path.trim().is_empty()).then(|| app.bundle_path.clone());
+        return Some(AppLaunchTarget {
+            executable: app.path.clone(),
+            bundle_path,
+        });
+    }
+    None
+}
+
+/// Whether a running process executable belongs to the app launch target.
+pub fn executable_matches_app(executable: &str, target: &AppLaunchTarget) -> bool {
+    if executable.is_empty() {
+        return false;
+    }
+    if app_paths_equal(executable, &target.executable) {
+        return true;
+    }
+    let Some(bundle) = target.bundle_path.as_deref() else {
+        return false;
+    };
+    let bundle = bundle.trim_end_matches(['/', '\\']);
+    if bundle.is_empty() || app_paths_equal(executable, bundle) {
+        return !bundle.is_empty();
+    }
+    app_path_starts_with(executable, &format!("{bundle}/"))
+        || app_path_starts_with(executable, &format!("{bundle}\\"))
+}
+
+fn app_paths_equal(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn app_path_starts_with(value: &str, prefix: &str) -> bool {
+    #[cfg(windows)]
+    {
+        value
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        value.starts_with(prefix)
+    }
+}
+
+#[cfg(any(unix, windows))]
+const RESTART_TERM_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+#[cfg(unix)]
+const RESTART_KILL_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+#[cfg(any(unix, windows))]
+const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Quit matching processes, verify they exited, then launch the executable
+/// with the dedicated ingress environment. Never launches a second instance
+/// while an old process from the same app bundle is still alive.
+pub fn restart_app_process(
+    target: &AppLaunchTarget,
+    env: &[(String, String)],
+) -> Result<AppRestartProcessOutcome, String> {
+    let executable = target.executable.trim();
+    if executable.is_empty() || !Path::new(executable).is_file() {
+        return Err(format!("应用可执行文件不存在：{executable}"));
+    }
+    #[cfg(unix)]
+    {
+        restart_app_process_unix(target, executable, env)
+    }
+    #[cfg(windows)]
+    {
+        restart_app_process_windows(executable, env)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, env);
+        Err("当前平台不支持自动重启应用".to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn restart_macos_bundle(
+    bundle: &str,
+    inventory: &crate::processes::ProcessInventory,
+    env: &[(String, String)],
+) -> Result<AppRestartProcessOutcome, String> {
+    let root = Path::new(bundle)
+        .canonicalize()
+        .map_err(|e| format!("读取应用路径失败：{e}"))?;
+    let name = read_plist_string(&root.join("Contents/Info.plist"), "CFBundleExecutable")
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .ok_or("无法确认应用主程序，已取消重启")?;
+    let main = root.join("Contents/MacOS").join(name);
+    if !main.is_file() {
+        return Err("应用主程序不存在，已取消重启".into());
+    }
+    let matches = |p: &crate::processes::ProcessView| {
+        p.uid == inventory.self_uid
+            && !p.status.starts_with('Z')
+            && Path::new(&p.executable) == main
+    };
+    let mut running = inventory.processes.iter().filter(|p| matches(p));
+    let old = running.next();
+    if running.next().is_some() {
+        return Err("检测到多个主进程，请先手动退出应用".into());
+    }
+    if let Some(process) = old {
+        if !process.killable {
+            return Err("受保护的应用不能重启".into());
+        }
+        // Ask the registered GUI application to quit. Never signal its helpers
+        // or force quit through a save prompt.
+        let script = r#"ObjC.import("AppKit");
+function run(argv) {
+    const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
+    if (!app || app.executableURL.path.js !== argv[1] || !app.terminate) throw Error("quit failed");
+}"#;
+        let result = std::process::Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", script, "--"])
+            .arg(process.pid.to_string())
+            .arg(&main)
+            .output()
+            .map_err(|e| format!("请求应用退出失败：{e}"))?;
+        let target = AppLaunchTarget {
+            executable: main.display().to_string(),
+            bundle_path: None,
+        };
+        if !result.status.success()
+            || !wait_until_gone(
+                &target,
+                inventory.self_uid,
+                &[(process.pid, process.started_at_text.clone())],
+                std::time::Duration::from_secs(10),
+            )?
+        {
+            return Err("应用未正常退出，请检查保存提示或手动退出后重试".into());
+        }
+    }
+    let mut open = std::process::Command::new("/usr/bin/open");
+    for (key, value) in env {
+        open.arg("--env").arg(format!("{key}={value}"));
+    }
+    let output = open
+        .arg(&root)
+        .output()
+        .map_err(|e| format!("启动应用失败：{e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "启动应用失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = None;
+    while std::time::Instant::now() < deadline {
+        let current = crate::processes::list_processes()?;
+        if let Some(p) = current
+            .processes
+            .iter()
+            .find(|p| matches(p) && Some(p.pid) != old.map(|p| p.pid))
+        {
+            if seen == Some(p.pid) {
+                return Ok(AppRestartProcessOutcome {
+                    was_running: old.is_some(),
+                    terminated: u32::from(old.is_some()),
+                    launched: true,
+                    pid: seen,
+                });
+            }
+            seen = Some(p.pid);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        } else if seen.is_some() {
+            return Err("应用启动后立即退出，请检查应用日志".into());
+        } else {
+            std::thread::sleep(RESTART_POLL);
+        }
+    }
+    Err("未检测到新的应用主进程，请手动检查启动状态".into())
+}
+
+#[cfg(unix)]
+fn restart_app_process_unix(
+    target: &AppLaunchTarget,
+    executable: &str,
+    env: &[(String, String)],
+) -> Result<AppRestartProcessOutcome, String> {
+    let inventory = crate::processes::list_processes()?;
+    // The dev server may be a descendant of the app being restarted.
+    let mut pid = std::process::id();
+    for _ in 0..inventory.processes.len() {
+        if pid <= 1 {
+            break;
+        }
+        let process = inventory
+            .processes
+            .iter()
+            .find(|p| p.pid == pid)
+            .ok_or("无法确认 MuxLayer 的启动进程，已取消重启")?;
+        if executable_matches_app(&process.executable, target) {
+            return Err("此应用正在运行 MuxLayer 会话。请独立启动 MuxLayer 后再重启该应用".into());
+        }
+        pid = process.ppid;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = target.bundle_path.as_deref() {
+        return restart_macos_bundle(bundle, &inventory, env);
+    }
+    let self_uid = inventory.self_uid;
+    let tracked: Vec<(u32, String)> = inventory
+        .processes
+        .iter()
+        .filter(|process| app_process_matches(process, target, self_uid))
+        .map(|process| (process.pid, process.started_at_text.clone()))
+        .collect();
+    let was_running = !tracked.is_empty();
+    let mut terminated = 0;
+    if was_running {
+        let matched = tracked.len() as u32;
+        for (pid, _) in &tracked {
+            send_kill("-TERM", *pid);
+        }
+        if wait_until_gone(target, self_uid, &tracked, RESTART_TERM_WAIT)? {
+            terminated = matched;
+        } else {
+            let remaining = still_running(target, self_uid, &tracked)?;
+            for (pid, _) in &remaining {
+                send_kill("-KILL", *pid);
+            }
+            if !wait_until_gone(target, self_uid, &tracked, RESTART_KILL_WAIT)? {
+                return Err("应用进程未能退出，未重新启动".to_owned());
+            }
+            terminated = matched;
+        }
+    }
+    spawn_app(executable, env, was_running, terminated)
+}
+
+#[cfg(any(unix, windows))]
+fn spawn_app(
+    executable: &str,
+    env: &[(String, String)],
+    was_running: bool,
+    terminated: u32,
+) -> Result<AppRestartProcessOutcome, String> {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(executable);
+    command.envs(env.iter().cloned());
+    if let Some(parent) = Path::new(executable).parent() {
+        command.current_dir(parent);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("重新启动应用失败：{error}"))?;
+    Ok(AppRestartProcessOutcome {
+        was_running,
+        terminated,
+        launched: true,
+        pid: Some(child.id()),
+    })
+}
+
+#[cfg(windows)]
+fn restart_app_process_windows(
+    executable: &str,
+    env: &[(String, String)],
+) -> Result<AppRestartProcessOutcome, String> {
+    let image = Path::new(executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(executable);
+    let self_pid = std::process::id();
+    let matched: Vec<u32> = windows_app_pids(image)?
+        .into_iter()
+        .filter(|pid| *pid > 1 && *pid != self_pid)
+        .collect();
+    let was_running = !matched.is_empty();
+    let mut terminated = 0;
+    if was_running {
+        for pid in &matched {
+            let _ = windows_command("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
+        let deadline = std::time::Instant::now() + RESTART_TERM_WAIT;
+        loop {
+            let remaining: Vec<u32> = windows_app_pids(image)?
+                .into_iter()
+                .filter(|pid| matched.contains(pid))
+                .collect();
+            if remaining.is_empty() {
+                terminated = matched.len() as u32;
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("应用进程未能退出，未重新启动".to_owned());
+            }
+            std::thread::sleep(RESTART_POLL);
+        }
+    }
+    spawn_app(executable, env, was_running, terminated)
+}
+
+#[cfg(windows)]
+fn windows_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+fn windows_app_pids(image: &str) -> Result<Vec<u32>, String> {
+    let output = windows_command("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .map_err(|error| format!("执行 tasklist 失败：{error}"))?;
+    if !output.status.success() {
+        return Err("tasklist 返回失败状态".to_owned());
+    }
+    Ok(parse_windows_tasklist_pids(
+        &String::from_utf8_lossy(&output.stdout),
+        image,
+    ))
+}
+
+/// Parse `tasklist /FO CSV /NH` PIDs whose image name matches `image`
+/// (Windows image names are case-insensitive).
+#[cfg(any(windows, test))]
+fn parse_windows_tasklist_pids(output: &str, image: &str) -> Vec<u32> {
+    let wanted = image.to_ascii_lowercase();
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields = parse_windows_csv_fields(line.trim());
+            let name = fields.first()?.to_ascii_lowercase();
+            if name != wanted {
+                return None;
+            }
+            fields.get(1)?.trim().parse::<u32>().ok()
+        })
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                ',' => fields.push(std::mem::take(&mut current)),
+                _ => current.push(ch),
+            }
+        }
+    }
+    if !current.is_empty() || !fields.is_empty() {
+        fields.push(current);
+    }
+    fields
+}
+
+#[cfg(unix)]
+fn app_process_matches(
+    process: &crate::processes::ProcessView,
+    target: &AppLaunchTarget,
+    self_uid: u32,
+) -> bool {
+    process.pid > 1
+        && !process.is_self
+        && process.killable
+        && process.uid == self_uid
+        && executable_matches_app(&process.executable, target)
+}
+
+#[cfg(unix)]
+fn send_kill(flag: &str, pid: u32) {
+    let _ = std::process::Command::new("/bin/kill")
+        .arg(flag)
+        .arg(pid.to_string())
+        .status();
+}
+
+#[cfg(unix)]
+fn still_running(
+    target: &AppLaunchTarget,
+    self_uid: u32,
+    tracked: &[(u32, String)],
+) -> Result<Vec<(u32, String)>, String> {
+    if tracked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inventory = crate::processes::list_processes()?;
+    Ok(tracked
+        .iter()
+        .filter(|(pid, started_at)| {
+            inventory.processes.iter().any(|process| {
+                process.pid == *pid
+                    && process.started_at_text == *started_at
+                    && !process.status.starts_with('Z')
+                    && app_process_matches(process, target, self_uid)
+            })
+        })
+        .cloned()
+        .collect())
+}
+
+#[cfg(unix)]
+fn wait_until_gone(
+    target: &AppLaunchTarget,
+    self_uid: u32,
+    tracked: &[(u32, String)],
+    budget: std::time::Duration,
+) -> Result<bool, String> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if still_running(target, self_uid, tracked)?.is_empty() {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(RESTART_POLL);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -617,5 +1129,323 @@ mod tests {
         let text = proxy_environment_text("127.0.0.1", 7891, &[]);
         assert!(text.contains("HTTP_PROXY=http://127.0.0.1:7891"));
         assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn app_proxy_environment_opts_codex_into_node_env_proxy_only() {
+        let codex: BTreeMap<String, String> =
+            app_proxy_environment("bundle:com.openai.codex", "127.0.0.1", 41000)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            codex.get("NODE_USE_ENV_PROXY").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            codex.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:41000")
+        );
+        let other: BTreeMap<String, String> =
+            app_proxy_environment("bundle:com.example.other", "127.0.0.1", 41000)
+                .into_iter()
+                .collect();
+        assert!(!other.contains_key("NODE_USE_ENV_PROXY"));
+        assert_eq!(
+            app_proxy_environment_text("bundle:com.openai.codex", "127.0.0.1", 41000),
+            "HTTP_PROXY=http://127.0.0.1:41000 HTTPS_PROXY=http://127.0.0.1:41000 ALL_PROXY=http://127.0.0.1:41000 http_proxy=http://127.0.0.1:41000 https_proxy=http://127.0.0.1:41000 all_proxy=http://127.0.0.1:41000 NO_PROXY=localhost,127.0.0.1,::1,*.local,169.254/16,10/8,172.16/12,192.168/16 no_proxy=localhost,127.0.0.1,::1,*.local,169.254/16,10/8,172.16/12,192.168/16 NODE_USE_ENV_PROXY=1"
+        );
+    }
+
+    #[test]
+    fn launch_target_resolves_bundle_and_path_but_not_name_or_launch() {
+        let installed = vec![InstalledApp {
+            identity_key: "bundle:com.openai.codex".to_owned(),
+            label: "ChatGPT".to_owned(),
+            bundle_id: Some("com.openai.codex".to_owned()),
+            path: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT".to_owned(),
+            bundle_path: "/Applications/ChatGPT.app".to_owned(),
+        }];
+        assert_eq!(
+            resolve_app_launch_target("bundle:com.openai.codex", &installed),
+            Some(AppLaunchTarget {
+                executable: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT".to_owned(),
+                bundle_path: Some("/Applications/ChatGPT.app".to_owned()),
+            })
+        );
+        assert_eq!(
+            resolve_app_launch_target("path:/usr/local/bin/demo", &installed),
+            Some(AppLaunchTarget {
+                executable: "/usr/local/bin/demo".to_owned(),
+                bundle_path: None,
+            })
+        );
+        assert_eq!(resolve_app_launch_target("name:demo", &installed), None);
+        assert_eq!(resolve_app_launch_target("launch:demo", &installed), None);
+        assert_eq!(
+            resolve_app_launch_target("bundle:com.example.missing", &installed),
+            None
+        );
+    }
+
+    #[test]
+    fn executable_matching_covers_nested_helpers_only_within_the_bundle() {
+        let target = AppLaunchTarget {
+            executable: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT".to_owned(),
+            bundle_path: Some("/Applications/ChatGPT.app".to_owned()),
+        };
+        assert!(executable_matches_app(
+            "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+            &target
+        ));
+        assert!(executable_matches_app(
+            "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/1/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)",
+            &target
+        ));
+        assert!(!executable_matches_app(
+            "/Applications/ChatGPT Classic.app/Contents/MacOS/ChatGPT Classic",
+            &target
+        ));
+        assert!(!executable_matches_app("/usr/bin/curl", &target));
+        assert!(!executable_matches_app("", &target));
+        let command = AppLaunchTarget {
+            executable: "/usr/local/bin/demo".to_owned(),
+            bundle_path: None,
+        };
+        assert!(executable_matches_app("/usr/local/bin/demo", &command));
+        assert!(!executable_matches_app(
+            "/usr/local/bin/demo-helper",
+            &command
+        ));
+    }
+
+    #[test]
+    fn windows_tasklist_pid_parsing_is_case_insensitive_and_quoted() {
+        let output = concat!(
+            "\"ChatGPT.exe\",\"1200\",\"Console\",\"1\",\"123,456 K\"\r\n",
+            "\"chatgpt.exe\",\"1300\",\"Console\",\"1\",\"1,024 K\"\r\n",
+            "\"Notepad.exe\",\"44\",\"Console\",\"1\",\"10 K\"\r\n",
+            "信息: 没有运行的任务匹配指定标准。\r\n",
+        );
+        assert_eq!(
+            parse_windows_tasklist_pids(output, "ChatGPT.exe"),
+            vec![1200, 1300]
+        );
+        assert!(parse_windows_tasklist_pids(output, "Missing.exe").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    struct KillOnDrop(u32);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", &self.0.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_pid_alive(pid: u32) -> bool {
+        std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "stat="])
+            .output()
+            .map(|output| {
+                output.status.success()
+                    && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_app_process_quits_old_instance_and_launches_with_ingress_env() {
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!(
+            "muxlayer-restart-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("probe.c");
+        let executable = root.join("RestartProbe");
+        std::fs::write(
+            &source,
+            "#include <unistd.h>\nint main(void){sleep(30);return 0;}\n",
+        )
+        .unwrap();
+        let compiled = std::process::Command::new("cc")
+            .arg("-o")
+            .arg(&executable)
+            .arg(&source)
+            .status();
+        assert!(
+            compiled.map(|status| status.success()).unwrap_or(false),
+            "cc must compile the probe binary"
+        );
+
+        let mut old = std::process::Command::new(&executable).spawn().unwrap();
+        let old_guard = KillOnDrop(old.id());
+        let target = AppLaunchTarget {
+            executable: executable.to_string_lossy().into_owned(),
+            bundle_path: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !macos_pid_alive(old.id()) {
+            assert!(Instant::now() < deadline, "probe process did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let env = vec![
+            ("HTTP_PROXY".to_owned(), "http://127.0.0.1:40100".to_owned()),
+            ("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned()),
+        ];
+        let outcome = restart_app_process(&target, &env).expect("restart succeeds");
+        let new_pid = outcome.pid.expect("new pid");
+        let new_guard = KillOnDrop(new_pid);
+        let _ = old.try_wait();
+
+        assert!(outcome.was_running);
+        assert_eq!(outcome.terminated, 1);
+        assert!(outcome.launched);
+        assert_ne!(new_pid, old.id());
+        assert!(
+            !macos_pid_alive(old.id()),
+            "old instance must be gone before relaunch"
+        );
+        assert!(macos_pid_alive(new_pid), "new instance must be running");
+        let environment = std::process::Command::new("/bin/ps")
+            .args(["eww", "-p", &new_pid.to_string()])
+            .output()
+            .unwrap();
+        let environment = String::from_utf8_lossy(&environment.stdout);
+        assert!(
+            environment.contains("HTTP_PROXY=http://127.0.0.1:40100"),
+            "launch must inject the dedicated ingress proxy: {environment}"
+        );
+        assert!(environment.contains("NODE_USE_ENV_PROXY=1"));
+
+        drop(old_guard);
+        drop(new_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_bundle_preserves_helpers_and_requires_live_main() {
+        let root = std::env::temp_dir().join(format!("MuxRestart-{}.app", std::process::id()));
+        let bin = root.join("Contents/MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        let root = root.canonicalize().unwrap();
+        let bin = root.join("Contents/MacOS");
+        let main = bin.join("Probe");
+        std::fs::write(root.join("Contents/Info.plist"),format!("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.muxlayer.probe{}</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>",std::process::id())).unwrap();
+        let source = root.join("probe.m");
+        std::fs::write(
+            &source,
+            r#"#import <Cocoa/Cocoa.h>
+int main(int argc, char **argv) { @autoreleasepool {
+    if(argc>1 && !strcmp(argv[1],"30")) {sleep(30); return 0;}
+    if (!getenv("HTTP_PROXY") || strcmp(getenv("HTTP_PROXY"),"http://127.0.0.1:40100")) return 1;
+    alarm(30);
+    [[NSApplication sharedApplication] run];
+} }"#,
+        )
+        .unwrap();
+        assert!(std::process::Command::new("cc")
+            .args(["-framework", "Cocoa", "-o"])
+            .arg(&main)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        let helper = bin.join("Helper");
+        std::fs::copy(&main, &helper).unwrap();
+        let mut child = std::process::Command::new(helper)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let _guard = KillOnDrop(child.id());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(child.try_wait().unwrap().is_none());
+        let target = AppLaunchTarget {
+            executable: main.display().to_string(),
+            bundle_path: Some(root.display().to_string()),
+        };
+        let env = [(
+            "HTTP_PROXY".to_string(),
+            "http://127.0.0.1:40100".to_string(),
+        )];
+        let first = restart_app_process(&target, &env).unwrap();
+        let _first = KillOnDrop(first.pid.unwrap());
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "must not kill unrelated helpers"
+        );
+        assert!(!first.was_running);
+        let second = restart_app_process(&target, &env).unwrap();
+        let _second = KillOnDrop(second.pid.unwrap());
+        assert!(second.was_running && second.terminated == 1);
+        assert_ne!(first.pid, second.pid);
+        assert!(macos_pid_alive(second.pid.unwrap()));
+        assert!(
+            restart_app_process(&target, &[("HTTP_PROXY".into(), "invalid".into())]).is_err(),
+            "early exit must not report success"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_bundle_protects_host_session() {
+        const HOST: &str = "MUX_TEST_RESTART_HOST";
+        if let Some(path) = std::env::var_os(HOST) {
+            let main = PathBuf::from(path);
+            let target = AppLaunchTarget {
+                executable: main.display().to_string(),
+                bundle_path: app_bundle_path(main.to_str().unwrap())
+                    .map(|p| p.display().to_string()),
+            };
+            let error = restart_app_process(&target, &[]).unwrap_err();
+            assert!(error.contains("MuxLayer"), "{error}");
+            return;
+        }
+        // A temporary executable stands in for the application hosting MuxLayer.
+        let root = std::env::temp_dir().join(format!("RestartHost-{}.app", std::process::id()));
+        std::fs::create_dir_all(root.join("Contents/MacOS")).unwrap();
+        let main = root.canonicalize().unwrap().join("Contents/MacOS/Host");
+        let source = root.join("host.c");
+        std::fs::write(
+            &source,
+            r#"#include <unistd.h>
+#include <sys/wait.h>
+int main(int argc,char **argv) {
+    if(argc<2) return 1;
+    if(!fork()) {execl(argv[1],argv[1],"restart_bundle_protects_host_session",NULL); _exit(1);}
+    int status; wait(&status); return status!=0;
+}"#,
+        )
+        .unwrap();
+        assert!(std::process::Command::new("cc")
+            .arg("-o")
+            .arg(&main)
+            .arg(source)
+            .status()
+            .unwrap()
+            .success());
+        let status = std::process::Command::new(&main)
+            .arg(std::env::current_exe().unwrap())
+            .env(HOST, &main)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            status.success(),
+            "restart terminated its own host: {status}"
+        );
     }
 }

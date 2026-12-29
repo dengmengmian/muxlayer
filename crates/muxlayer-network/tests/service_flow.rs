@@ -181,6 +181,49 @@ fn open_service(
     NetworkService::open_with(dir, secrets, manager).unwrap()
 }
 
+// In-process test clients have no external socket owner. Supply a helper
+// executable path, keeping real bundle resolution and routing in the test.
+struct AppPeer(Mutex<Option<String>>);
+
+impl AppPeer {
+    fn select(&self, dir: &std::path::Path, id: &str) {
+        let contents = dir.join(format!("{id}.app/Contents"));
+        std::fs::create_dir_all(&contents).unwrap();
+        std::fs::write(contents.join("Info.plist"), format!("<plist><dict><key>CFBundleIdentifier</key><string>com.example.{id}</string></dict></plist>")).unwrap();
+        *self.0.lock().unwrap() = Some(
+            contents
+                .join("Helpers/Browser.app/Contents/MacOS/Helper")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+}
+
+#[async_trait::async_trait]
+impl meshvia_gateway::connections::ProcessLookup for AppPeer {
+    async fn lookup(&self, _: SocketAddr) -> Option<meshvia_gateway::connections::LocalProcess> {
+        let path = self.0.lock().unwrap().clone()?;
+        Some(meshvia_gateway::connections::LocalProcess {
+            pid: std::process::id(),
+            name: "Helper".into(),
+            app_label: None,
+            executable_path: Some(path),
+        })
+    }
+}
+
+fn service_with_peer(dir: &PathBuf, fake: Arc<FakeSetup>) -> (Arc<NetworkService>, Arc<AppPeer>) {
+    let peer = Arc::new(AppPeer(Mutex::new(None)));
+    let service = NetworkService::open_with_process_lookup(
+        dir,
+        Arc::new(MemorySecretStore::default()),
+        SystemProxyManager::with_runner(dir, fake),
+        peer.clone(),
+    )
+    .unwrap();
+    (service, peer)
+}
+
 struct TestServer {
     addr: SocketAddr,
     cancel: CancellationToken,
@@ -420,16 +463,165 @@ fn rule(id: &str, kind: RuleKind, value: &str, target: Target) -> Rule {
 
 // ── tests ───────────────────────────────────────────────────────
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn mixed_port_routes_real_curl_by_app_policy() {
+    let dir = temp_dir("mixed-curl");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let origin = spawn_http_origin("mixed-ok").await;
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let mut policy = app_policy(
+        "mixed_curl",
+        "Curl",
+        AppPolicyMode::Fixed,
+        Some(Target::Outbound {
+            id: "node_b".into(),
+        }),
+    );
+    policy.identity_key = "path:/usr/bin/curl".into();
+    service
+        .save_profile(Profile {
+            nodes: vec![http_node("node_b", "B", proxy.addr)],
+            app_policies: vec![policy],
+            ..Profile::default()
+        })
+        .await
+        .unwrap();
+    let listen = service
+        .set_connected(true, false)
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap();
+    let output = tokio::process::Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "-fsS",
+            "--max-time",
+            "8",
+            "-x",
+            &format!("http://{listen}"),
+            &format!("http://remote.test:{}/probe", origin.addr.port()),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        output.stdout,
+        b"mixed-ok",
+        "{:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ingress = &service.runtime().app_ingress_status()[0];
+    assert_eq!(ingress.accepted, 1);
+    assert_eq!(ingress.transparent_accepted, 0);
+    let connections = service.connections_view().await;
+    assert!(connections
+        .gateway
+        .connections
+        .iter()
+        .any(|row| row.ingress == "mixed" && row.app_policy_id.as_deref() == Some("mixed_curl")));
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        service.apps_view().await.unwrap().policies[0].listen,
+        Some(listen.to_string())
+    );
+    assert!(service.apps_view().await.unwrap().policies[0]
+        .last_connection
+        .is_some());
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn mixed_port_routes_concurrent_processes_by_name() {
+    let dir = temp_dir("mixed-bundle");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let origin = spawn_http_origin("mixed-ok").await;
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let mut policy = app_policy(
+        "mixed_curl",
+        "Curl",
+        AppPolicyMode::Fixed,
+        Some(Target::Outbound {
+            id: "node_b".into(),
+        }),
+    );
+    policy.identity_key = "name:curl".into();
+    service
+        .save_profile(Profile {
+            nodes: vec![http_node("node_b", "B", proxy.addr)],
+            app_policies: vec![policy],
+            ..Profile::default()
+        })
+        .await
+        .unwrap();
+    let listen = service
+        .set_connected(true, false)
+        .await
+        .unwrap()
+        .status
+        .listen
+        .unwrap();
+    let mut jobs = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let helper = "/usr/bin/curl";
+        jobs.spawn(async move {
+            let output = tokio::process::Command::new(helper)
+                .env_clear()
+                .args([
+                    "-fsS",
+                    "--max-time",
+                    "8",
+                    "-x",
+                    &format!("http://{listen}"),
+                    &format!("http://remote.test:{}/probe", origin.addr.port()),
+                ])
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(
+                output.stdout,
+                b"mixed-ok",
+                "{:?} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        });
+    }
+    while let Some(job) = jobs.join_next().await {
+        job.unwrap();
+    }
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 8);
+    assert_eq!(
+        service.apps_view().await.unwrap().policies[0].listen,
+        Some(listen.to_string())
+    );
+    assert!(service.apps_view().await.unwrap().policies[0]
+        .last_connection
+        .is_some());
+    service.set_connected(false, false).await.unwrap();
+}
+
 #[tokio::test]
 async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
     let dir = temp_dir("flow");
-    let secrets = Arc::new(MemorySecretStore::default());
     let fake = FakeSetup::new(clean_snapshot());
-    let service = open_service(&dir, secrets.clone(), fake.clone());
+    let (service, peer) = service_with_peer(&dir, fake.clone());
     let echo = spawn_echo().await;
     let origin = spawn_http_origin("hello-from-origin").await;
-    let proxy_a = spawn_http_proxy_with_mapping(false).await;
-    let proxy_b = spawn_http_proxy_with_mapping(false).await;
+    let proxy_a = spawn_http_proxy_with_mapping(true).await;
+    let proxy_b = spawn_http_proxy_with_mapping(true).await;
 
     let profile = Profile {
         nodes: vec![
@@ -500,25 +692,36 @@ async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
     assert_eq!(proxy_a.hits.load(Ordering::SeqCst), 1);
     assert_eq!(proxy_b.hits.load(Ordering::SeqCst), 0);
 
-    // Application-scoped ingresses
     let apps = service.apps_view().await.unwrap();
-    let listen_of = |id: &str| -> SocketAddr {
-        apps.policies
-            .iter()
-            .find(|policy| policy.id == id)
-            .and_then(|policy| policy.listen.clone())
-            .and_then(|value| value.parse::<SocketAddr>().ok())
-            .unwrap_or_else(|| panic!("missing listen for {id}"))
+    for policy in &apps.policies {
+        assert_eq!(policy.listen.as_deref(), Some(listen.to_string().as_str()));
+    }
+    let listen_of = |id: &str| {
+        peer.select(&dir, id);
+        listen
     };
+    for host in ["127.0.0.1", "localhost"] {
+        assert_eq!(
+            echo_via(listen_of("app_a"), host, echo.addr.port(), b"local")
+                .await
+                .unwrap(),
+            b"local"
+        );
+        assert_eq!(
+            proxy_a.hits.load(Ordering::SeqCst),
+            1,
+            "{host} must bypass the fixed node"
+        );
+    }
     assert_eq!(
-        echo_via(listen_of("app_a"), "127.0.0.1", echo.addr.port(), b"a")
+        echo_via(listen_of("app_a"), "remote.test", echo.addr.port(), b"a")
             .await
             .unwrap(),
         b"a"
     );
     assert_eq!(proxy_a.hits.load(Ordering::SeqCst), 2);
     assert_eq!(
-        echo_via(listen_of("app_b"), "127.0.0.1", echo.addr.port(), b"b")
+        echo_via(listen_of("app_b"), "remote.test", echo.addr.port(), b"b")
             .await
             .unwrap(),
         b"b"
@@ -537,7 +740,7 @@ async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
         .unwrap_err();
     assert!(blocked.contains("403"), "{blocked}");
 
-    // Real curl process through the dedicated ingress using only env vars
+    // Real curl process through the shared ingress using only env vars
     // (TUN off, system proxy off, main system proxy untouched).
     let curl_policy = apps
         .policies
@@ -561,7 +764,7 @@ async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
             "-sS",
             "--max-time",
             "8",
-            &format!("http://127.0.0.1:{}/probe", origin.addr.port()),
+            &format!("http://remote.test:{}/probe", origin.addr.port()),
         ])
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -615,7 +818,7 @@ async fn service_connects_routes_per_app_and_controls_a_real_curl_process() {
         .as_ref()
         .expect("app_a must carry its real connection evidence");
     assert_eq!(evidence_a.outbound_label.as_deref(), Some("出口 A"));
-    assert_eq!(evidence_a.target_host, "127.0.0.1");
+    assert_eq!(evidence_a.target_host, "remote.test");
     assert_eq!(evidence_a.target_port, echo.addr.port());
     assert!(
         matches!(
@@ -675,7 +878,7 @@ async fn service_save_profile_is_transactional_and_rolls_back_runtime() {
         nodes: vec![http_node("node_a", "出口 A", proxy_a.addr)],
         runtime: RuntimeConfig {
             // The loopback origin must exercise the proxy after rollback.
-            smart_defaults: false,
+            mode: muxlayer_network::config::RuntimeMode::Global,
             default_target: Target::Outbound {
                 id: "node_a".to_owned(),
             },
@@ -888,6 +1091,56 @@ async fn spawn_subscription_server(initial: &str) -> SubscriptionServer {
 }
 
 #[tokio::test]
+async fn subscription_group_tracks_renames_and_keeps_bound_rules_on_shrink() {
+    let dir = temp_dir("source-group");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let one = "proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 18081}\n";
+    let server = spawn_subscription_server(&format!(
+        "{one}  - {{name: B, type: socks5, server: 127.0.0.1, port: 18082}}\n"
+    ))
+    .await;
+    let preview = service
+        .subscription_preview_new(
+            &format!("http://{}/sub", server.addr),
+            Some("原名称".into()),
+        )
+        .await
+        .unwrap();
+    assert!(preview.can_confirm);
+    service
+        .subscription_confirm(&preview.plan_id)
+        .await
+        .unwrap();
+    let mut profile = service.get_active_profile().unwrap();
+    let sub = profile.subscriptions[0].id.clone();
+    let group = profile.groups[0].id.clone();
+    profile.subscriptions[0].name = "饿饭云".into();
+    profile.rules.push(rule(
+        "site",
+        RuleKind::Domain,
+        "example.com",
+        Target::Group { id: group.clone() },
+    ));
+    service.save_profile(profile).await.unwrap();
+    let renamed = service.get_active_profile().unwrap();
+    assert_eq!(renamed.groups[0].name, "饿饭云");
+    *server.payload.lock().unwrap() = one.into();
+    let refresh = service.subscription_preview_refresh(&sub).await.unwrap();
+    assert!(refresh.can_confirm, "{:?}", refresh.blocking_issues);
+    service
+        .subscription_confirm(&refresh.plan_id)
+        .await
+        .unwrap();
+    let updated = service.get_active_profile().unwrap();
+    assert_eq!(updated.groups[0].id, group);
+    assert_eq!(updated.groups[0].members.len(), 1);
+}
+
+#[tokio::test]
 async fn subscription_preview_confirm_refresh_preserves_bindings_and_usage() {
     let dir = temp_dir("subscription");
     let secrets = Arc::new(MemorySecretStore::default());
@@ -1007,9 +1260,9 @@ async fn subscription_preview_confirm_refresh_preserves_bindings_and_usage() {
 #[tokio::test]
 async fn quota_blocks_after_exhaustion_and_manual_reset_restores_traffic() {
     let dir = temp_dir("quota");
-    let secrets = Arc::new(MemorySecretStore::default());
     let fake = FakeSetup::new(clean_snapshot());
-    let service = open_service(&dir, secrets, fake);
+    let (service, peer) = service_with_peer(&dir, fake.clone());
+    peer.select(&dir, "app_q");
     let echo = spawn_echo().await;
     let mut profile = Profile::default();
     let mut policy = app_policy("app_q", "配额应用", AppPolicyMode::Direct, None);
@@ -1912,9 +2165,9 @@ async fn subscription_node_connects_in_global_mode_and_probes_after_restart() {
 #[tokio::test]
 async fn smart_app_policy_directs_domestic_and_proxies_foreign() {
     let dir = temp_dir("smart");
-    let secrets = Arc::new(MemorySecretStore::default());
     let fake = FakeSetup::new(clean_snapshot());
-    let service = open_service(&dir, secrets, fake);
+    let (service, peer) = service_with_peer(&dir, fake.clone());
+    peer.select(&dir, "app_smart");
     let echo = spawn_echo().await;
     let proxy = spawn_http_proxy_with_mapping(true).await;
     let dns = spawn_split_dns_server().await;
@@ -1992,11 +2245,9 @@ async fn smart_app_policy_directs_domestic_and_proxies_foreign() {
 #[tokio::test]
 async fn app_connect_handshake_without_payload_is_not_success() {
     let dir = temp_dir("app-evidence");
-    let service = open_service(
-        &dir,
-        Arc::new(MemorySecretStore::default()),
-        FakeSetup::new(clean_snapshot()),
-    );
+    let fake = FakeSetup::new(clean_snapshot());
+    let (service, peer) = service_with_peer(&dir, fake.clone());
+    peer.select(&dir, "empty");
     let echo = spawn_echo().await;
     service
         .save_profile(Profile {
@@ -2076,7 +2327,7 @@ async fn app_evidence_codex_node_proxy_is_scoped_and_consistent_online_and_offli
 }
 
 #[tokio::test]
-async fn app_launch_env_keeps_the_same_port_across_reconnects() {
+async fn app_launch_env_follows_the_actual_mixed_port_across_reconnects() {
     let dir = temp_dir("envstable");
     let secrets = Arc::new(MemorySecretStore::default());
     let fake = FakeSetup::new(clean_snapshot());
@@ -2109,7 +2360,11 @@ async fn app_launch_env_keeps_the_same_port_across_reconnects() {
         format!("127.0.0.1:{port_before}")
     );
     let listen: SocketAddr = view.listen.clone().unwrap().parse().unwrap();
-    assert_eq!(listen.port().to_string(), port_before);
+    assert_eq!(Some(listen), service.runtime().status().await.listen);
+    assert_eq!(
+        listen.port().to_string(),
+        port_of(&service.app_launch_env("app_stable").unwrap())
+    );
     assert_eq!(
         echo_via(listen, "127.0.0.1", echo.addr.port(), b"stable")
             .await
@@ -2123,17 +2378,72 @@ async fn app_launch_env_keeps_the_same_port_across_reconnects() {
     );
     service.set_connected(true, false).await.unwrap();
     assert_eq!(
-        service.apps_view().await.unwrap().policies[0]
+        service.apps_view().await.unwrap().policies[0].listen,
+        service
+            .runtime()
+            .status()
+            .await
             .listen
-            .clone()
-            .unwrap()
-            .parse::<SocketAddr>()
-            .unwrap()
-            .port()
-            .to_string(),
-        port_before
+            .map(|addr| addr.to_string())
     );
     service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_app_requires_enabled_policy_and_resolvable_executable() {
+    let dir = temp_dir("restart-app-errors");
+    let service = open_service(
+        &dir,
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut by_name = app_policy("by_name", "Demo", AppPolicyMode::Direct, None);
+    by_name.identity_key = "name:demo".into();
+    let mut disabled = app_policy("disabled", "Disabled", AppPolicyMode::Direct, None);
+    disabled.identity_key = "path:/usr/bin/demo".into();
+    disabled.enabled = false;
+    let mut missing_exe = app_policy("path_app", "Path App", AppPolicyMode::Direct, None);
+    missing_exe.identity_key = format!(
+        "path:{}",
+        std::env::temp_dir()
+            .join("muxlayer-restart-missing-binary")
+            .display()
+    );
+    service
+        .save_profile(Profile {
+            app_policies: vec![by_name, disabled, missing_exe],
+            ..Profile::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        service.restart_app("missing").await.unwrap_err().code,
+        "app_policy_missing"
+    );
+    assert_eq!(
+        service.restart_app("disabled").await.unwrap_err().code,
+        "app_policy_missing"
+    );
+    assert_eq!(
+        service.restart_app("by_name").await.unwrap_err().code,
+        "app_restart_unsupported"
+    );
+    assert_eq!(
+        service.restart_app("path_app").await.unwrap_err().code,
+        "app_ingress_unavailable"
+    );
+    service.set_connected(true, false).await.unwrap();
+    let missing_binary = service.restart_app("path_app").await.unwrap_err();
+    service.set_connected(false, false).await.unwrap();
+    assert_eq!(missing_binary.code, "app_restart_failed");
+    assert!(
+        missing_binary.message.contains("应用可执行文件不存在"),
+        "unexpected error: {missing_binary:?}"
+    );
+
+    drop(service);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -2642,22 +2952,22 @@ async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
         outcome.status.state,
         meshvia_gateway::runtime::GatewayState::Running
     );
-    let apps = service.apps_view().await.unwrap();
-    let listen_of = |id: &str| -> SocketAddr {
-        apps.policies
-            .iter()
-            .find(|policy| policy.id == id)
-            .and_then(|policy| policy.listen.clone())
-            .and_then(|value| value.parse::<SocketAddr>().ok())
-            .unwrap_or_else(|| panic!("missing listen for {id}"))
-    };
-    let outline_listen = listen_of("app_outline");
-    let direct_listen = listen_of("app_direct");
-    let block_listen = listen_of("app_block");
-
+    let listen = outcome.status.listen.unwrap();
+    async fn route_curl(service: &NetworkService, id: &str) {
+        let mut profile = service.get_active_profile().unwrap();
+        for policy in &mut profile.app_policies {
+            policy.identity_key = if policy.id == id {
+                "path:/usr/bin/curl".into()
+            } else {
+                format!("bundle:com.example.{}", policy.id)
+            };
+        }
+        service.save_profile(profile).await.unwrap();
+    }
+    route_curl(&service, "app_direct").await;
     let lookup_before = service.dns_lookup("example.com").await;
     eprintln!("dns lookup before direct: {lookup_before:?}");
-    let direct_example = curl_via_proxy(direct_listen, "https://example.com/", "15").await;
+    let direct_example = curl_via_proxy(listen, "https://example.com/", "15").await;
     eprintln!(
         "direct example status={:?} stderr={} body_len={}",
         direct_example.status.code(),
@@ -2681,7 +2991,7 @@ async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
     }
     assert!(direct_example.status.success(), "direct example failed");
     assert!(String::from_utf8_lossy(&direct_example.stdout).contains("Example Domain"));
-    let direct = curl_via_proxy(direct_listen, "https://ipinfo.io/ip", "15").await;
+    let direct = curl_via_proxy(listen, "https://ipinfo.io/ip", "15").await;
     eprintln!(
         "direct ipinfo status={:?} stderr={}",
         direct.status.code(),
@@ -2693,7 +3003,8 @@ async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
         String::from_utf8_lossy(&direct.stderr)
     );
     let direct_ip = String::from_utf8_lossy(&direct.stdout).trim().to_owned();
-    let outline = curl_via_proxy(outline_listen, "https://ipinfo.io/ip", "20").await;
+    route_curl(&service, "app_outline").await;
+    let outline = curl_via_proxy(listen, "https://ipinfo.io/ip", "20").await;
     assert!(
         outline.status.success(),
         "outline curl failed: {}",
@@ -2711,7 +3022,7 @@ async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
         "Outline exit IP must differ from the existing system proxy"
     );
 
-    let example = curl_via_proxy(outline_listen, "https://example.com/", "15").await;
+    let example = curl_via_proxy(listen, "https://example.com/", "15").await;
     assert!(
         example.status.success(),
         "outline example failed: {}",
@@ -2723,7 +3034,8 @@ async fn live_outline_static_key_app_ingress_exit_ip_probe_and_observability() {
         "unexpected example.com body"
     );
 
-    let blocked = curl_via_proxy(block_listen, "https://example.com/", "8").await;
+    route_curl(&service, "app_block").await;
+    let blocked = curl_via_proxy(listen, "https://example.com/", "8").await;
     assert!(
         !blocked.status.success(),
         "blocked ingress must refuse requests"
@@ -3048,6 +3360,7 @@ async fn live_outline_wrong_password_fails_without_direct_fallback() {
             id: node.id.clone(),
         }),
     ));
+    profile.app_policies[0].identity_key = "path:/usr/bin/curl".into();
     service.save_profile(profile).await.unwrap();
     let probe = service.probe_node(&node.id).await.unwrap();
     eprintln!(
@@ -3403,7 +3716,7 @@ async fn first_launch_requests_smart_takeover_and_respects_existing_opt_out() {
     assert!(fresh.inbound.auto_connect && fresh.inbound.transparent_enabled);
     assert_eq!(
         serde_json::to_value(fresh.runtime).unwrap()["fallback_direct"],
-        true
+        false
     );
     service.stop_background();
     service.set_connected(false, false).await.unwrap();
@@ -3606,12 +3919,17 @@ async fn recovery_live_policy_keeps_listener_and_original_mode() {
 
     p = service.get_active_profile().unwrap();
     p.runtime.fallback_direct = false;
-    // Only the explicit localhost rule may bypass the unavailable proxy.
-    p.runtime.smart_defaults = false;
+    // Explicit rules override built-in private IP routing.
     p.runtime.mode = RuntimeMode::Rule;
     p.runtime.auto_select = false;
     p.rules
         .push(rule("allow", RuleKind::Domain, "localhost", Target::Direct));
+    p.rules.push(rule(
+        "via_proxy",
+        RuleKind::Port,
+        &echo.addr.port().to_string(),
+        p.runtime.default_target.clone(),
+    ));
     service.save_profile(p.clone()).await.unwrap();
     assert_eq!(state().await["candidates"], 1);
     for _ in 0..2 {
@@ -3819,6 +4137,7 @@ async fn recovery_second_manual_node_joins_only_the_generated_group() {
     }
     assert_eq!(service.runtime().recovery_view().unwrap().candidates, 2);
     let mut p = service.get_active_profile().unwrap();
+    assert_eq!(p.groups.len(), 1);
     p.groups[0].name = "香港".into();
     service.save_profile(p).await.unwrap();
     service
@@ -3927,6 +4246,29 @@ async fn recovery_managed_nodes_can_be_deleted_without_dangling_bindings() {
         .await
         .unwrap();
     let mut p = service.get_active_profile().unwrap();
+    assert!(p.groups.is_empty());
+    assert_eq!(
+        p.runtime.default_target,
+        Target::Outbound {
+            id: p.nodes[0].id.clone()
+        }
+    );
+    service
+        .upsert_node(http_node("", "two", ([127, 0, 0, 1], 5102).into()), None)
+        .await
+        .unwrap();
+    p = service.get_active_profile().unwrap();
+    assert_eq!(p.groups.len(), 1);
+    p.nodes.pop();
+    service.save_profile(p).await.unwrap();
+    p = service.get_active_profile().unwrap();
+    assert!(p.groups.is_empty());
+    assert_eq!(
+        p.runtime.default_target,
+        Target::Outbound {
+            id: p.nodes[0].id.clone()
+        }
+    );
     p.nodes.clear();
     service.save_profile(p).await.unwrap();
     let active = service.get_active_profile().unwrap();
@@ -3945,8 +4287,21 @@ async fn recovery_strict_default_does_not_select_implicit_direct_member() {
     let mut p = Profile::default();
     p.nodes
         .push(http_node("node_a", "A", ([127, 0, 0, 1], 5100).into()));
-    muxlayer_network::config::ensure_default_groups(&mut p);
-    p.groups[0].members.push("direct".into());
+    p.groups.push(muxlayer_network::config::ProxyGroup {
+        id: "strict".into(),
+        name: "Strict".into(),
+        group_type: muxlayer_network::config::GroupType::UrlTest,
+        members: vec!["node_a".into(), "direct".into()],
+        selected: None,
+        enabled: true,
+        interval_seconds: 300,
+        timeout_ms: 5000,
+        tolerance_ms: 50,
+        cooldown_seconds: 30,
+    });
+    p.runtime.default_target = Target::Group {
+        id: "strict".into(),
+    };
     service.save_profile(p).await.unwrap();
     service.connect_local_only().await.unwrap();
     let health = service.runtime().recovery().unwrap();
@@ -3976,6 +4331,7 @@ async fn recovery_smart_full_import_keeps_original_profile_and_user_direct() {
         FakeSetup::new(clean_snapshot()),
     );
     let mut p = service.get_active_profile().unwrap();
+    p.runtime.fallback_direct = true;
     p.runtime.mode = muxlayer_network::config::RuntimeMode::Direct;
     service.save_profile(p).await.unwrap();
     service.set_connected(true, false).await.unwrap();
@@ -4199,5 +4555,107 @@ async fn desktop_launch_delayed_manual_start_counts_the_first_request() {
         .iter()
         .any(|s| s.up > 0 && s.down > 0));
     service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn outage_restores_domestic_direct_for_pinned_app_until_recovery() {
+    use meshvia_gateway::runtime::recovery::Observation::{Failed, Verified};
+    let dir = temp_dir("isolated-doubao");
+    let fake = FakeSetup::new(clean_snapshot());
+    let (service, peer) = service_with_peer(&dir, fake.clone());
+    let echo = spawn_echo().await;
+    let dns = spawn_dns_server("127.0.0.1").await;
+    let a = spawn_http_proxy_with_mapping(true).await;
+    let b = spawn_http_proxy_with_mapping(true).await;
+    let mut profile = Profile::default();
+    profile.inbound.mixed_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    profile.inbound.system_proxy = true;
+    profile.nodes = vec![
+        http_node("node_a", "A", a.addr),
+        http_node("node_b", "B", b.addr),
+    ];
+    profile.runtime.default_target = Target::Outbound {
+        id: "node_a".into(),
+    };
+    profile.runtime.fallback_direct = false;
+    profile.rules = vec![
+        rule(
+            "deny_cn",
+            RuleKind::Domain,
+            "blocked.baidu.com",
+            Target::Reject,
+        ),
+        rule("deny_lan", RuleKind::Domain, "blocked.lan", Target::Reject),
+    ];
+    peer.select(&dir, "doubao");
+    profile.app_policies = vec![app_policy(
+        "doubao",
+        "Doubao",
+        AppPolicyMode::Fixed,
+        Some(Target::Outbound {
+            id: "node_b".into(),
+        }),
+    )];
+    profile.dns = DnsConfig {
+        default_route: DnsRoute::Direct,
+        servers: vec![DnsServer {
+            id: "local_dns".into(),
+            name: "test".into(),
+            protocol: DnsServerProtocol::Udp,
+            address: dns.addr.to_string(),
+            via: None,
+        }],
+        ipv6: false,
+        ipv4: true,
+        leak_policy: DnsLeakPolicy::FailClosed,
+        ..DnsConfig::default()
+    };
+    service.save_profile(profile).await.unwrap();
+    let out = service.set_connected(true, false).await.unwrap();
+    let listen = out.status.listen.unwrap();
+    let port = echo.addr.port();
+    let send = |host: &'static str| async move {
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            echo_via(listen, host, port, b"ping"),
+        )
+        .await
+        .expect("test timed out")
+    };
+    let hits = || (a.hits.load(Ordering::SeqCst), b.hits.load(Ordering::SeqCst));
+    assert_eq!(send("www.baidu.com").await.unwrap(), b"ping");
+    assert_eq!(hits(), (0, 1));
+    let health = service.runtime().recovery().unwrap();
+    let (epoch, _) = health.batch(1);
+    let id = service
+        .proxy_center()
+        .await
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|n| n.label == "B")
+        .unwrap()
+        .gateway_id
+        .unwrap();
+    for i in 1..=2 {
+        health.record(epoch, &id, Failed("timeout"), i);
+    }
+    for host in ["outside.test", "blocked.baidu.com", "blocked.lan"] {
+        assert!(send(host).await.is_err(), "{host}");
+    }
+    assert_eq!(send("router.lan").await.unwrap(), b"ping");
+    assert_eq!(send("www.baidu.com").await.unwrap(), b"ping");
+    assert_eq!(hits(), (0, 1));
+    for i in 10..=11 {
+        health.record(epoch, &id, Verified(1), i);
+    }
+    assert_eq!(send("www.baidu.com").await.unwrap(), b"ping");
+    assert_eq!(hits(), (0, 2));
     service.set_connected(false, false).await.unwrap();
 }

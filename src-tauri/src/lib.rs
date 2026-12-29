@@ -501,6 +501,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::network_dns_state,
             commands::network_clear_dns_cache,
             commands::network_app_launch_env,
+            commands::network_restart_app,
             commands::network_reset_policy_quota,
             commands::network_https_debug_view,
             commands::network_https_debug_generate_ca,

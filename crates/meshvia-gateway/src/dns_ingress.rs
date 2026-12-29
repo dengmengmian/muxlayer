@@ -550,7 +550,7 @@ fn app_scope(identity: &TransparentIdentity) -> Option<String> {
     Some(key.clone())
 }
 
-fn is_private_name(domain: &str) -> bool {
+pub(crate) fn is_private_name(domain: &str) -> bool {
     domain == "localhost"
         || !domain.contains('.')
         || domain.ends_with(".local")
@@ -713,6 +713,18 @@ pub(crate) async fn answer_dns_query(
     let routed = router
         .route_for_dns(&domain_target, &identity.process_names, &process_paths)
         .await;
+    // Preserve LAN DNS when only the default exit is down. The router
+    // refuses this bypass for explicit rules and application policies.
+    let routed = routed.or_else(|failure| {
+        if failure.kind == RouteFailureKind::OutboundUnavailable && is_private_name(&normalized) {
+            if let Some(route) =
+                router.private_direct_route(&domain_target, &identity.process_names, &process_paths)
+            {
+                return Ok(route);
+            }
+        }
+        Err(failure)
+    });
     let route = match routed {
         Ok(route) => route,
         Err(failure) => {

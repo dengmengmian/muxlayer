@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { useState } from "react";
 import {
   Button,
@@ -25,6 +26,7 @@ export function Modules() {
   const localize = useLocalize();
   const res = useResource(loadModules, 3000);
   const submit = useSubmit();
+  const [page, setPage] = useState(1);
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<ModulePreviewView | null>(null);
   const [pendingRemove, setPendingRemove] = useState<ModuleCapabilities | null>(
@@ -99,7 +101,7 @@ export function Modules() {
           <Empty>{t("net.modules.empty")}</Empty>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {data.modules.map((module) => (
+            {pageItems(data.modules, page).map((module) => (
               <div
                 key={module.id}
                 className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3"
@@ -182,6 +184,11 @@ export function Modules() {
             ))}
           </div>
         )}
+        <NetworkPager
+          page={page}
+          total={data.modules.length}
+          onChange={setPage}
+        />
       </Panel>
 
       <Panel title={t("net.modules.import")}>

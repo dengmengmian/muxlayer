@@ -331,7 +331,9 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
     // persisted profile; user-defined ids cannot collide (validation blocks
     // the reserved `builtin_` prefix). Only referenced sets are compiled.
     let mut needed_builtin: BTreeSet<String> = BTreeSet::new();
-    let smart = profile.runtime.smart_defaults
+    // Rule mode always appends the local/CN fallback after explicit rules.
+    // smart_defaults remains import metadata for subscription adoption.
+    let smart = !profile.runtime.imported_match
         && matches!(
             profile.runtime.default_target,
             Target::Outbound { .. } | Target::Group { .. }
@@ -342,6 +344,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         needed_builtin.extend(
             builtin::smart_direct_rules()
                 .into_iter()
+                .filter(|rule| rule.kind == GatewayRuleKind::RuleSet)
                 .map(|rule| rule.value),
         );
     }
@@ -389,8 +392,11 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         &mut issues,
         "rules",
     );
+    let mut direct_rule_ids = Vec::new();
     if smart {
-        gateway_rules.extend(builtin::smart_direct_rules());
+        let defaults = builtin::smart_direct_rules();
+        direct_rule_ids.extend(defaults.iter().map(|rule| rule.id.clone()));
+        gateway_rules.extend(defaults);
     }
     let default_target = map_target(
         &profile.runtime.default_target,
@@ -412,7 +418,6 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         None
     };
 
-    let ingress_ports = planned_app_ingress_ports(profile);
     let mut app_ingresses = Vec::new();
     for policy in profile.app_policies.iter().filter(|policy| policy.enabled) {
         let field = format!("app_policies[{}]", policy.id);
@@ -434,6 +439,13 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
                     continue;
                 };
                 match map_target(target, &node_ids, &enabled_groups, &mut issues, &field) {
+                    Some(mapped @ (RuleTarget::Outbound { .. } | RuleTarget::Group { .. })) => {
+                        AppIngressPolicy::Pinned {
+                            bypass: builtin::loopback_rules(),
+                            target: mapped,
+                            direct_rule_ids: direct_rule_ids.clone(),
+                        }
+                    }
                     Some(mapped) => AppIngressPolicy::Target { target: mapped },
                     None => continue,
                 }
@@ -462,7 +474,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             id: policy.id.clone(),
             app_key: policy.identity_key.clone(),
             label: policy.label.clone(),
-            listen_port: ingress_ports.get(&policy.id).copied().unwrap_or(0),
+            listen_port: None,
             policy: ingress_policy,
             upload_limit_bps: policy
                 .upload_limit_kbps
@@ -513,7 +525,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
             id: "ai_gateway".to_owned(),
             app_key: "ai:model-gateway".to_owned(),
             label: "AI 上游".to_owned(),
-            listen_port: ingress_ports.get("ai_gateway").copied().unwrap_or(0),
+            listen_port: Some(ai_port(profile)),
             policy,
             upload_limit_bps: None,
             download_limit_bps: None,
@@ -575,37 +587,14 @@ fn fnv1a64(value: &str) -> u64 {
     hash
 }
 
-/// Planned stable loopback ports for every enabled app ingress (including the
-/// AI ingress when enabled). Sorted by id so ordering in the profile does not
-/// change ports.
-pub fn planned_app_ingress_ports(profile: &Profile) -> BTreeMap<String, u16> {
-    let mut ids: Vec<String> = profile
-        .app_policies
-        .iter()
-        .filter(|policy| policy.enabled)
-        .map(|policy| policy.id.clone())
-        .collect();
-    if profile.ai_routing.enabled {
-        ids.push("ai_gateway".to_owned());
+fn ai_port(profile: &Profile) -> u16 {
+    let hash = fnv1a64("ai_gateway");
+    let port = stable_port_seed(hash, 0);
+    if port == profile.inbound.mixed_port {
+        stable_port_seed(hash, 1)
+    } else {
+        port
     }
-    ids.sort();
-    ids.dedup();
-    let mut used: BTreeSet<u16> = BTreeSet::new();
-    if profile.inbound.mixed_port != 0 {
-        used.insert(profile.inbound.mixed_port);
-    }
-    let mut ports = BTreeMap::new();
-    for id in ids {
-        let hash = fnv1a64(&id);
-        for attempt in 0..9_000u16 {
-            let port = stable_port_seed(hash, attempt);
-            if used.insert(port) {
-                ports.insert(id, port);
-                break;
-            }
-        }
-    }
-    ports
 }
 
 /// Resolve a global-mode target to a concrete outbound id without falling
@@ -848,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn default_split_preserves_custom_priority_and_can_be_disabled() {
+    fn default_split_preserves_custom_priority_even_with_legacy_switch_off() {
         let empty = compile_profile(&Profile::default()).unwrap();
         assert!(empty.config.rules.is_empty());
         assert!(matches!(empty.config.default_target, RuleTarget::Direct));
@@ -864,13 +853,17 @@ mod tests {
             [
                 "r1",
                 "r2",
+                "smart_localhost",
                 "smart_private",
                 "smart_cn_domains",
                 "smart_cn_cidr"
             ]
         );
         profile.runtime.smart_defaults = false;
-        assert_eq!(compile_profile(&profile).unwrap().config.rules.len(), 2);
+        assert_eq!(
+            compile_profile(&profile).unwrap().config.rules,
+            compiled.config.rules
+        );
     }
 
     #[test]
@@ -934,7 +927,7 @@ mod tests {
         assert_eq!(ingress.max_connections, Some(4));
         assert!(matches!(
             &ingress.policy,
-            AppIngressPolicy::Target { target: RuleTarget::Outbound { id } }
+            AppIngressPolicy::Pinned { target: RuleTarget::Outbound { id }, .. }
                 if Some(id) == compiled.node_outbound_ids.get("node_b")
         ));
         // Compiled gateway config must validate itself.
@@ -992,6 +985,7 @@ mod tests {
     fn subscription_nodes_compile_with_subscription_registry() {
         let mut profile = sample_profile();
         profile.subscriptions.push(crate::config::Subscription {
+            provider_members: Default::default(),
             id: "sub_1".to_owned(),
             name: "测试订阅".to_owned(),
             kind: crate::config::SubscriptionKind::Clash,
@@ -1085,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn app_ingress_ports_are_stable_and_unique() {
+    fn ordinary_apps_share_the_mixed_port() {
         let mut profile = sample_profile();
         profile.app_policies.push(AppPolicy {
             id: "app_two".to_owned(),
@@ -1105,25 +1099,12 @@ mod tests {
             updated_at_ms: 0,
         });
         let first = compile_profile(&profile).unwrap();
-        let second = compile_profile(&profile).unwrap();
-        let ports: Vec<u16> = first
+        assert!(first
             .config
             .app_ingresses
             .iter()
-            .map(|item| item.listen_port)
-            .collect();
-        let ports_again: Vec<u16> = second
-            .config
-            .app_ingresses
-            .iter()
-            .map(|item| item.listen_port)
-            .collect();
-        assert_eq!(ports, ports_again);
-        assert!(ports.iter().all(|port| *port >= 1024));
-        let unique: BTreeSet<u16> = ports.iter().copied().collect();
-        assert_eq!(unique.len(), ports.len());
-        assert!(!ports.contains(&profile.inbound.mixed_port));
-        assert!(!ports.contains(&0));
+            .filter(|app| app.id != "ai_gateway")
+            .all(|app| app.listen_port.is_none()));
         first.config.validate().unwrap();
     }
 

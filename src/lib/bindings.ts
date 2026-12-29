@@ -2951,6 +2951,14 @@ async networkAppLaunchEnv(policyId: string) : Promise<Result<string, AppError>> 
     else return { status: "error", error: e  as any };
 }
 },
+async networkRestartApp(policyId: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("network_restart_app", { policyId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async networkResetPolicyQuota(policyId: string) : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("network_reset_policy_quota", { policyId }) };

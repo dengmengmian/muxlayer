@@ -22,6 +22,7 @@ meshvia-gateway.workspace = true
 meshvia-types.workspace = true
 muxlayer-native-tun.workspace = true
 reqwest.workspace = true
+ring = "0.17"
 rustls.workspace = true
 rustls-native-certs.workspace = true
 rustls-pki-types.workspace = true

@@ -7,6 +7,7 @@ import type { Result } from "./bindings";
 import type { AppError } from "./api";
 import type {
   AiCorrelationView,
+  AppRestartResult,
   AppsView,
   ConnectOutcome,
   CoexistenceView,
@@ -229,6 +230,8 @@ export const networkApi = {
   dnsState: () => unwrapJson<DnsStateView>(commands.networkDnsState()),
   clearDnsCache: () => unwrapValue(commands.networkClearDnsCache()),
   appLaunchEnv: (policyId: string) => commands.networkAppLaunchEnv(policyId),
+  restartApp: (policyId: string) =>
+    unwrapJson<AppRestartResult>(commands.networkRestartApp(policyId)),
   resetPolicyQuota: (policyId: string) =>
     unwrapJson<NativeConfig>(commands.networkResetPolicyQuota(policyId)),
   httpsDebugView: () =>

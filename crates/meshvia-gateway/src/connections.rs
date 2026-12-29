@@ -347,6 +347,15 @@ pub trait ProcessLookup: Send + Sync {
     /// Best-effort process attribution for the local side of an ingress
     /// connection. `None` is a normal result, not an error.
     async fn lookup(&self, source: SocketAddr) -> Option<LocalProcess>;
+
+    /// Resolve a new inbound socket before routing, without reusing a previous owner's metadata.
+    async fn lookup_connection(
+        &self,
+        source: SocketAddr,
+        _listener: SocketAddr,
+    ) -> Option<LocalProcess> {
+        self.lookup(source).await
+    }
 }
 
 pub struct NoProcessLookup;
