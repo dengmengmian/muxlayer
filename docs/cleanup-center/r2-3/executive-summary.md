@@ -1,20 +1,23 @@
-# R2.3 Executive Summary
+# R2.3 Executive Summary — Final Closure
 
-## 结论
+## 最终结论
 
-开发者清理模块的核心安全、归属校验、性能/内存、空间对账、大规模清理、Desktop 流程与工程检查均已有真实执行证据；最终候选 `646889a` 构建与 `e9b6913` 同为本地开发分支上的可复现产物。**但严格按 F3「最终候选源码变化后必须在最终二进制重放全部 36 个 Desktop 场景」的标准，最终候选仅重验了受两处修复影响的路径、崩溃恢复、快照恢复及跨模块冒烟，未重新逐条复跑全部历史/新增 Desktop 场景；因此本轮不能如实给出全门禁 CLOSED。**
+R2.3 开发者清理按最终门禁完成全部必要收口，**本地 main 集成完成**，模块关闭为 **CLOSED**。30 分钟长时间稳定性测试按用户明确决策记为 `DEFERRED_BY_USER`，不阻塞集成与模块关闭。
 
-- 核心安全结论：用户文件/源码/最终二进制/受保护/未归属内容均未发现误删路径；构建单元仅删除内容格式、fingerprint 交叉校验通过的单元文件；UNKNOWN 保持保留；扫描经隔离负控无工具链/代理/外部写入。
-- 性能：真实目录核心只读扫描 5 对 A/B 有效样本，完整扫描均值 31.38s→26.80s（−14.6%），构建产物分析 13.38s→7.65s（−42.8%），峰值 RSS 451.6→265.1 MiB；百万文件 11.27s / 250.2 MiB。Desktop 最终二进制（debug）真实目录+3 个 lab 根完整扫描 backend 61.5s（1m2s UI），单真实目录核心 release 26.8s；桌面 debug 超出 60s 目标，见 final-gates。
-- 空间：旧报告 351.05 GiB 为估算/口径混写（真实 R2.2 probe 项目合计 376,935,657,472 B = 351.0487 GiB，不含全局；`350.86+0.14=351.00≠351.05` 属历史报告错误）。最终候选 Desktop 只读重扫：真实目录 1542 项目、381 Git 仓库、393 Worktree 记录（379 主 + 14 linked：1 removable / 1 needs_review / 4 blocked / 8 inaccessible）、项目总占用 435.28 GB（405.39 GiB）、构建 380.0 GiB、保守可清理 382.53 GB（356.26 GiB，4409 候选）。用户真实目录未执行任何清理。
-- 大规模：隔离 mega-ws 真实清理 1709 项 / 58564 文件 / 计入空间 2.71 GB（预估 2.56 GB，联合释放共享硬链接 150 MB），10.6s 后端执行；重建 debug+tests 10s、workspace tests 211s/720 个 test suite 通过。取消大批量 855 项在 446 项后停止（445 completed + 1 partial + 409 cancelled）；崩溃恢复在 50000 文件缩减到 28167 文件时杀进程，重启显示 RecoveryRequired/Interrupted、剩余不再变化。
-- 两处验收新发现缺陷已用 RED→GREEN 锁住并修复：① Git `worktree remove` 权限失败因路径包含 `locked-parent` 被误判为 Skipped/PROTECTED；已改为仅匹配 Git 失败行，`GIT_REMOVE_FAILED`/Failed，最终二进制复验通过。② 硬链接联合清理结果文案误称共享块未计入已清理空间；已改为“删除时仍与其他链接共享的硬链接块…若其他链接随后清理则按最后链接计入”，最终二进制复验英文新文案通过。
-- 因严格 F3 全量重放缺口，**未合入本地 main**（main 保持原 `8c6fe68`，开发分支 `cleanup-center-r2-3` 保留待评审）；临时 lab/probe 已清理，回收约 6.24GiB。
-- 最终状态建议：
-  ```
-  DEVELOPER_CLEANUP_MODULE_CLOSURE = PARTIAL
-  R2_3_OVERALL_CLOSURE = PARTIAL
-  R3_IMPLEMENTATION_READINESS = READY
-  OVERALL_RELEASE_READINESS = NOT_READY
-  ```
-  未关闭原因仅为 F3 最终候选完整 36 场景重放证据缺口与 Desktop debug 性能超目标/资源测量未做长时驻留；不是发现新的核心安全缺陷。正式发布签名、公证、Updater 私钥仍缺失，按发布限制单列，不影响本地开发集成判断。
+- 最终统一候选：`c3f85d8041d117239d104efe7627901195656be4` / tree `c7b557ce637343025d0b458d2cf35c23571fd533`；包含最新 main（上游截图 OCR/翻译、透明代理扩展验证）与 R2.3 全部提交；合并冲突为零，仅在收口前修复两处历史 Clippy 告警（语义等价，测试全通过）。
+- 最终候选 Desktop 真实 `.app`（debug，SHA `d75788551b8da4898111838d0bbbf17acfa83453ce507853deee340ae5a959a8`）上**重新执行全部 36 个场景（历史 18 + 新增 18）**，均 PASS；未复用旧 `e9b6913` 结果。
+- 工程检查：root workspace fmt/check/test/clippy 全通过；Tauri 全量测试 **2294 passed / 0 failed / 12 ignored**（含 lib 2215）；Tauri clippy 全通过（修复 `network.rs:558` 历史 nonminimal_bool，语义等价）；前端 tsc/eslint/prettier 0，vitest **77 files / 1095 tests**，build 0。
+- 安全/账务证据继承并通过：构建单元归属与未知/保护负控、Worktree 无 force + 分支保留 + `GIT_REMOVE_FAILED` 分类、扫描零副作用/工具链不变、取消/部分完成/崩溃恢复、硬链接联合清理新文案、大规模真实清理 1710 项成功且重建+720 suite 通过。
+- 独立只读审计（Subagent）结论：**无 Critical/High/Medium**，4 条 Low（见 independent-review-final.md / known-limitations.md）记录为后续维护项，不阻塞模块关闭。
+- Desktop 性能（独立 real-only 只读实例，最终 debug app）：完整扫描 UI wall 68.22s（后端 64.78s），RSS 主进程峰值 651.7 MiB / 可归属后代 108.1 MiB；Debug 略超 60s 目标，同源码 Release Desktop 数据见 performance-final.md；Core Release 26.80s mean 目标达成。短周期资源检查完成（连续三次真实只读扫描、多次扫描/取消/刷新、退出无残留）；长时稳定性 DEFERRED_BY_USER。
+- 真实用户目录只读快照：隔离环境最近扫描 1542 项目 / 451.03 GB（420.06 GiB）总占用，Idle 时点保守可清理 394.27 GB（367.19 GiB，4966 候选）；最终 real-only 重扫时 CodeLeveler 正并发构建 → building 1，cleanable 临时降至 70.31 GB（65.48 GiB），体现正在构建保守保护。真实目录未执行任何删除，工具链/settings 哈希不变。
+
+```text
+R2_3_OVERALL_CLOSURE = PASS
+DEVELOPER_CLEANUP_MODULE_CLOSURE = CLOSED
+R3_IMPLEMENTATION_READINESS = READY
+OVERALL_RELEASE_READINESS = NOT_READY  # 缺正式签名/公证/Updater，见发布限制
+LONG_RUNNING_STABILITY = DEFERRED_BY_USER
+LONG_RUNNING_STABILITY_BLOCKS_INTEGRATION = NO
+LONG_RUNNING_STABILITY_BLOCKS_MODULE_CLOSURE = NO
+```
