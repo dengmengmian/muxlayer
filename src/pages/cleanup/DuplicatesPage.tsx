@@ -365,8 +365,13 @@ export function DuplicatesPage() {
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") ||
-                localizeBackendText(planError.message, locale)}
+              {(() => {
+                const title = t(`cleanup.error.${planError.code}`, "");
+                const detail = localizeBackendText(planError.message, locale);
+                if (!title) return detail;
+                if (!detail || detail === title) return title;
+                return `${title}：${detail}`;
+              })()}
             </Notice>
           </div>
         )}

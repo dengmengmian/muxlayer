@@ -747,6 +747,10 @@ fn run_file_plan(
                     .borrow_mut()
                     .push(format!("历史明细写入失败：{}", e.message));
             }
+        } else {
+            history_item_errors
+                .borrow_mut()
+                .push("历史明细写入失败：数据库连接不可用".to_string());
         }
         FilePlanOutcome {
             seq,
@@ -789,6 +793,10 @@ fn run_file_plan(
                     .borrow_mut()
                     .push(format!("历史明细状态写入失败：{}", e.message));
             }
+        } else {
+            history_item_errors
+                .borrow_mut()
+                .push("历史明细状态写入失败：数据库连接不可用".to_string());
         }
         // R7: if protection rules could not be read, abort every item instead
         // of proceeding with an empty policy.

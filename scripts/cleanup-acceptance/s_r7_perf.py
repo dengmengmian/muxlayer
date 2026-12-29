@@ -46,7 +46,20 @@ def make_dataset(root: Path, n_files: int):
     dup = bytes((i * 23) & 0xFF for i in range(1500 * 1024))
     for name in ["dup-a.bin", "dup-b.bin", "dup-c.bin"]:
         (root / name).write_bytes(dup)
-    return count + 6
+    # Snapshot-scale files (>=256 KiB floor, >=1 MiB test threshold): unique
+    # head bytes make them distinct, so large/dupes reuse must process ~300
+    # recorded snapshot entries instead of only the 6 hand-made fixtures.
+    snap_dir = root / "snap"
+    snap_dir.mkdir(exist_ok=True)
+    base = bytearray((i * 29 + 7) & 0xFF for i in range(1_200_000))
+    scale_extra = 0
+    if n_files >= 30000:
+        for k in range(300):
+            base[0:32] = bytes([(k + 1) & 0xFF]) * 32
+            base[len(base) // 2 : len(base) // 2 + 16] = bytes([(k + 3) & 0xFF]) * 16
+            (snap_dir / f"snap-{k:03d}.bin").write_bytes(base)
+            scale_extra += 1
+    return count + 6 + scale_extra
 
 
 def main_texts():
@@ -125,7 +138,11 @@ def run_01():
     sc.check(
         "disk scan immediate feedback <= 200ms (adjusted for measured AX dump latency)",
         feedback_est_ms is not None and feedback_est_ms <= 200,
-        f"observed={feedback_ms:.1f}ms ax_baseline={ax_dump_ms:.1f}ms estimated_ui={feedback_est_ms:.1f}ms",
+        (
+            f"observed={feedback_ms:.1f}ms ax_baseline={ax_dump_ms:.1f}ms estimated_ui={feedback_est_ms:.1f}ms"
+            if feedback_ms is not None
+            else f"no feedback observed within 5s; ax_baseline={ax_dump_ms:.1f}ms"
+        ),
     )
     sc.check(
         f"disk scan {scale} files completes end-to-end",
@@ -258,9 +275,8 @@ def run_01():
             main_texts()[:160],
         )
     else:
-        sc.note("cancel_skipped_completed_too_fast", True)
-        # Not a failure for fast fixtures; core/Tauri cancel tests cover semantics.
-        sc.check("scan completed before cancel button could be observed (fast path)", True, f"elapsed={(time.time()-tclick)*1000:.0f}ms")
+        # Do not invent a PASS when cancellation was not actually exercised.
+        sc.note("cancel_not_observed_scan_completed_too_fast", round((time.time() - tclick) * 1000.0, 1))
 
     # ---- search/filter interaction responsiveness on large page ----
     S.goto_large()
@@ -299,7 +315,15 @@ def run_01():
             "filter": round(filter_ms, 1),
         },
     )
-    sc.note("dataset", {"files_requested": scale, "files_created": actual_files, "root": str(root)})
+    sc.note(
+        "dataset",
+        {
+            "files_requested": scale,
+            "files_created": actual_files,
+            "snapshot_scale_files": 300 if scale >= 30000 else 0,
+            "root": str(root),
+        },
+    )
     sc.note("binary", {"path": str(e.BIN), "sha256": e.sha256_file(e.BIN), "mode": mode})
 
     # exit and sentinel

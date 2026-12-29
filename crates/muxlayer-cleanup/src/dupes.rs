@@ -22,7 +22,6 @@ use crate::platform::meta_mtime_ms;
 use crate::protection::ProtectionPolicy;
 use crate::snapshot::{
     ScanCounters, ScanCoverage, ScanSnapshot, DIR_DUPES_SKIP, DIR_HAS_GIT, FILE_DATALESS,
-    FILE_HIDDEN,
 };
 use crate::types::FileIdentity;
 use crate::util::{fnv1a_hex, now_ms};
@@ -903,7 +902,7 @@ fn analyze_duplicates(
         .bytes_read
         .saturating_add(bytes_hashed + compared_bytes);
     counters.elapsed_ms = duration_ms;
-    let partial_reason = if state == "failed" {
+    let own_partial_reason = if state == "failed" {
         Some("invalid_roots".to_string())
     } else if cancelled {
         Some("scan_cancelled".to_string())
@@ -918,19 +917,43 @@ fn analyze_duplicates(
     } else {
         None
     };
-    coverage.skipped_items = errors.skipped_dirs
-        + errors.permission_denied
-        + errors.skipped_special_paths
-        + errors.skipped_scan_excluded;
-    coverage.permission_denied_dirs = errors.permission_denied;
-    coverage.system_protected_skips = errors.skipped_dirs;
-    coverage.user_excluded_items = errors.skipped_scan_excluded;
-    coverage.cloud_placeholders = errors.skipped_cloud_placeholders;
-    coverage.special_path_skips = errors.skipped_special_paths;
-    coverage.total_allocated_bytes = groups.iter().map(|g| g.total_allocated_bytes).sum::<u64>();
-    coverage.total_logical_bytes = groups.iter().map(|g| g.total_logical_bytes).sum::<u64>();
-    coverage.complete = state == "completed" && partial_reason.is_none();
-    coverage.partial_reason = partial_reason;
+    if counters.snapshot_reused {
+        // Snapshot-derived dupes must preserve the source snapshot's partial
+        // state, skip/permission counters and scanned totals: reusing a
+        // permission-partial disk snapshot must never flip to "complete".
+        let own_skipped = errors.skipped_dirs
+            + errors.permission_denied
+            + errors.skipped_special_paths
+            + errors.skipped_scan_excluded;
+        let terminal = state == "failed" || cancelled || truncated;
+        let final_partial = if terminal {
+            own_partial_reason
+        } else {
+            coverage.partial_reason.clone().or(own_partial_reason)
+        };
+        let base_complete = coverage.complete;
+        coverage.skipped_items = coverage.skipped_items.max(own_skipped);
+        coverage.cloud_placeholders = coverage
+            .cloud_placeholders
+            .max(errors.skipped_cloud_placeholders);
+        coverage.complete = state == "completed" && final_partial.is_none() && base_complete;
+        coverage.partial_reason = final_partial;
+    } else {
+        coverage.skipped_items = errors.skipped_dirs
+            + errors.permission_denied
+            + errors.skipped_special_paths
+            + errors.skipped_scan_excluded;
+        coverage.permission_denied_dirs = errors.permission_denied;
+        coverage.system_protected_skips = errors.skipped_dirs;
+        coverage.user_excluded_items = errors.skipped_scan_excluded;
+        coverage.cloud_placeholders = errors.skipped_cloud_placeholders;
+        coverage.special_path_skips = errors.skipped_special_paths;
+        coverage.total_allocated_bytes =
+            groups.iter().map(|g| g.total_allocated_bytes).sum::<u64>();
+        coverage.total_logical_bytes = groups.iter().map(|g| g.total_logical_bytes).sum::<u64>();
+        coverage.complete = state == "completed" && own_partial_reason.is_none();
+        coverage.partial_reason = own_partial_reason;
+    }
     coverage.counters = counters.clone();
     DupScanResult {
         scan_id: fnv1a_hex(&scan_id_parts.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
@@ -1399,9 +1422,6 @@ pub fn scan_duplicates_from_snapshot(
             break;
         }
         if !dir_ok.get(sf.dir as usize).copied().unwrap_or(false) {
-            continue;
-        }
-        if sf.flags & FILE_HIDDEN != 0 {
             continue;
         }
         if sf.size == 0 || sf.size < min_size || sf.size > max_size {

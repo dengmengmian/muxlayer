@@ -112,13 +112,20 @@ fn production_sanitize_drops_test_lab_and_missing_roots_only() {
         "/tmp/muxlayer-cleanup-center-r2-3-x/lab/roots/root-a".into(),
         real.to_string_lossy().into_owned(),
     ];
-    settings.scan_scope_json = "/tmp/muxlayer-cleanup-old".into();
+    settings.scan_scope_json = format!(
+        r#"{{"kind":"directories","volumes":[],"directories":["/private/tmp/muxlayer-cleanup-r3-final-x/lab/scan","{}"],"exclusions":[]}}"#,
+        real.to_string_lossy()
+    );
     if !scope_api::is_test_build() {
         scope_api::sanitize_settings(&mut settings);
         assert_eq!(settings.dev_roots.len(), 1);
         assert!(settings.dev_roots[0].contains("real-project"));
         assert_eq!(settings.app_extra_dirs.len(), 1);
-        assert!(settings.scan_scope_json.is_empty());
+        let v: serde_json::Value =
+            serde_json::from_str(&settings.scan_scope_json).expect("scope json kept");
+        let dirs = v["directories"].as_array().unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert!(dirs[0].as_str().unwrap().contains("real-project"));
     }
     let rules = vec![
         muxlayer_cleanup::types::ProtectionRule {
@@ -171,7 +178,8 @@ fn scope_get_defaults_entire_mac_and_falls_back_from_deleted_custom_dir() {
         fallback.scope.kind,
         muxlayer_cleanup::scope::ScanScopeKind::EntireMac
     );
-    assert!(fallback.fallback_used);
+    assert!(fallback.scope.directories.is_empty());
+    assert_eq!(fallback.resolved.roots, vec!["/".to_string()]);
     // Saved valid custom dir is preserved (canonical path, fallback false).
     let keep = tmp.path().join("keep");
     fs::create_dir_all(&keep).unwrap();

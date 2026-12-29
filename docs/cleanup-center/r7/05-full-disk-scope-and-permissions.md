@@ -5,8 +5,8 @@
 - `ScanScopeKind::EntireMac`（默认）：解析 `discover_volumes()` 中 `role == "startup"` 的启动盘逻辑卷，强制根为 `/`，并把非 selectable 卷记入 `skipped_volumes` 与 warnings；不自动挂载外接/未挂载卷，不访问网络共享，不扫描 Time Machine/系统只读卷/虚拟文件系统。
 - `Home`：当前真实用户 HOME（canonicalize 后校验为目录）。
 - `Volumes`：仅允许 `selectable` 卷；按卷 id 匹配，重复与非法项去重/报错；空选择返回 `INVALID_SCOPE`。
-- `Directories`：最多 50 个根，后端 canonicalize 校验存在、可读、非符号链接根、非网络/Time Machine 卷；父子重叠时保留父目录并去重；根与排除项合并计算 fingerprint。
-- Exclusions：来自 scope 自身与 `protections.kind=exclude` 共享规则，最多 200 项；变更使 scope fingerprint 变化并清空共享快照/必要时 bump generation。
+- `Directories`：最多 20 个根，后端 canonicalize 校验存在、可读、非符号链接根、非网络/Time Machine 卷；父子重叠时保留父目录并去重；根与排除项合并计算 fingerprint。
+- Exclusions：来自 scope 自身与 `protections.kind=exclude` 共享规则，最多 100 项（policy 排除优先占用配额）；变更使 scope fingerprint 变化并清空共享快照/必要时 bump generation。
 
 ## 2. macOS 卷与路径去重
 

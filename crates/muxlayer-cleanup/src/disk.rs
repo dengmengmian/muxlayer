@@ -901,6 +901,9 @@ fn scan_dir_node(
         Some(b) => b.add_dir(path, snap_parent, root_index, 0),
         None => None,
     };
+    if snap_dir.is_none() && ctx.snap.is_some() {
+        ctx.skipped_special_paths += 1;
+    }
     let dctx = ctx_child(pctx, name);
     let rd = match fs::read_dir(path) {
         Ok(rd) => {
@@ -1767,6 +1770,18 @@ pub fn refresh_disk_subtree(
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DiskProgress),
 ) -> Result<usize, String> {
+    refresh_disk_subtree_with_exclusions(snapshot, node_id, &[], cancel, progress)
+}
+
+/// Same as `refresh_disk_subtree` but honors the active scope exclusions
+/// (refresh must not resurrect directories the user excluded).
+pub fn refresh_disk_subtree_with_exclusions(
+    snapshot: &mut DiskScanSnapshot,
+    node_id: usize,
+    exclusions: &[PathBuf],
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DiskProgress),
+) -> Result<usize, String> {
     let Some(target) = snapshot.nodes.get(node_id).cloned() else {
         return Err("节点不存在".to_string());
     };
@@ -1776,7 +1791,11 @@ pub fn refresh_disk_subtree(
     if target.mount_point {
         return Err("挂载点不单独刷新".to_string());
     }
-    let fresh = scan_disk(Path::new(&target.path), cancel, progress);
+    let opts = DiskScanOptions {
+        exclusions: exclusions.to_vec(),
+        ..Default::default()
+    };
+    let fresh = scan_disk_scope(&[PathBuf::from(&target.path)], &opts, cancel, progress).disk;
     if fresh.cancelled {
         return Err("已取消".to_string());
     }

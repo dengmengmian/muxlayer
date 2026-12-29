@@ -762,6 +762,8 @@ pub fn incremental_refresh(
     if snap.meta.state != "completed" {
         return Err("SNAPSHOT_PARTIAL");
     }
+    let before_alloc: u64 = snap.files.iter().map(|f| f.allocated).sum();
+    let before_logical: u64 = snap.files.iter().map(|f| f.size).sum();
     let min_size = snap.meta.min_recorded_size_bytes;
     let opts = SnapshotCollectOptions {
         min_record_bytes: min_size,
@@ -1050,6 +1052,28 @@ pub fn incremental_refresh(
     }
     snap.files = keep;
     snap.meta.recorded_files = snap.files.len() as u64;
+    let after_alloc: u64 = snap.files.iter().map(|f| f.allocated).sum();
+    let after_logical: u64 = snap.files.iter().map(|f| f.size).sum();
+    snap.meta.total_allocated_bytes = snap
+        .meta
+        .total_allocated_bytes
+        .saturating_sub(before_alloc)
+        .saturating_add(after_alloc);
+    snap.meta.total_logical_bytes = snap
+        .meta
+        .total_logical_bytes
+        .saturating_sub(before_logical)
+        .saturating_add(after_logical);
+    snap.meta.files_total = snap
+        .meta
+        .files_total
+        .saturating_sub(stats.removed_files)
+        .saturating_add(stats.added_files);
+    snap.meta.dirs_total = snap
+        .meta
+        .dirs_total
+        .saturating_sub(stats.removed_dirs)
+        .saturating_add(stats.added_dirs);
     snap.meta.version += 1;
     snap.meta.refreshed_at_ms = Some(now_ms());
     snap.meta.duration_ms += started.elapsed().as_millis() as i64;

@@ -91,10 +91,35 @@ pub fn sanitize_settings(settings: &mut CleanupSettings) {
     settings.app_extra_dirs.retain(|r| valid_existing_dir(r));
     if settings.scan_scope_json.len() > 100_000 {
         settings.scan_scope_json.clear();
-    }
-    if is_test_lab_path(&settings.scan_scope_json) {
-        // Scope JSON contains a test-lab path string somewhere.
-        settings.scan_scope_json.clear();
+    } else if !settings.scan_scope_json.trim().is_empty() {
+        // Scope JSON is serialized (starts with '{'), so inspect parsed
+        // directory paths instead of prefix-matching the JSON text.
+        match serde_json::from_str::<serde_json::Value>(&settings.scan_scope_json) {
+            Ok(mut v) => {
+                let kind = v
+                    .get("kind")
+                    .and_then(|k| k.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mut clear = kind.is_empty();
+                if let Some(dirs) = v.get_mut("directories").and_then(|d| d.as_array_mut()) {
+                    dirs.retain(|d| d.as_str().map(valid_existing_dir).unwrap_or(false));
+                    if kind == "directories" && dirs.is_empty() {
+                        clear = true;
+                    }
+                } else if kind == "directories" {
+                    clear = true;
+                }
+                if clear {
+                    settings.scan_scope_json.clear();
+                } else if let Ok(serialized) = serde_json::to_string(&v) {
+                    settings.scan_scope_json = serialized;
+                } else {
+                    settings.scan_scope_json.clear();
+                }
+            }
+            Err(_) => settings.scan_scope_json.clear(),
+        }
     }
 }
 
@@ -310,18 +335,20 @@ pub fn incremental_refresh_scope(
         false
     })
     .map_err(|e| AppError::new("REFRESH_FAILED", e))?;
+    // Bump generation: existing large/dupes views become stale (plans are
+    // rejected until rescan) while the refreshed snapshot stays reusable
+    // under the new generation.
+    let new_generation = shared.bump_generation();
+    snap.meta.generation = new_generation;
     let meta = snap.meta.clone();
     let new_cur = Arc::new(SharedScanSnapshot {
         snapshot: Arc::new(snap),
         resolved: cur.resolved.clone(),
-        generation: cur.generation,
+        generation: new_generation,
     });
     if let Ok(mut g) = shared.scan_snapshot.lock() {
         *g = Some(new_cur);
     }
-    // Derived module views were computed from the previous snapshot; mark
-    // them unavailable for reuse by clearing their cached results lazily on
-    // next scan. Existing displayed results are not silently mutated.
     Ok(IncrementalRefreshResult { stats, meta })
 }
 

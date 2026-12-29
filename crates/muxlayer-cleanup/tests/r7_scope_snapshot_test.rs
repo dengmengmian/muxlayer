@@ -534,3 +534,39 @@ fn cloud_placeholder_flag_is_protected_and_never_hashed() {
         .iter()
         .all(|g| g.copies.iter().all(|c| c.name != "three.bin")));
 }
+
+#[test]
+fn dupes_snapshot_preserves_partial_coverage_and_scanned_totals() {
+    let lab = build();
+    let (out, root) = scan_with_snapshot(&lab);
+    let mut snap = (*out.scan_snapshot.as_ref().unwrap()).clone();
+    snap.meta.permission_denied = 2;
+    snap.meta.partial_reason = Some("permission_partial".into());
+    snap.meta.complete = false;
+    let min = 300 * 1024;
+    let opts = DupScanOptions {
+        roots: vec![root.to_string_lossy().into_owned()],
+        min_size_bytes: min,
+        max_size_bytes: None,
+        max_candidates: 50_000,
+        max_groups: 200,
+    };
+    let reused = scan_duplicates_from_snapshot(
+        &snap,
+        &opts,
+        Some(&lab.home),
+        &lab.policy,
+        &|| false,
+        &|_| {},
+    );
+    let cov = reused.coverage.unwrap();
+    let base = snap.coverage_from_meta();
+    assert!(
+        !cov.complete,
+        "snapshot permission partial must stay partial"
+    );
+    assert_eq!(cov.partial_reason.as_deref(), Some("permission_partial"));
+    assert_eq!(cov.permission_denied_dirs, base.permission_denied_dirs);
+    assert_eq!(cov.total_allocated_bytes, base.total_allocated_bytes);
+    assert_eq!(cov.total_logical_bytes, base.total_logical_bytes);
+}

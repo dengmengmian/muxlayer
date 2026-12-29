@@ -3731,6 +3731,50 @@ export const cleanup: MessageTable = {
     "添加排除项失败",
     "Failed to add exclusion",
   ],
+  "cleanup.scope.warn.volume_not_found": [
+    "{path}：未找到匹配的磁盘",
+    "{path}: no matching volume",
+  ],
+  "cleanup.scope.warn.not_found": [
+    "{path}：路径不存在",
+    "{path}: path does not exist",
+  ],
+  "cleanup.scope.warn.symlink_root": [
+    "{path}：符号链接目录不能作为扫描根",
+    "{path}: symlink folder cannot be a scan root",
+  ],
+  "cleanup.scope.warn.not_directory": [
+    "{path}：不是目录",
+    "{path}: not a folder",
+  ],
+  "cleanup.scope.warn.network_volume": [
+    "{path}：网络卷默认跳过",
+    "{path}: network volume skipped",
+  ],
+  "cleanup.scope.warn.virtual_filesystem": [
+    "{path}：虚拟文件系统不扫描",
+    "{path}: virtual filesystem skipped",
+  ],
+  "cleanup.scope.warn.time_machine": [
+    "{path}：Time Machine 快照不扫描",
+    "{path}: Time Machine snapshot skipped",
+  ],
+  "cleanup.scope.warn.permission_denied": [
+    "{path}：权限不足，无法访问",
+    "{path}: permission denied",
+  ],
+  "cleanup.scope.warn.covered_by_parent": [
+    "{path}：已被父目录范围覆盖，已去重",
+    "{path}: already covered by a parent folder (deduplicated)",
+  ],
+  "cleanup.scope.warn.invalid_exclusion": [
+    "{path}：排除路径无效",
+    "{path}: invalid exclusion path",
+  ],
+  "cleanup.scope.warn.exclusions_truncated": [
+    "排除项超过 100 项，超出部分未生效",
+    "More than 100 exclusions; extra entries ignored",
+  ],
   "cleanup.coverage.title": ["扫描覆盖报告", "Scan coverage"],
   "cleanup.coverage.complete": ["完整扫描", "Complete scan"],
   "cleanup.coverage.partial": ["部分结果", "Partial results"],

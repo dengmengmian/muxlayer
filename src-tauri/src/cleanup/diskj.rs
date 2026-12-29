@@ -13,9 +13,9 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::disk::{
-    disk_children, disk_overview, disk_volumes, refresh_disk_subtree, scan_disk_scope,
-    DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress, DiskScanOptions, DiskScanSnapshot,
-    DiskSnapshotMeta,
+    disk_children, disk_overview, disk_volumes, refresh_disk_subtree_with_exclusions,
+    scan_disk_scope, DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress, DiskScanOptions,
+    DiskScanSnapshot, DiskSnapshotMeta,
 };
 use muxlayer_cleanup::scope::ResolvedScope;
 use muxlayer_cleanup::snapshot::{SnapshotCollectOptions, SNAPSHOT_MIN_RECORD_BYTES};
@@ -340,9 +340,10 @@ pub fn disk_node_view(shared: &CleanupShared, node_id: usize) -> Result<DiskNode
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))
 }
 
-/// Refresh a subtree. The long scan runs outside the global disk lock and
-/// outside the snapshot lock; only a single snapshot clone is mutated and
-/// published atomically with a version check.
+/// Refresh a subtree. The old snapshot is taken out of the slot while the
+/// long scan runs (outside every lock), so only one tree is alive in the
+/// common case; result publication uses a version check and failures restore
+/// the unchanged snapshot. Active scope exclusions are honored.
 pub fn refresh_node(
     manager: &Arc<CleanupManager>,
     node_id: usize,
@@ -361,16 +362,33 @@ pub fn refresh_node(
         .refresh_lock
         .lock()
         .map_err(|_| AppError::internal("刷新状态不可用"))?;
-    let base = cache
-        .slot
-        .result
+    let base_arc = {
+        let mut g = cache
+            .slot
+            .result
+            .lock()
+            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+        g.take()
+            .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?
+    };
+    let base_version = base_arc.version;
+    let mut snapshot = match Arc::try_unwrap(base_arc) {
+        Ok(s) => s,
+        Err(arc) => {
+            let cloned = (*arc).clone();
+            drop(arc);
+            cloned
+        }
+    };
+    let exclusions: Vec<PathBuf> = cache
+        .scope
         .lock()
-        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
-        .clone()
-        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
-    let base_version = base.version;
-    let mut snapshot = (*base).clone();
-    // base Arc released; no global lock held while scanning.
+        .ok()
+        .and_then(|g| {
+            g.as_ref()
+                .map(|s| s.exclusions.iter().map(PathBuf::from).collect())
+        })
+        .unwrap_or_default();
     let last = std::cell::Cell::new(0i64);
     let progress = |p: DiskProgress| {
         let now = chrono::Utc::now().timestamp_millis();
@@ -384,7 +402,13 @@ pub fn refresh_node(
             v.bytes = p.bytes;
         });
     };
-    let result = refresh_disk_subtree(&mut snapshot, node_id, &|| false, &progress);
+    let result = refresh_disk_subtree_with_exclusions(
+        &mut snapshot,
+        node_id,
+        &exclusions,
+        &|| false,
+        &progress,
+    );
     match result {
         Ok(new_root_id) => {
             let view = disk_children(&snapshot, new_root_id, 0, 200, sort)
@@ -421,6 +445,11 @@ pub fn refresh_node(
             })
         }
         Err(msg) => {
+            if let Ok(mut r) = cache.slot.result.lock() {
+                if r.is_none() {
+                    *r = Some(Arc::new(snapshot));
+                }
+            }
             cache.slot.update_progress(|v| v.phase = "done".to_string());
             Err(AppError::new("REFRESH_FAILED", msg))
         }

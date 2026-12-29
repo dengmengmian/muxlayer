@@ -311,10 +311,12 @@ export function DiskAnalysisPage() {
               >
                 {meta.root || t("cleanup.scope.entireMac")}
               </span>
-              <Tag tone={meta.cancelled ? "warn" : "live"}>
-                {meta.cancelled
-                  ? t("cleanup.disk.state.cancelled")
-                  : t("cleanup.disk.state.completed")}
+              <Tag tone={meta.state === "completed" ? "live" : "warn"}>
+                {meta.state === "failed"
+                  ? t("cleanup.coverage.reason.scan_failed")
+                  : meta.state === "cancelled" || meta.cancelled
+                    ? t("cleanup.disk.state.cancelled")
+                    : t("cleanup.disk.state.completed")}
               </Tag>
               {disk.stale && (
                 <Tag tone="warn">{t("cleanup.disk.state.stale")}</Tag>

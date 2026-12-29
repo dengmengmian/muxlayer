@@ -284,7 +284,16 @@ export function ScanScopeSelector({
       </p>
       {resolved && resolved.warnings.length > 0 && (
         <p className="mt-1 text-[11px] text-warning">
-          {resolved.warnings.join(" · ")}
+          {resolved.warnings
+            .map((w) => {
+              const idx = w.lastIndexOf(":");
+              const code = idx >= 0 ? w.slice(idx + 1) : w;
+              const path = idx >= 0 ? w.slice(0, idx) : "";
+              const key = `cleanup.scope.warn.${code}`;
+              if (!t(key, "")) return localizeBackendText(w, locale);
+              return t(key, { path });
+            })
+            .join(" · ")}
         </p>
       )}
 

@@ -115,7 +115,8 @@ pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
     use std::ffi::OsString;
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
-    static CACHE: OnceLock<Mutex<HashMap<(String, i64), Option<i64>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64), (i64, std::time::Instant)>>> =
+        OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mtime = std::fs::symlink_metadata(path)
         .ok()
@@ -125,8 +126,12 @@ pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
         .unwrap_or(0);
     let key = (path.to_string_lossy().into_owned(), mtime);
     if let Ok(g) = cache.lock() {
-        if let Some(v) = g.get(&key) {
-            return *v;
+        if let Some((v, at)) = g.get(&key) {
+            // Short TTL: launching an app does not change the bundle mtime,
+            // so "recently used" must not stay stale for the whole session.
+            if at.elapsed().as_secs() < 5 {
+                return Some(*v);
+            }
         }
     }
     let result = (|| -> Option<i64> {
@@ -163,11 +168,16 @@ pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
         let parsed = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S %z").ok()?;
         Some(parsed.and_utc().timestamp_millis())
     })();
-    if let Ok(mut g) = cache.lock() {
-        if g.len() >= 512 {
-            g.clear();
+    if let Some(ts) = result {
+        if let Ok(mut g) = cache.lock() {
+            if g.len() >= 512 {
+                g.retain(|_, (_, at)| at.elapsed().as_secs() < 5);
+                if g.len() >= 512 {
+                    g.clear();
+                }
+            }
+            g.insert(key, (ts, std::time::Instant::now()));
         }
-        g.insert(key, result);
     }
     result
 }

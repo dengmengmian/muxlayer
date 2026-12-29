@@ -445,7 +445,10 @@ fn normalize_exclusion(raw: &str) -> Option<PathBuf> {
     if s.is_empty() {
         return None;
     }
-    normalize_absolute(Path::new(s)).ok()
+    let norm = normalize_absolute(Path::new(s)).ok()?;
+    // Existing paths are canonicalized so /tmp aliases and case differences
+    // match the canonical on-disk paths used by the walker.
+    Some(std::fs::canonicalize(&norm).unwrap_or(norm))
 }
 
 fn dedup_strings(values: &[String]) -> Vec<String> {
@@ -638,7 +641,16 @@ pub fn resolve_scope(
         }
     }
 
+    // Policy exclusions consume the quota first so user scope exclusions can
+    // never push protection rules out when the list is truncated.
     let mut exclusion_paths: Vec<PathBuf> = Vec::new();
+    for p in policy_exclusions {
+        if let Some(norm) = normalize_exclusion(&p.to_string_lossy()) {
+            if !exclusion_paths.contains(&norm) {
+                exclusion_paths.push(norm);
+            }
+        }
+    }
     for raw in &scope.exclusions {
         if let Some(p) = normalize_exclusion(raw) {
             if !exclusion_paths.contains(&p) {
@@ -646,13 +658,6 @@ pub fn resolve_scope(
             }
         } else if !raw.trim().is_empty() {
             warnings.push(format!("{raw}:invalid_exclusion"));
-        }
-    }
-    for p in policy_exclusions {
-        if let Ok(norm) = normalize_absolute(p) {
-            if !exclusion_paths.contains(&norm) {
-                exclusion_paths.push(norm);
-            }
         }
     }
     if exclusion_paths.len() > MAX_EXCLUSIONS {

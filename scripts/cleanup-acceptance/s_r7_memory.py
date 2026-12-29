@@ -228,10 +228,18 @@ def run_01():
         time.sleep(0.3)
     wait_apps_rows(60)
     phase("switch_10x")
+    final_rows = [
+        x
+        for x in e.dump()
+        if x["role"] == "AXButton"
+        and x["path"].startswith("w0.0.0.0.0.1.")
+        and " · /" in (x.get("title") or "")
+    ]
     sc.check(
-        "10 page switches keep apps page usable",
-        "软件卸载" in main_texts() or "Applications" in main_texts(),
-        "",
+        "10 page switches keep apps page usable with real rows",
+        ("软件卸载" in main_texts() or "Applications" in main_texts())
+        and len(final_rows) >= 10,
+        f"rows={len(final_rows)}",
     )
     e.shot(
         f"R7-MEM-01-{mode.upper()}",

@@ -164,8 +164,8 @@ def run_01():
         f"wall={disk_wall_ms:.0f}ms status={'complete' if completed else 'partial'}",
     )
     sc.check(
-        "real full-disk scan streamed progress updates (not frozen)",
-        len(set(progress_samples)) >= 1,
+        "real full-disk scan streamed multiple distinct progress updates (not frozen)",
+        len(set(progress_samples)) >= 2,
         f"samples={len(progress_samples)} distinct={len(set(progress_samples))}",
     )
     e.shot(
@@ -291,7 +291,7 @@ def run_01():
     )
     sc.check(
         "duplicate analysis exposes staged progress phases",
-        len(phases_seen) >= 1 or dup_wall_ms < 1500,
+        len(phases_seen) >= 1,
         f"phases={phases_seen}",
     )
     e.shot(
@@ -393,7 +393,7 @@ def run_01():
         if "sfltool" in line and "ps -axo" not in line and "grep" not in line and "python3" not in line
     ]
     sc.check("no acceptance-build process left running", len(remaining_procs) == 0, str(remaining_procs[:2])[:200])
-    sc.check("no sfltool process was spawned during real full-disk acceptance", len(leftover_sfl) == 0, str(leftover_sfl[:2])[:200])
+    sc.check("no sfltool process observed at end of real full-disk acceptance", len(leftover_sfl) == 0, str(leftover_sfl[:2])[:200])
 
     prod_after = r.tree_sentinel(prod_paths)
     changes = r.diff_sentinel(prod_before, prod_after)
