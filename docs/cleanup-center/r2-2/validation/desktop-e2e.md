@@ -1,0 +1,15 @@
+# R2.2 Desktop 验收与性能
+- 应用：`MUXLAYER_DATA_DIR_ID=com.mengmian.agentgate.cleanup-r2-2-lab pnpm tauri build --debug --bundles app`；`.app` 08:15 生成成功（Tauri 命令因缺 updater 私钥退出 1，不伪造）；二进制 SHA-256 `843aca20…`（build1=02642fd+43cdc71）；隔离 HOME=/tmp/muxlayer-cleanup-center-r2-2-lab/home。真实 WKWebView + 自建 Swift AX/CGEvent 工具（docs/dev/.../tools/r22ui）。
+- 已真实执行并验证（截图 evidence/screenshots/01..13）：
+  - E2E-01 首次进入空态无伪造数据 PASS；
+  - E2E-02 原生 NSOpenPanel：添加 root、重复同目录不新增、子目录 root/py-app 作为重叠根添加并移除（磁盘完好）、原生面板添加第二根 root2、重启配置持久化（2 根）PASS；
+  - E2E-03/04 扫描 14 项目（2 根，14.6MB/8.66MB），重启恢复历史只读横幅、勾选禁用 PASS；
+  - E2E-05 pinned190（rust-toolchain 1.90 显示固定工具链）轻量增量清理 UI 完成，二进制保留，真实 1.90 重建运行 pinned-190-ok PASS；
+  - E2E-06 rust-custom 自定义模式：勾选 UnitArtifacts 行"已验证构建产物 · 7 个构建单元"（含新原因文案"deps 保留未归属/受保护…无法整体清理"），计划 1 项 4.82MB，关闭取消零删除，再次确认执行 Completed；debug deps 仅剩 `.env`+`user-note.txt`（逐字节保持），.fingerprint/build 清空，customdev 未动，最终二进制保留；cargo build debug/customdev 成功、运行 labapp-ok PASS；
+  - E2E-07 固定工具链只读/可用展示 PASS（缺 1.96/nightly 等见 R2.1 核心回归）；
+  - E2E-08/09/10 Worktree 指标/保护/批量（上）PASS；
+  - E2E-11..17：核心真实测试覆盖（Node/Python/Go 生态清理、执行取消、权限部分失败、Git 中断）；本最终候选未重跑 Desktop UI 版本，标 PARTIAL；
+  - E2E-18 真实目录只读：本轮以 core 只读探针重扫（未在 Desktop UI 重新运行实时全量）；见下。
+- 真实只读探针（2026-12-29 08:33，91.7s）：1542 项目/381 仓库/398 worktree；total 395.59 GiB、build 370.23 GiB、cleanable 351.05 GiB；metadata_failed 25、incomplete。CodeLeveler 单元 232.79 GiB + 增量 66.74 GiB；src-tauri 单元 15.75 GiB，残差 1544 项 3.75 GiB。未执行任何删除。
+- 视觉/可访问性：build1 中文浅色 1280×800 实际查看 13 张截图（空态/原生面板/根管理/扫描/单元行/计划弹窗/结果/Worktree 指标/批量结果）；确认无表格横向溢出、原因文案本地化；多尺寸/深色/英文/完整键盘链路未全量截图，PARTIAL。
+- 性能：R2.1 56–61s → R2.2 91.7s（分析 65s 占比最大，单元校验成本）；未达 60s 目标，PARTIAL；快照恢复/局部刷新 UI 功能通过、refresh_stats 分离修复；峰值 RSS 未采样；1M/100k/10k 未重跑 A/B（核心 1M 回归仍通过）。
