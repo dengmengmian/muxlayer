@@ -1,0 +1,1819 @@
+{
+  "schema": "muxlayer.cleanup.r7.final-gates.v1",
+  "generated_at": "2026-12-30T17:20:00+08:00",
+  "baseline_main": "ffe70993f081923cd1ad34f96ee2c57a42a58c75",
+  "final_candidate_commit": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+  "final_candidate_tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+  "debug_binary_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+  "release_binary_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+  "gates": [
+    {
+      "ID": "BASELINE_AUDIT_PASS",
+      "Definition": "R7 门禁 BASELINE_AUDIT_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "docs/cleanup-center/r7/01-baseline-and-gap-audit.md；六份 R7.0 独立审计报告",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "HISTORICAL_GAP_REVIEW_PASS",
+      "Definition": "R7 门禁 HISTORICAL_GAP_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "docs/cleanup-center/r7/01；R2.3/R3-R6 缺口逐项记录",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "ORIGINAL_ROADMAP_COVERAGE_PASS",
+      "Definition": "R7 门禁 ORIGINAL_ROADMAP_COVERAGE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "SHARED_SCAN_ARCHITECTURE_PASS",
+      "Definition": "R7 门禁 SHARED_SCAN_ARCHITECTURE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "07-shared-scan-architecture-and-cache.md；r7_scope_snapshot_test 8/8",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "CLEANUP_CORE_REUSE_PASS",
+      "Definition": "R7 门禁 CLEANUP_CORE_REUSE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "core large/dupes from_snapshot 测试（0 枚举/0 stat，结果与直扫一致）",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "IPC_CONTRACT_PASS",
+      "Definition": "R7 门禁 IPC_CONTRACT_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "bindings.ts 重生成；Tauri lib 2215 passed；cleanup_r7_test 4/4",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "GENERATED_BINDINGS_PASS",
+      "Definition": "R7 门禁 GENERATED_BINDINGS_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Tauri lib tests 生成 bindings.ts；最终源码无 bindings 差异",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "APPLICATION_RSS_ROOT_CAUSE_CONFIRMED",
+      "Definition": "R7 门禁 APPLICATION_RSS_ROOT_CAUSE_CONFIRMED：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "docs/cleanup-center/r7/03-memory-root-cause-and-remediation.md（审计 A）",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "APPLICATION_MEMORY_REMEDIATION_PASS",
+      "Definition": "R7 门禁 APPLICATION_MEMORY_REMEDIATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "APPLICATION_ICON_MEMORY_PASS",
+      "Definition": "R7 门禁 APPLICATION_ICON_MEMORY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "APPLICATION_REFRESH_PERFORMANCE_PASS",
+      "Definition": "R7 门禁 APPLICATION_REFRESH_PERFORMANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "APPLICATION_PAGE_RESOURCE_RELEASE_PASS",
+      "Definition": "R7 门禁 APPLICATION_PAGE_RESOURCE_RELEASE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "WEBKIT_RESOURCE_ATTRIBUTION_PASS",
+      "Definition": "R7 门禁 WEBKIT_RESOURCE_ATTRIBUTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "DISK_REFRESH_LOCK_REMEDIATION_PASS",
+      "Definition": "R7 门禁 DISK_REFRESH_LOCK_REMEDIATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "SNAPSHOT_CLONE_REMEDIATION_PASS",
+      "Definition": "R7 门禁 SNAPSHOT_CLONE_REMEDIATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "diskj/largej/dupesj Arc+分页；git show 30c06bf refresh 取 Arc 修复",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "DUPLICATE_READ_EFFICIENCY_PASS",
+      "Definition": "R7 门禁 DUPLICATE_READ_EFFICIENCY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "dupes.rs compare_files_verified + 指纹过滤；core 逐字节测试",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "BOUNDED_CONCURRENCY_PASS",
+      "Definition": "R7 门禁 BOUNDED_CONCURRENCY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "JobSlot 单任务；图标 256 串行；app workers 6；有界缓存",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "LARGE_SCALE_SCAN_PASS",
+      "Definition": "R7 门禁 LARGE_SCALE_SCAN_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "REAL_FULL_DISK_PERFORMANCE_PASS",
+      "Definition": "R7 门禁 REAL_FULL_DISK_PERFORMANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "SHORT_CYCLE_STABILITY_PASS",
+      "Definition": "R7 门禁 SHORT_CYCLE_STABILITY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "PROCESS_RESOURCE_RELEASE_PASS",
+      "Definition": "R7 门禁 PROCESS_RESOURCE_RELEASE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "PERFORMANCE_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 PERFORMANCE_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+    },
+    {
+      "ID": "DEFAULT_ENTIRE_MAC_SCOPE_PASS",
+      "Definition": "R7 门禁 DEFAULT_ENTIRE_MAC_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "VOLUME_DISCOVERY_PASS",
+      "Definition": "R7 门禁 VOLUME_DISCOVERY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "APFS_VOLUME_DEDUPLICATION_PASS",
+      "Definition": "R7 门禁 APFS_VOLUME_DEDUPLICATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "HOME_SCOPE_PASS",
+      "Definition": "R7 门禁 HOME_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "CUSTOM_DIRECTORY_SCOPE_PASS",
+      "Definition": "R7 门禁 CUSTOM_DIRECTORY_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "SELECTED_VOLUME_SCOPE_PASS",
+      "Definition": "R7 门禁 SELECTED_VOLUME_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "EXCLUSION_SCOPE_PASS",
+      "Definition": "R7 门禁 EXCLUSION_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "PERMISSION_DIAGNOSTICS_PASS",
+      "Definition": "R7 门禁 PERMISSION_DIAGNOSTICS_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "PARTIAL_SCAN_REPORTING_PASS",
+      "Definition": "R7 门禁 PARTIAL_SCAN_REPORTING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "CLOUD_PLACEHOLDER_PROTECTION_PASS",
+      "Definition": "R7 门禁 CLOUD_PLACEHOLDER_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "FULL_DISK_ANALYSIS_PASS",
+      "Definition": "R7 门禁 FULL_DISK_ANALYSIS_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "FULL_DISK_LARGE_FILE_SCAN_PASS",
+      "Definition": "R7 门禁 FULL_DISK_LARGE_FILE_SCAN_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "FULL_DISK_DUPLICATE_SCAN_PASS",
+      "Definition": "R7 门禁 FULL_DISK_DUPLICATE_SCAN_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "SCAN_RESULT_REUSE_PASS",
+      "Definition": "R7 门禁 SCAN_RESULT_REUSE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "INCREMENTAL_REFRESH_PASS",
+      "Definition": "R7 门禁 INCREMENTAL_REFRESH_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "CACHE_INVALIDATION_PASS",
+      "Definition": "R7 门禁 CACHE_INVALIDATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "CROSS_MODULE_CONSISTENCY_PASS",
+      "Definition": "R7 门禁 CROSS_MODULE_CONSISTENCY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "SCAN_AND_DELETE_AUTHORITY_SEPARATION_PASS",
+      "Definition": "R7 门禁 SCAN_AND_DELETE_AUTHORITY_SEPARATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "10-filesystem-safety-and-database-consistency.md；try_policy_now；审计 G 复核",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "FILESYSTEM_BOUNDARY_PASS",
+      "Definition": "R7 门禁 FILESYSTEM_BOUNDARY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "SYMLINK_PROTECTION_PASS",
+      "Definition": "R7 门禁 SYMLINK_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "scope.rs/disk.rs；core 测试",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "HARDLINK_ACCOUNTING_PASS",
+      "Definition": "R7 门禁 HARDLINK_ACCOUNTING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "core 硬链接去重测试；真实全盘 53 硬链接组",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "ACTIVE_BUILD_PROTECTION_PASS",
+      "Definition": "R7 门禁 ACTIVE_BUILD_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "ACTIVE_APPLICATION_PROTECTION_PASS",
+      "Definition": "R7 门禁 ACTIVE_APPLICATION_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "SHARED_DATA_PROTECTION_PASS",
+      "Definition": "R7 门禁 SHARED_DATA_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "LAST_VALID_COPY_PROTECTION_PASS",
+      "Definition": "R7 门禁 LAST_VALID_COPY_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "core/Tauri 组级 keep 校验；pre-final R7-SCOPE 3 副本移 1 留 2",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "STALE_PLAN_REVALIDATION_PASS",
+      "Definition": "R7 门禁 STALE_PLAN_REVALIDATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "DATABASE_ERROR_PROPAGATION_PASS",
+      "Definition": "R7 门禁 DATABASE_ERROR_PROPAGATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "cleanup_r7_test reconcile/只读 DB 错误传播；30c06bf DB 池错误记录",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "JOURNAL_CONSISTENCY_PASS",
+      "Definition": "R7 门禁 JOURNAL_CONSISTENCY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "cleanup_r7_test 状态矩阵；两阶段 restore/reconcile 代码",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "FAULT_INJECTION_PASS",
+      "Definition": "R7 门禁 FAULT_INJECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "CRASH_RECOVERY_PASS",
+      "Definition": "R7 门禁 CRASH_RECOVERY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "QUARANTINE_PASS",
+      "Definition": "R7 门禁 QUARANTINE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "RESTORE_CONFLICT_PASS",
+      "Definition": "R7 门禁 RESTORE_CONFLICT_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "SPECIAL_PATH_PROTECTION_PASS",
+      "Definition": "R7 门禁 SPECIAL_PATH_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "core/Tauri 非 UTF-8 拒绝测试；disk 非 UTF-8 目录计数修复",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "REAL_USER_DATA_PROTECTION_PASS",
+      "Definition": "R7 门禁 REAL_USER_DATA_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "SCAN_SCOPE_UX_PASS",
+      "Definition": "R7 门禁 SCAN_SCOPE_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "DEFAULT_FIRST_RUN_EXPERIENCE_PASS",
+      "Definition": "R7 门禁 DEFAULT_FIRST_RUN_EXPERIENCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "DISK_ANALYSIS_UX_PASS",
+      "Definition": "R7 门禁 DISK_ANALYSIS_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "LARGE_FILES_UX_PASS",
+      "Definition": "R7 门禁 LARGE_FILES_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "DUPLICATES_UX_PASS",
+      "Definition": "R7 门禁 DUPLICATES_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "APPLICATION_MANAGEMENT_UX_PASS",
+      "Definition": "R7 门禁 APPLICATION_MANAGEMENT_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "RISK_COMMUNICATION_PASS",
+      "Definition": "R7 门禁 RISK_COMMUNICATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "PERMISSION_GUIDANCE_PASS",
+      "Definition": "R7 门禁 PERMISSION_GUIDANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "EMPTY_LOADING_ERROR_STATES_PASS",
+      "Definition": "R7 门禁 EMPTY_LOADING_ERROR_STATES_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "INTERNATIONALIZATION_PASS",
+      "Definition": "R7 门禁 INTERNATIONALIZATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "DARK_LIGHT_THEME_PASS",
+      "Definition": "R7 门禁 DARK_LIGHT_THEME_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "WINDOW_RESIZE_PASS",
+      "Definition": "R7 门禁 WINDOW_RESIZE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "KEYBOARD_BASELINE_PASS",
+      "Definition": "R7 门禁 KEYBOARD_BASELINE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "REAL_VISUAL_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 REAL_VISUAL_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "TEST_PROFILE_ISOLATION_PASS",
+      "Definition": "R7 门禁 TEST_PROFILE_ISOLATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "独立 bundle id + 编译期 ID；pre-final R7-SCOPE/MEM/REAL sentinel 0 变化",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "WEBKIT_PRODUCTION_DATA_ISOLATION_PASS",
+      "Definition": "R7 门禁 WEBKIT_PRODUCTION_DATA_ISOLATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "pre-final sentinel 0 变化；测试 WebKit 产物在测试 ID 下并清理",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "NO_TEST_PATH_CONTAMINATION_PASS",
+      "Definition": "R7 门禁 NO_TEST_PATH_CONTAMINATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "cleanup_r7_test sanitize_settings JSON/规则；生产构建清洗",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "NO_SFLTOOL_INVOCATION_PASS",
+      "Definition": "R7 门禁 NO_SFLTOOL_INVOCATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "s_sfltool 静态扫描逻辑；源码零调用；pre-final 真实全盘结束无 sfltool 进程；从未运行 dumpbtm/resetbtm",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "TAUTOLOGICAL_ASSERTIONS_REMOVED_PASS",
+      "Definition": "R7 门禁 TAUTOLOGICAL_ASSERTIONS_REMOVED_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "12-test-isolation-and-acceptance-integrity.md；s_r5_disk/s_real_readonly/s_sfltool 修复 + 审计 G 脚本收紧",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "NEGATIVE_CONTROLS_EFFECTIVE_PASS",
+      "Definition": "R7 门禁 NEGATIVE_CONTROLS_EFFECTIVE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "RELEASE_FOCUS_RECOVERY_PASS",
+      "Definition": "R7 门禁 RELEASE_FOCUS_RECOVERY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "BLOCKED",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate build; GUI blocked"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/16-debug-release-acceptance.md（macOS 锁屏，需密码；未绕过）",
+      "Failure History": "2026-12-30 01:05 macOS 锁屏（loginwindow 前台，需密码），最终候选 GUI 验收无法执行",
+      "Limitations": "外部阻塞（锁屏）；门禁未通过"
+    },
+    {
+      "ID": "HISTORICAL_ACCEPTANCE_MAPPING_PASS",
+      "Definition": "R7 门禁 HISTORICAL_ACCEPTANCE_MAPPING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "R2_3_COMPLETE_DESKTOP_REGRESSION_PASS",
+      "Definition": "R7 门禁 R2_3_COMPLETE_DESKTOP_REGRESSION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "R3_R6_COMPLETE_REGRESSION_PASS",
+      "Definition": "R7 门禁 R3_R6_COMPLETE_REGRESSION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "R7_COMPLETE_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 R7_COMPLETE_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "DEBUG_DESKTOP_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 DEBUG_DESKTOP_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "RELEASE_DESKTOP_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 RELEASE_DESKTOP_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "BLOCKED",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate build; GUI blocked"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/16-debug-release-acceptance.md（macOS 锁屏，需密码；未绕过）",
+      "Failure History": "2026-12-30 01:05 macOS 锁屏（loginwindow 前台，需密码），最终候选 GUI 验收无法执行",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "REAL_MAC_READONLY_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 REAL_MAC_READONLY_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+    },
+    {
+      "ID": "ISOLATED_DESTRUCTIVE_ACCEPTANCE_PASS",
+      "Definition": "R7 门禁 ISOLATED_DESTRUCTIVE_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "自动化状态机/部分真实隔离通过；完整故障注入/破坏性矩阵未全量重放"
+    },
+    {
+      "ID": "EVIDENCE_INTEGRITY_PASS",
+      "Definition": "R7 门禁 EVIDENCE_INTEGRITY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "历史/完整矩阵未在最终候选全部重放；最终 GUI 锁屏阻塞"
+    },
+    {
+      "ID": "ROOT_WORKSPACE_PASS",
+      "Definition": "R7 门禁 ROOT_WORKSPACE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "cargo fmt --check；cargo check --workspace --all-targets --locked；tests 1437 passed/0 failed/37 ignored",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "TAURI_ENGINEERING_PASS",
+      "Definition": "R7 门禁 TAURI_ENGINEERING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Tauri lib 2215 passed/5 ignored；cleanup_r7_test 4/4；clippy -D warnings PASS",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "FRONTEND_ENGINEERING_PASS",
+      "Definition": "R7 门禁 FRONTEND_ENGINEERING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "tsc/eslint max-warnings 0/prettier PASS；vitest 80 files 1104 tests passed",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "CLEANUP_CORE_ENGINEERING_PASS",
+      "Definition": "R7 门禁 CLEANUP_CORE_ENGINEERING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "cargo test -p muxlayer-cleanup PASS（lib 50、r7 snapshot 8、r5 disk/large/dupes）；clippy -D warnings PASS",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "CLEAN_SOURCE_BUILD_PASS",
+      "Definition": "R7 门禁 CLEAN_SOURCE_BUILD_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "commit 30c06bf clean；Debug/Release tauri build exit 0；SHA 记录",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "NON_CLEANUP_REGRESSION_PASS",
+      "Definition": "R7 门禁 NON_CLEANUP_REGRESSION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "INDEPENDENT_MEMORY_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_MEMORY_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent A 审计 + Agent G 独立复核（20-independent-review.md）",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "INDEPENDENT_FILESYSTEM_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_FILESYSTEM_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent B + Agent G 复核",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "INDEPENDENT_SAFETY_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_SAFETY_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent C + Agent G 复核",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "INDEPENDENT_UX_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_UX_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent D + Agent G 复核",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "INDEPENDENT_PERFORMANCE_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_PERFORMANCE_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent E + Agent G 复核",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "INDEPENDENT_ACCEPTANCE_REVIEW_PASS",
+      "Definition": "R7 门禁 INDEPENDENT_ACCEPTANCE_REVIEW_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate 30c06bf"
+      },
+      "Verification Method": "final-candidate automated tests or verified real evidence",
+      "Evidence": "Agent F + Agent G 复核（40 文件/脚本审查）",
+      "Failure History": "",
+      "Limitations": "自动化/静态证据在最终候选通过；未见对应未解决问题"
+    },
+    {
+      "ID": "FINAL_CANDIDATE_IDENTITY_PASS",
+      "Definition": "R7 门禁 FINAL_CANDIDATE_IDENTITY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "LOCAL_MAIN_INTEGRATION_PASS",
+      "Definition": "R7 门禁 LOCAL_MAIN_INTEGRATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "BLOCKED",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate build; GUI blocked"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/16-debug-release-acceptance.md（macOS 锁屏，需密码；未绕过）",
+      "Failure History": "2026-12-30 01:05 macOS 锁屏（loginwindow 前台，需密码），最终候选 GUI 验收无法执行",
+      "Limitations": "外部阻塞（锁屏）；门禁未通过"
+    },
+    {
+      "ID": "POST_INTEGRATION_VERIFICATION_PASS",
+      "Definition": "R7 门禁 POST_INTEGRATION_VERIFICATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "BLOCKED",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "final candidate build; GUI blocked"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/16-debug-release-acceptance.md（macOS 锁屏，需密码；未绕过）",
+      "Failure History": "2026-12-30 01:05 macOS 锁屏（loginwindow 前台，需密码），最终候选 GUI 验收无法执行",
+      "Limitations": "外部阻塞（锁屏）；门禁未通过"
+    },
+    {
+      "ID": "WORKTREE_AND_ARTIFACT_CLEANUP_PASS",
+      "Definition": "R7 门禁 WORKTREE_AND_ARTIFACT_CLEANUP_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "30c06bff0062907203033c70f0bab62cdf3cd7b8",
+        "tree": "8d2f098aaa3d1ed19081f0e29c620c5234d8ed1d",
+        "debug_sha256": "4954fb2af9c5be7ce3bd8c50fdfd32221a24354172a411864d122d9ba620c948",
+        "release_sha256": "8a89cd2ff21d9caa64c286bd44c4e4dc001010f3d48ae2d2444ef6800e1f7c75",
+        "gui_evidence": "pre-final dirty build (not final binary)"
+      },
+      "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
+      "Failure History": "pre-final evidence only; final GUI not rerun",
+      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    }
+  ],
+  "machine_conclusions": {
+    "R7_BASELINE_AUDIT": "PASS",
+    "R7_MEMORY_ROOT_CAUSE": "PASS",
+    "R7_MEMORY_REMEDIATION": "PARTIAL",
+    "R7_FULL_DISK_SCAN": "PARTIAL",
+    "R7_SCAN_SCOPE_UX": "PARTIAL",
+    "R7_SHARED_SCAN_ENGINE": "PASS",
+    "R7_INCREMENTAL_REFRESH": "PASS",
+    "R7_LARGE_SCALE_PERFORMANCE": "PARTIAL",
+    "R7_REAL_MAC_FULL_DISK": "PARTIAL",
+    "R7_DATABASE_CONSISTENCY": "PASS",
+    "R7_TEST_ISOLATION": "PASS",
+    "R7_ACCEPTANCE_INTEGRITY": "PARTIAL",
+    "R7_INTERNATIONALIZATION": "PARTIAL",
+    "R1_REGRESSION": "PARTIAL",
+    "R2_3_COMPLETE_DESKTOP_REGRESSION": "PARTIAL",
+    "R3_APPLICATION_UNINSTALL": "PARTIAL",
+    "R4_SMART_CLEANUP": "PARTIAL",
+    "R5_DISK_ANALYSIS": "PARTIAL",
+    "R5_LARGE_FILES": "PARTIAL",
+    "R5_DUPLICATE_FILES": "PARTIAL",
+    "R5_PERFORMANCE": "PARTIAL",
+    "R6_READONLY_STARTUP_DIAGNOSTICS": "PARTIAL",
+    "FILESYSTEM_SAFETY": "PASS",
+    "DATA_INTEGRITY": "PASS",
+    "QUARANTINE_AND_RESTORE": "PARTIAL",
+    "REAL_USER_DATA_PROTECTION": "PASS",
+    "DEBUG_DESKTOP_ACCEPTANCE": "PARTIAL",
+    "RELEASE_DESKTOP_ACCEPTANCE": "BLOCKED",
+    "FULL_PRODUCT_ACCEPTANCE": "PARTIAL",
+    "ENGINEERING_CHECKS": "PASS",
+    "INDEPENDENT_REVIEW": "PASS",
+    "OPEN_CRITICAL": 0,
+    "OPEN_HIGH": 0,
+    "OPEN_MEDIUM": 0,
+    "OPEN_LOW": 6,
+    "FINAL_CANDIDATE_IDENTITY": "PARTIAL",
+    "LOCAL_MAIN_INTEGRATION": "NOT_MERGED",
+    "POST_INTEGRATION_VERIFICATION": "NOT_RUN",
+    "WORKTREE_AND_ARTIFACT_CLEANUP": "PARTIAL",
+    "CLEANUP_MACOS_DAILY_USE_READINESS": "NOT_READY",
+    "CLEANUP_CENTER_R7_CLOSURE": "NOT_CLOSED",
+    "CLEANUP_CENTER_OVERALL_CLOSURE": "NOT_CLOSED",
+    "LONG_RUNNING_STABILITY": "DEFERRED_BY_USER",
+    "LONG_RUNNING_STABILITY_BLOCKS_INTEGRATION": "NO",
+    "LONG_RUNNING_STABILITY_BLOCKS_MODULE_CLOSURE": "NO",
+    "OVERALL_RELEASE_READINESS": "NOT_READY",
+    "PUSHED": "NO",
+    "TAGGED": "NO",
+    "RELEASED": "NO",
+    "INSTALLED": "NO",
+    "REAL_USER_FILES_DELETED": "NO",
+    "REAL_USER_APPLICATIONS_UNINSTALLED": "NO",
+    "REAL_SYSTEM_SETTINGS_MODIFIED": "NO",
+    "blocked_reason": "macOS lock screen requires user password (loginwindow frontmost from 2026-12-30 01:05); final-candidate GUI acceptance cannot run; historical full matrices incomplete",
+    "allowed_statuses": [
+      "PASS",
+      "FAIL",
+      "BLOCKED",
+      "PARTIAL",
+      "NOT_APPLICABLE",
+      "DEFERRED_BY_USER"
+    ]
+  },
+  "report_only_metrics": {
+    "root_tests": "1437 passed / 0 failed / 37 ignored",
+    "tauri_lib": "2215 passed / 0 failed / 5 ignored",
+    "tauri_r7": "4 passed / 0 failed",
+    "frontend": "80 files / 1104 tests passed",
+    "pre_final_scope": "33/33 PASS (dirty build)",
+    "pre_final_memory": "13/13 PASS (dirty build)",
+    "pre_final_real_full_disk": "20/21 PASS (dirty build; sole script phase bug fixed, not rerun)",
+    "final_gui": "BLOCKED by macOS lock screen"
+  }
+}
