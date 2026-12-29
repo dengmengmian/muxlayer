@@ -299,6 +299,86 @@ pub fn removal_item_from_info(
     })
 }
 
+/// Exclusive primary operation state for one worktree record. This is the
+/// single source of truth for UI filters, metrics and `ScanTotals`; secondary
+/// tags (dirty, locked, ignored classes, detached, ...) remain non-exclusive.
+pub fn worktree_removable_state(
+    info: &WorktreeInfo,
+    roots: &[PathBuf],
+    policy: &ProtectionPolicy,
+) -> &'static str {
+    use crate::types::IntegrationLevel::*;
+    if info.is_main {
+        return "not_applicable";
+    }
+    if info.outside_roots {
+        return "inaccessible";
+    }
+    if info.prunable {
+        return "prunable";
+    }
+    if !info.accessible {
+        return "inaccessible";
+    }
+    let protected_ignored = info
+        .ignored_protected
+        .iter()
+        .filter(|e| e.class == "protected")
+        .count();
+    let unknown_ignored = if info.ignored_unknown_count > 0 {
+        info.ignored_unknown_count
+    } else {
+        info.ignored_protected
+            .iter()
+            .filter(|e| e.class != "protected")
+            .count()
+    };
+    if info.locked
+        || info.conflicted_count > 0
+        || info.dirty_count > 0
+        || info.staged_count > 0
+        || info.untracked_count > 0
+        || protected_ignored > 0
+        || info.building
+        || info.active_state == "active"
+    {
+        return "blocked";
+    }
+    if info.detached || info.branch_full.is_none() || info.branch.is_none() {
+        return "needs_review";
+    }
+    match info.integration {
+        Suspect | Unknown => return "needs_review",
+        Unmerged => return "blocked",
+        NotApplicable => return "not_applicable",
+        Integrated => {}
+    }
+    if info.git_status_unknown {
+        return "needs_review";
+    }
+    if unknown_ignored > 0 {
+        // Blocked by ignorable build/cache artifacts that the explicit
+        // cleanup flow can remove first, then a rescan allows removal.
+        if info.build_candidates > 0 {
+            return "pre_clean";
+        }
+        return "blocked";
+    }
+    match removal_item_from_info(info, roots, policy) {
+        Ok(_) => "removable",
+        Err(check) => match check.reason_code.as_str() {
+            "IGNORED_UNKNOWN" if info.build_candidates > 0 => "pre_clean",
+            "SUSPECT_INTEGRATION"
+            | "INTEGRATION_UNKNOWN"
+            | "BASE_UNKNOWN"
+            | "HEAD_UNKNOWN"
+            | "ACTIVE_UNKNOWN"
+            | "GIT_STATUS_UNKNOWN" => "needs_review",
+            _ => "blocked",
+        },
+    }
+}
+
 /// Build a stale-registration prune item. Only a missing directory whose
 /// parent still exists inside an authorized root qualifies; mount roots and
 /// external volumes are never treated as permanently deleted.
@@ -626,6 +706,7 @@ fn verify_removed(
     Ok(())
 }
 
+#[derive(Debug)]
 pub struct RemovalOutcome {
     pub status: OutcomeStatus,
     pub reason_code: String,
@@ -686,6 +767,46 @@ pub fn remove_worktree(
     }
     if !out.ok() {
         let err = out.stderr_lossy();
+        let spawn_err = out.spawn_error.clone();
+        let msg: String = err.trim().chars().take(300).collect();
+        // A failed / timed-out / unknown-outcome Git command must never be
+        // reported blindly: verify the actual filesystem + registration state
+        // first (never auto-retry or force).
+        match verify_removed(repo_root, item, &live.other_worktrees, &|| false) {
+            Ok(()) => {
+                let detail = if out.spawn_error.is_some() {
+                    format!("无法启动 git 命令（{}）", spawn_err.unwrap_or_default())
+                } else if out.timed_out {
+                    "移除命令超时".to_string()
+                } else {
+                    format!("移除命令返回错误：{msg}")
+                };
+                return RemovalOutcome {
+                    status: OutcomeStatus::Completed,
+                    reason_code: "WORKTREE_REMOVED".to_string(),
+                    reason: format!("{detail}，但复核确认目录与注册已移除且分支保留；不会自动重试"),
+                    freed_bytes: item.reclaimable_bytes,
+                    files_deleted: 0,
+                };
+            }
+            Err(check) => {
+                if path_is_missing(Path::new(&item.path)) {
+                    // Directory gone but post-verification failed (for example
+                    // the registration still exists or the branch changed):
+                    // report the partial state honestly instead of "nothing happened".
+                    return RemovalOutcome {
+                        status: OutcomeStatus::PartiallyCompleted,
+                        reason_code: check.reason_code,
+                        reason: format!(
+                            "移除命令未成功，目录已不存在但复核未通过：{}；请重新扫描（不会自动重试）",
+                            check.reason
+                        ),
+                        freed_bytes: item.reclaimable_bytes,
+                        files_deleted: 0,
+                    };
+                }
+            }
+        }
         let lower = err.to_ascii_lowercase();
         let (status, code) = if lower.contains("modified or untracked") {
             (OutcomeStatus::Skipped, "DIR_CHANGED")
@@ -696,16 +817,22 @@ pub fn remove_worktree(
         } else {
             (OutcomeStatus::Failed, "GIT_REMOVE_FAILED")
         };
-        let msg: String = err.trim().chars().take(300).collect();
+        let reason = if let Some(sp) = &out.spawn_error {
+            format!("无法启动 git worktree remove：{sp}")
+        } else if out.timed_out {
+            format!("git worktree remove 超时：{msg}")
+        } else {
+            format!("git worktree remove 失败：{msg}")
+        };
         return RemovalOutcome {
             status,
             reason_code: code.to_string(),
-            reason: format!("git worktree remove 失败：{msg}"),
+            reason,
             freed_bytes: 0,
             files_deleted: 0,
         };
     }
-    match verify_removed(repo_root, item, &live.other_worktrees, cancel) {
+    match verify_removed(repo_root, item, &live.other_worktrees, &|| false) {
         Ok(()) => RemovalOutcome {
             status: OutcomeStatus::Completed,
             reason_code: "WORKTREE_REMOVED".to_string(),
@@ -725,6 +852,7 @@ pub fn remove_worktree(
     }
 }
 
+#[derive(Debug)]
 pub struct PruneOutcome {
     pub item_index: usize,
     pub status: OutcomeStatus,
@@ -803,13 +931,14 @@ pub fn prune_repo_registrations(
     let live_main = live_records
         .first()
         .map(|r| display_path(&crate::rustmod::canon_path(Path::new(&r.path))));
+    let repository_id = crate::rustmod::stable_id("repo", items[0].1.common_git_dir.as_bytes());
     let selected_ids: HashSet<&str> = items.iter().map(|(_, i)| i.worktree_id.as_str()).collect();
     let live_prunable: Vec<_> = live_records
         .iter()
         .filter(|r| r.prunable.is_some())
         .map(|r| {
             let path = crate::rustmod::canon_path(Path::new(&r.path));
-            let id = crate::worktree::raw_id(&path);
+            let id = crate::worktree::raw_id(&repository_id, &path);
             (id, path, r.locked.is_some())
         })
         .collect();
@@ -905,39 +1034,20 @@ pub fn prune_repo_registrations(
         PRUNE_TIMEOUT_MS,
         Some(cancel),
     );
-    if out.cancelled || !out.ok() {
-        let cancelled = out.cancelled;
-        let msg: String = out.stderr_lossy().trim().chars().take(200).collect();
-        return items
-            .iter()
-            .map(|(i, _)| {
-                make(
-                    *i,
-                    if cancelled {
-                        OutcomeStatus::Cancelled
-                    } else {
-                        OutcomeStatus::Failed
-                    },
-                    if cancelled {
-                        "CANCELLED_UNCERTAIN"
-                    } else {
-                        "GIT_PRUNE_FAILED"
-                    },
-                    &if cancelled {
-                        "prune 命令被取消，结果需重新检查".to_string()
-                    } else {
-                        format!("git worktree prune 失败：{msg}")
-                    },
-                )
-            })
-            .collect();
-    }
-    // Verify: target registrations gone, all other registrations and branches unchanged.
+    let command_ok = out.ok();
+    let was_cancelled = out.cancelled;
+    let timed_out = out.timed_out;
+    let spawn_error = out.spawn_error.clone();
+    let msg: String = out.stderr_lossy().trim().chars().take(200).collect();
+    // Verify actual state regardless of the command exit status: target
+    // registrations gone, all other registrations and branches unchanged.
+    // Verification itself ignores cancellation so the true post-state is
+    // always observed instead of guessing.
     let after_out = run_git_command(
         &["worktree", "list", "--porcelain", "-z"],
         Some(&repo_root),
         PRUNE_TIMEOUT_MS,
-        Some(cancel),
+        None,
     );
     let verified = if after_out.ok() {
         let after_records = parse_worktree_records(&after_out.stdout);
@@ -955,7 +1065,7 @@ pub fn prune_repo_registrations(
                 "refs/heads",
             ],
             &repo_root,
-            cancel,
+            &|| false,
         );
         no_prunable_left
             && other_before == after_other
@@ -965,28 +1075,56 @@ pub fn prune_repo_registrations(
         false
     };
     if verified {
-        items
+        let reason = if command_ok {
+            "已移除失效的 Worktree 注册记录；其他注册与所有分支保持不变".to_string()
+        } else if was_cancelled {
+            "prune 命令被取消，但复核确认失效注册已移除；其他注册与分支保持不变".to_string()
+        } else {
+            "prune 命令返回错误，但复核确认失效注册已移除；其他注册与分支保持不变".to_string()
+        };
+        return items
             .iter()
-            .map(|(idx, _)| {
-                make(
-                    *idx,
-                    OutcomeStatus::Completed,
-                    "WORKTREE_PRUNED",
-                    "已移除失效的 Worktree 注册记录；其他注册与所有分支保持不变",
-                )
-            })
-            .collect()
-    } else {
-        items
-            .iter()
-            .map(|(idx, _)| {
-                make(
-                    *idx,
-                    OutcomeStatus::PartiallyCompleted,
-                    "VERIFY_FAILED",
-                    "prune 已执行，但移除后复核失败；请重新扫描检查",
-                )
-            })
-            .collect()
+            .map(|(idx, _)| make(*idx, OutcomeStatus::Completed, "WORKTREE_PRUNED", &reason))
+            .collect();
     }
+    if was_cancelled {
+        return items
+            .iter()
+            .map(|(i, _)| {
+                make(
+                    *i,
+                    OutcomeStatus::Cancelled,
+                    "CANCELLED_UNCERTAIN",
+                    "prune 命令被取消，结果需重新检查；不会自动重试",
+                )
+            })
+            .collect();
+    }
+    if !command_ok {
+        let reason = if spawn_error.is_some() {
+            format!(
+                "无法启动 git worktree prune：{}；目标状态需重新检查",
+                spawn_error.unwrap_or_default()
+            )
+        } else if timed_out {
+            format!("git worktree prune 超时：{msg}；目标状态需重新检查")
+        } else {
+            format!("git worktree prune 失败：{msg}；目标状态需重新检查")
+        };
+        return items
+            .iter()
+            .map(|(i, _)| make(*i, OutcomeStatus::Failed, "GIT_PRUNE_FAILED", &reason))
+            .collect();
+    }
+    items
+        .iter()
+        .map(|(idx, _)| {
+            make(
+                *idx,
+                OutcomeStatus::PartiallyCompleted,
+                "VERIFY_FAILED",
+                "prune 已执行，但移除后复核失败；请重新扫描检查",
+            )
+        })
+        .collect()
 }

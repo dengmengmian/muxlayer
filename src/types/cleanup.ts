@@ -265,6 +265,7 @@ export interface WorktreeInfo {
   buildCandidates: number;
   protectedReasons: string[];
   isRust: boolean;
+  removableState?: string;
 }
 
 export interface ScanErrors {
@@ -328,6 +329,9 @@ export interface ScanSnapshot {
   /** No longer matches current roots/rules/version; display-only. */
   stale?: boolean;
   stats?: ScanStats;
+  /** Stats/duration of the most recent scoped local refresh (not a full scan). */
+  refreshStats?: ScanStats | null;
+  refreshDurationMs?: number | null;
   state: ScanState;
   roots: string[];
   projects: Project[];
@@ -602,6 +606,49 @@ export function candidateBytesForProject(
     }
   }
   return map;
+}
+
+/**
+ * Exclusive primary operation state for a worktree record. Prefers the
+ * backend-computed value and falls back to an equivalent client derivation
+ * for historical snapshots created before R2.2.
+ */
+export function worktreeRemovableState(w: WorktreeInfo): string {
+  if (w.removableState) return w.removableState;
+  if (w.isMain) return "not_applicable";
+  if (w.outsideRoots) return "inaccessible";
+  if (w.prunable) return "prunable";
+  if (!w.accessible) return "inaccessible";
+  const protectedIgnored = w.ignoredProtected.filter(
+    (e) => (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
+  ).length;
+  const unknownIgnored =
+    w.ignoredUnknownCount ??
+    w.ignoredProtected.filter(
+      (e) => (e.class ?? (e.protected ? "protected" : "unknown")) !== "protected"
+    ).length;
+  if (
+    w.locked ||
+    w.conflictedCount > 0 ||
+    w.dirtyCount > 0 ||
+    w.stagedCount > 0 ||
+    w.untrackedCount > 0 ||
+    protectedIgnored > 0 ||
+    w.building ||
+    w.activeState === "active"
+  ) {
+    return "blocked";
+  }
+  if (w.detached || !w.branch || !w.branchFull) return "needs_review";
+  if (w.integration === "suspect" || w.integration === "unknown")
+    return "needs_review";
+  if (w.integration === "unmerged") return "blocked";
+  if (w.integration === "not_applicable") return "not_applicable";
+  if (w.gitStatusUnknown) return "needs_review";
+  if (unknownIgnored > 0) return w.buildCandidates > 0 ? "pre_clean" : "blocked";
+  if (w.activeState !== "managed_idle") return "needs_review";
+  if (!w.baseRef || !w.head) return "needs_review";
+  return "removable";
 }
 
 export function findProjectById(

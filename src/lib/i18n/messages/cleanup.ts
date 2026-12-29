@@ -1485,6 +1485,14 @@ export const cleanup: MessageTable = {
     "已于 {time} 局部刷新",
     "Locally refreshed at {time}",
   ],
+  "cleanup.snapshot.full_scan_meta": [
+    "上次完整扫描：{time}（用时 {elapsed}）",
+    "Last full scan: {time} ({elapsed})",
+  ],
+  "cleanup.snapshot.refresh_meta": [
+    "最近局部刷新：{time} · 范围 {scope}（用时 {elapsed}，不代表完整扫描）",
+    "Last local refresh: {time} · scope {scope} ({elapsed}; not a full-scan timing)",
+  ],
   "cleanup.snapshot.readonly_tip": [
     "当前为历史/过期快照，仅可查看；请先重新扫描",
     "Historical/stale snapshot is view-only; rescan first",
@@ -1498,6 +1506,9 @@ export const cleanup: MessageTable = {
   ],
   "cleanup.cache.refresh": ["刷新全局缓存", "Refresh global caches"],
   "cleanup.wt.filter.removable": ["明确可推荐移除", "Safe to remove"],
+  "cleanup.wt.filter.review": ["需要人工确认", "Needs review"],
+  "cleanup.wt.filter.blocked": ["当前不可移除", "Currently blocked"],
+  "cleanup.wt.filter.inaccessible": ["当前不可访问", "Inaccessible"],
   "cleanup.wt.filter.preclean": [
     "可先清理构建产物",
     "Clean build artifacts first",
@@ -1525,8 +1536,14 @@ export const cleanup: MessageTable = {
   "cleanup.wt.metrics.removable": ["可推荐移除 {n}", "{n} removable"],
   "cleanup.wt.metrics.preclean": ["可先清理构建产物 {n}", "{n} clean-first"],
   "cleanup.wt.metrics.protected": ["受保护 {n}", "{n} protected"],
-  "cleanup.wt.metrics.review": ["需要检查 {n}", "{n} need review"],
+  "cleanup.wt.metrics.review": ["需要人工确认 {n}", "{n} need review"],
   "cleanup.wt.metrics.prunable": ["失效注册 {n}", "{n} prunable"],
+  "cleanup.wt.metrics.blocked": ["当前不可移除 {n}", "{n} blocked"],
+  "cleanup.wt.metrics.inaccessible": ["当前不可访问 {n}", "{n} inaccessible"],
+  "cleanup.wt.metrics.exclusive_tip": [
+    "按单一主要操作结论互斥统计，合计等于额外工作树数",
+    "Mutually exclusive primary actions; the counts sum to linked worktrees",
+  ],
   "cleanup.wt.metrics.size": [
     "额外工作树占用 {total} · 可清理构建产物 {cleanable}",
     "Linked worktrees {total} · cleanable build artifacts {cleanable}",

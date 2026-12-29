@@ -24,6 +24,7 @@ import {
   candidateIdsForProject,
   cleanableRows,
   findProjectById,
+  worktreeRemovableState,
   type WorktreeInfo,
 } from "@/types/cleanup";
 import { Checkbox, integrationTone } from "@/components/cleanup/Bits";
@@ -216,19 +217,15 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       if (statusFilter === "building") return w.building;
       if (statusFilter === "cleanable") return w.buildCandidates > 0;
       if (statusFilter === "removable")
-        return !w.isMain && !worktreeRemovalBlocker(w, t);
-      if (statusFilter === "preclean") {
-        const protectedCount = w.ignoredProtected.filter(
-          (e) =>
-            (e.class ?? (e.protected ? "protected" : "unknown")) === "protected"
-        ).length;
-        return (
-          w.ignoredRegenCount > 0 &&
-          protectedCount === 0 &&
-          (w.ignoredUnknownCount ?? 0) === 0 &&
-          w.buildCandidates > 0
-        );
-      }
+        return worktreeRemovableState(w) === "removable";
+      if (statusFilter === "preclean")
+        return worktreeRemovableState(w) === "pre_clean";
+      if (statusFilter === "review")
+        return worktreeRemovableState(w) === "needs_review";
+      if (statusFilter === "inaccessible")
+        return worktreeRemovableState(w) === "inaccessible";
+      if (statusFilter === "blocked")
+        return worktreeRemovableState(w) === "blocked";
       if (statusFilter === "unknown_ignored")
         return (
           (w.ignoredUnknownCount ?? 0) > 0 ||
@@ -244,7 +241,7 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
       );
     }
     return list;
-  }, [worktrees, linkedWorktrees, showAll, query, statusFilter, sort, t]);
+  }, [worktrees, linkedWorktrees, showAll, query, statusFilter, sort]);
 
   const groups = useMemo(() => {
     const map = new Map<
@@ -381,6 +378,15 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
                 <option value="unknown_ignored">
                   {t("cleanup.wt.filter.unknown_ignored")}
                 </option>
+                <option value="review">
+                  {t("cleanup.wt.filter.review")}
+                </option>
+                <option value="blocked">
+                  {t("cleanup.wt.filter.blocked")}
+                </option>
+                <option value="inaccessible">
+                  {t("cleanup.wt.filter.inaccessible")}
+                </option>
                 <option value="integrated">
                   {t("cleanup.wt.status.integrated")}
                 </option>
@@ -513,57 +519,46 @@ export function WorktreesPanel({ compact = false }: { compact?: boolean }) {
               <span>
                 {t("cleanup.wt.metrics.linked", { n: linkedWorktrees.length })}
               </span>
-              <span className="text-text-primary">
-                {t("cleanup.wt.metrics.removable", {
-                  n: linkedWorktrees.filter(
-                    (w) => !worktreeRemovalBlocker(w, t)
-                  ).length,
-                })}
-              </span>
-              <span>
-                {t("cleanup.wt.metrics.preclean", {
-                  n: linkedWorktrees.filter(
-                    (w) =>
-                      w.ignoredRegenCount > 0 &&
-                      w.ignoredProtected.every(
-                        (e) =>
-                          (e.class ??
-                            (e.protected ? "protected" : "unknown")) !==
-                          "protected"
-                      ) &&
-                      (w.ignoredUnknownCount ?? 0) === 0 &&
-                      w.buildCandidates > 0
-                  ).length,
-                })}
-              </span>
-              <span>
-                {t("cleanup.wt.metrics.protected", {
-                  n: linkedWorktrees.filter(
-                    (w) =>
-                      w.ignoredProtected.some(
-                        (e) =>
-                          (e.class ??
-                            (e.protected ? "protected" : "unknown")) ===
-                          "protected"
-                      ) || w.locked
-                  ).length,
-                })}
-              </span>
-              <span>
-                {t("cleanup.wt.metrics.review", {
-                  n: linkedWorktrees.filter(
-                    (w) =>
-                      (w.ignoredUnknownCount ?? 0) > 0 ||
-                      w.integration === "unknown" ||
-                      w.integration === "suspect"
-                  ).length,
-                })}
-              </span>
-              <span>
-                {t("cleanup.wt.metrics.prunable", {
-                  n: worktrees.filter((w) => w.prunable).length,
-                })}
-              </span>
+              {(() => {
+                const countState = (state: string) =>
+                  linkedWorktrees.filter(
+                    (w) => worktreeRemovableState(w) === state
+                  ).length;
+                return (
+                  <>
+                    <span className="text-text-primary" title={t("cleanup.wt.metrics.exclusive_tip")}>
+                      {t("cleanup.wt.metrics.removable", {
+                        n: countState("removable"),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.wt.metrics.preclean", {
+                        n: countState("pre_clean"),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.wt.metrics.review", {
+                        n: countState("needs_review"),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.wt.metrics.blocked", {
+                        n: countState("blocked"),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.wt.metrics.inaccessible", {
+                        n: countState("inaccessible"),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.wt.metrics.prunable", {
+                        n: countState("prunable"),
+                      })}
+                    </span>
+                  </>
+                );
+              })()}
               <span className="text-text-muted">
                 {t("cleanup.wt.metrics.size", {
                   total: formatBytes(

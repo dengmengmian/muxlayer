@@ -14,6 +14,7 @@ import { toast } from "@/components/common/Toast";
 import { cleanupApi, cleanupErrorText } from "@/lib/cleanupApi";
 import {
   formatBytes,
+  formatElapsed,
   formatDateTime,
   localizeBackendText,
   projectKindLabel,
@@ -693,10 +694,23 @@ export function DevCleanupPage() {
 
                 <div className="mt-3">{summaryCards}</div>
                 {scan?.refreshedAtMs && (
-                  <div className="mt-1.5 text-[11px] text-text-muted">
-                    {t("cleanup.snapshot.refreshed", {
-                      time: formatDateTime(scan.refreshedAtMs, locale),
-                    })}
+                  <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] text-text-muted">
+                    <span>
+                      {t("cleanup.snapshot.full_scan_meta", {
+                        time: formatDateTime(scan.createdAtMs, locale),
+                        elapsed: formatElapsed(scan.durationMs ?? 0),
+                      })}
+                    </span>
+                    <span>
+                      {t("cleanup.snapshot.refresh_meta", {
+                        time: formatDateTime(scan.refreshedAtMs, locale),
+                        scope: scan.refreshScope ?? "—",
+                        elapsed:
+                          scan.refreshDurationMs != null
+                            ? formatElapsed(scan.refreshDurationMs)
+                            : "—",
+                      })}
+                    </span>
                   </div>
                 )}
 

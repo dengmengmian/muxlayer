@@ -731,6 +731,14 @@ pub struct WorktreeInfo {
     pub build_candidates: usize,
     pub protected_reasons: Vec<String>,
     pub is_rust: bool,
+    /// Exclusive primary action conclusion:
+    /// `not_applicable` (main worktree) | `prunable` (stale registration) |
+    /// `inaccessible` (outside authorized roots / missing / unreadable) |
+    /// `pre_clean` (blocked only by ignorable build artifacts with cleanable
+    /// candidates) | `removable` | `needs_review` (uncertain integration /
+    /// detached / unknown activity) | `blocked` (hard block).
+    #[serde(default)]
+    pub removable_state: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -773,6 +781,20 @@ pub struct ScanTotals {
     pub linked_integrated: usize,
     #[serde(default)]
     pub linked_removable: usize,
+    /// Exclusive primary-state partition of linked worktrees (sums to
+    /// `linked_worktrees`).
+    #[serde(default)]
+    pub linked_pre_clean: usize,
+    #[serde(default)]
+    pub linked_needs_review: usize,
+    #[serde(default)]
+    pub linked_blocked: usize,
+    #[serde(default)]
+    pub linked_inaccessible: usize,
+    #[serde(default)]
+    pub linked_prunable: usize,
+    #[serde(default)]
+    pub main_worktrees_outside: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -815,6 +837,12 @@ pub struct ScanSnapshot {
     pub stale: bool,
     #[serde(default)]
     pub stats: ScanStats,
+    /// Stats of the most recent scoped local refresh (kept separate from the
+    /// full-scan `stats`/`duration_ms`; never presented as full-scan timing).
+    #[serde(default)]
+    pub refresh_stats: Option<ScanStats>,
+    #[serde(default)]
+    pub refresh_duration_ms: Option<u64>,
     pub state: ScanState,
     pub roots: Vec<String>,
     pub projects: Vec<Project>,

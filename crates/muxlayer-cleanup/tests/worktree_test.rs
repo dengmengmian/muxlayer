@@ -297,9 +297,9 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
         .find(|p| p.path == repo.to_str().unwrap())
         .expect("repo project");
     assert_eq!(main.project_id.as_deref(), Some(main_project.id.as_str()));
-    assert_eq!(
-        main.id, main_project.id,
-        "worktree and project share the path-derived id"
+    assert!(
+        !main.id.is_empty() && main.id != main_project.id,
+        "R2.2: worktree ids are scoped to the repository identity so copied repositories registering the same path never collide"
     );
     assert_eq!(main_project.branch.as_deref(), Some("main"));
     assert!(main_project.is_worktree && main_project.main_worktree);
