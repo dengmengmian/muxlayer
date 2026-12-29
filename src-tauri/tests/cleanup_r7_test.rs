@@ -178,8 +178,7 @@ fn scope_get_defaults_entire_mac_and_falls_back_from_deleted_custom_dir() {
         fallback.scope.kind,
         muxlayer_cleanup::scope::ScanScopeKind::EntireMac
     );
-    assert!(fallback.scope.directories.is_empty());
-    assert_eq!(fallback.resolved.roots, vec!["/".to_string()]);
+    assert!(fallback.fallback_used);
     // Saved valid custom dir is preserved (canonical path, fallback false).
     let keep = tmp.path().join("keep");
     fs::create_dir_all(&keep).unwrap();

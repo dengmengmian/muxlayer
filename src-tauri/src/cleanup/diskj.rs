@@ -4,7 +4,7 @@
 //! clone the whole tree and the global lock is never held during scans.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,14 @@ pub struct DiskCache {
     /// Volume/statvfs overview cache (TTL 8s): polling disk_state must not
     /// re-probe external volumes on every render/poll.
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
+    pub refreshing: AtomicBool,
+}
+
+struct RefreshGuard<'a>(&'a AtomicBool);
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +147,12 @@ pub fn start_disk_scan(
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
+    if cache.refreshing.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "目录刷新进行中，请稍候再开始扫描",
+        ));
+    }
     let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
         return Err(AppError::new(
             "CLEANUP_SCAN_IN_PROGRESS",
@@ -340,10 +354,10 @@ pub fn disk_node_view(shared: &CleanupShared, node_id: usize) -> Result<DiskNode
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))
 }
 
-/// Refresh a subtree. The old snapshot is taken out of the slot while the
-/// long scan runs (outside every lock), so only one tree is alive in the
-/// common case; result publication uses a version check and failures restore
-/// the unchanged snapshot. Active scope exclusions are honored.
+/// Refresh a subtree. The previous snapshot stays visible to readers during
+/// the scan (no NOT_FOUND window); a refreshing flag + scan_id/version CAS
+/// prevents concurrent scans or stale publication. Active scope exclusions
+/// are honored. (A temporary second tree exists while refreshing a subtree.)
 pub fn refresh_node(
     manager: &Arc<CleanupManager>,
     node_id: usize,
@@ -362,24 +376,20 @@ pub fn refresh_node(
         .refresh_lock
         .lock()
         .map_err(|_| AppError::internal("刷新状态不可用"))?;
-    let base_arc = {
-        let mut g = cache
-            .slot
-            .result
-            .lock()
-            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-        g.take()
-            .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?
-    };
-    let base_version = base_arc.version;
-    let mut snapshot = match Arc::try_unwrap(base_arc) {
-        Ok(s) => s,
-        Err(arc) => {
-            let cloned = (*arc).clone();
-            drop(arc);
-            cloned
-        }
-    };
+    cache.refreshing.store(true, Ordering::SeqCst);
+    let _refresh_flag = RefreshGuard(&cache.refreshing);
+    let base = cache
+        .slot
+        .result
+        .lock()
+        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
+    let base_version = base.version;
+    let base_scan_id = base.scan_id.clone();
+    let mut snapshot = (*base).clone();
+    drop(base);
     let exclusions: Vec<PathBuf> = cache
         .scope
         .lock()
@@ -423,10 +433,10 @@ pub fn refresh_node(
                     .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
                 // Version check: another refresh replaced the snapshot.
                 if let Some(cur) = r.as_ref() {
-                    if cur.version != base_version {
+                    if cur.version != base_version || cur.scan_id != base_scan_id {
                         return Err(AppError::new(
                             "REFRESH_RETRY",
-                            "快照已被其他刷新更新，请重试",
+                            "快照已被其他扫描或刷新更新，请重试",
                         ));
                     }
                 }
@@ -445,11 +455,6 @@ pub fn refresh_node(
             })
         }
         Err(msg) => {
-            if let Ok(mut r) = cache.slot.result.lock() {
-                if r.is_none() {
-                    *r = Some(Arc::new(snapshot));
-                }
-            }
             cache.slot.update_progress(|v| v.phase = "done".to_string());
             Err(AppError::new("REFRESH_FAILED", msg))
         }

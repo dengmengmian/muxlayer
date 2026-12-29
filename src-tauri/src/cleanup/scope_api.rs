@@ -92,30 +92,22 @@ pub fn sanitize_settings(settings: &mut CleanupSettings) {
     if settings.scan_scope_json.len() > 100_000 {
         settings.scan_scope_json.clear();
     } else if !settings.scan_scope_json.trim().is_empty() {
-        // Scope JSON is serialized (starts with '{'), so inspect parsed
-        // directory paths instead of prefix-matching the JSON text.
-        match serde_json::from_str::<serde_json::Value>(&settings.scan_scope_json) {
-            Ok(mut v) => {
-                let kind = v
-                    .get("kind")
-                    .and_then(|k| k.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let mut clear = kind.is_empty();
-                if let Some(dirs) = v.get_mut("directories").and_then(|d| d.as_array_mut()) {
-                    dirs.retain(|d| d.as_str().map(valid_existing_dir).unwrap_or(false));
-                    if kind == "directories" && dirs.is_empty() {
-                        clear = true;
+        // Only strip known test-lab contamination; missing/unmounted user
+        // directories must reach resolve_scope so it reports not_found /
+        // fallback_used instead of silently widening to Entire Mac.
+        match serde_json::from_str::<muxlayer_cleanup::scope::ScanScope>(&settings.scan_scope_json)
+        {
+            Ok(mut sc) => {
+                let before_dirs = sc.directories.len();
+                sc.directories.retain(|d| !is_test_lab_path(d));
+                let before_exclusions = sc.exclusions.len();
+                sc.exclusions.retain(|e| !is_test_lab_path(e));
+                if sc.directories.len() != before_dirs || sc.exclusions.len() != before_exclusions {
+                    if let Ok(serialized) = serde_json::to_string(&sc) {
+                        settings.scan_scope_json = serialized;
+                    } else {
+                        settings.scan_scope_json.clear();
                     }
-                } else if kind == "directories" {
-                    clear = true;
-                }
-                if clear {
-                    settings.scan_scope_json.clear();
-                } else if let Ok(serialized) = serde_json::to_string(&v) {
-                    settings.scan_scope_json = serialized;
-                } else {
-                    settings.scan_scope_json.clear();
                 }
             }
             Err(_) => settings.scan_scope_json.clear(),
@@ -335,20 +327,27 @@ pub fn incremental_refresh_scope(
         false
     })
     .map_err(|e| AppError::new("REFRESH_FAILED", e))?;
-    // Bump generation: existing large/dupes views become stale (plans are
-    // rejected until rescan) while the refreshed snapshot stays reusable
-    // under the new generation.
+    // CAS against the Arc we read: a concurrent scope change/full scan or
+    // another incremental refresh must not be overwritten by stale results.
+    let mut g = shared
+        .scan_snapshot
+        .lock()
+        .map_err(|_| AppError::internal("扫描快照状态不可用"))?;
+    let Some(existing) = g.as_ref() else {
+        return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
+    };
+    if !Arc::ptr_eq(existing, &cur) {
+        return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
+    }
     let new_generation = shared.bump_generation();
     snap.meta.generation = new_generation;
     let meta = snap.meta.clone();
-    let new_cur = Arc::new(SharedScanSnapshot {
+    *g = Some(Arc::new(SharedScanSnapshot {
         snapshot: Arc::new(snap),
         resolved: cur.resolved.clone(),
         generation: new_generation,
-    });
-    if let Ok(mut g) = shared.scan_snapshot.lock() {
-        *g = Some(new_cur);
-    }
+    }));
+    drop(g);
     Ok(IncrementalRefreshResult { stats, meta })
 }
 
