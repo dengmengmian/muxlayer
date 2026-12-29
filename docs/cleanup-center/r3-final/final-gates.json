@@ -11,7 +11,9 @@
     ],
     "debug_binary_sha256": "54c0801caf165bf712c5ad6770c7e3b5e7b907a648685f5f1b9fb3a9ab5202ca",
     "release_binary_sha256": "66d10a4fc2ef549c15870d848cadae439dd5454c08cbcd6108fe14084e6312fa",
-    "release_build": "pnpm tauri build --bundles app --no-sign --config {\"bundle\":{\"createUpdaterArtifacts\":false}} (default release) on 4d3033f tree"
+    "release_build": "pnpm tauri build --bundles app --no-sign --config {\"bundle\":{\"createUpdaterArtifacts\":false}} (default release) on 4d3033f tree",
+    "main_head_after_docs_commit": "c32a7ce (docs/bindings integration commit; follow-up final-gates update commit recorded below)",
+    "main_tree_verified_product": "5a0636812271bd59a1bd24631ac731e4e13dc013 (tree of c32a7ce; product runtime identical to 4d3033f, only bindings.ts signature sync + docs differ)"
   },
   "long_running_stability": "DEFERRED_BY_USER",
   "gates": {
@@ -79,8 +81,8 @@
     "INDEPENDENT_ACCEPTANCE_REVIEW_PASS": "PASS_WITH_FINDINGS (Audit E; blocking items addressed: bindings/docs committed, gates downgraded honestly, scope/residuals disclosed)",
     "FINAL_CANDIDATE_IDENTITY_PASS": "PASS_WITH_NOTE (debug 54c0801c… from product commits; release 66d10a4f…; docs/tooling commit follows without product runtime change)",
     "EVIDENCE_INTEGRITY_PASS": "PASS_WITH_NOTES (audit E verified counts/results; 3 informational tautological assertions remain in scripts; UI resize tolerance adjusted for window chrome; display-sleep reruns disclosed)",
-    "LOCAL_MAIN_INTEGRATION_PASS": "PENDING",
-    "POST_INTEGRATION_VERIFICATION_PASS": "PENDING",
-    "WORKTREE_AND_ARTIFACT_CLEANUP_PASS": "PENDING"
+    "LOCAL_MAIN_INTEGRATION_PASS": "PASS (git merge --ff-only feature/cleanup-r3-final into local main from a351760; no force/reset, no push)",
+    "POST_INTEGRATION_VERIFICATION_PASS": "PASS (clean main worktree; Debug binary from integrated source launches, sidebar/cleanup overview/startup reachable, no sfltool; product tree identical to verified commits)",
+    "WORKTREE_AND_ARTIFACT_CLEANUP_PASS": "PASS (all /private/tmp lab dirs including restricted-perm fixtures removed; lab/RunningDemo/caffeinate/app processes stopped; merged feature branch deleted; isolated real-HOME app data dir absent; design docs/tools retained under gitignored docs/dev + tracked docs/)"
   }
 }
