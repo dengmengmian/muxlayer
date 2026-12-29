@@ -1,0 +1,348 @@
+//! R4 desktop adapter: smart-cleanup scan job, view and plan construction.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::errors::AppError;
+
+use muxlayer_cleanup::rules::{
+    scan_smart_cancellable, smart_rule_defs, RuleDef, SmartInput, SmartScan, SmartScope, TrashInfo,
+};
+
+use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
+use super::manager::CleanupManager;
+use super::platform;
+use super::shared::{CleanupShared, JobSlot, JobView};
+
+#[derive(Default)]
+pub struct SmartCache {
+    pub slot: JobSlot<SmartScanCache>,
+    pub generation: Mutex<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartScanCache {
+    pub scan: SmartScan,
+    pub generation: u64,
+    pub scope: SmartScope,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartView {
+    pub job: JobView,
+    pub stale: bool,
+    pub generation: u64,
+    pub scan: Option<SmartScan>,
+    pub rules: Vec<RuleDef>,
+    pub scope: SmartScope,
+}
+
+fn temp_dir() -> std::path::PathBuf {
+    // Only ever scan a canonical directory inside the OS temp roots. A
+    // TMPDIR pointed at user documents (e.g. from a terminal) must not turn
+    // the smart temp rule into a document scanner.
+    let raw = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    if let Ok(canon) = std::fs::canonicalize(&raw) {
+        if canon.starts_with("/private/var/folders")
+            || canon.starts_with("/private/tmp")
+            || canon.starts_with("/private/var/tmp")
+        {
+            return canon;
+        }
+    }
+    std::path::PathBuf::from("/tmp")
+}
+
+fn parse_scope(shared: &CleanupShared) -> SmartScope {
+    shared
+        .load_settings()
+        .ok()
+        .and_then(|s| {
+            if s.smart_scope_json.is_empty() {
+                None
+            } else {
+                serde_json::from_str::<SmartScope>(&s.smart_scope_json).ok()
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// Start a smart cleanup scan (single-flight, runs on a blocking thread).
+pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppError> {
+    let shared = &manager.shared;
+    let generation = shared.generation();
+    let scan_id = Uuid::new_v4().to_string();
+    let cancel = {
+        let mut slot_guard = shared
+            .smart
+            .lock()
+            .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+        if slot_guard.is_none() {
+            *slot_guard = Some(SmartCache::default());
+        }
+        let cache = slot_guard.as_ref().expect("smart cache");
+        let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "智能清理扫描正在进行中，请稍候",
+            ));
+        };
+        cancel
+    };
+    let manager_clone = manager.clone();
+    let slot_scan_id = scan_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shared = &manager_clone.shared;
+        let cancel_fn = || cancel.load(Ordering::SeqCst);
+        let update = |phase: &str| {
+            if let Ok(slot_guard) = shared.smart.lock() {
+                if let Some(cache) = slot_guard.as_ref() {
+                    cache.slot.update_progress(|v| v.phase = phase.to_string());
+                }
+            }
+        };
+        update("collecting_apps");
+        // Ensure installed app list is available for app-owned rules.
+        let apps_ready = super::apps_api::apps_view(shared)
+            .map(|v| v.loaded && !v.stale)
+            .unwrap_or(false);
+        if !apps_ready {
+            if let Err(e) = super::apps_api::refresh_apps(&manager_clone) {
+                eprintln!("[cleanup] smart scan app refresh failed: {}", e.message);
+            }
+        }
+        let snap = shared.apps.lock().ok().and_then(|g| {
+            g.as_ref()
+                .and_then(|c| c.snapshot.lock().ok().and_then(|s| s.clone()))
+        });
+        let installed: Vec<muxlayer_cleanup::app::AppInfo> =
+            snap.as_ref().map(|s| s.apps.clone()).unwrap_or_default();
+        let (running, running_known) = platform::running_apps();
+        let settings = shared.load_settings().unwrap_or_default();
+        let scope = parse_scope(shared);
+        let policy = shared.policy_now();
+        let temp = temp_dir();
+        // App refresh can bump the cross-module generation when the installed
+        // set changed; capture the generation after it so a fresh scan is not
+        // immediately considered stale by plan creation.
+        let gen_now = shared.generation();
+        update("scanning");
+        let scan = scan_smart_cancellable(
+            &SmartInput {
+                home: &shared.home,
+                temp_dir: &temp,
+                installed_apps: &installed,
+                running: &running,
+                running_known,
+                policy: &policy,
+                now_ms: muxlayer_cleanup::util::now_ms(),
+                // Hard safety minimums from the rule definitions (7d logs/temp
+                // files/crash reports, 30d temp dirs) always apply; keep_days can
+                // only make rules stricter, never younger.
+                temp_min_age_days: settings.keep_days.max(7),
+                temp_dir_min_age_days: 30,
+                log_min_age_days: settings.keep_days.max(7),
+                crash_min_age_days: settings.keep_days.max(7),
+                scope: &scope,
+            },
+            &cancel_fn,
+        );
+        let cancelled = cancel_fn();
+        if let Ok(slot_guard) = shared.smart.lock() {
+            if let Some(cache) = slot_guard.as_ref() {
+                if cancelled {
+                    // Discard partial scan results; keep any previous completed
+                    // result (now stale by generation if files changed).
+                    cache.slot.update_progress(|v| v.generation = gen_now);
+                    cache
+                        .slot
+                        .finish("cancelled", "cancelled", Some("扫描已取消".to_string()));
+                } else {
+                    if let Ok(mut r) = cache.slot.result.lock() {
+                        *r = Some(SmartScanCache {
+                            scan: scan.clone(),
+                            generation: gen_now,
+                            scope: scope.clone(),
+                        });
+                    }
+                    if let Ok(mut g) = cache.generation.lock() {
+                        *g = gen_now;
+                    }
+                    cache.slot.update_progress(|v| {
+                        v.generation = gen_now;
+                        v.scanned = scan.items.len() as u64;
+                        v.matched = scan.items.len() as u64;
+                        v.bytes = scan.total_bytes;
+                        v.errors = scan.inaccessible_count as u64;
+                        v.warnings = scan.warnings.len() as u32;
+                    });
+                    cache.slot.finish("completed", "done", None);
+                }
+            }
+        }
+        let _ = slot_scan_id;
+    });
+    smart_job(shared)
+}
+
+fn smart_job(shared: &CleanupShared) -> Result<JobView, AppError> {
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    let mut view = slot_guard
+        .as_ref()
+        .map(|c| c.slot.view_snapshot())
+        .unwrap_or_else(JobView::idle);
+    view.stale = view.generation != 0 && shared.is_stale(view.generation);
+    Ok(view)
+}
+
+pub fn smart_status(shared: &CleanupShared) -> Result<JobView, AppError> {
+    smart_job(shared)
+}
+
+pub fn smart_view(shared: &CleanupShared) -> Result<SmartView, AppError> {
+    let generation = shared.generation();
+    let scope = parse_scope(shared);
+    let rules: Vec<RuleDef> = smart_rule_defs().to_vec();
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    let (job, cached) = match slot_guard.as_ref() {
+        Some(cache) => {
+            let mut job = cache.slot.view_snapshot();
+            job.stale = job.generation != 0 && shared.is_stale(job.generation);
+            let cached = cache.slot.result.lock().ok().and_then(|r| r.clone());
+            (job, cached)
+        }
+        None => (JobView::idle(), None),
+    };
+    let stale = cached
+        .as_ref()
+        .map(|c| shared.is_stale(c.generation))
+        .unwrap_or(false);
+    Ok(SmartView {
+        job,
+        stale,
+        generation,
+        scan: cached.map(|c| c.scan),
+        rules,
+        scope,
+    })
+}
+
+/// Build a quarantine plan from selected smart-scan item ids. Frontend only
+/// sends ids; backend re-derives everything from the stored scan.
+pub fn create_smart_plan(
+    manager: &Arc<CleanupManager>,
+    item_ids: Vec<String>,
+) -> Result<FilePlanView, AppError> {
+    let shared = &manager.shared;
+    if item_ids.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "请先选择要清理的项目"));
+    }
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    let Some(cache) = slot_guard.as_ref() else {
+        return Err(AppError::new("NOT_FOUND", "请先扫描智能清理项目"));
+    };
+    if cache.slot.is_running() {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "扫描进行中，请等待完成后再生成清理计划",
+        ));
+    }
+    let cached = cache
+        .slot
+        .result
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?
+        .clone()
+        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无智能清理扫描结果"))?;
+    if shared.is_stale(cached.generation) {
+        return Err(AppError::new(
+            "PLAN_EXPIRED",
+            "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描",
+        ));
+    }
+    let mut specs: Vec<FilePlanItemSpec> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in &item_ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let item = cached
+            .scan
+            .items
+            .iter()
+            .find(|i| &i.id == id)
+            .ok_or_else(|| AppError::new("INVALID_INPUT", "包含未知的清理项，请重新扫描"))?;
+        if !item.selectable || item.blocked || item.protected || !item.accessible {
+            return Err(AppError::new(
+                "INVALID_INPUT",
+                format!("所选项不可清理（受保护、运行中或不可访问）：{}", item.name),
+            ));
+        }
+        let stop_app = matches!(
+            item.guard.as_str(),
+            "app_not_running" | "browser_not_running"
+        );
+        specs.push(FilePlanItemSpec {
+            id: item.id.clone(),
+            title: item.name.clone(),
+            path: item.path.clone(),
+            source: "smart".to_string(),
+            rule_id: item.rule_id.clone(),
+            category: item.category.clone(),
+            risk: item.risk.clone(),
+            tier: item.tier.clone(),
+            reason: item.reason.clone(),
+            evidence: item.evidence.clone(),
+            mode: "quarantine".to_string(),
+            allow_system_paths: false,
+            app_bundle_id: if stop_app {
+                item.app_bundle_id.clone()
+            } else {
+                None
+            },
+            app_path: None,
+            app_must_be_stopped: stop_app && item.app_bundle_id.is_some(),
+            group_id: None,
+            group_keep: None,
+            sha256: None,
+            copy_identity: None,
+            entry: None,
+        });
+    }
+    let notes = vec![
+        "智能清理项将移入 MuxLayer 隔离区（不会立即释放空间），可在隔离区恢复".to_string(),
+        "默认仅勾选低风险且归属明确的可重建缓存；日志、临时文件、安装包、残留需逐项确认"
+            .to_string(),
+    ];
+    create_file_plan(shared, "smart", "智能清理", specs, notes)
+}
+
+/// Trash footprint + library paths for explicit purge.
+pub fn smart_trash_info(shared: &CleanupShared) -> TrashInfo {
+    muxlayer_cleanup::rules::trash_info(&shared.home)
+}
+
+pub fn smart_scope_save(shared: &CleanupShared, scope: &SmartScope) -> Result<(), AppError> {
+    let json =
+        serde_json::to_string(scope).map_err(|e| AppError::internal(format!("序列化失败：{e}")))?;
+    let mut settings = shared.load_settings()?;
+    settings.smart_scope_json = json;
+    shared.with_conn(|c| super::store::save_settings(c, &settings))?;
+    shared.bump_generation();
+    Ok(())
+}

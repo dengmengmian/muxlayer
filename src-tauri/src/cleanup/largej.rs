@@ -1,0 +1,382 @@
+//! R5-B desktop adapter: large-file scan job, query view and quarantine plan.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::errors::AppError;
+
+use muxlayer_cleanup::large::{
+    large_size_presets, large_type_keys, query_large_files, scan_large_files, LargeErrorCounts,
+    LargeProgress, LargeQuery, LargeQueryResult, LargeScanOptions, LargeScanResult,
+};
+
+use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
+use super::manager::CleanupManager;
+use super::shared::{CleanupShared, JobSlot, JobView};
+
+#[derive(Default)]
+pub struct LargeCache {
+    pub slot: JobSlot<LargeScanCache>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LargeScanCache {
+    pub result: LargeScanResult,
+    pub generation: u64,
+    pub options: LargeScanOptions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeView {
+    pub job: JobView,
+    pub stale: bool,
+    pub generation: u64,
+    pub loaded: bool,
+    pub state: String,
+    pub cancelled: bool,
+    pub duration_ms: i64,
+    pub scanned_at_ms: i64,
+    pub roots: Vec<String>,
+    pub min_size_bytes: u64,
+    pub scanned_files: u64,
+    pub total_found: u32,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+    pub invalid_roots: Vec<String>,
+    pub errors: LargeErrorCounts,
+    pub query: LargeQueryResult,
+    pub type_keys: Vec<String>,
+    pub size_presets: Vec<u64>,
+    pub max_candidates: usize,
+}
+
+pub fn start_large_scan(
+    manager: &Arc<CleanupManager>,
+    roots: Vec<String>,
+    min_size_mb: Option<u32>,
+) -> Result<JobView, AppError> {
+    let shared = &manager.shared;
+    let roots: Vec<String> = roots
+        .into_iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    if roots.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "请先选择要扫描的目录"));
+    }
+    if roots.len() > 20 {
+        return Err(AppError::new("INVALID_INPUT", "单次最多选择 20 个目录"));
+    }
+    let settings = shared.load_settings()?;
+    let mb = min_size_mb.unwrap_or(settings.large_file_threshold_mb);
+    if !(1..=102400).contains(&mb) {
+        return Err(AppError::new(
+            "INVALID_INPUT",
+            "大文件阈值必须在 1–102400 MB 之间",
+        ));
+    }
+    let options = LargeScanOptions {
+        roots: roots.clone(),
+        min_size_bytes: u64::from(mb) * 1024 * 1024,
+        max_size_bytes: None,
+        limit: 2000,
+        include_protected: true,
+    };
+    let generation = shared.generation();
+    let scan_id = Uuid::new_v4().to_string();
+    let cancel = {
+        let mut slot_guard = shared
+            .large
+            .lock()
+            .map_err(|_| AppError::internal("大文件状态不可用"))?;
+        if slot_guard.is_none() {
+            *slot_guard = Some(LargeCache::default());
+        }
+        let cache = slot_guard.as_ref().expect("large cache");
+        let Some(c) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "大文件扫描正在进行中，请稍候",
+            ));
+        };
+        c
+    };
+    let manager_clone = manager.clone();
+    let options_clone = options.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shared = &manager_clone.shared;
+        let policy = shared.policy_now();
+        let last = std::cell::Cell::new(0i64);
+        let progress = |p: LargeProgress| {
+            let now = chrono::Utc::now().timestamp_millis();
+            if now - last.get() < 100 && !p.scanned_files.is_multiple_of(256) {
+                return;
+            }
+            last.set(now);
+            if let Ok(slot_guard) = shared.large.lock() {
+                if let Some(cache) = slot_guard.as_ref() {
+                    cache.slot.update_progress(|v| {
+                        v.phase = "scanning".to_string();
+                        v.scanned = p.scanned_files;
+                        v.matched = p.matched;
+                    });
+                }
+            }
+        };
+        let result = scan_large_files(
+            &options_clone,
+            Some(&shared.home),
+            &policy,
+            &|| cancel.load(Ordering::SeqCst),
+            &progress,
+        );
+        if let Ok(slot_guard) = shared.large.lock() {
+            if let Some(cache) = slot_guard.as_ref() {
+                if let Ok(mut r) = cache.slot.result.lock() {
+                    *r = Some(LargeScanCache {
+                        result: result.clone(),
+                        generation,
+                        options: options_clone.clone(),
+                    });
+                }
+                cache.slot.update_progress(|v| {
+                    v.scanned = result.scanned_files;
+                    v.matched = result.files.len() as u64;
+                    v.bytes = result.files.iter().map(|f| f.size_bytes).sum();
+                    v.warnings = result.warnings.len() as u32;
+                });
+                match result.state.as_str() {
+                    "completed" => cache.slot.finish("completed", "done", None),
+                    "cancelled" => cache.slot.finish(
+                        "cancelled",
+                        "cancelled",
+                        Some("扫描已取消，已保留部分结果".to_string()),
+                    ),
+                    _ => {
+                        let msg = result
+                            .invalid_roots
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "扫描失败".to_string());
+                        cache.slot.finish("failed", "failed", Some(msg));
+                    }
+                }
+            }
+        }
+    });
+    large_job(shared)
+}
+
+fn large_job(shared: &CleanupShared) -> Result<JobView, AppError> {
+    let slot_guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    let mut job = slot_guard
+        .as_ref()
+        .map(|c| c.slot.view_snapshot())
+        .unwrap_or_else(JobView::idle);
+    job.stale = job.generation != 0 && shared.is_stale(job.generation);
+    Ok(job)
+}
+
+pub fn large_status(shared: &CleanupShared) -> Result<JobView, AppError> {
+    large_job(shared)
+}
+
+pub fn cancel_large_scan(shared: &CleanupShared) -> Result<bool, AppError> {
+    let slot_guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    Ok(slot_guard
+        .as_ref()
+        .map(|c| c.slot.request_cancel())
+        .unwrap_or(false))
+}
+
+pub fn large_view(
+    shared: &CleanupShared,
+    query_json: Option<String>,
+) -> Result<LargeView, AppError> {
+    let query: LargeQuery = match query_json.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+            .map_err(|_| AppError::new("INVALID_INPUT", "大文件筛选参数无效"))?,
+        _ => LargeQuery::default(),
+    };
+    let slot_guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    let mut job = slot_guard
+        .as_ref()
+        .map(|c| c.slot.view_snapshot())
+        .unwrap_or_else(JobView::idle);
+    job.stale = job.generation != 0 && shared.is_stale(job.generation);
+    let cached = slot_guard
+        .as_ref()
+        .and_then(|c| c.slot.result.lock().ok().and_then(|r| r.clone()));
+    let type_keys = large_type_keys().iter().map(|s| s.to_string()).collect();
+    let size_presets = large_size_presets().to_vec();
+    match cached {
+        Some(c) => {
+            let stale = shared.is_stale(c.generation);
+            let qres = query_large_files(&c.result, &query);
+            Ok(LargeView {
+                job,
+                stale,
+                generation: shared.generation(),
+                loaded: true,
+                state: c.result.state.clone(),
+                cancelled: c.result.cancelled,
+                duration_ms: c.result.duration_ms,
+                scanned_at_ms: c.result.scanned_at_ms,
+                roots: c.result.roots.clone(),
+                min_size_bytes: c.result.min_size_bytes,
+                scanned_files: c.result.scanned_files,
+                total_found: c.result.total_found,
+                truncated: c.result.truncated,
+                warnings: c.result.warnings.clone(),
+                invalid_roots: c.result.invalid_roots.clone(),
+                errors: c.result.errors.clone(),
+                query: qres,
+                type_keys,
+                size_presets,
+                max_candidates: muxlayer_cleanup::large::MAX_LARGE_CANDIDATES,
+            })
+        }
+        None => Ok(LargeView {
+            job,
+            stale: false,
+            generation: shared.generation(),
+            loaded: false,
+            state: "idle".to_string(),
+            cancelled: false,
+            duration_ms: 0,
+            scanned_at_ms: 0,
+            roots: Vec::new(),
+            min_size_bytes: 500 * 1024 * 1024,
+            scanned_files: 0,
+            total_found: 0,
+            truncated: false,
+            warnings: Vec::new(),
+            invalid_roots: Vec::new(),
+            errors: LargeErrorCounts::default(),
+            query: LargeQueryResult {
+                items: Vec::new(),
+                total: 0,
+                offset: 0,
+                limit: 200,
+                sort: "size_desc".to_string(),
+                selectable_total_bytes: 0,
+                all_total_bytes: 0,
+            },
+            type_keys,
+            size_presets,
+            max_candidates: muxlayer_cleanup::large::MAX_LARGE_CANDIDATES,
+        }),
+    }
+}
+
+/// Build a quarantine plan for explicitly selected large files. Large files
+/// are never auto-selected; protected items are rejected server-side.
+pub fn create_large_plan(
+    manager: &Arc<CleanupManager>,
+    item_ids: Vec<String>,
+) -> Result<FilePlanView, AppError> {
+    let shared = &manager.shared;
+    if item_ids.is_empty() {
+        return Err(AppError::new(
+            "INVALID_INPUT",
+            "请先选择要移入隔离区的大文件",
+        ));
+    }
+    let slot_guard = shared
+        .large
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?;
+    let Some(cache) = slot_guard.as_ref() else {
+        return Err(AppError::new("NOT_FOUND", "请先扫描大文件"));
+    };
+    if cache.slot.is_running() {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "扫描进行中，请等待完成",
+        ));
+    }
+    let cached = cache
+        .slot
+        .result
+        .lock()
+        .map_err(|_| AppError::internal("大文件状态不可用"))?
+        .clone()
+        .ok_or_else(|| AppError::new("NOT_FOUND", "尚无大文件扫描结果"))?;
+    if shared.is_stale(cached.generation) {
+        return Err(AppError::new(
+            "PLAN_EXPIRED",
+            "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描",
+        ));
+    }
+    let mut specs: Vec<FilePlanItemSpec> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in &item_ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let f = cached
+            .result
+            .files
+            .iter()
+            .find(|f| &f.id == id)
+            .ok_or_else(|| AppError::new("INVALID_INPUT", "包含未知的大文件项，请重新扫描"))?;
+        if f.protected || !f.selectable {
+            return Err(AppError::new(
+                "PROTECTED",
+                format!("所选文件受保护，不可移入隔离区：{}", f.name),
+            ));
+        }
+        specs.push(FilePlanItemSpec {
+            id: f.id.clone(),
+            title: f.name.clone(),
+            path: f.path.clone(),
+            source: "large_files".to_string(),
+            rule_id: "large.file.v1".to_string(),
+            category: f.file_type.clone(),
+            risk: "high".to_string(),
+            tier: "E".to_string(),
+            reason: "cleanup.large.why.selected".to_string(),
+            evidence: "large_file_user_selection".to_string(),
+            mode: "quarantine".to_string(),
+            allow_system_paths: false,
+            app_bundle_id: None,
+            app_path: None,
+            app_must_be_stopped: false,
+            group_id: None,
+            group_keep: None,
+            sha256: None,
+            copy_identity: None,
+            entry: None,
+        });
+    }
+    let notes = vec![
+        "大文件不等于垃圾文件：仅处理你明确选择的文件，均移入隔离区（可恢复，不立即释放空间）"
+            .to_string(),
+        "移入前会重新校验文件身份；扫描后已变化的文件会被跳过".to_string(),
+    ];
+    create_file_plan(shared, "large_files", "大文件移入隔离区", specs, notes)
+}
+
+/// Add an exclusion/protection path for a large file (user-initiated).
+pub fn add_path_protection(
+    manager: &Arc<CleanupManager>,
+    path: &str,
+    note: &str,
+) -> Result<muxlayer_cleanup::types::ProtectionRule, AppError> {
+    let norm = muxlayer_cleanup::fs_safety::normalize_absolute(std::path::Path::new(path))
+        .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+    manager.protections_add("path", &norm.to_string_lossy(), Some(note))
+}

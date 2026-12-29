@@ -1,0 +1,311 @@
+//! Shared runtime context for R3–Final cleanup modules: bounded job slots
+//! (single-flight scans + cancel flags), cross-module operation generation
+//! and single file-operation lock. All file mutations still happen in
+//! `muxlayer-cleanup`; this module only coordinates state.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+use crate::errors::AppError;
+use crate::storage::db::DbPool;
+
+use muxlayer_cleanup::protection::ProtectionPolicy;
+use muxlayer_cleanup::types::ProtectionRule;
+
+use super::store;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub scan_id: Option<String>,
+    /// idle | running | completed | cancelled | failed
+    pub state: String,
+    pub generation: u64,
+    pub stale: bool,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub elapsed_ms: i64,
+    pub phase: String,
+    pub message: Option<String>,
+    pub scanned: u64,
+    pub total: u64,
+    pub matched: u64,
+    pub bytes: u64,
+    pub errors: u64,
+    pub warnings: u32,
+}
+
+impl JobView {
+    pub fn idle() -> Self {
+        Self {
+            state: "idle".to_string(),
+            ..Default::default()
+        }
+    }
+}
+
+/// One scan slot: job view + cancel flag + last snapshot.
+pub struct JobSlot<T> {
+    pub view: Mutex<JobView>,
+    pub cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub result: Mutex<Option<T>>,
+}
+
+impl<T> Default for JobSlot<T> {
+    fn default() -> Self {
+        Self {
+            view: Mutex::new(JobView::idle()),
+            cancel: Mutex::new(None),
+            result: Mutex::new(None),
+        }
+    }
+}
+
+impl<T> JobSlot<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn view_snapshot(&self) -> JobView {
+        self.view
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| JobView::idle())
+    }
+    pub fn is_running(&self) -> bool {
+        self.view_snapshot().state == "running"
+    }
+    /// Start a new job. Returns None when already running.
+    pub fn try_begin(&self, scan_id: Option<String>, generation: u64) -> Option<Arc<AtomicBool>> {
+        let mut v = self.view.lock().ok()?;
+        if v.state == "running" {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *v = JobView {
+            scan_id,
+            state: "running".to_string(),
+            generation,
+            stale: false,
+            started_at_ms: chrono::Utc::now().timestamp_millis(),
+            finished_at_ms: None,
+            elapsed_ms: 0,
+            phase: "starting".to_string(),
+            message: None,
+            scanned: 0,
+            total: 0,
+            matched: 0,
+            bytes: 0,
+            errors: 0,
+            warnings: 0,
+        };
+        if let Ok(mut c) = self.cancel.lock() {
+            *c = Some(cancel.clone());
+        }
+        Some(cancel)
+    }
+    pub fn update_progress(&self, f: impl FnOnce(&mut JobView)) {
+        if let Ok(mut v) = self.view.lock() {
+            f(&mut v);
+            v.elapsed_ms = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(v.started_at_ms);
+        }
+    }
+    pub fn finish(&self, state: &str, phase: &str, message: Option<String>) {
+        if let Ok(mut v) = self.view.lock() {
+            v.state = state.to_string();
+            v.phase = phase.to_string();
+            v.message = message;
+            v.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
+            v.elapsed_ms = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(v.started_at_ms);
+        }
+        if let Ok(mut c) = self.cancel.lock() {
+            *c = None;
+        }
+    }
+    pub fn request_cancel(&self) -> bool {
+        if let Ok(c) = self.cancel.lock() {
+            if let Some(flag) = c.as_ref() {
+                flag.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel
+            .lock()
+            .ok()
+            .and_then(|c| c.clone())
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+    }
+}
+
+/// RAII guard for the single global file-operation lock. Dropping it (even on
+/// early error return) releases the lock; no auto-retry ever happens.
+pub struct OpGuard {
+    shared: Arc<CleanupShared>,
+}
+
+impl OpGuard {
+    pub fn acquire(shared: &Arc<CleanupShared>) -> Result<Self, AppError> {
+        shared
+            .op_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| {
+                AppError::new(
+                    "CLEANUP_PLAN_ALREADY_STARTED",
+                    "已有清理任务正在执行，请等待完成",
+                )
+            })?;
+        Ok(Self {
+            shared: shared.clone(),
+        })
+    }
+}
+
+impl Drop for OpGuard {
+    fn drop(&mut self) {
+        self.shared.op_running.store(false, Ordering::SeqCst);
+    }
+}
+
+pub struct CleanupShared {
+    pub db: DbPool,
+    pub app_data_dir: PathBuf,
+    pub home: PathBuf,
+    pub quarantine_root: PathBuf,
+    pub extra_protected: Vec<PathBuf>,
+    pub op_generation: AtomicU64,
+    pub op_running: AtomicBool,
+    pub op_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub apps: Mutex<Option<super::apps_api::AppsCache>>,
+    pub associations: Mutex<HashMap<String, super::apps_api::AssocCache>>,
+    pub smart: Mutex<Option<super::smart_api::SmartCache>>,
+    pub disk: Mutex<Option<super::diskj::DiskCache>>,
+    pub large: Mutex<Option<super::largej::LargeCache>>,
+    pub dupes: Mutex<Option<super::dupesj::DupesCache>>,
+    pub startup: Mutex<Option<super::startupj::StartupCache>>,
+    pub plans: Mutex<super::fileplans::FilePlanStore>,
+}
+
+impl CleanupShared {
+    pub fn new(db: DbPool, app_data_dir: PathBuf, extra_protected: Vec<PathBuf>) -> Self {
+        let raw_home = crate::fsutil::home_dir().unwrap_or_else(|_| app_data_dir.clone());
+        let home = std::fs::canonicalize(&raw_home).unwrap_or(raw_home);
+        let app_data = std::fs::canonicalize(&app_data_dir).unwrap_or(app_data_dir);
+        let quarantine_root = app_data.join("cleanup").join("quarantine");
+        Self {
+            db,
+            app_data_dir: app_data,
+            home,
+            quarantine_root,
+            extra_protected,
+            op_generation: AtomicU64::new(0),
+            op_running: AtomicBool::new(false),
+            op_cancel: Mutex::new(None),
+            apps: Mutex::new(None),
+            associations: Mutex::new(HashMap::new()),
+            smart: Mutex::new(None),
+            disk: Mutex::new(None),
+            large: Mutex::new(None),
+            dupes: Mutex::new(None),
+            startup: Mutex::new(None),
+            plans: Mutex::new(super::fileplans::FilePlanStore::default()),
+        }
+    }
+
+    pub fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let conn = self
+            .db
+            .get()
+            .map_err(|e| AppError::internal(format!("数据库不可用：{e}")))?;
+        f(&conn)
+    }
+
+    pub fn load_settings(&self) -> Result<store::CleanupSettings, AppError> {
+        self.with_conn(store::load_settings)
+    }
+
+    pub fn load_rules(&self) -> Result<Vec<ProtectionRule>, AppError> {
+        self.with_conn(store::list_protections)
+    }
+
+    pub fn policy_now(&self) -> ProtectionPolicy {
+        let rules = self.load_rules().unwrap_or_default();
+        ProtectionPolicy::new(&rules, &self.extra_protected)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.op_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_generation(&self) -> u64 {
+        self.op_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn is_stale(&self, generation: u64) -> bool {
+        generation != self.generation()
+    }
+
+    /// Ensure the quarantine root exists as a real 0700 directory inside the
+    /// canonical app data directory. Rejects symlinks.
+    pub fn ensure_quarantine_root(&self) -> Result<PathBuf, AppError> {
+        let root = &self.quarantine_root;
+        if let Ok(meta) = std::fs::symlink_metadata(root) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(AppError::new(
+                    "QUARANTINE_UNAVAILABLE",
+                    "隔离区路径不是有效目录，拒绝操作",
+                ));
+            }
+        } else {
+            std::fs::create_dir_all(root)
+                .map_err(|e| AppError::internal(format!("无法创建隔离区目录：{e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        Ok(root.clone())
+    }
+}
+
+/// Which filesystem guard applies when a module checks a candidate path.
+pub fn is_path_blocked(
+    _shared: &CleanupShared,
+    policy: &ProtectionPolicy,
+    path: &std::path::Path,
+    allow_system_paths: bool,
+) -> Option<String> {
+    if policy.is_excluded(path) {
+        return Some("路径已被排除".to_string());
+    }
+    if allow_system_paths {
+        policy.user_protection_reason(path)
+    } else {
+        policy
+            .is_protected(path)
+            .or_else(|| policy.user_protection_reason(path))
+    }
+}
+
+/// Emit a throttled progress update into a job view; returns true when the
+/// update was applied. `last_ms` is owned by the caller's scan closure.
+pub fn throttled_progress(now_ms: i64, last_ms: &mut i64, interval_ms: i64) -> bool {
+    if now_ms - *last_ms < interval_ms {
+        return false;
+    }
+    *last_ms = now_ms;
+    true
+}

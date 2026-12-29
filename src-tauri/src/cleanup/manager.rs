@@ -35,6 +35,7 @@ use crate::errors::AppError;
 use super::events::{
     CleanupPlanFinished, CleanupPlanProgress, CleanupScanFinished, CleanupScanProgress,
 };
+use super::shared::{CleanupShared, OpGuard};
 use super::store::{self, CleanupSettings, HistoryDetail, HistorySummary};
 
 fn now_ms() -> i64 {
@@ -100,6 +101,11 @@ pub struct CleanupSettingsView {
     pub keep_days: u32,
     pub scan_concurrency: u32,
     pub plan_ttl_minutes: u32,
+    pub large_file_threshold_mb: u32,
+    pub duplicate_min_size_mb: u32,
+    pub quarantine_auto_purge_days: u32,
+    pub app_extra_dirs: Vec<String>,
+    pub smart_scope_json: String,
     pub last_scan_at_ms: Option<i64>,
     pub last_scan_state: Option<String>,
 }
@@ -110,6 +116,16 @@ pub struct CleanupSettingsInput {
     pub keep_days: Option<u32>,
     pub scan_concurrency: Option<u32>,
     pub plan_ttl_minutes: Option<u32>,
+    #[serde(default)]
+    pub large_file_threshold_mb: Option<u32>,
+    #[serde(default)]
+    pub duplicate_min_size_mb: Option<u32>,
+    #[serde(default)]
+    pub quarantine_auto_purge_days: Option<u32>,
+    #[serde(default)]
+    pub app_extra_dirs: Option<Vec<String>>,
+    #[serde(default)]
+    pub smart_scope_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +242,7 @@ pub struct CleanupManager {
     db: crate::storage::db::DbPool,
     extra_protected: Vec<PathBuf>,
     state: Mutex<ManagerState>,
+    pub(crate) shared: Arc<CleanupShared>,
 }
 
 impl ManagerState {
@@ -272,13 +289,22 @@ impl CleanupManager {
             }
             Err(e) => eprintln!("[cleanup] database unavailable for history recovery: {e}"),
         }
+        let shared = Arc::new(CleanupShared::new(
+            db.clone(),
+            app_data_dir,
+            extra_protected.clone(),
+        ));
         let manager = Arc::new(Self {
             app,
             db,
             extra_protected,
             state: Mutex::new(ManagerState::new()),
+            shared: shared.clone(),
         });
         manager.restore_persisted_snapshot();
+        if let Err(e) = super::fileplans::reconcile_quarantine(&shared) {
+            eprintln!("[cleanup] quarantine reconcile failed: {}", e.message);
+        }
         Ok(manager)
     }
 
@@ -396,6 +422,15 @@ impl CleanupManager {
         }
     }
 
+    pub(crate) fn mark_dev_stale(&self) {
+        if let Ok(mut st) = self.lock() {
+            st.config_epoch = st.config_epoch.wrapping_add(1);
+            if let Some(cur) = st.current.as_mut() {
+                cur.stale = true;
+            }
+        }
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, ManagerState>, AppError> {
         self.state
             .lock()
@@ -510,6 +545,11 @@ impl CleanupManager {
             keep_days: settings.keep_days,
             scan_concurrency: settings.scan_concurrency,
             plan_ttl_minutes: settings.plan_ttl_minutes,
+            large_file_threshold_mb: settings.large_file_threshold_mb,
+            duplicate_min_size_mb: settings.duplicate_min_size_mb,
+            quarantine_auto_purge_days: settings.quarantine_auto_purge_days,
+            app_extra_dirs: settings.app_extra_dirs,
+            smart_scope_json: settings.smart_scope_json,
             last_scan_at_ms: last_scan.as_ref().map(|(t, _)| *t),
             last_scan_state: last_scan.map(|(_, s)| s),
         })
@@ -649,17 +689,76 @@ impl CleanupManager {
             }
             settings.plan_ttl_minutes = v;
         }
+        let old_scope = settings.smart_scope_json.clone();
+        let old_extras = settings.app_extra_dirs.clone();
+        if let Some(v) = input.large_file_threshold_mb {
+            if !(1..=102400).contains(&v) {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "大文件阈值必须在 1–102400 MB 之间",
+                ));
+            }
+            settings.large_file_threshold_mb = v;
+        }
+        if let Some(v) = input.duplicate_min_size_mb {
+            if v > 102400 {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "重复文件最小大小必须在 0–102400 MB 之间",
+                ));
+            }
+            settings.duplicate_min_size_mb = v;
+        }
+        if let Some(v) = input.quarantine_auto_purge_days {
+            if v != 0 {
+                return Err(AppError::new(
+                    "INVALID_INPUT",
+                    "隔离区永不自动清空；清空必须由用户在隔离区页面明确确认",
+                ));
+            }
+            settings.quarantine_auto_purge_days = 0;
+        }
+        if let Some(dirs) = input.app_extra_dirs {
+            if dirs.len() > 50 {
+                return Err(AppError::new("INVALID_INPUT", "额外应用目录最多 50 个"));
+            }
+            let mut cleaned: Vec<String> = Vec::new();
+            for d in dirs {
+                let norm = normalize_absolute(Path::new(d.trim()))
+                    .map_err(|m| AppError::new("INVALID_INPUT", m))?;
+                let s = norm.to_string_lossy().into_owned();
+                if !cleaned.contains(&s) {
+                    cleaned.push(s);
+                }
+            }
+            settings.app_extra_dirs = cleaned;
+        }
+        if let Some(scope) = input.smart_scope_json {
+            if scope.len() > 2000 {
+                return Err(AppError::new("INVALID_INPUT", "智能清理范围参数过长"));
+            }
+            if !scope.is_empty() {
+                let parsed: muxlayer_cleanup::rules::SmartScope = serde_json::from_str(&scope)
+                    .map_err(|_| AppError::new("INVALID_INPUT", "智能清理范围参数无效"))?;
+                settings.smart_scope_json = serde_json::to_string(&parsed)
+                    .map_err(|e| AppError::internal(format!("序列化失败：{e}")))?;
+            }
+        }
         {
             let conn = self.conn()?;
             store::save_settings(&conn, &settings)?;
         }
-        if settings.keep_days != old_keep_days {
+        if settings.keep_days != old_keep_days
+            || settings.smart_scope_json != old_scope
+            || settings.app_extra_dirs != old_extras
+        {
             if let Ok(mut st) = self.lock() {
                 st.config_epoch = st.config_epoch.wrapping_add(1);
                 if let Some(cur) = st.current.as_mut() {
                     cur.stale = true;
                 }
             }
+            self.shared.bump_generation();
         }
         self.settings_view(settings)
     }
@@ -685,7 +784,7 @@ impl CleanupManager {
         note: Option<&str>,
     ) -> Result<ProtectionRule, AppError> {
         let mut st = self.lock()?;
-        if st.executing.is_some() {
+        if st.executing.is_some() || self.shared.op_running.load(Ordering::SeqCst) {
             return Err(AppError::new(
                 "CLEANUP_PLAN_ALREADY_STARTED",
                 "清理执行中，请等待完成后再修改保护规则",
@@ -697,12 +796,13 @@ impl CleanupManager {
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
+        self.shared.bump_generation();
         Ok(rule)
     }
 
     pub fn protections_remove(&self, id: &str) -> Result<(), AppError> {
         let mut st = self.lock()?;
-        if st.executing.is_some() {
+        if st.executing.is_some() || self.shared.op_running.load(Ordering::SeqCst) {
             return Err(AppError::new(
                 "CLEANUP_PLAN_ALREADY_STARTED",
                 "清理执行中，请等待完成后再修改保护规则",
@@ -714,6 +814,7 @@ impl CleanupManager {
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
+        self.shared.bump_generation();
         Ok(())
     }
 
@@ -1238,6 +1339,9 @@ impl CleanupManager {
                 "局部刷新进行中，请等待完成后再执行清理",
             ));
         }
+        // Cross-module single execution: file cleanup plans (R3–R6) share the
+        // same guard so two plans can never mutate files concurrently.
+        let op_guard = OpGuard::acquire(&self.shared)?;
         // Load live settings/protection rules while holding the same lock that
         // serializes protection/root mutations, so the execution policy cannot
         // miss a rule added just before confirmation.
@@ -1299,7 +1403,11 @@ impl CleanupManager {
         let plan = snapshot_plan;
         let plan_id_owned = plan_id.to_string();
         let manager = self.clone();
+        let shared_after = self.shared.clone();
         let started_ms = now_ms();
+        if let Ok(mut cancel_slot) = self.shared.op_cancel.lock() {
+            *cancel_slot = Some(cancel.clone());
+        }
         tauri::async_runtime::spawn_blocking(move || {
             manager.run_execute(
                 plan,
@@ -1309,6 +1417,11 @@ impl CleanupManager {
                 cancel,
                 started_ms,
             );
+            drop(op_guard);
+            if let Ok(mut cancel_slot) = shared_after.op_cancel.lock() {
+                *cancel_slot = None;
+            }
+            shared_after.bump_generation();
         });
         Ok(true)
     }

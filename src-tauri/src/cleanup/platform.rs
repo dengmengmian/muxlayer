@@ -1,8 +1,9 @@
 //! Minimal macOS platform helpers for Cleanup Center.
 //!
 //! Directory picker: main-thread `NSOpenPanel` (directory only, single pick)
-//! using existing objc2 bindings — no new plugin permissions, no unsafe code,
-//! no network. Reveal: `/usr/bin/open -R` without a shell.
+//! using existing objc2 bindings — no new plugin permissions, no network.
+//! Icon encoding uses one bounded objc2 call (see `app_icon_data_url`).
+//! Reveal: `/usr/bin/open -R` without a shell.
 
 use crate::errors::AppError;
 
@@ -66,4 +67,317 @@ pub fn reveal_in_finder(path: &std::path::Path) -> Result<(), AppError> {
 #[cfg(not(target_os = "macos"))]
 pub fn reveal_in_finder(_path: &std::path::Path) -> Result<(), AppError> {
     Err(AppError::new("INVALID_INPUT", "当前平台尚未实现访达定位"))
+}
+
+// ---------------------------------------------------------------------------
+// R3–R6 platform helpers (all read-only or user-visible navigation; none
+// require administrator privileges and none invoke privileged tools such as
+// `sfltool`).
+// ---------------------------------------------------------------------------
+
+use muxlayer_cleanup::app::RunningApp;
+
+/// Running GUI applications via NSWorkspace (no elevation, no prompts).
+/// Returns (apps, known). `known=false` means the platform query failed and
+/// callers must treat running state as unknown (never default-select).
+#[cfg(target_os = "macos")]
+pub fn running_apps() -> (Vec<RunningApp>, bool) {
+    use objc2_app_kit::NSWorkspace;
+    let ws = NSWorkspace::sharedWorkspace();
+    let list = ws.runningApplications();
+    let mut out = Vec::new();
+    let mut known = true;
+    for app in list.iter() {
+        let bundle_id = app.bundleIdentifier().map(|s| s.to_string());
+        let path = app
+            .bundleURL()
+            .and_then(|url| url.path())
+            .map(|p| p.to_string());
+        if bundle_id.is_none() && path.is_none() {
+            known = false;
+        }
+        out.push(RunningApp { bundle_id, path });
+    }
+    (out, known)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn running_apps() -> (Vec<RunningApp>, bool) {
+    (Vec::new(), false)
+}
+
+/// Last-used timestamp via Spotlight metadata (`mdls`). Optional metadata
+/// only: failures return None and are shown as unknown, never fabricated.
+pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
+    use std::ffi::OsString;
+    use std::time::Duration;
+    let args: Vec<OsString> = vec![
+        "-name".into(),
+        "kMDItemLastUsedDate".into(),
+        "-raw".into(),
+        path.as_os_str().to_os_string(),
+    ];
+    let env = vec![
+        (
+            OsString::from("PATH"),
+            OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"),
+        ),
+        (OsString::from("LC_ALL"), OsString::from("C")),
+    ];
+    let out = muxlayer_cleanup::proc::run_command(
+        std::ffi::OsStr::new("/usr/bin/mdls"),
+        &args,
+        None,
+        &env,
+        Duration::from_millis(1500),
+        4096,
+    );
+    if out.spawn_error.is_some() || !out.ok() {
+        return None;
+    }
+    let raw = out.stdout_lossy();
+    let t = raw.trim();
+    if t.is_empty() || t == "(null)" {
+        return None;
+    }
+    // Format: "2026-12-21 06:34:23 +0000"
+    let parsed = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S %z").ok()?;
+    Some(parsed.and_utc().timestamp_millis())
+}
+
+/// Installed package receipts (used only for install-source identification;
+/// deletion of receipts is never attempted — that would require admin).
+pub fn pkg_receipts() -> Vec<String> {
+    use std::ffi::OsString;
+    use std::time::Duration;
+    let env = vec![
+        (
+            OsString::from("PATH"),
+            OsString::from("/usr/sbin:/usr/bin:/sbin:/bin"),
+        ),
+        (OsString::from("LC_ALL"), OsString::from("C")),
+    ];
+    let out = muxlayer_cleanup::proc::run_command(
+        std::ffi::OsStr::new("/usr/sbin/pkgutil"),
+        &[OsString::from("--pkgs")],
+        None,
+        &env,
+        Duration::from_millis(2500),
+        512 * 1024,
+    );
+    if out.spawn_error.is_some() || !out.ok() {
+        return Vec::new();
+    }
+    out.stdout_lossy()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .take(4000)
+        .collect()
+}
+
+/// Homebrew Caskroom directories to check (existence only; never executed).
+pub fn caskroom_dirs() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for d in ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"] {
+        let p = std::path::PathBuf::from(d);
+        if p.is_dir() {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Current user uid (for launchctl gui domain).
+pub fn current_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        rustix_uid()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+fn rustix_uid() -> u32 {
+    // Cached real uid of the process; avoids spawning `id -u` on every
+    // overview/status poll.
+    use std::sync::OnceLock;
+    static UID: OnceLock<u32> = OnceLock::new();
+    *UID.get_or_init(|| unsafe { libc::getuid() })
+}
+
+/// `launchctl list` for the current user's GUI domain (read-only, no prompt).
+pub fn launchctl_list_gui() -> (std::collections::HashMap<String, Option<i64>>, bool) {
+    use std::ffi::OsString;
+    use std::time::Duration;
+    let out = muxlayer_cleanup::proc::run_command(
+        std::ffi::OsStr::new("/bin/launchctl"),
+        &[OsString::from("list")],
+        None,
+        &[
+            (
+                OsString::from("PATH"),
+                OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
+            ),
+            (OsString::from("LC_ALL"), OsString::from("C")),
+        ],
+        Duration::from_millis(2500),
+        2 * 1024 * 1024,
+    );
+    if out.spawn_error.is_some() || !out.ok() {
+        return (std::collections::HashMap::new(), false);
+    }
+    (
+        muxlayer_cleanup::startup::parse_launchctl_list(&out.stdout_lossy()),
+        true,
+    )
+}
+
+/// Probe one system-domain daemon label via `launchctl print system/<label>`.
+/// Returns Some(pid option) when launchd answered, None when unknown.
+pub fn launchctl_print_system(label: &str) -> Option<Option<i64>> {
+    use std::ffi::OsString;
+    use std::time::Duration;
+    if label.is_empty() || label.contains('/') || label.len() > 200 {
+        return None;
+    }
+    let out = muxlayer_cleanup::proc::run_command(
+        std::ffi::OsStr::new("/bin/launchctl"),
+        &[
+            OsString::from("print"),
+            OsString::from(format!("system/{label}")),
+        ],
+        None,
+        &[
+            (
+                OsString::from("PATH"),
+                OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
+            ),
+            (OsString::from("LC_ALL"), OsString::from("C")),
+        ],
+        Duration::from_millis(1200),
+        64 * 1024,
+    );
+    if out.spawn_error.is_some() || !out.ok() {
+        return None;
+    }
+    let text = out.stdout_lossy();
+    let (_state, pid) = muxlayer_cleanup::startup::parse_launchctl_print(&text)?;
+    Some(pid)
+}
+
+/// Open a file or folder with its default application (user-visible action).
+pub fn open_path(path: &std::path::Path) -> Result<(), AppError> {
+    if !path.is_absolute() {
+        return Err(AppError::new("INVALID_INPUT", "路径必须是绝对路径"));
+    }
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()
+        .map_err(|e| AppError::internal(format!("无法打开：{e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::internal("系统未能打开该路径"))
+    }
+}
+
+/// Open macOS System Settings › General › Login Items & Extensions.
+pub fn open_login_items_settings(uid: u32) -> Result<(), AppError> {
+    let url = muxlayer_cleanup::startup::login_items_settings_url(uid);
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(&url)
+        .status()
+        .map_err(|e| AppError::internal(format!("无法打开系统设置：{e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::internal("系统未能打开登录项设置"))
+    }
+}
+
+/// QuickLook preview (read-only, user-initiated).
+pub fn quicklook_preview(path: &std::path::Path) -> Result<(), AppError> {
+    if !path.is_absolute() {
+        return Err(AppError::new("INVALID_INPUT", "路径必须是绝对路径"));
+    }
+    let status = std::process::Command::new("/usr/bin/qlmanage")
+        .arg("-p")
+        .arg(path)
+        .status()
+        .map_err(|e| AppError::internal(format!("无法打开快速预览：{e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::internal("系统未能打开快速预览"))
+    }
+}
+
+/// Application icon as a PNG data URL (best-effort; None falls back to a
+/// letter placeholder in the UI). No file contents are uploaded anywhere.
+#[cfg(target_os = "macos")]
+pub fn app_icon_data_url(path: &std::path::Path) -> Option<String> {
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSWorkspace,
+    };
+    use objc2_foundation::{NSDictionary, NSString};
+    let ws = NSWorkspace::sharedWorkspace();
+    let ns_path = NSString::from_str(&path.to_string_lossy());
+    let icon = ws.iconForFile(&ns_path);
+    let tiff = icon.TIFFRepresentation()?;
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+    let props: objc2::rc::Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> =
+        NSDictionary::new();
+    let png =
+        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)? };
+    let bytes = png.to_vec();
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    use base64::Engine;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn app_icon_data_url(_path: &std::path::Path) -> Option<String> {
+    None
+}
+
+/// System OS version string for diagnostics (read-only `sw_vers`).
+pub fn os_version() -> Option<String> {
+    use std::sync::OnceLock;
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            use std::ffi::OsString;
+            use std::time::Duration;
+            let out = muxlayer_cleanup::proc::run_command(
+                std::ffi::OsStr::new("/usr/bin/sw_vers"),
+                &[OsString::from("-productVersion")],
+                None,
+                &[
+                    (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+                    (OsString::from("LC_ALL"), OsString::from("C")),
+                ],
+                Duration::from_millis(1000),
+                128,
+            );
+            if out.spawn_error.is_some() || !out.ok() {
+                return None;
+            }
+            let v = out.stdout_lossy().trim().to_string();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        })
+        .clone()
 }

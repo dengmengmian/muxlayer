@@ -21,6 +21,16 @@ pub struct CleanupSettings {
     pub keep_days: u32,
     pub scan_concurrency: u32,
     pub plan_ttl_minutes: u32,
+    /// R5-B: large file scan threshold (MiB, 1–102400).
+    pub large_file_threshold_mb: u32,
+    /// R5-C: duplicate file minimum size (MiB, 0–102400; 0 still excludes empty files).
+    pub duplicate_min_size_mb: u32,
+    /// R3–R6: 0 = quarantine is never auto-purged (default; no silent deletion).
+    pub quarantine_auto_purge_days: u32,
+    /// R3: extra application directories chosen by the user.
+    pub app_extra_dirs: Vec<String>,
+    /// R4: smart cleanup category toggles (JSON).
+    pub smart_scope_json: String,
 }
 
 impl Default for CleanupSettings {
@@ -30,6 +40,11 @@ impl Default for CleanupSettings {
             keep_days: 7,
             scan_concurrency: 2,
             plan_ttl_minutes: 10,
+            large_file_threshold_mb: 500,
+            duplicate_min_size_mb: 4,
+            quarantine_auto_purge_days: 0,
+            app_extra_dirs: Vec::new(),
+            smart_scope_json: String::new(),
         }
     }
 }
@@ -47,6 +62,7 @@ pub struct HistorySummary {
     pub items_skipped: u32,
     pub items_failed: u32,
     pub freed_bytes: u64,
+    pub quarantined_bytes: u64,
     pub skipped_bytes: u64,
     pub failed_bytes: u64,
     pub observed_volume_delta_bytes: Option<i64>,
@@ -64,8 +80,11 @@ pub struct HistoryItemView {
     pub path: String,
     pub status: String,
     pub freed_bytes: u64,
+    pub quarantined_bytes: u64,
     pub planned_bytes: u64,
     pub files_deleted: u64,
+    pub action: Option<String>,
+    pub source: Option<String>,
     pub reason_code: Option<String>,
     pub reason: Option<String>,
 }
@@ -131,6 +150,37 @@ pub fn load_settings(conn: &Connection) -> Result<CleanupSettings, AppError> {
             }
         }
     }
+    if let Some(raw) = setting_get(conn, "large_file_threshold_mb")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            if (1..=102400).contains(&value) {
+                settings.large_file_threshold_mb = value;
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "duplicate_min_size_mb")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            if value <= 102400 {
+                settings.duplicate_min_size_mb = value;
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "quarantine_auto_purge_days")? {
+        if let Ok(value) = raw.parse::<u32>() {
+            // Quarantine is never auto-purged; any legacy non-zero value is
+            // ignored and treated as "never" so nothing is silently deleted.
+            if value == 0 {
+                settings.quarantine_auto_purge_days = 0;
+            }
+        }
+    }
+    if let Some(raw) = setting_get(conn, "app_extra_dirs")? {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+            settings.app_extra_dirs = list.into_iter().take(50).collect();
+        }
+    }
+    if let Some(raw) = setting_get(conn, "smart_scope")? {
+        settings.smart_scope_json = raw;
+    }
     Ok(settings)
 }
 
@@ -141,6 +191,9 @@ pub fn save_dev_roots(conn: &Connection, roots: &[String]) -> Result<(), AppErro
 }
 
 pub fn save_settings(conn: &Connection, settings: &CleanupSettings) -> Result<(), AppError> {
+    let roots = serde_json::to_string(&settings.dev_roots)
+        .map_err(|e| AppError::internal(format!("无法序列化开发目录: {e}")))?;
+    setting_set(conn, "dev_roots", &roots)?;
     setting_set(conn, "keep_days", &settings.keep_days.to_string())?;
     setting_set(
         conn,
@@ -152,6 +205,27 @@ pub fn save_settings(conn: &Connection, settings: &CleanupSettings) -> Result<()
         "plan_ttl_minutes",
         &settings.plan_ttl_minutes.to_string(),
     )?;
+    setting_set(
+        conn,
+        "large_file_threshold_mb",
+        &settings.large_file_threshold_mb.to_string(),
+    )?;
+    setting_set(
+        conn,
+        "duplicate_min_size_mb",
+        &settings.duplicate_min_size_mb.to_string(),
+    )?;
+    setting_set(
+        conn,
+        "quarantine_auto_purge_days",
+        &settings.quarantine_auto_purge_days.to_string(),
+    )?;
+    let extras = serde_json::to_string(&settings.app_extra_dirs)
+        .map_err(|e| AppError::internal(format!("无法序列化应用目录: {e}")))?;
+    setting_set(conn, "app_extra_dirs", &extras)?;
+    if !settings.smart_scope_json.is_empty() {
+        setting_set(conn, "smart_scope", &settings.smart_scope_json)?;
+    }
     Ok(())
 }
 
@@ -184,10 +258,10 @@ fn validate_protection(
     note: Option<&str>,
 ) -> Result<(String, String, Option<String>), AppError> {
     let kind = kind.trim();
-    if !matches!(kind, "path" | "pattern" | "exclude") {
+    if !matches!(kind, "path" | "pattern" | "exclude" | "app") {
         return Err(AppError::new(
             "INVALID_INPUT",
-            "规则类型必须是路径、模式或排除路径",
+            "规则类型必须是路径、模式、排除路径或应用 Bundle ID",
         ));
     }
     let value = value.trim();
@@ -678,6 +752,7 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistorySummary> {
     let skipped: i64 = row.get(10)?;
     let failed: i64 = row.get(11)?;
     let hardlink: i64 = row.get(13)?;
+    let quarantined: i64 = row.get(15)?;
     Ok(HistorySummary {
         id: row.get(0)?,
         kind: row.get(1)?,
@@ -689,6 +764,7 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistorySummary> {
         items_skipped: row.get::<_, i64>(5)?.max(0) as u32,
         items_failed: row.get::<_, i64>(6)?.max(0) as u32,
         freed_bytes: freed.max(0) as u64,
+        quarantined_bytes: quarantined.max(0) as u64,
         skipped_bytes: skipped.max(0) as u64,
         failed_bytes: failed.max(0) as u64,
         observed_volume_delta_bytes: row.get(12)?,
@@ -699,7 +775,7 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistorySummary> {
 
 const SUMMARY_COLS: &str = "id, kind, status, items_total, items_completed, items_skipped, items_failed, \
     started_at, finished_at, freed_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes, \
-    hardlink_shared_bytes, summary";
+    hardlink_shared_bytes, summary, quarantined_bytes";
 
 pub fn list_history(conn: &Connection, limit: u32) -> Result<Vec<HistorySummary>, AppError> {
     let limit = limit.clamp(1, 200) as i64;
@@ -733,7 +809,8 @@ pub fn history_detail(conn: &Connection, id: &str) -> Result<Option<HistoryDetai
     let mut stmt = conn
         .prepare(
             "SELECT seq, candidate_id, project_name, profile_label, path, status,
-                    freed_bytes, planned_bytes, files_deleted, reason_code, reason
+                    freed_bytes, planned_bytes, files_deleted, reason_code, reason,
+                    quarantined_bytes, action, source
              FROM cleanup_history_items WHERE history_id = ?1 ORDER BY seq ASC",
         )
         .map_err(AppError::database)?;
@@ -743,6 +820,7 @@ pub fn history_detail(conn: &Connection, id: &str) -> Result<Option<HistoryDetai
             let freed: i64 = row.get(6)?;
             let planned: i64 = row.get(7)?;
             let deleted: i64 = row.get(8)?;
+            let quarantined: i64 = row.get(11)?;
             Ok(HistoryItemView {
                 seq: seq.max(0) as u32,
                 candidate_id: row.get(1)?,
@@ -751,8 +829,11 @@ pub fn history_detail(conn: &Connection, id: &str) -> Result<Option<HistoryDetai
                 path: row.get(4)?,
                 status: row.get(5)?,
                 freed_bytes: freed.max(0) as u64,
+                quarantined_bytes: quarantined.max(0) as u64,
                 planned_bytes: planned.max(0) as u64,
                 files_deleted: deleted.max(0) as u64,
+                action: row.get(12)?,
+                source: row.get(13)?,
                 reason_code: row.get(9)?,
                 reason: row.get(10)?,
             })
@@ -827,6 +908,456 @@ pub fn load_scan_snapshot(conn: &Connection) -> Result<Option<StoredScanSnapshot
     )
     .optional()
     .map_err(AppError::database)
+}
+
+// ===========================================================================
+// R3–Final: quarantine journal and generic file-plan history
+// ===========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarantineEntry {
+    pub entry_id: String,
+    pub plan_id: String,
+    pub item_id: String,
+    /// file | dir
+    pub kind: String,
+    pub source: String,
+    pub title: String,
+    pub category: String,
+    pub rule_id: String,
+    pub risk: String,
+    pub reason: String,
+    pub original_path: String,
+    pub quarantine_path: String,
+    pub dev: i64,
+    pub ino: i64,
+    pub bytes: i64,
+    pub logical_bytes: i64,
+    pub files: i64,
+    /// moving | quarantined | restored | purged | failed | recovery_required
+    pub state: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub restored_at: Option<String>,
+    pub purged_at: Option<String>,
+    pub lossy: bool,
+}
+
+const QUARANTINE_COLS: &str =
+    "entry_id, plan_id, item_id, kind, source, title, category, rule_id, \
+    risk, reason, original_path, quarantine_path, dev, ino, bytes, logical_bytes, files, state, \
+    error, created_at, restored_at, purged_at, lossy";
+
+fn row_to_quarantine(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuarantineEntry> {
+    Ok(QuarantineEntry {
+        entry_id: row.get(0)?,
+        plan_id: row.get(1)?,
+        item_id: row.get(2)?,
+        kind: row.get(3)?,
+        source: row.get(4)?,
+        title: row.get(5)?,
+        category: row.get(6)?,
+        rule_id: row.get(7)?,
+        risk: row.get(8)?,
+        reason: row.get(9)?,
+        original_path: row.get(10)?,
+        quarantine_path: row.get(11)?,
+        dev: row.get(12)?,
+        ino: row.get(13)?,
+        bytes: row.get(14)?,
+        logical_bytes: row.get(15)?,
+        files: row.get(16)?,
+        state: row.get(17)?,
+        error: row.get(18)?,
+        created_at: row.get(19)?,
+        restored_at: row.get(20)?,
+        purged_at: row.get(21)?,
+        lossy: row.get::<_, i64>(22)? != 0,
+    })
+}
+
+pub fn insert_quarantine(conn: &Connection, e: &QuarantineEntry) -> Result<(), AppError> {
+    conn.execute(
+        &format!(
+            "INSERT INTO cleanup_quarantine ({QUARANTINE_COLS})
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"
+        ),
+        params![
+            e.entry_id,
+            e.plan_id,
+            e.item_id,
+            e.kind,
+            e.source,
+            e.title,
+            e.category,
+            e.rule_id,
+            e.risk,
+            e.reason,
+            e.original_path,
+            e.quarantine_path,
+            e.dev,
+            e.ino,
+            e.bytes,
+            e.logical_bytes,
+            e.files,
+            e.state,
+            e.error,
+            e.created_at,
+            e.restored_at,
+            e.purged_at,
+            if e.lossy { 1 } else { 0 }
+        ],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn quarantine_mark_quarantined(
+    conn: &Connection,
+    entry_id: &str,
+    quarantine_path: &str,
+    dev: i64,
+    ino: i64,
+    bytes: i64,
+    logical_bytes: i64,
+    files: i64,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_quarantine SET state = 'quarantined', quarantine_path = ?2, dev = ?3,
+             ino = ?4, bytes = ?5, logical_bytes = ?6, files = ?7, error = NULL
+         WHERE entry_id = ?1",
+        params![
+            entry_id,
+            quarantine_path,
+            dev,
+            ino,
+            bytes,
+            logical_bytes,
+            files
+        ],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn quarantine_mark_state(
+    conn: &Connection,
+    entry_id: &str,
+    state: &str,
+    error: Option<&str>,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_quarantine SET state = ?2, error = ?3 WHERE entry_id = ?1",
+        params![entry_id, state, error],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn quarantine_mark_restored(
+    conn: &Connection,
+    entry_id: &str,
+    at: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_quarantine SET state = 'restored', restored_at = ?2, error = NULL WHERE entry_id = ?1",
+        params![entry_id, at],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn quarantine_mark_purged(conn: &Connection, entry_id: &str, at: &str) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_quarantine SET state = 'purged', purged_at = ?2, error = NULL WHERE entry_id = ?1",
+        params![entry_id, at],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn quarantine_get(
+    conn: &Connection,
+    entry_id: &str,
+) -> Result<Option<QuarantineEntry>, AppError> {
+    conn.query_row(
+        &format!("SELECT {QUARANTINE_COLS} FROM cleanup_quarantine WHERE entry_id = ?1"),
+        [entry_id],
+        row_to_quarantine,
+    )
+    .optional()
+    .map_err(AppError::database)
+}
+
+pub fn quarantine_list(conn: &Connection, limit: u32) -> Result<Vec<QuarantineEntry>, AppError> {
+    let limit = limit.clamp(1, 1000) as i64;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {QUARANTINE_COLS} FROM cleanup_quarantine ORDER BY created_at DESC, entry_id ASC LIMIT ?1"
+        ))
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([limit], row_to_quarantine)
+        .map_err(AppError::database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(AppError::database)?);
+    }
+    Ok(out)
+}
+
+/// Every quarantine record (no cap). Used by startup reconciliation so old
+/// in-flight rows beyond the UI page size are never stranded.
+pub fn quarantine_list_all(conn: &Connection) -> Result<Vec<QuarantineEntry>, AppError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {QUARANTINE_COLS} FROM cleanup_quarantine ORDER BY created_at DESC, entry_id ASC"
+        ))
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([], row_to_quarantine)
+        .map_err(AppError::database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(AppError::database)?);
+    }
+    Ok(out)
+}
+
+/// Total number of quarantine records (including restored/purged history).
+pub fn quarantine_count(conn: &Connection) -> Result<u32, AppError> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cleanup_quarantine", [], |r| r.get(0))
+        .map_err(AppError::database)?;
+    Ok(count.max(0) as u32)
+}
+
+/// One page of quarantine records ordered newest-first.
+pub fn quarantine_list_page(
+    conn: &Connection,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<QuarantineEntry>, AppError> {
+    let limit = limit.clamp(1, 500) as i64;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {QUARANTINE_COLS} FROM cleanup_quarantine ORDER BY created_at DESC, entry_id ASC LIMIT ?1 OFFSET ?2"
+        ))
+        .map_err(AppError::database)?;
+    let rows = stmt
+        .query_map([limit, offset as i64], row_to_quarantine)
+        .map_err(AppError::database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(AppError::database)?);
+    }
+    Ok(out)
+}
+
+/// Active quarantine footprint: everything still occupying disk (quarantined,
+/// in-flight moving or recovery_required).
+pub fn quarantine_usage(conn: &Connection) -> Result<(u32, u64), AppError> {
+    let row: (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM cleanup_quarantine
+             WHERE state IN ('quarantined', 'moving', 'recovery_required')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(AppError::database)?;
+    Ok((row.0.max(0) as u32, row.1.max(0) as u64))
+}
+
+#[derive(Debug, Clone)]
+pub struct FileHistoryItemInput {
+    pub item_id: String,
+    pub title: String,
+    pub source: String,
+    pub action: String,
+    pub path: String,
+    pub planned_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileHistoryOutcome {
+    pub status: &'static str,
+    pub freed_bytes: u64,
+    pub quarantined_bytes: u64,
+    pub files_deleted: u64,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub fn insert_file_history_running(
+    conn: &Connection,
+    id: &str,
+    kind: &str,
+    started_at: &str,
+    items: &[FileHistoryItemInput],
+) -> Result<(), AppError> {
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    tx.execute(
+        "INSERT INTO cleanup_history
+            (id, kind, status, items_total, items_completed, items_skipped, items_failed,
+             freed_bytes, quarantined_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes,
+             hardlink_shared_bytes, started_at, finished_at, summary)
+         VALUES (?1, ?2, 'Running', ?3, 0, 0, 0, 0, 0, 0, 0, NULL, 0, ?4, NULL, NULL)",
+        params![id, kind, items.len() as i64, started_at],
+    )
+    .map_err(AppError::database)?;
+    for (seq, item) in items.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO cleanup_history_items
+                (history_id, seq, candidate_id, project_name, profile_label, path, status,
+                 freed_bytes, planned_bytes, files_deleted, quarantined_bytes, action, source,
+                 reason_code, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'Pending', 0, ?7, 0, 0, ?8, ?9, NULL, NULL)",
+            params![
+                id,
+                seq as i64,
+                item.item_id,
+                item.title,
+                item.action,
+                item.path,
+                item.planned_bytes as i64,
+                item.action,
+                item.source
+            ],
+        )
+        .map_err(AppError::database)?;
+    }
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn mark_file_history_item_running(
+    conn: &Connection,
+    history_id: &str,
+    seq: usize,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_history_items SET status = 'Running' WHERE history_id = ?1 AND seq = ?2 AND status = 'Pending'",
+        params![history_id, seq as i64],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+pub fn update_file_history_item(
+    conn: &Connection,
+    history_id: &str,
+    seq: usize,
+    outcome: &FileHistoryOutcome,
+) -> Result<(), AppError> {
+    let changed = conn
+        .execute(
+            "UPDATE cleanup_history_items SET
+                status = ?3, freed_bytes = ?4, quarantined_bytes = ?5, files_deleted = ?6,
+                reason_code = ?7, reason = ?8
+             WHERE history_id = ?1 AND seq = ?2",
+            params![
+                history_id,
+                seq as i64,
+                outcome.status,
+                outcome.freed_bytes as i64,
+                outcome.quarantined_bytes as i64,
+                outcome.files_deleted as i64,
+                outcome.reason_code,
+                outcome.reason,
+            ],
+        )
+        .map_err(AppError::database)?;
+    if changed == 0 {
+        return Err(AppError::internal(format!(
+            "历史明细缺失：{} #{}",
+            history_id, seq
+        )));
+    }
+    Ok(())
+}
+
+/// Recompute counters from items and finalize a generic file-plan history row.
+pub fn finish_file_history(
+    conn: &Connection,
+    id: &str,
+    status: &str,
+    finished_at: &str,
+    observed_delta: Option<i64>,
+    summary: Option<&str>,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE cleanup_history SET
+            status = ?2,
+            items_completed = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('completed', 'partially_completed')),
+            items_skipped = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')),
+            items_failed = (SELECT COUNT(*) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('failed', 'interrupted')),
+            freed_bytes = COALESCE((SELECT SUM(i.freed_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id), 0),
+            quarantined_bytes = COALESCE((SELECT SUM(i.quarantined_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id), 0),
+            skipped_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')), 0),
+            failed_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id
+                  AND LOWER(i.status) IN ('failed', 'interrupted')), 0),
+            observed_volume_delta_bytes = ?3,
+            finished_at = ?4,
+            summary = ?5
+         WHERE id = ?1",
+        params![id, status, observed_delta, finished_at, summary],
+    )
+    .map_err(AppError::database)?;
+    Ok(())
+}
+
+/// Single-item history row used for explicit restore attempts.
+pub fn insert_restore_history(
+    conn: &Connection,
+    id: &str,
+    status: &str,
+    path: &str,
+    title: &str,
+    reason_code: Option<&str>,
+    reason: Option<&str>,
+    summary: Option<&str>,
+    at: &str,
+) -> Result<(), AppError> {
+    let tx = crate::storage::db::begin_write(conn).map_err(AppError::database)?;
+    let completed = if status == "Completed" { 1 } else { 0 };
+    let failed = if matches!(status, "Failed" | "RecoveryRequired") {
+        1
+    } else {
+        0
+    };
+    let skipped = if status == "Skipped" { 1 } else { 0 };
+    tx.execute(
+        "INSERT INTO cleanup_history
+            (id, kind, status, items_total, items_completed, items_skipped, items_failed,
+             freed_bytes, quarantined_bytes, skipped_bytes, failed_bytes, observed_volume_delta_bytes,
+             hardlink_shared_bytes, started_at, finished_at, summary)
+         VALUES (?1, 'restore', ?2, 1, ?3, ?4, ?5, 0, 0, 0, 0, NULL, 0, ?6, ?6, ?7)",
+        params![id, status, completed, skipped, failed, at, summary],
+    )
+    .map_err(AppError::database)?;
+    tx.execute(
+        "INSERT INTO cleanup_history_items
+            (history_id, seq, candidate_id, project_name, profile_label, path, status,
+             freed_bytes, planned_bytes, files_deleted, quarantined_bytes, action, source,
+             reason_code, reason)
+         VALUES (?1, 0, 'restore', ?2, 'restore', ?3, ?4, 0, 0, 0, 0, 'restore', 'quarantine', ?5, ?6)",
+        params![id, title, path, status, reason_code, reason],
+    )
+    .map_err(AppError::database)?;
+    tx.commit().map_err(AppError::database)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1087,6 +1618,11 @@ mod tests {
             keep_days: 0,
             scan_concurrency: 4,
             plan_ttl_minutes: 30,
+            large_file_threshold_mb: 256,
+            duplicate_min_size_mb: 8,
+            quarantine_auto_purge_days: 0,
+            app_extra_dirs: vec!["/tmp/extra-apps".into()],
+            smart_scope_json: "{\"temp\":false}".into(),
         };
         save_settings(&conn, &next).unwrap();
         let loaded = load_settings(&conn).unwrap();

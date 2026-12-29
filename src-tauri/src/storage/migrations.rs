@@ -255,6 +255,21 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
     add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
     // Cleanup Center 的增量表（additive，不改既有表 / 不 bump user_version）。
     conn.execute_batch(CLEANUP_CENTER_DDL)?;
+    // R3–Final 追加列：隔离区占用与通用文件计划历史（旧行取默认值）。
+    add_column_if_missing(
+        conn,
+        "cleanup_history",
+        "quarantined_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        conn,
+        "cleanup_history_items",
+        "quarantined_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(conn, "cleanup_history_items", "action", "TEXT")?;
+    add_column_if_missing(conn, "cleanup_history_items", "source", "TEXT")?;
     Ok(())
 }
 
@@ -283,6 +298,7 @@ CREATE TABLE IF NOT EXISTS cleanup_history (
     items_skipped INTEGER NOT NULL,
     items_failed INTEGER NOT NULL,
     freed_bytes INTEGER NOT NULL,
+    quarantined_bytes INTEGER NOT NULL DEFAULT 0,
     skipped_bytes INTEGER NOT NULL,
     failed_bytes INTEGER NOT NULL,
     observed_volume_delta_bytes INTEGER,
@@ -312,10 +328,39 @@ CREATE TABLE IF NOT EXISTS cleanup_history_items (
     freed_bytes INTEGER NOT NULL DEFAULT 0,
     planned_bytes INTEGER NOT NULL DEFAULT 0,
     files_deleted INTEGER NOT NULL DEFAULT 0,
+    quarantined_bytes INTEGER NOT NULL DEFAULT 0,
+    action TEXT,
+    source TEXT,
     reason_code TEXT,
     reason TEXT,
     PRIMARY KEY (history_id, seq)
 );
+CREATE TABLE IF NOT EXISTS cleanup_quarantine (
+    entry_id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    rule_id TEXT NOT NULL DEFAULT '',
+    risk TEXT NOT NULL DEFAULT 'medium',
+    reason TEXT NOT NULL DEFAULT '',
+    original_path TEXT NOT NULL,
+    quarantine_path TEXT NOT NULL,
+    dev INTEGER NOT NULL,
+    ino INTEGER NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    logical_bytes INTEGER NOT NULL DEFAULT 0,
+    files INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    restored_at TEXT,
+    purged_at TEXT,
+    lossy INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cleanup_quarantine_state ON cleanup_quarantine(state, created_at);
 ";
 
 /// 不 bump 版本的纯新增列,每次启动幂等补齐(见 CURRENT_SCHEMA_VERSION 注释)。
