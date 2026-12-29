@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::platform::meta_mtime_ms;
 use crate::protection::ProtectionPolicy;
+use crate::snapshot::{
+    ScanCounters, ScanCoverage, ScanSnapshot, DIR_HAS_GIT, DIR_LARGE_SKIP, FILE_DATALESS,
+};
 use crate::util::{fnv1a_hex, now_ms};
 
 pub const MAX_LARGE_CANDIDATES: usize = 50_000;
@@ -82,6 +85,12 @@ pub struct LargeErrorCounts {
     pub other: u64,
     pub skipped_mounts: u64,
     pub skipped_dirs: u64,
+    #[serde(default)]
+    pub skipped_special_paths: u64,
+    #[serde(default)]
+    pub skipped_cloud_placeholders: u64,
+    #[serde(default)]
+    pub hardlink_aliases: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +111,10 @@ pub struct LargeScanResult {
     pub errors: LargeErrorCounts,
     pub warnings: Vec<String>,
     pub invalid_roots: Vec<String>,
+    #[serde(default)]
+    pub coverage: Option<ScanCoverage>,
+    #[serde(default)]
+    pub counters: ScanCounters,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -313,6 +326,7 @@ fn classify_large(
     home: Option<&Path>,
     in_repo: bool,
     policy: &ProtectionPolicy,
+    dataless: bool,
 ) -> FileClass {
     let mut protected_reasons: Vec<String> = Vec::new();
     let mut warning_tags: Vec<String> = Vec::new();
@@ -359,6 +373,9 @@ fn classify_large(
     if INSTALLER_EXT.contains(&ext.as_str()) {
         warning_tags.push("installer".to_string());
     }
+    if dataless {
+        protected_reasons.push("云端占位文件（未下载）".to_string());
+    }
     let mut seen = std::collections::HashSet::new();
     protected_reasons.retain(|r| seen.insert(r.clone()));
     FileClass {
@@ -378,12 +395,8 @@ pub fn scan_large_files(
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(LargeProgress),
 ) -> LargeScanResult {
-    let started = std::time::Instant::now();
-    let started_ms = now_ms();
-    let mut errors = LargeErrorCounts::default();
-    let mut warnings: Vec<String> = Vec::new();
-    let mut invalid_roots: Vec<String> = Vec::new();
     let mut roots: Vec<PathBuf> = Vec::new();
+    let mut invalid_roots: Vec<String> = Vec::new();
     for r in &opts.roots {
         match validate_root(Path::new(r)) {
             Ok(p) => {
@@ -391,18 +404,67 @@ pub fn scan_large_files(
                     roots.push(p);
                 }
             }
-            Err(msg) => {
-                invalid_roots.push(format!("{r}: {msg}"));
-            }
+            Err(msg) => invalid_roots.push(format!("{r}: {msg}")),
         }
     }
+    scan_large_inner(opts, &roots, invalid_roots, home, policy, cancel, progress)
+}
+
+/// Scan resolved scope roots (already validated by `scope::resolve_scope`,
+/// e.g. Entire Mac root `/`). No legacy root-prefix ban is applied; module
+/// policy still protects system/database/VM/cloud content from selection.
+pub fn scan_large_resolved_roots(
+    roots: &[String],
+    min_size_bytes: u64,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(LargeProgress),
+) -> LargeScanResult {
+    let opts = LargeScanOptions {
+        roots: roots.to_vec(),
+        min_size_bytes,
+        max_size_bytes: None,
+        limit: 2000,
+        include_protected: true,
+    };
+    let parsed: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let mut invalid = Vec::new();
+    for (raw, p) in roots.iter().zip(parsed.iter()) {
+        if p.to_str().is_none() {
+            invalid.push(format!("{raw}: non_utf8"));
+        }
+    }
+    let valid: Vec<PathBuf> = parsed
+        .into_iter()
+        .filter(|p| p.to_str().is_some() && p.is_dir())
+        .collect();
+    scan_large_inner(&opts, &valid, invalid, home, policy, cancel, progress)
+}
+
+fn scan_large_inner(
+    opts: &LargeScanOptions,
+    roots: &[PathBuf],
+    invalid_roots: Vec<String>,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(LargeProgress),
+) -> LargeScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let mut errors = LargeErrorCounts::default();
+    let mut warnings: Vec<String> = Vec::new();
     let mut files: Vec<LargeFile> = Vec::new();
     let mut scanned_files = 0u64;
     let mut total_found = 0u32;
     let mut truncated = false;
     let mut cancelled = false;
+    let mut dirs_enumerated = 0u64;
+    let mut metadata_lookups = 0u64;
+    let mut dedup_inodes: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
     let mut root_devs: Vec<u64> = Vec::new();
-    for r in &roots {
+    for r in roots {
         if let Ok(m) = fs::symlink_metadata(r) {
             root_devs.push(m.dev());
         }
@@ -419,7 +481,10 @@ pub fn scan_large_files(
                 break 'roots;
             }
             let rd = match fs::read_dir(&dir) {
-                Ok(rd) => rd,
+                Ok(rd) => {
+                    dirs_enumerated += 1;
+                    rd
+                }
                 Err(e) => {
                     match e.kind() {
                         std::io::ErrorKind::PermissionDenied => errors.permission_denied += 1,
@@ -441,6 +506,7 @@ pub fn scan_large_files(
                 };
                 let p = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
+                metadata_lookups += 1;
                 match fs::symlink_metadata(&p) {
                     Ok(meta) => entries.push((p, name, meta)),
                     Err(e) => {
@@ -455,7 +521,7 @@ pub fn scan_large_files(
             if cancelled {
                 break 'roots;
             }
-            let mut has_git = false;
+            let mut has_git = in_repo;
             if dir != *root {
                 has_git = in_repo;
             }
@@ -467,6 +533,9 @@ pub fn scan_large_files(
                     cancelled = true;
                     break 'roots;
                 }
+                if policy.is_excluded(&path) {
+                    continue;
+                }
                 let ft = meta.file_type();
                 if ft.is_symlink() {
                     continue;
@@ -474,6 +543,16 @@ pub fn scan_large_files(
                 if ft.is_dir() {
                     if meta.dev() != root_dev {
                         errors.skipped_mounts += 1;
+                        continue;
+                    }
+                    if crate::scope::is_pseudo_scan_path(&path)
+                        || crate::scope::is_system_metadata_dir(&name)
+                    {
+                        errors.skipped_mounts += 1;
+                        continue;
+                    }
+                    if path.to_str().is_none() {
+                        errors.skipped_special_paths += 1;
                         continue;
                     }
                     if name.starts_with('.') {
@@ -539,10 +618,19 @@ pub fn scan_large_files(
                         continue;
                     }
                 }
-                if policy.is_excluded(&path) {
+                if path.to_str().is_none() {
+                    errors.skipped_special_paths += 1;
                     continue;
                 }
-                let class = classify_large(&path, &name, home, has_git, policy);
+                let dataless = meta.is_dataless();
+                if dataless {
+                    errors.skipped_cloud_placeholders += 1;
+                }
+                if meta.nlink() > 1 && !dedup_inodes.insert((meta.dev(), meta.ino())) {
+                    errors.hardlink_aliases += 1;
+                    continue;
+                }
+                let class = classify_large(&path, &name, home, has_git, policy, dataless);
                 if class.protected && !opts.include_protected {
                     continue;
                 }
@@ -569,8 +657,8 @@ pub fn scan_large_files(
                     mtime_ms: meta_mtime_ms(&meta),
                     file_type: ftype.to_string(),
                     extension: ext,
-                    selectable: !class.protected,
-                    protected: class.protected,
+                    selectable: !class.protected && !dataless,
+                    protected: class.protected || dataless,
                     protected_reasons: class.protected_reasons,
                     warning_tags: class.warning_tags,
                     dev: meta.dev(),
@@ -602,6 +690,65 @@ pub fn scan_large_files(
         matched: files.len() as u64,
         elapsed_ms: duration_ms,
     });
+    let partial_reason = if state == "failed" {
+        Some("invalid_roots".to_string())
+    } else if cancelled {
+        Some("scan_cancelled".to_string())
+    } else if truncated {
+        Some("candidate_limit_truncated".to_string())
+    } else if errors.permission_denied > 0 {
+        Some("permission_partial".to_string())
+    } else if errors.not_found + errors.other > 0 {
+        Some("io_errors_partial".to_string())
+    } else if errors.skipped_special_paths > 0 {
+        Some("special_path_skipped".to_string())
+    } else {
+        None
+    };
+    let counters = ScanCounters {
+        directories_enumerated: dirs_enumerated,
+        files_enumerated: scanned_files,
+        metadata_lookups,
+        cache_misses: 1,
+        elapsed_ms: duration_ms,
+        ..Default::default()
+    };
+    let root_displays: Vec<String> = roots
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    let coverage = ScanCoverage {
+        scope_kind: "directories".to_string(),
+        scope_label_key: "cleanup.scope.directories".to_string(),
+        scope_fingerprint: String::new(),
+        roots_scanned: root_displays.clone(),
+        roots_display: root_displays,
+        volume_ids: Vec::new(),
+        volumes_discovered: 0,
+        volumes_scanned: roots.len() as u32,
+        skipped_volumes: Vec::new(),
+        exclusions: Vec::new(),
+        directories_checked: dirs_enumerated,
+        files_checked: scanned_files,
+        total_allocated_bytes: files.iter().map(|f| f.size_bytes).sum(),
+        total_logical_bytes: files.iter().map(|f| f.logical_bytes).sum(),
+        skipped_items: errors.skipped_dirs
+            + errors.skipped_mounts
+            + errors.skipped_special_paths
+            + errors.permission_denied,
+        permission_denied_dirs: errors.permission_denied,
+        system_protected_skips: errors.skipped_mounts,
+        user_excluded_items: 0,
+        cloud_placeholders: errors.skipped_cloud_placeholders,
+        special_path_skips: errors.skipped_special_paths,
+        unknown_unattributed_bytes: None,
+        complete: state == "completed" && partial_reason.is_none(),
+        partial_reason,
+        permission_groups: Vec::new(),
+        snapshot_id: None,
+        snapshot_min_recorded_bytes: 0,
+        counters: counters.clone(),
+    };
     LargeScanResult {
         scan_id: fnv1a_hex(&[
             "largescan",
@@ -628,6 +775,178 @@ pub fn scan_large_files(
         errors,
         warnings,
         invalid_roots,
+        coverage: Some(coverage),
+        counters,
+    }
+}
+
+/// Derive a large-file result directly from the shared disk snapshot. No
+/// directory enumeration or metadata lookup is performed; module skip rules
+/// (hidden dirs, build dirs, packages, home Library/cloud, exclusions,
+/// protection, cloud placeholders, hardlink aliases) are applied from the
+/// snapshot's recorded flags and identity.
+pub fn scan_large_from_snapshot(
+    snap: &ScanSnapshot,
+    opts: &LargeScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(LargeProgress),
+) -> LargeScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let mut errors = LargeErrorCounts::default();
+    let mut files: Vec<LargeFile> = Vec::new();
+    let mut total_found = 0u32;
+    let mut truncated = false;
+    let mut cancelled = false;
+    let mut dedup: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    let roots: Vec<String> = opts.roots.clone();
+    let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
+    // Group files by dir to avoid recomputing dir skip checks per file.
+    let mut dir_ok: Vec<bool> = vec![false; snap.dirs.len()];
+    let mut dir_git: Vec<bool> = vec![false; snap.dirs.len()];
+    for (i, d) in snap.dirs.iter().enumerate() {
+        dir_ok[i] = !d.removed && (d.flags & DIR_LARGE_SKIP == 0);
+        dir_git[i] = d.flags & DIR_HAS_GIT != 0;
+    }
+    for sf in &snap.files {
+        if cancel() {
+            cancelled = true;
+            break;
+        }
+        if !dir_ok.get(sf.dir as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        if sf.size < opts.min_size_bytes || sf.size > max_size {
+            continue;
+        }
+        let Some(path) = snap.file_path(sf) else {
+            continue;
+        };
+        if policy.is_excluded(&path) {
+            continue;
+        }
+        let dataless = sf.flags & FILE_DATALESS != 0;
+        if dataless {
+            errors.skipped_cloud_placeholders += 1;
+        }
+        if sf.nlink > 1 && !dedup.insert((sf.dev, sf.ino)) {
+            errors.hardlink_aliases += 1;
+            continue;
+        }
+        let in_repo = dir_git.get(sf.dir as usize).copied().unwrap_or(false);
+        let class = classify_large(&path, &sf.name, home, in_repo, policy, dataless);
+        if class.protected && !opts.include_protected {
+            continue;
+        }
+        total_found = total_found.saturating_add(1);
+        if files.len() >= MAX_LARGE_CANDIDATES {
+            truncated = true;
+            continue;
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        let dir_str = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let root_index = snap
+            .dirs
+            .get(sf.dir as usize)
+            .map(|d| d.root_index as usize)
+            .unwrap_or(0);
+        let root = roots
+            .get(root_index)
+            .cloned()
+            .or_else(|| snap.meta.roots.get(root_index).cloned())
+            .unwrap_or_default();
+        let ext = ext_lower(&sf.name);
+        let ftype = type_key(&ext);
+        files.push(LargeFile {
+            id: fnv1a_hex(&["large", &path_str]),
+            path: path_str,
+            name: sf.name.clone(),
+            dir: dir_str,
+            root,
+            size_bytes: sf.allocated,
+            logical_bytes: sf.size,
+            mtime_ms: sf.mtime_ms,
+            file_type: ftype.to_string(),
+            extension: ext,
+            selectable: !class.protected && !dataless,
+            protected: class.protected || dataless,
+            protected_reasons: class.protected_reasons,
+            warning_tags: class.warning_tags,
+            dev: sf.dev,
+            ino: sf.ino,
+            nlink: sf.nlink as u64,
+            blocks: sf.allocated / 512,
+        });
+    }
+    files.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let duration_ms = started.elapsed().as_millis() as i64;
+    let state = if cancelled { "cancelled" } else { "completed" };
+    let mut warnings: Vec<String> = Vec::new();
+    if truncated {
+        warnings.push("匹配文件数量超过上限，结果已截断；请提高最小大小或缩小范围".to_string());
+    }
+    progress(LargeProgress {
+        scanned_files: snap.meta.files_total,
+        matched: files.len() as u64,
+        elapsed_ms: duration_ms,
+    });
+    let counters = ScanCounters {
+        directories_enumerated: 0,
+        files_enumerated: 0,
+        metadata_lookups: 0,
+        cache_hits: 1,
+        cache_misses: 0,
+        snapshot_reused: true,
+        snapshot_reuse_reason: Some("exact_snapshot_match".to_string()),
+        elapsed_ms: duration_ms,
+        ..Default::default()
+    };
+    let mut coverage = snap.coverage_from_meta();
+    coverage.scope_kind = snap.meta.scope_kind.clone();
+    coverage.scope_label_key = snap.meta.scope_label_key.clone();
+    coverage.counters = counters.clone();
+    coverage.snapshot_id = Some(snap.meta.snapshot_id.clone());
+    coverage.snapshot_min_recorded_bytes = snap.meta.min_recorded_size_bytes;
+    coverage.cloud_placeholders = snap.meta.cloud_placeholders;
+    coverage.skipped_items = snap.meta.excluded_items
+        + snap.meta.skipped_special_paths
+        + snap.meta.skipped_system_metadata
+        + snap.meta.permission_denied
+        + errors.hardlink_aliases;
+    coverage.partial_reason = if cancelled {
+        Some("scan_cancelled".to_string())
+    } else if truncated {
+        Some("candidate_limit_truncated".to_string())
+    } else {
+        coverage.partial_reason.clone()
+    };
+    coverage.complete = state == "completed" && coverage.partial_reason.is_none();
+    LargeScanResult {
+        scan_id: fnv1a_hex(&["largescan", &snap.meta.snapshot_id, &started_ms.to_string()]),
+        scanned_at_ms: started_ms,
+        duration_ms,
+        roots,
+        min_size_bytes: opts.min_size_bytes,
+        state: state.to_string(),
+        cancelled,
+        files,
+        total_found,
+        truncated,
+        scanned_files: snap.meta.files_total,
+        errors,
+        warnings,
+        invalid_roots: Vec::new(),
+        coverage: Some(coverage),
+        counters,
     }
 }
 
@@ -747,5 +1066,13 @@ pub fn large_type_keys() -> &'static [&'static str] {
 
 /// Size presets (bytes) exposed to the UI.
 pub fn large_size_presets() -> &'static [u64] {
-    &[100 * 1024 * 1024, 500 * 1024 * 1024, 1024 * 1024 * 1024]
+    &[
+        10 * 1024 * 1024,
+        50 * 1024 * 1024,
+        100 * 1024 * 1024,
+        500 * 1024 * 1024,
+        1024 * 1024 * 1024,
+        5 * 1024 * 1024 * 1024,
+        10 * 1024 * 1024 * 1024,
+    ]
 }

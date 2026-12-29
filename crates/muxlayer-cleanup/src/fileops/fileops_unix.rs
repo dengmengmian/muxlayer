@@ -184,6 +184,12 @@ pub fn capture_target(path: &Path) -> Result<(PlanTarget, CapturedMeta), FsError
     let canon_parent =
         std::fs::canonicalize(parent).map_err(|e| FsError::new("not_found", e.to_string()))?;
     let canon = canon_parent.join(&file_name);
+    if canon.to_str().is_none() {
+        return Err(FsError::new(
+            "invalid_path",
+            "路径包含无法可靠表示的非 UTF-8 字节",
+        ));
+    }
     let (st, _p, _leaf, _fd) = stat_abs_nofollow_chain(&canon)?;
     match kind_of(&st) {
         "file" => {
@@ -347,7 +353,7 @@ pub fn quarantine_move(
         norm.file_name()
             .ok_or_else(|| FsError::new("invalid_path", "目标路径缺少文件名"))?,
     );
-    if canon.to_string_lossy() != expected.path {
+    if canon.to_str().is_none() || canon.to_string_lossy() != expected.path {
         return Err(FsError::new("changed", "目标路径与计划快照不一致"));
     }
     // Verify identity through the fd we will rename from.
@@ -452,14 +458,10 @@ fn path_components(path: &Path) -> Vec<OsString> {
 }
 
 fn lexical_under(path: &Path, root: &Path) -> bool {
-    let p: Vec<String> = path_components(path)
-        .into_iter()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .collect();
-    let r: Vec<String> = path_components(root)
-        .into_iter()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .collect();
+    // Exact OsStr component comparison (no lossy conversion, no case folding):
+    // a case-sensitive volume must not treat /Users/x/foo as under /Users/x/Foo.
+    let p = path_components(path);
+    let r = path_components(root);
     r.len() <= p.len() && p[..r.len()] == r[..]
 }
 
@@ -593,7 +595,18 @@ pub fn restore_quarantined(
             map_errno(e)
         }
     })?;
-    let restored = stat_child(&dest_fd, &dest_leaf)?;
+    let restored = match stat_child(&dest_fd, &dest_leaf) {
+        Ok(st) => st,
+        Err(_) => {
+            // renameat already succeeded; do not attempt rollback on a
+            // verification read error. Reconcile resolves `restoring` from
+            // the original path's identity.
+            return Err(FsError::new(
+                "recovery_required",
+                "恢复已执行但结果校验失败，请重启对账",
+            ));
+        }
+    };
     if dev_of(&restored) != expected.identity.dev
         || ino_of(&restored) != expected.identity.ino
         || kind_of(&restored) != expected.kind
@@ -606,6 +619,12 @@ pub fn restore_quarantined(
             RenameFlags::NOREPLACE,
         );
         return Err(FsError::new("changed", "恢复后的文件身份不一致"));
+    }
+    if original.to_str().is_none() {
+        return Err(FsError::new(
+            "recovery_required",
+            "原路径包含非 UTF-8 字节，请人工检查",
+        ));
     }
     Ok(RestoreMove {
         original_path: original.to_string_lossy().into_owned(),

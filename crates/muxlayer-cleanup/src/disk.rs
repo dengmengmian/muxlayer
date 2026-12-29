@@ -9,13 +9,14 @@
 //! suggests or performs cleanup.
 
 use crate::fsmeta::MetaExt;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::snapshot::{ScanCounters, ScanCoverage, SnapshotBuilder, SnapshotCollectOptions};
 use crate::util::fnv1a_hex;
 
 pub const CATEGORY_COUNT: usize = 12;
@@ -46,7 +47,12 @@ const CAT_CACHES: usize = 8;
 const CAT_LOGS: usize = 9;
 const CAT_OTHER: usize = 10;
 
-const MAX_NODES: usize = 250_000;
+/// Directory/package/mount-leaf tree nodes kept for navigation. Real macOS
+/// whole-disk scans routinely have several hundred thousand directories; the
+/// old 250k cap truncated `/`. 1M keeps the tree bounded: millions of files
+/// are counters, and package internals aggregate into one leaf node.
+const MAX_NODES: usize = 1_000_000;
+
 const PROGRESS_EVERY: u64 = 512;
 
 const PACKAGE_EXTENSIONS: &[&str] = &[
@@ -100,6 +106,44 @@ pub struct VolumeInfo {
     pub read_only: bool,
     pub local: bool,
     pub network: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MountRow {
+    pub device: String,
+    pub mount_point: String,
+    pub fs_type: String,
+    pub flags: String,
+}
+
+/// Cached mount table (TTL 1500 ms). Several UI polls call `volume_info` /
+/// `disk_volumes` repeatedly; spawning `/sbin/mount` on each call was a
+/// significant hidden cost. A short TTL still observes volume changes.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cached_mount_table() -> Vec<MountRow> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, Vec<MountRow>)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, rows)) = guard.as_ref() {
+            if at.elapsed().as_millis() < 1500 {
+                return rows.clone();
+            }
+        }
+    }
+    let parsed: Vec<MountRow> = parse_mount_table()
+        .into_iter()
+        .map(|(device, mount_point, fs_type, flags)| MountRow {
+            device,
+            mount_point,
+            fs_type,
+            flags,
+        })
+        .collect();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((std::time::Instant::now(), parsed.clone()));
+    }
+    parsed
 }
 
 fn parse_mount_table() -> Vec<(String, String, String, String)> {
@@ -161,9 +205,11 @@ pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
     let avail = vfs.f_bavail.saturating_mul(frsize);
     let used = total.saturating_sub(free);
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mounts = parse_mount_table();
+    let mounts = cached_mount_table();
     let mut best: Option<(String, String, String, String)> = None;
-    for (dev, mount, fs_type, flags) in &mounts {
+    for row in &mounts {
+        let (dev, mount, fs_type, flags) =
+            (&row.device, &row.mount_point, &row.fs_type, &row.flags);
         if canon.starts_with(mount)
             && best
                 .as_ref()
@@ -182,13 +228,13 @@ pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
         if mnt == "/" && !read_only && !canon.starts_with("/System/Volumes/Data") {
             if let Some(data) = mounts
                 .iter()
-                .find(|(_, m, _, _)| m == "/System/Volumes/Data")
+                .find(|row| row.mount_point == "/System/Volumes/Data")
             {
                 best = Some((
-                    data.0.clone(),
-                    data.1.clone(),
-                    data.2.clone(),
-                    data.3.clone(),
+                    data.device.clone(),
+                    data.mount_point.clone(),
+                    data.fs_type.clone(),
+                    data.flags.clone(),
                 ));
             }
         }
@@ -338,6 +384,8 @@ pub struct DiskScanSnapshot {
     pub network_volume: bool,
     pub refreshed_at_ms: Option<i64>,
     pub version: u64,
+    #[serde(default)]
+    pub coverage: ScanCoverage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,6 +486,8 @@ pub struct DiskSnapshotMeta {
     pub network_volume: bool,
     pub refreshed_at_ms: Option<i64>,
     pub version: u64,
+    #[serde(default)]
+    pub coverage: ScanCoverage,
 }
 
 impl DiskScanSnapshot {
@@ -463,6 +513,7 @@ impl DiskScanSnapshot {
             network_volume: self.network_volume,
             refreshed_at_ms: self.refreshed_at_ms,
             version: self.version,
+            coverage: self.coverage.clone(),
         }
     }
 }
@@ -602,11 +653,31 @@ struct WalkCtx<'a> {
     errors: DiskErrorCounts,
     nodes: Vec<DiskNode>,
     seen_inodes: HashSet<(u64, u64)>,
+    visited_dirs: HashSet<(u64, u64)>,
     root_dev: u64,
     node_limit_hit: bool,
+    exclusions: &'a [PathBuf],
+    snap: Option<SnapshotBuilder>,
+    home: Option<PathBuf>,
+    mount_points: HashSet<String>,
+    dirs_enumerated: u64,
+    files_visited: u64,
+    metadata_lookups: u64,
+    skipped_special_paths: u64,
+    skipped_system_metadata: u64,
+    excluded_items: u64,
+    cloud_placeholders: u64,
+    denied: BTreeMap<String, (u64, Vec<String>)>,
+    denied_samples: Vec<String>,
 }
 
 impl<'a> WalkCtx<'a> {
+    fn is_excluded(&self, path: &Path) -> bool {
+        self.exclusions
+            .iter()
+            .any(|e| path == e || path.starts_with(e))
+    }
+
     fn record_error(&mut self, path: &Path, e: &std::io::Error) {
         let kind = match e.kind() {
             std::io::ErrorKind::PermissionDenied => {
@@ -622,6 +693,18 @@ impl<'a> WalkCtx<'a> {
                 "other"
             }
         };
+        let category =
+            crate::snapshot::classify_permission_denied(path, self.home.as_deref(), kind)
+                .to_string();
+        let entry = self.denied.entry(category).or_insert((0, Vec::new()));
+        entry.0 += 1;
+        if entry.1.len() < 12 {
+            entry.1.push(path.to_string_lossy().into_owned());
+        }
+        if self.denied_samples.len() < 100 {
+            self.denied_samples
+                .push(path.to_string_lossy().into_owned());
+        }
         if self.errors.samples.len() < 50 {
             self.errors.samples.push(DiskErrorSample {
                 path: path.to_string_lossy().into_owned(),
@@ -693,7 +776,7 @@ fn merge_child_into_parent(parent: &mut DiskNode, child: &DiskNode) {
 }
 
 /// Walk a package directory (leaf) accumulating totals without creating
-/// child nodes.
+/// child nodes (or snapshot file records: packages are module-skipped).
 #[allow(clippy::too_many_arguments)]
 fn walk_package(
     ctx: &mut WalkCtx<'_>,
@@ -714,7 +797,10 @@ fn walk_package(
             break;
         }
         let rd = match fs::read_dir(&dir) {
-            Ok(rd) => rd,
+            Ok(rd) => {
+                ctx.dirs_enumerated += 1;
+                rd
+            }
             Err(e) => {
                 ctx.record_error(&dir, &e);
                 node.inaccessible_count += 1;
@@ -730,6 +816,11 @@ fn walk_package(
                 continue;
             };
             let p = entry.path();
+            if ctx.is_excluded(&p) {
+                ctx.excluded_items += 1;
+                continue;
+            }
+            ctx.metadata_lookups += 1;
             let Ok(meta) = fs::symlink_metadata(&p) else {
                 ctx.errors.other += 1;
                 continue;
@@ -748,6 +839,10 @@ fn walk_package(
                 stack.push((p, ctx_child(dctx, &child_name), ddev));
                 ctx.tick(0, node.dir_count);
             } else if ft.is_file() {
+                ctx.files_visited += 1;
+                if meta.is_dataless() {
+                    ctx.cloud_placeholders += 1;
+                }
                 let key = (meta.dev(), meta.ino());
                 let nlink = meta.nlink();
                 let mut hardlinked = false;
@@ -771,9 +866,11 @@ fn walk_package(
     node
 }
 
-/// Scan one directory node recursively (iterative DFS with explicit stack is
-/// complex for post-order aggregation; depth is bounded by directory depth
-/// and each level stores only child totals in the node vector).
+/// Scan one directory node recursively. Directory entries are read exactly
+/// once (dev-marker detection reuses the sorted entries). Mount points are
+/// detected from the mount table (same-dev APFS volume groups cannot rely on
+/// `st_dev` alone) plus visited `(dev, ino)` protection against firmlink
+/// aliases.
 #[allow(clippy::too_many_arguments)]
 fn scan_dir_node(
     ctx: &mut WalkCtx<'_>,
@@ -784,34 +881,32 @@ fn scan_dir_node(
     pctx: PathCtx,
     in_dev: bool,
     has_dev_marker: bool,
+    snap_parent: Option<u32>,
+    root_index: u16,
+    dir_identity: (u64, u64),
 ) -> usize {
     if ctx.nodes.len() >= MAX_NODES {
         ctx.node_limit_hit = true;
         ctx.errors.truncated = true;
         return usize::MAX;
     }
+    if !ctx.visited_dirs.insert(dir_identity) {
+        return usize::MAX;
+    }
     let my_id = ctx.nodes.len();
     ctx.nodes
         .push(new_node(path, name.to_string(), parent, depth));
     ctx.nodes[my_id].id = my_id;
-    // Detect dev markers in this directory's entries while reading.
-    let mut dev_marker = has_dev_marker;
-    if !dev_marker && !in_dev {
-        // quick marker check (cheap readdir; entries re-listed below)
-        if let Ok(rd) = fs::read_dir(path) {
-            for entry in rd.flatten() {
-                let n = entry.file_name();
-                let ns = n.to_string_lossy();
-                if DEV_MARKERS.iter().any(|m| *m == ns) {
-                    dev_marker = true;
-                    break;
-                }
-            }
-        }
-    }
+    let snap_dir = match ctx.snap.as_mut() {
+        Some(b) => b.add_dir(path, snap_parent, root_index, 0),
+        None => None,
+    };
     let dctx = ctx_child(pctx, name);
     let rd = match fs::read_dir(path) {
-        Ok(rd) => rd,
+        Ok(rd) => {
+            ctx.dirs_enumerated += 1;
+            rd
+        }
         Err(e) => {
             ctx.record_error(path, &e);
             ctx.nodes[my_id].inaccessible_count += 1;
@@ -819,8 +914,10 @@ fn scan_dir_node(
         }
     };
     let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
+    let mut cancelled_here = false;
     for entry in rd {
         if (ctx.cancel)() {
+            cancelled_here = true;
             break;
         }
         let Ok(entry) = entry else {
@@ -829,15 +926,32 @@ fn scan_dir_node(
         };
         let p = entry.path();
         let child_name = entry.file_name().to_string_lossy().into_owned();
+        ctx.metadata_lookups += 1;
         match fs::symlink_metadata(&p) {
             Ok(meta) => entries.push((p, child_name, meta)),
             Err(e) => ctx.record_error(&p, &e),
         }
     }
     entries.sort_by(|a, b| a.1.cmp(&b.1));
+    // Detect development markers from the single listing we already read.
+    let dev_marker = has_dev_marker
+        || entries
+            .iter()
+            .any(|(_, n, _)| DEV_MARKERS.iter().any(|m| *m == n));
+    if entries.iter().any(|(_, n, m)| n == ".git" && m.is_dir()) {
+        if let Some(b) = ctx.snap.as_mut() {
+            b.note_dir_has_git(snap_dir);
+        }
+    }
+    let _ = cancelled_here;
     for (p, child_name, meta) in entries {
         if (ctx.cancel)() {
             break;
+        }
+        if ctx.is_excluded(&p) {
+            ctx.excluded_items += 1;
+            ctx.tick(0, ctx.nodes[my_id].dir_count);
+            continue;
         }
         let ft = meta.file_type();
         if ft.is_symlink() {
@@ -846,19 +960,27 @@ fn scan_dir_node(
             continue;
         }
         if ft.is_dir() {
+            if crate::scope::is_system_metadata_dir(&child_name) {
+                ctx.skipped_system_metadata += 1;
+                ctx.tick(0, ctx.nodes[my_id].dir_count);
+                continue;
+            }
             let p_str = p.to_string_lossy();
-            let pseudo = matches!(
-                p_str.as_ref(),
-                "/System/Volumes" | "/dev" | "/private/var/vm" | "/Volumes"
-            );
-            if meta.dev() != ctx.root_dev || pseudo {
-                // Mount point / pseudo volume: display as node but never descend.
+            let pseudo =
+                crate::scope::is_pseudo_scan_path(&p) || ctx.mount_points.contains(p_str.as_ref());
+            let mount_boundary = meta.dev() != ctx.root_dev || pseudo;
+            if mount_boundary {
+                // Mount point / pseudo volume / system support: display as a
+                // leaf node so users see it exists, but never descend.
                 if ctx.nodes.len() < MAX_NODES {
                     let cid = ctx.nodes.len();
                     let mut n = new_node(&p, child_name, Some(my_id), depth + 1);
                     n.mount_point = true;
                     ctx.nodes.push(n);
                     ctx.nodes[my_id].children.push(cid);
+                } else {
+                    ctx.node_limit_hit = true;
+                    ctx.errors.truncated = true;
                 }
                 ctx.tick(0, ctx.nodes[my_id].dir_count);
                 continue;
@@ -879,12 +1001,13 @@ fn scan_dir_node(
                     let cid = ctx.nodes.len();
                     let mut pkg = pkg;
                     pkg.id = cid;
-                    // Package totals contribute to parent; package node has
-                    // no child directory nodes.
                     let pkg_clone = pkg.clone();
                     ctx.nodes.push(pkg);
                     ctx.nodes[my_id].children.push(cid);
                     merge_child_into_parent(&mut ctx.nodes[my_id], &pkg_clone);
+                } else {
+                    ctx.node_limit_hit = true;
+                    ctx.errors.truncated = true;
                 }
                 ctx.tick(0, ctx.nodes[my_id].dir_count);
                 continue;
@@ -898,6 +1021,9 @@ fn scan_dir_node(
                 dctx,
                 child_in_dev,
                 false,
+                snap_dir,
+                root_index,
+                (meta.dev(), meta.ino()),
             );
             if cid != usize::MAX {
                 let child_snapshot = ctx.nodes[cid].clone();
@@ -908,6 +1034,17 @@ fn scan_dir_node(
             continue;
         }
         if ft.is_file() {
+            ctx.files_visited += 1;
+            if meta.is_dataless() {
+                ctx.cloud_placeholders += 1;
+            }
+            if let Some(sd) = snap_dir {
+                if p.to_str().is_none() {
+                    ctx.skipped_special_paths += 1;
+                } else if let Some(b) = ctx.snap.as_mut() {
+                    b.add_file(Some(sd), &child_name, &p, &meta);
+                }
+            }
             let key = (meta.dev(), meta.ino());
             let nlink = meta.nlink();
             let hardlinked = nlink > 1;
@@ -920,7 +1057,6 @@ fn scan_dir_node(
                 let alloc = meta.blocks().saturating_mul(512);
                 let logical = meta.len();
                 let cat = categorize_file(&child_name, dctx, dev_marker || in_dev, false);
-                // Borrow checker: compute before mutating node.
                 let node = &mut ctx.nodes[my_id];
                 node.allocated_bytes = node.allocated_bytes.saturating_add(alloc);
                 node.logical_bytes = node.logical_bytes.saturating_add(logical);
@@ -929,6 +1065,9 @@ fn scan_dir_node(
                     node.hardlinked_bytes = node.hardlinked_bytes.saturating_add(alloc);
                 }
                 node.categories[cat] = node.categories[cat].saturating_add(alloc);
+            } else {
+                // Hardlink alias: still recorded in the shared snapshot, but
+                // disk accounting counts the inode once.
             }
             ctx.tick(
                 meta.blocks().saturating_mul(512),
@@ -939,106 +1078,208 @@ fn scan_dir_node(
     my_id
 }
 
-/// Scan a directory (or volume root) read-only. `progress` is called roughly
-/// every 512 entries; `cancel` is polled throughout and produces a partial
-/// snapshot with `state = "cancelled"`.
+#[derive(Debug, Clone, Default)]
+pub struct DiskScanOptions {
+    pub exclusions: Vec<PathBuf>,
+    pub snapshot: Option<SnapshotCollectOptions>,
+    pub home: Option<PathBuf>,
+    pub scope_kind: String,
+    pub scope_label_key: String,
+    pub scope_fingerprint: String,
+    pub volume_ids: Vec<String>,
+    pub roots_display: Vec<String>,
+    pub volumes_discovered: u32,
+    pub skipped_volumes: Vec<String>,
+    pub root_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiskScanOutput {
+    pub disk: DiskScanSnapshot,
+    pub scan_snapshot: Option<crate::snapshot::ScanSnapshot>,
+    pub counters: ScanCounters,
+}
+
+fn failed_disk_snapshot(
+    root: String,
+    started_ms: i64,
+    duration_ms: i64,
+    message: String,
+    opts: &DiskScanOptions,
+) -> DiskScanSnapshot {
+    let mut coverage = ScanCoverage {
+        scope_kind: opts.scope_kind.clone(),
+        scope_label_key: opts.scope_label_key.clone(),
+        scope_fingerprint: opts.scope_fingerprint.clone(),
+        roots_scanned: Vec::new(),
+        roots_display: opts.roots_display.clone(),
+        volume_ids: opts.volume_ids.clone(),
+        volumes_discovered: opts.volumes_discovered,
+        volumes_scanned: 0,
+        skipped_volumes: opts.skipped_volumes.clone(),
+        exclusions: opts
+            .exclusions
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        complete: false,
+        partial_reason: Some("scan_failed".to_string()),
+        ..Default::default()
+    };
+    coverage.mark_partial("scan_failed");
+    DiskScanSnapshot {
+        scan_id: fnv1a_hex(&["diskscan", &root, &started_ms.to_string()]),
+        root,
+        root_id: 0,
+        nodes: Vec::new(),
+        scanned_at_ms: started_ms,
+        duration_ms,
+        state: "failed".to_string(),
+        cancelled: false,
+        errors: DiskErrorCounts {
+            other: 1,
+            samples: vec![DiskErrorSample {
+                path: String::new(),
+                kind: "not_found".to_string(),
+                message,
+            }],
+            ..Default::default()
+        },
+        total_logical_bytes: 0,
+        total_allocated_bytes: 0,
+        total_files: 0,
+        total_dirs: 0,
+        total_symlinks: 0,
+        inaccessible_dirs: 0,
+        clone_uncertain: false,
+        fs_type: "unknown".to_string(),
+        read_only_volume: false,
+        local_volume: true,
+        network_volume: false,
+        refreshed_at_ms: None,
+        version: 1,
+        coverage,
+    }
+}
+
+/// Scan a directory (or volume root) read-only with no exclusions/snapshot.
+/// Kept as a compatibility wrapper over `scan_disk_scope`.
 pub fn scan_disk(
     root: &Path,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DiskProgress),
 ) -> DiskScanSnapshot {
+    scan_disk_scope(
+        &[root.to_path_buf()],
+        &DiskScanOptions::default(),
+        cancel,
+        progress,
+    )
+    .disk
+}
+
+/// Scan one or more roots read-only with optional exclusions, coverage
+/// reporting and shared snapshot collection (R7).
+pub fn scan_disk_scope(
+    roots: &[PathBuf],
+    opts: &DiskScanOptions,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DiskProgress),
+) -> DiskScanOutput {
     let started = std::time::Instant::now();
     let started_ms = crate::util::now_ms();
-    let canon = match fs::canonicalize(root) {
-        Ok(c) => c,
-        Err(e) => {
-            return DiskScanSnapshot {
-                scan_id: fnv1a_hex(&["diskscan", &root.to_string_lossy(), &started_ms.to_string()]),
-                root: root.to_string_lossy().into_owned(),
-                root_id: 0,
-                nodes: Vec::new(),
-                scanned_at_ms: started_ms,
-                duration_ms: 0,
-                state: "failed".to_string(),
-                cancelled: false,
-                errors: DiskErrorCounts {
-                    other: 1,
-                    samples: vec![DiskErrorSample {
-                        path: root.to_string_lossy().into_owned(),
-                        kind: "not_found".to_string(),
-                        message: e.to_string(),
-                    }],
-                    ..Default::default()
-                },
-                total_logical_bytes: 0,
-                total_allocated_bytes: 0,
-                total_files: 0,
-                total_dirs: 0,
-                total_symlinks: 0,
-                inaccessible_dirs: 0,
-                clone_uncertain: false,
-                fs_type: "unknown".to_string(),
-                read_only_volume: false,
-                local_volume: true,
-                network_volume: false,
-                refreshed_at_ms: None,
-                version: 1,
-            };
+    if roots.is_empty() {
+        let disk = failed_disk_snapshot(
+            String::new(),
+            started_ms,
+            0,
+            "没有可扫描的根目录".to_string(),
+            opts,
+        );
+        return DiskScanOutput {
+            disk,
+            scan_snapshot: None,
+            counters: ScanCounters::default(),
+        };
+    }
+    let mut valid: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    for root in roots {
+        match fs::canonicalize(root) {
+            Ok(c) => match fs::symlink_metadata(&c) {
+                Ok(m) => valid.push((c, m)),
+                Err(e) => {
+                    if roots.len() == 1 {
+                        let duration_ms = started.elapsed().as_millis() as i64;
+                        let disk = failed_disk_snapshot(
+                            c.to_string_lossy().into_owned(),
+                            started_ms,
+                            duration_ms,
+                            e.to_string(),
+                            opts,
+                        );
+                        return DiskScanOutput {
+                            disk,
+                            scan_snapshot: None,
+                            counters: ScanCounters::default(),
+                        };
+                    }
+                }
+            },
+            Err(e) => {
+                if roots.len() == 1 {
+                    let duration_ms = started.elapsed().as_millis() as i64;
+                    let disk = failed_disk_snapshot(
+                        root.to_string_lossy().into_owned(),
+                        started_ms,
+                        duration_ms,
+                        e.to_string(),
+                        opts,
+                    );
+                    return DiskScanOutput {
+                        disk,
+                        scan_snapshot: None,
+                        counters: ScanCounters::default(),
+                    };
+                }
+            }
         }
-    };
-    let meta = match fs::symlink_metadata(&canon) {
-        Ok(m) => m,
-        Err(e) => {
-            return DiskScanSnapshot {
-                scan_id: fnv1a_hex(&[
-                    "diskscan",
-                    &canon.to_string_lossy(),
-                    &started_ms.to_string(),
-                ]),
-                root: canon.to_string_lossy().into_owned(),
-                root_id: 0,
-                nodes: Vec::new(),
-                scanned_at_ms: started_ms,
-                duration_ms: started.elapsed().as_millis() as i64,
-                state: "failed".to_string(),
-                cancelled: false,
-                errors: DiskErrorCounts {
-                    other: 1,
-                    samples: vec![DiskErrorSample {
-                        path: canon.to_string_lossy().into_owned(),
-                        kind: "not_found".to_string(),
-                        message: e.to_string(),
-                    }],
-                    ..Default::default()
-                },
-                total_logical_bytes: 0,
-                total_allocated_bytes: 0,
-                total_files: 0,
-                total_dirs: 0,
-                total_symlinks: 0,
-                inaccessible_dirs: 0,
-                clone_uncertain: false,
-                fs_type: "unknown".to_string(),
-                read_only_volume: false,
-                local_volume: true,
-                network_volume: false,
-                refreshed_at_ms: None,
-                version: 1,
-            };
-        }
-    };
-    let vol = volume_info(&canon);
+    }
+    if valid.is_empty() {
+        let disk = failed_disk_snapshot(
+            roots[0].to_string_lossy().into_owned(),
+            started_ms,
+            0,
+            "扫描目录不存在或不可访问".to_string(),
+            opts,
+        );
+        return DiskScanOutput {
+            disk,
+            scan_snapshot: None,
+            counters: ScanCounters::default(),
+        };
+    }
+    let vol = volume_info(&valid[0].0);
     let fs_type = vol
         .as_ref()
         .map(|v| v.fs_type.clone())
         .unwrap_or_else(|| "unknown".to_string());
     let network = vol.as_ref().map(|v| v.network).unwrap_or(false);
     let read_only = vol.as_ref().map(|v| v.read_only).unwrap_or(false);
-    let root_name = canon
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| canon.to_string_lossy().into_owned());
-    let is_dir = meta.is_dir();
+    let mount_points: HashSet<String> = cached_mount_table()
+        .into_iter()
+        .filter(|r| r.mount_point != "/")
+        .map(|r| r.mount_point)
+        .collect();
+    let multi = valid.len() > 1;
+    let snapshot_id = fnv1a_hex(&[
+        "diskscan",
+        &valid
+            .iter()
+            .map(|(p, _)| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("|"),
+        &started_ms.to_string(),
+    ]);
     let mut ctx = WalkCtx {
         cancel,
         progress,
@@ -1047,51 +1288,261 @@ pub fn scan_disk(
         errors: DiskErrorCounts::default(),
         nodes: Vec::new(),
         seen_inodes: HashSet::new(),
-        root_dev: meta.dev(),
+        visited_dirs: HashSet::new(),
+        root_dev: 0,
         node_limit_hit: false,
+        exclusions: &opts.exclusions,
+        snap: opts.snapshot.clone().map(SnapshotBuilder::new),
+        home: opts.home.clone(),
+        mount_points,
+        dirs_enumerated: 0,
+        files_visited: 0,
+        metadata_lookups: 0,
+        skipped_special_paths: 0,
+        skipped_system_metadata: 0,
+        excluded_items: 0,
+        cloud_placeholders: 0,
+        denied: BTreeMap::new(),
+        denied_samples: Vec::new(),
     };
     let mut cancelled = false;
-    if is_dir {
-        let root_ctx = PathCtx::None;
-        // Copy marker detection is inside scan_dir_node; root dev markers
-        // handled there because in_dev starts false.
-        scan_dir_node(
-            &mut ctx, &canon, &root_name, None, 0, root_ctx, false, false,
-        );
-        cancelled = cancel();
-    } else if meta.is_file() {
-        // Single file root: represent as a single node.
-        let mut node = new_node(&canon, root_name.clone(), None, 0);
-        node.file_count = 1;
-        node.allocated_bytes = meta.blocks().saturating_mul(512);
-        node.logical_bytes = meta.len();
-        let cat = categorize_file(&node.name, PathCtx::None, false, false);
-        node.categories[cat] = node.allocated_bytes;
-        ctx.nodes.push(node);
+    let mut root_names: Vec<String> = Vec::new();
+    if multi {
+        let label = opts
+            .root_label
+            .clone()
+            .unwrap_or_else(|| "多目录".to_string());
+        let mut root = new_node(Path::new(""), label, None, 0);
+        root.id = 0;
+        ctx.nodes.push(root);
+        for (ri, (canon, meta)) in valid.iter().enumerate() {
+            if cancel() {
+                cancelled = true;
+                break;
+            }
+            root_names.push(canon.to_string_lossy().into_owned());
+            if !meta.is_dir() {
+                continue;
+            }
+            ctx.root_dev = meta.dev();
+            let name = canon
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| canon.to_string_lossy().into_owned());
+            let cid = scan_dir_node(
+                &mut ctx,
+                canon,
+                &name,
+                Some(0),
+                1,
+                PathCtx::None,
+                false,
+                false,
+                None,
+                ri as u16,
+                (meta.dev(), meta.ino()),
+            );
+            if cid != usize::MAX {
+                let child = ctx.nodes[cid].clone();
+                ctx.nodes[0].children.push(cid);
+                merge_child_into_parent(&mut ctx.nodes[0], &child);
+            }
+        }
+    } else {
+        let (canon, meta) = &valid[0];
+        root_names.push(canon.to_string_lossy().into_owned());
+        ctx.root_dev = meta.dev();
+        if meta.is_dir() {
+            let root_name = canon
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| canon.to_string_lossy().into_owned());
+            scan_dir_node(
+                &mut ctx,
+                canon,
+                &root_name,
+                None,
+                0,
+                PathCtx::None,
+                false,
+                false,
+                None,
+                0,
+                (meta.dev(), meta.ino()),
+            );
+            cancelled = cancel();
+        } else if meta.is_file() {
+            ctx.files_visited += 1;
+            if meta.is_dataless() {
+                ctx.cloud_placeholders += 1;
+            }
+            let mut node = new_node(canon, canon.to_string_lossy().into_owned(), None, 0);
+            node.file_count = 1;
+            node.allocated_bytes = meta.blocks().saturating_mul(512);
+            node.logical_bytes = meta.len();
+            let cat = categorize_file(&node.name, PathCtx::None, false, false);
+            node.categories[cat] = node.allocated_bytes;
+            ctx.nodes.push(node);
+        }
     }
     let root_node = ctx
         .nodes
         .first()
         .cloned()
-        .unwrap_or_else(|| new_node(&canon, root_name, None, 0));
-    // Recount dirs from children totals (dir_count includes all descendants).
+        .unwrap_or_else(|| new_node(Path::new(""), "empty".to_string(), None, 0));
     let duration_ms = started.elapsed().as_millis() as i64;
     let state = if cancelled { "cancelled" } else { "completed" };
+    let total_errors = ctx.errors.permission_denied + ctx.errors.not_found + ctx.errors.other;
     (progress)(DiskProgress {
         entries: ctx.entries,
         dirs: root_node.dir_count,
         bytes: root_node.allocated_bytes,
-        errors: ctx.errors.permission_denied + ctx.errors.not_found + ctx.errors.other,
+        errors: total_errors,
         elapsed_ms: duration_ms,
     });
-    DiskScanSnapshot {
-        scan_id: fnv1a_hex(&[
-            "diskscan",
-            &canon.to_string_lossy(),
-            &started_ms.to_string(),
-            &root_node.allocated_bytes.to_string(),
-        ]),
-        root: canon.to_string_lossy().into_owned(),
+    let permission_denied = ctx.errors.permission_denied;
+    let truncated = ctx.errors.truncated;
+    let skipped_special = ctx.skipped_special_paths;
+    let permission_groups: Vec<crate::snapshot::PermissionDeniedGroup> = ctx
+        .denied
+        .iter()
+        .map(
+            |(category, (count, samples))| crate::snapshot::PermissionDeniedGroup {
+                category: category.clone(),
+                count: *count,
+                samples: samples.clone(),
+            },
+        )
+        .collect();
+    let counters = ScanCounters {
+        directories_enumerated: ctx.dirs_enumerated,
+        files_enumerated: ctx.files_visited,
+        metadata_lookups: ctx.metadata_lookups,
+        cache_misses: 1,
+        elapsed_ms: duration_ms,
+        ..Default::default()
+    };
+    let excluded_items = ctx.excluded_items;
+    let skipped_system_metadata = ctx.skipped_system_metadata;
+    let cloud_placeholders = ctx.cloud_placeholders;
+    let dirs_enumerated = ctx.dirs_enumerated;
+    let files_visited = ctx.files_visited;
+    let total_allocated = root_node.allocated_bytes;
+    let total_logical = root_node.logical_bytes;
+    let mut snap_out = if let Some(mut b) = ctx.snap.take() {
+        b.files_visited = files_visited;
+        b.cloud_placeholders = cloud_placeholders;
+        b.skipped_special_paths = skipped_special;
+        b.skipped_system_metadata = skipped_system_metadata;
+        b.excluded_items = excluded_items;
+        b.denied = ctx.denied.clone();
+        b.denied_samples = ctx.denied_samples.clone();
+        Some({
+            // finish consumes a clone-free owned builder: mutate fields then
+            // take ownership by moving out via std::mem::replace.
+            let _ = &mut b;
+            b.finish(
+                snapshot_id.clone(),
+                opts.snapshot.as_ref().map(|s| s.generation).unwrap_or(0),
+                started_ms,
+                duration_ms,
+                state,
+                root_names.clone(),
+                root_node.dir_count,
+                root_node.file_count,
+                total_allocated,
+                total_logical,
+                permission_denied,
+            )
+        })
+    } else {
+        None
+    };
+    let unknown = if opts.scope_kind == "entireMac" {
+        let used = volume_info(Path::new("/System/Volumes/Data"))
+            .or_else(|| volume_info(Path::new("/")))
+            .map(|v| v.used_bytes)
+            .unwrap_or(0);
+        Some(used.saturating_sub(total_allocated))
+    } else {
+        None
+    };
+    let partial_reason = if cancelled {
+        Some("scan_cancelled".to_string())
+    } else if truncated {
+        Some("node_limit_truncated".to_string())
+    } else if permission_denied > 0 {
+        Some("permission_partial".to_string())
+    } else if total_errors > 0 {
+        Some("io_errors_partial".to_string())
+    } else if skipped_special > 0 {
+        Some("special_path_skipped".to_string())
+    } else {
+        None
+    };
+    let complete = state == "completed" && partial_reason.is_none();
+    let coverage = ScanCoverage {
+        scope_kind: opts.scope_kind.clone(),
+        scope_label_key: opts.scope_label_key.clone(),
+        scope_fingerprint: opts.scope_fingerprint.clone(),
+        roots_scanned: root_names.clone(),
+        roots_display: if opts.roots_display.is_empty() {
+            root_names.clone()
+        } else {
+            opts.roots_display.clone()
+        },
+        volume_ids: opts.volume_ids.clone(),
+        volumes_discovered: opts.volumes_discovered,
+        volumes_scanned: opts.volume_ids.len() as u32,
+        skipped_volumes: opts.skipped_volumes.clone(),
+        exclusions: opts
+            .exclusions
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        directories_checked: dirs_enumerated,
+        files_checked: files_visited,
+        total_allocated_bytes: total_allocated,
+        total_logical_bytes: total_logical,
+        skipped_items: excluded_items
+            + skipped_system_metadata
+            + skipped_special
+            + permission_denied,
+        permission_denied_dirs: permission_denied,
+        system_protected_skips: skipped_system_metadata,
+        user_excluded_items: excluded_items,
+        cloud_placeholders,
+        special_path_skips: skipped_special,
+        unknown_unattributed_bytes: unknown,
+        complete,
+        partial_reason: partial_reason.clone(),
+        permission_groups,
+        snapshot_id: if opts.snapshot.is_some() {
+            Some(snapshot_id.clone())
+        } else {
+            None
+        },
+        snapshot_min_recorded_bytes: opts
+            .snapshot
+            .as_ref()
+            .map(|s| s.min_record_bytes)
+            .unwrap_or(0),
+        counters: counters.clone(),
+    };
+    if let Some(s) = snap_out.as_mut() {
+        s.meta.complete = complete;
+        s.meta.partial_reason = partial_reason;
+    }
+    let root_display = if multi {
+        opts.root_label
+            .clone()
+            .unwrap_or_else(|| opts.roots_display.join(" · "))
+    } else {
+        valid[0].0.to_string_lossy().into_owned()
+    };
+    let disk = DiskScanSnapshot {
+        scan_id: snapshot_id,
+        root: root_display,
         root_id: 0,
         nodes: ctx.nodes,
         scanned_at_ms: started_ms,
@@ -1112,6 +1563,12 @@ pub fn scan_disk(
         network_volume: network,
         refreshed_at_ms: None,
         version: 1,
+        coverage,
+    };
+    DiskScanOutput {
+        disk,
+        scan_snapshot: snap_out,
+        counters,
     }
 }
 

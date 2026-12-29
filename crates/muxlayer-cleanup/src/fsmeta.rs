@@ -13,6 +13,11 @@ mod imp {
         fn blocks(&self) -> u64;
         fn mtime(&self) -> i64;
         fn mtime_nsec(&self) -> i64;
+        fn ctime_ms(&self) -> i64;
+        fn flags(&self) -> u32;
+        fn is_dataless(&self) -> bool {
+            self.flags() & 0x4000_0000 != 0
+        }
     }
 
     impl MetaExt for Metadata {
@@ -34,6 +39,22 @@ mod imp {
         fn mtime_nsec(&self) -> i64 {
             MetadataExt::mtime_nsec(self)
         }
+        fn ctime_ms(&self) -> i64 {
+            MetadataExt::ctime(self)
+                .saturating_mul(1000)
+                .saturating_add(MetadataExt::ctime_nsec(self) / 1_000_000)
+        }
+        fn flags(&self) -> u32 {
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::macos::fs::MetadataExt as MacMetadataExt;
+                MacMetadataExt::st_flags(self)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                0
+            }
+        }
     }
 }
 
@@ -48,6 +69,11 @@ mod imp {
         fn blocks(&self) -> u64;
         fn mtime(&self) -> i64;
         fn mtime_nsec(&self) -> i64;
+        fn ctime_ms(&self) -> i64;
+        fn flags(&self) -> u32;
+        fn is_dataless(&self) -> bool {
+            false
+        }
     }
 
     impl MetaExt for Metadata {
@@ -76,6 +102,12 @@ mod imp {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.subsec_nanos() as i64)
                 .unwrap_or(0)
+        }
+        fn ctime_ms(&self) -> i64 {
+            self.mtime().saturating_mul(1000)
+        }
+        fn flags(&self) -> u32 {
+            0
         }
     }
 }
