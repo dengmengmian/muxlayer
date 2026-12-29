@@ -336,6 +336,37 @@ export function localizeBackendText(text: string, locale: string): string {
   if (locale === "zh" || !text) return text;
   let s = text;
   const exact: Record<string, string> = {
+    清空隔离区: "Empty quarantine",
+    大文件排除规则: "Large-file exclusion",
+    扫描排除: "Scan exclusion",
+    "这些路径是同一文件的硬链接，不是重复副本；清理任一路径不会释放空间":
+      "These paths are hard links to the same file, not duplicate copies; removing one path does not free space",
+    "匹配文件数量超过上限，结果已截断；请提高最小大小或缩小范围":
+      "Matched file count exceeds the limit; results were truncated. Raise the minimum size or narrow the scope",
+    "重复文件分组数量超过上限，结果已截断；请缩小扫描范围":
+      "Duplicate group count exceeds the limit; results were truncated. Narrow the scope",
+    "云端占位文件（未下载）": "Cloud placeholder (not downloaded)",
+    数据库文件: "Database file",
+    "虚拟机/磁盘镜像": "Virtual machine / disk image",
+    "云端占位/同步目录": "Cloud / sync directory",
+    应用数据目录: "Application data directory",
+    用户保护的应用: "User-protected app",
+    扫描目录必须是绝对路径: "Scan directory must be an absolute path",
+    "不能扫描整个磁盘根目录，请选择具体目录":
+      "Cannot scan the entire disk root; choose a folder instead",
+    扫描范围必须是目录: "Scan scope must be a directory",
+    "重复文件扫描不包含 ~/Library 内部（应用数据与浏览器资料）":
+      "Duplicate scanning does not include ~/Library (app data and browser profiles)",
+    "路径包含无法可靠表示的字符，已拒绝清理操作":
+      "Path contains characters that cannot be represented reliably; cleanup refused",
+    "文件已移到隔离区，但隔离记录状态写入失败，需重启对账":
+      "File moved to quarantine, but the quarantine record could not be updated; restart to reconcile",
+    "保护规则不可用，已中止": "Protection rules unavailable; aborted",
+    扫描范围为空或不可访问: "Scan scope is empty or inaccessible",
+    所选磁盘当前不可用或不可访问:
+      "Selected volume is unavailable or inaccessible",
+    请选择至少一个磁盘: "Select at least one volume",
+    请选择至少一个目录: "Select at least one folder",
     智能清理: "Smart cleanup",
     清理已卸载应用残留: "Clean up uninstalled app leftovers",
     大文件移入隔离区: "Move large files to quarantine",
@@ -1093,6 +1124,52 @@ export function localizeBackendText(text: string, locale: string): string {
     [
       /^系统应用受保护，不可卸载$/,
       "System apps are protected and cannot be uninstalled",
+    ],
+    [/^用户保护：(.+)$/, "User protected: $1"],
+    [
+      /^文件已移入隔离区，但隔离记录状态写入失败，需重启对账：(.+)$/,
+      "File moved to quarantine, but the quarantine record could not be updated (restart to reconcile): $1",
+    ],
+    [
+      /^内容已删除，但隔离记录状态写入失败，需重启对账：(.+)$/,
+      "Content deleted, but the quarantine record could not be updated (restart to reconcile): $1",
+    ],
+    [
+      /^恢复已执行但结果校验失败，需重启对账$/,
+      "Restore executed but verification failed; restart to reconcile",
+    ],
+    [
+      /^保护规则读取失败，已中止执行：(.+)$/,
+      "Failed to read protection rules; execution aborted: $1",
+    ],
+    [
+      /^保护规则不可用，已中止扫描：(.+)$/,
+      "Protection rules unavailable; scan aborted: $1",
+    ],
+    [
+      /^文件已恢复到原路径，但隔离记录状态写入失败，需重启对账：(.+)$/,
+      "File restored, but the quarantine record could not be updated (restart to reconcile): $1",
+    ],
+    [
+      /^系统目录不可作为大文件扫描范围：(.+)$/,
+      "System directory cannot be a large-file scan scope: $1",
+    ],
+    [
+      /^系统目录不可作为重复文件扫描范围：(.+)$/,
+      "System directory cannot be a duplicate scan scope: $1",
+    ],
+    [
+      /^目录不存在或不可访问：(.+)$/,
+      "Directory does not exist or is inaccessible: $1",
+    ],
+    [/^隔离记录写入失败：(.+)$/, "Failed to record quarantine entry: $1"],
+    [
+      /^无法写入恢复意图，已取消恢复：(.+)$/,
+      "Failed to persist restore intent; restore cancelled: $1",
+    ],
+    [
+      /^路径包含无法可靠表示的字符，已拒绝清理操作$/,
+      "Path contains characters that cannot be represented reliably; cleanup refused",
     ],
   ];
 

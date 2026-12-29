@@ -116,7 +116,7 @@ export function FilePlanDialog() {
   return (
     <Dialog
       open={open}
-      title={plan.title}
+      title={localizeBackendText(plan.title, locale)}
       onClose={close}
       footer={footer}
       wide

@@ -28,7 +28,7 @@ export function SettingsPage() {
   const [rootInput, setRootInput] = useState("");
   const [excludeInput, setExcludeInput] = useState("");
   const [protectKind, setProtectKind] = useState("path");
-  const [largeMb, setLargeMb] = useState("500");
+  const [largeMb, setLargeMb] = useState("100");
   const [dupMb, setDupMb] = useState("4");
   const [scope, setScope] = useState<Record<string, boolean>>({
     temp: true,
@@ -57,7 +57,7 @@ export function SettingsPage() {
     setKeepDays(String(settings.keepDays));
     setConcurrency(String(settings.scanConcurrency));
     setTtl(String(settings.planTtlMinutes));
-    setLargeMb(String(settings.largeFileThresholdMb ?? 500));
+    setLargeMb(String(settings.largeFileThresholdMb ?? 100));
     setDupMb(String(settings.duplicateMinSizeMb ?? 4));
     if (settings.smartScopeJson) {
       try {

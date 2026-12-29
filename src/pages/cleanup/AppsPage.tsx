@@ -36,8 +36,22 @@ import {
 import type { AppInfo, AssociationItem } from "@/types/cleanupR3";
 import { cn } from "@/lib/utils";
 
+// R7: bounded icon cache (LRU eviction) so navigating between pages or
+// refreshing apps never grows the WebContent heap without limit. Failures are
+// not cached permanently (a transient IPC error can be retried next mount).
+const ICON_CACHE_LIMIT = 256;
 const iconCache = new Map<string, string | null>();
 const iconPending = new Map<string, Promise<string | null>>();
+
+function cacheIcon(path: string, value: string | null) {
+  if (iconCache.has(path)) iconCache.delete(path);
+  iconCache.set(path, value);
+  while (iconCache.size > ICON_CACHE_LIMIT) {
+    const oldest = iconCache.keys().next().value;
+    if (oldest === undefined) break;
+    iconCache.delete(oldest);
+  }
+}
 
 function loadIcon(path: string): Promise<string | null> {
   if (iconCache.has(path)) return Promise.resolve(iconCache.get(path) ?? null);
@@ -46,12 +60,11 @@ function loadIcon(path: string): Promise<string | null> {
   const req = cleanupR3Api
     .appIcon(path)
     .then((v) => {
-      iconCache.set(path, v);
+      if (v) cacheIcon(path, v);
       iconPending.delete(path);
       return v;
     })
     .catch(() => {
-      iconCache.set(path, null);
       iconPending.delete(path);
       return null;
     });

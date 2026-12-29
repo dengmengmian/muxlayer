@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   Copy,
   ExternalLink,
-  FolderPlus,
   Link2,
   RefreshCw,
   Search,
   ShieldCheck,
-  X,
 } from "lucide-react";
 import { Button, Notice, Tag } from "@/components/ui";
+import { ScanScopeSelector } from "@/components/cleanup/ScanScopeSelector";
+import { CoverageCard } from "@/components/cleanup/CoverageCard";
 import { Checkbox } from "@/components/cleanup/Bits";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
@@ -36,14 +36,11 @@ export function DuplicatesPage() {
   const loading = useCleanupDisk((s) => s.dupesLoading);
   const error = useCleanupDisk((s) => s.dupesError);
   const scanning = useCleanupDisk((s) => s.dupesScanning);
-  const roots = useCleanupDisk((s) => s.dupesRoots);
   const query = useCleanupDisk((s) => s.dupesQuery);
   const offset = useCleanupDisk((s) => s.dupesOffset);
   const keepMap = useCleanupDisk((s) => s.dupesKeep);
   const selected = useCleanupDisk((s) => s.dupesSelected);
   const loadView = useCleanupDisk((s) => s.loadDupesView);
-  const addRoot = useCleanupDisk((s) => s.addDupesRoot);
-  const removeRoot = useCleanupDisk((s) => s.removeDupesRoot);
   const startScan = useCleanupDisk((s) => s.startDupesScan);
   const cancelScan = useCleanupDisk((s) => s.cancelDupesScan);
   const setQuery = useCleanupDisk((s) => s.setDupesQuery);
@@ -52,21 +49,19 @@ export function DuplicatesPage() {
   const selectGroup = useCleanupDisk((s) => s.selectGroupRemovable);
   const clearSel = useCleanupDisk((s) => s.clearDupesSelection);
   const createPlan = useCleanupDisk((s) => s.createDupesPlan);
-  const disk = useCleanupDisk((s) => s.disk);
+  const scanScope = useCleanupDisk((s) => s.scanScope);
+  const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
+  const loadScope = useCleanupDisk((s) => s.loadScope);
   const settings = useCleanup((s) => s.settings);
   const planBusy = useCleanupR3((s) => s.filePlanBusy);
   const planError = useCleanupR3((s) => s.filePlanError);
   const clearPlanError = useCleanupR3((s) => s.clearFilePlanError);
-  const [rootInput, setRootInput] = useState("");
-  const [minMb, setMinMb] = useState<string>(() =>
-    String(settings?.duplicateMinSizeMb ?? 4)
-  );
-  const thresholdTouched = useRef(false);
-  useEffect(() => {
-    if (!thresholdTouched.current && settings?.duplicateMinSizeMb != null) {
-      setMinMb(String(settings.duplicateMinSizeMb));
-    }
-  }, [settings?.duplicateMinSizeMb]);
+  const [minMb, setMinMb] = useState<string>("");
+  const [customMode, setCustomMode] = useState(false);
+  const scopeReady =
+    scopeLoaded &&
+    (scanScope.kind !== "directories" || scanScope.directories.length > 0) &&
+    (scanScope.kind !== "volumes" || scanScope.volumes.length > 0);
   const [qText, setQText] = useState(query);
   const [shownCopies, setShownCopies] = useState<Record<string, number>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -74,6 +69,7 @@ export function DuplicatesPage() {
 
   useEffect(() => {
     clearPlanError();
+    void loadScope();
     void loadView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -104,27 +100,11 @@ export function DuplicatesPage() {
     : 1;
   const page = Math.floor(offset / (view?.limit ?? 20)) + 1;
 
-  const addPicked = async () => {
-    try {
-      const picked = await cleanupApi.pickFolder();
-      if (picked) addRoot(picked);
-    } catch {
-      toast("error", t("cleanup.disk.pickFailed"));
-    }
-  };
-
-  const addTyped = () => {
-    const p = rootInput.trim();
-    if (!p) return;
-    if (!p.startsWith("/")) {
-      toast("error", t("cleanup.large.absPathRequired"));
+  const doScan = () => {
+    if (customMode && minMb.trim() === "") {
+      toast("error", t("cleanup.dupes.invalidThreshold"));
       return;
     }
-    addRoot(p);
-    setRootInput("");
-  };
-
-  const doScan = () => {
     const mb = minMb === "" ? null : Number(minMb);
     if (mb !== null && (!Number.isFinite(mb) || mb < 0 || mb > 102400)) {
       toast("error", t("cleanup.dupes.invalidThreshold"));
@@ -136,7 +116,7 @@ export function DuplicatesPage() {
   const onSearch = (value: string) => {
     setQText(value);
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => setQuery(value), 320);
+    debounce.current = setTimeout(() => setQuery(value), 120);
   };
 
   const reveal = (path: string) => {
@@ -279,6 +259,7 @@ export function DuplicatesPage() {
                       kind="ghost"
                       className="h-6 px-1"
                       title={t("cleanup.apps.reveal")}
+                      aria-label={t("cleanup.apps.reveal")}
                       onClick={() => reveal(copy.path)}
                     >
                       <ExternalLink className="size-3" />
@@ -365,7 +346,7 @@ export function DuplicatesPage() {
             <Button
               kind="primary"
               busy={scanning}
-              disabled={roots.length === 0}
+              disabled={!scopeReady}
               onClick={doScan}
             >
               <RefreshCw className="size-3.5" />
@@ -376,102 +357,70 @@ export function DuplicatesPage() {
           </div>
         </div>
 
-        <div className="mt-3">
-          <Notice tone="warn">{t("cleanup.dupes.notice")}</Notice>
-        </div>
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") || planError.message}
+              {t(`cleanup.error.${planError.code}`, "") ||
+                localizeBackendText(planError.message, locale)}
             </Notice>
           </div>
         )}
 
-        <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
-          <div className="text-[13px] font-semibold">
-            {t("cleanup.dupes.pageTitle")}
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {roots.length === 0 ? (
-              <span className="text-xs text-text-muted">
-                {t("cleanup.dupes.noRoots")}
-              </span>
-            ) : (
-              roots.map((r) => (
-                <span
-                  key={r}
-                  className="flex max-w-full items-center gap-1 rounded-md bg-selected px-2 py-0.5 font-mono text-[11px]"
-                >
-                  <span className="truncate" title={r}>
-                    {r}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t("cleanup.large.removeRoot", { path: r })}
-                    onClick={() => removeRoot(r)}
-                    className="rounded p-0.5 hover:bg-hover"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))
-            )}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button kind="default" onClick={() => void addPicked()}>
-              <FolderPlus className="size-3.5" />
-              {t("cleanup.dupes.addFolder")}
-            </Button>
-            <div className="flex items-center gap-1">
-              <input
-                type="text"
-                value={rootInput}
-                onChange={(e) => setRootInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addTyped();
-                }}
-                placeholder={t("cleanup.disk.pathPlaceholder")}
-                aria-label={t("cleanup.large.addPathLabel")}
-                className="h-8 w-[240px] rounded-md border border-border bg-bg px-2 font-mono text-xs"
-              />
-              <Button
-                kind="default"
-                disabled={!rootInput.trim()}
-                onClick={addTyped}
-              >
-                {t("cleanup.large.addPath")}
-              </Button>
-            </div>
-            {disk?.meta?.root && !roots.includes(disk.meta.root) && (
-              <Button kind="ghost" onClick={() => addRoot(disk.meta!.root)}>
-                {t("cleanup.large.useDiskRoot")}
-              </Button>
-            )}
-            <label className="ml-auto flex items-center gap-1.5 text-xs text-text-secondary">
-              {t("cleanup.dupes.minSize")}
+        <ScanScopeSelector disabled={scanning} />
+
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+          <span className="text-xs font-semibold text-text-secondary">
+            {t("cleanup.dupes.minSize")}
+          </span>
+          <select
+            aria-label={t("cleanup.dupes.minSize")}
+            value={customMode ? "custom" : minMb}
+            disabled={scanning}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "custom") {
+                setCustomMode(true);
+                setMinMb("");
+              } else {
+                setCustomMode(false);
+                setMinMb(v);
+              }
+            }}
+            className="h-8 rounded-md border border-border bg-bg px-2 text-xs"
+          >
+            <option value="">
+              {t("cleanup.dupes.thresholdFollow", {
+                mb: settings?.duplicateMinSizeMb ?? 4,
+              })}
+            </option>
+            {[1, 4, 10, 50, 100].map((mb) => (
+              <option key={mb} value={String(mb)}>
+                {mb} MB
+              </option>
+            ))}
+            <option value="custom">
+              {t("cleanup.dupes.thresholdCustomOption")}
+            </option>
+          </select>
+          {customMode && (
+            <>
               <input
                 type="number"
                 min={0}
                 max={102400}
                 value={minMb}
-                onChange={(e) => {
-                  thresholdTouched.current = true;
-                  setMinMb(e.target.value);
-                }}
+                onChange={(e) => setMinMb(e.target.value)}
                 aria-label={t("cleanup.dupes.minSize")}
                 className="h-8 w-20 rounded-md border border-border bg-bg px-1.5 text-xs tabular-nums"
               />
-              MB
-            </label>
-          </div>
-          <p className="mt-1.5 text-[11px] text-text-muted">
-            {t("cleanup.dupes.scopeNote")}
-          </p>
+              <span className="text-xs text-text-secondary">MB</span>
+            </>
+          )}
         </div>
 
         {scanning && (
@@ -540,7 +489,7 @@ export function DuplicatesPage() {
               <div className="mt-3">
                 <Notice tone="warn">
                   {view.invalidRoots.map((r, i) => (
-                    <div key={i}>{r}</div>
+                    <div key={i}>{localizeBackendText(r, locale)}</div>
                   ))}
                 </Notice>
               </div>
@@ -554,6 +503,8 @@ export function DuplicatesPage() {
                 ))}
               </div>
             )}
+            <CoverageCard coverage={view.coverage} counters={view.counters} />
+
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div className="rounded-lg border border-border bg-card px-3 py-2">
                 <div className="text-xs text-text-secondary">
@@ -701,7 +652,7 @@ export function DuplicatesPage() {
                   })}
                 </h3>
                 <p className="mt-0.5 text-[11px] text-text-muted">
-                  {view.hardlinkGroups[0].note}
+                  {localizeBackendText(view.hardlinkGroups[0].note, locale)}
                 </p>
                 <ul className="mt-2 space-y-1.5">
                   {view.hardlinkGroups.slice(0, 20).map((h) => (
@@ -776,11 +727,7 @@ export function DuplicatesPage() {
             <p className="max-w-[520px] text-xs text-text-secondary">
               {t("cleanup.dupes.introDesc")}
             </p>
-            <Button
-              kind="primary"
-              disabled={roots.length === 0}
-              onClick={doScan}
-            >
+            <Button kind="primary" disabled={!scopeReady} onClick={doScan}>
               {t("cleanup.dupes.scan")}
             </Button>
           </div>
