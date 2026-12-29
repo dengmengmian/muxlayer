@@ -3399,9 +3399,9 @@ async cleanupDiskNode(nodeId: number | null, offset: number, limit: number, sort
     else return { status: "error", error: e  as any };
 }
 },
-async cleanupDiskRefresh(nodeId: number) : Promise<Result<string, AppError>> {
+async cleanupDiskRefresh(nodeId: number, sort: string | null) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("cleanup_disk_refresh", { nodeId }) };
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_disk_refresh", { nodeId, sort }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3519,9 +3519,9 @@ async cleanupFilePlanResult(planId: string) : Promise<Result<string, AppError>> 
     else return { status: "error", error: e  as any };
 }
 },
-async cleanupQuarantineList() : Promise<Result<string, AppError>> {
+async cleanupQuarantineList(offset: number | null, limit: number | null) : Promise<Result<string, AppError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("cleanup_quarantine_list") };
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_quarantine_list", { offset, limit }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
