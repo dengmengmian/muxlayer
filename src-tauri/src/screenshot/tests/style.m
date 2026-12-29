@@ -72,6 +72,10 @@ static BOOL checkPalette(MuxShotCanvas *view) {
     return YES;
 }
 static BOOL checkTools(MuxShotCanvas *view) {
+    if (![view.tools containsObject:@"ocr"] || ![view.tools containsObject:@"translate"]) {
+        fprintf(stderr,"Selection toolbar is missing OCR or translation\n");
+        return NO;
+    }
     NSUInteger pin=[view.tools indexOfObject:@"pin"];
     if (pin==NSNotFound || ![view.labels[pin] isEqual:@"固定到屏幕"]) {
         fprintf(stderr,"Expected pin tooltip: 固定到屏幕\n");return NO;

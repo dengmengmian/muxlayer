@@ -35,8 +35,26 @@ const COLORS: [u32; 8] = [
 ];
 const MOSAIC_BRUSH: usize = 13;
 const SOLID: usize = 14;
-const TOOLS: [&str; 13] = [
-    "□", "○", "↗", "✎", "▦", "T", "①", "⚑", "↶", "↷", "↓", "×", "✓",
+const COPY_HEX: usize = 15;
+const COPY_RGB: usize = 16;
+const OCR: usize = 17;
+const TRANSLATE: usize = 18;
+const TOOLS: [(usize, &str); 15] = [
+    (0, "□"),
+    (1, "○"),
+    (2, "↗"),
+    (3, "✎"),
+    (4, "▦"),
+    (5, "T"),
+    (6, "①"),
+    (OCR, "OCR"),
+    (TRANSLATE, "译"),
+    (7, "⚑"),
+    (8, "↶"),
+    (9, "↷"),
+    (10, "↓"),
+    (11, "×"),
+    (12, "✓"),
 ];
 
 pub fn authorized() -> Option<bool> {
@@ -238,17 +256,22 @@ impl Bitmap {
             h,
         })
     }
-    unsafe fn export(
-        &mut self,
-        s: &ScreenshotSettings,
-        destination: Option<&Path>,
-    ) -> Result<(), String> {
+    unsafe fn rgba(&mut self) -> &[u8] {
         GdiFlush();
         let data = std::slice::from_raw_parts_mut(self.data, (self.w * self.h * 4) as usize);
         for p in data.chunks_exact_mut(4) {
             p.swap(0, 2);
             p[3] = 255;
         }
+        data
+    }
+    unsafe fn export(
+        &mut self,
+        s: &ScreenshotSettings,
+        destination: Option<&Path>,
+    ) -> Result<(), String> {
+        let (w, h) = (self.w, self.h);
+        let data = self.rgba();
         if let Some(path) = destination {
             use std::io::{BufWriter, Write};
             let parent = path.parent().ok_or("Invalid save path")?;
@@ -259,8 +282,7 @@ impl Bitmap {
             } else {
                 image::ImageFormat::Png
             };
-            encode(&mut f, data, self.w as u32, self.h as u32, format)
-                .map_err(|e| e.to_string())?;
+            encode(&mut f, data, w as u32, h as u32, format).map_err(|e| e.to_string())?;
             f.flush().map_err(|e| e.to_string())?;
             drop(f);
             file.persist(path).map_err(|e| e.to_string())?;
@@ -269,8 +291,8 @@ impl Bitmap {
             arboard::Clipboard::new()
                 .and_then(|mut cb| {
                     cb.set_image(arboard::ImageData {
-                        width: self.w as usize,
-                        height: self.h as usize,
+                        width: w as usize,
+                        height: h as usize,
                         bytes: Cow::Borrowed(data),
                     })
                 })
@@ -619,7 +641,7 @@ fn loupe_rows(p: POINT, color: u32, zh: bool) -> [(&'static str, String); 3] {
             if color == CLR_INVALID {
                 "—".into()
             } else {
-                format!("{r:02X}{g:02X}{b:02X}")
+                format!("#{r:02X}{g:02X}{b:02X}")
             },
         ),
         (
@@ -640,7 +662,7 @@ fn magnifier_formats_one_colorref_in_rgb_order() {
         loupe_rows(p, 0xe78223, true),
         [
             ("坐标", "112, 52".into()),
-            ("HEX", "2382E7".into()),
+            ("HEX", "#2382E7".into()),
             ("RGB", "35, 130, 231".into())
         ]
     );
@@ -693,7 +715,8 @@ impl Editor {
         let r = self.area();
         let u = self.unit;
         let h = if self.tool.is_some() { u * 2 } else { u };
-        let left = (r.right - u * 13).clamp(0, (self.frame.w - u * 13).max(0));
+        let width = u * TOOLS.len() as i32;
+        let left = (r.right - width).clamp(0, (self.frame.w - width).max(0));
         let top = if r.bottom + h + 6 < self.frame.h {
             r.bottom + 6
         } else if r.top > h + 6 {
@@ -704,7 +727,7 @@ impl Editor {
         RECT {
             left,
             top,
-            right: left + u * 13,
+            right: left + width,
             bottom: top + h,
         }
     }
@@ -872,8 +895,8 @@ impl Editor {
                 w!("Segoe UI Symbol"),
             );
             let old = SelectObject(dc, font);
-            for (i, name) in TOOLS.iter().enumerate() {
-                let x = bar.left + u * i as i32;
+            for (slot, &(i, name)) in TOOLS.iter().enumerate() {
+                let x = bar.left + u * slot as i32;
                 let box_rect = RECT {
                     left: x,
                     top: bar.top,
@@ -893,7 +916,32 @@ impl Editor {
                 } else {
                     0x303030
                 };
-                label(dc, x + u / 5, bar.top + u / 6, name, ink);
+                if i == OCR {
+                    let small = CreateFontW(
+                        -u * 3 / 8,
+                        0,
+                        0,
+                        0,
+                        600,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        w!("Segoe UI"),
+                    );
+                    let previous = SelectObject(dc, small);
+                    SetTextAlign(dc, TA_CENTER);
+                    label(dc, x + u / 2, bar.top + u / 4, name, ink);
+                    SetTextAlign(dc, TA_LEFT);
+                    SelectObject(dc, previous);
+                    DeleteObject(small);
+                } else {
+                    label(dc, x + u / 5, bar.top + u / 6, name, ink);
+                }
             }
             SelectObject(dc, old);
             DeleteObject(font);
@@ -962,13 +1010,16 @@ impl Editor {
                 RestoreDC(dc, saved);
             }
         } else if self.options.magnifier {
-            self.paint_loupe(dc);
+            self.paint_loupe(dc, self.can_copy_color(dragging));
         }
     }
-    unsafe fn paint_loupe(&self, dc: HDC) {
+    fn can_copy_color(&self, dragging: bool) -> bool {
+        self.options.magnifier && self.selection.is_none() && !dragging
+    }
+    unsafe fn paint_loupe(&self, dc: HDC, show_keys: bool) {
         let p = self.mouse;
         let size = |v: i32| (v * self.unit + 16) / 32;
-        let (width, height, gap) = (size(178), size(202), size(20));
+        let (width, height, gap) = (size(178), size(if show_keys { 226 } else { 202 }), size(20));
         let position = |at: i32, limit: i32, span: i32| {
             let pos = if at + gap + span + 4 <= limit {
                 at + gap
@@ -1067,6 +1118,15 @@ impl Editor {
             label(dc, x + size(11), top, key, 0xffffff);
             SetTextAlign(dc, TA_RIGHT);
             label(dc, x + width - size(11), top, value, 0xffffff);
+        }
+        if show_keys {
+            let hint = if self.zh {
+                "H 复制 HEX   R 复制 RGB"
+            } else {
+                "H Copy HEX   R Copy RGB"
+            };
+            SetTextAlign(dc, TA_CENTER);
+            label(dc, cx, y + size(199), hint, 0xd9d9d9);
         }
         RestoreDC(dc, saved);
         DeleteObject(font);
@@ -1183,7 +1243,7 @@ impl Editor {
                     self.marks.push(m)
                 }
             }
-            7 | 10..=12 => return Some(n),
+            7 | 10..=12 | OCR | TRANSLATE => return Some(n),
             _ => {}
         }
         None
@@ -1217,7 +1277,7 @@ impl Editor {
                                         ((self.mouse.x - bar.left) * 16 / (bar.right - bar.left))
                                             as usize,
                                     );
-                                } else if let Some(action) = self.action(n) {
+                                } else if let Some(action) = self.action(TOOLS[n].0) {
                                     return action;
                                 }
                             } else {
@@ -1266,6 +1326,30 @@ impl Editor {
                         VK_RETURN => return 12,
                         VK_S if ctrl => return 10,
                         VK_C if ctrl => return 12,
+                        VK_O | VK_T
+                            if !ctrl
+                                && drag.is_none()
+                                && self.selection.is_some()
+                                && self.tool != Some(5)
+                                && GetKeyState(VK_MENU as i32) >= 0 =>
+                        {
+                            return if msg.wParam as u16 == VK_O {
+                                OCR
+                            } else {
+                                TRANSLATE
+                            };
+                        }
+                        VK_H | VK_R
+                            if self.can_copy_color(drag.is_some())
+                                && !ctrl
+                                && GetKeyState(VK_MENU as i32) >= 0 =>
+                        {
+                            return if msg.wParam as u16 == VK_H {
+                                COPY_HEX
+                            } else {
+                                COPY_RGB
+                            };
+                        }
                         VK_T if ctrl => return 7,
                         VK_Z if ctrl => {
                             self.action(if GetKeyState(VK_SHIFT as i32) < 0 {
@@ -1395,7 +1479,7 @@ unsafe fn capture(
         },
         selection: None,
         zh: crate::is_chinese_locale_pub(),
-        unit: ((GetDpiForWindow(window.0) as i32 / 3).max(28)).min((w / 13).max(1)),
+        unit: ((GetDpiForWindow(window.0) as i32 / 3).max(28)).min((w / TOOLS.len() as i32).max(1)),
         tool: None,
         mosaic_box: false,
         mosaic_color: if options.remember_style {
@@ -1428,6 +1512,24 @@ unsafe fn capture(
     if action == 11 || GENERATION.load(SeqCst) != token {
         return Ok(None);
     }
+    if matches!(action, COPY_HEX | COPY_RGB) {
+        let p = editor.mouse;
+        let color = GetPixel(editor.frame.dc, p.x, p.y);
+        if color == CLR_INVALID {
+            return Err(if editor.zh {
+                "无法读取颜色"
+            } else {
+                "Cannot sample color"
+            }
+            .into());
+        }
+        let rows = loupe_rows(p, color, editor.zh);
+        let value = &rows[if action == COPY_HEX { 1 } else { 2 }].1;
+        arboard::Clipboard::new()
+            .and_then(|mut board| board.set_text(value.as_str()))
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
     let mut r = editor.area();
     let mut image = Bitmap::new(r.right - r.left, r.bottom - r.top)?;
     if BitBlt(
@@ -1453,7 +1555,21 @@ unsafe fn capture(
         OffsetRect(&mut r, x, y);
         return Ok(Some((image, r)));
     }
-    image.export(&editor.options, destination.as_deref())?;
+    if matches!(action, OCR | TRANSLATE) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let (width, height) = (image.w as u32, image.h as u32);
+        encode(
+            &mut png,
+            image.rgba(),
+            width,
+            height,
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| e.to_string())?;
+        super::super::text::open(png.into_inner(), action == TRANSLATE)?;
+    } else {
+        image.export(&editor.options, destination.as_deref())?;
+    }
     Ok(None)
 }
 

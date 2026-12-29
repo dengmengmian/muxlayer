@@ -641,7 +641,7 @@ pub async fn pet_chat(
     messages: Vec<serde_json::Value>,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let url = pet_chat_url(&state)?;
+    let url = gateway_chat_url(&state)?;
     crate::app::pet_gate::shared()
         .user(send_pet_chat(url, messages))
         .await
@@ -655,7 +655,7 @@ pub async fn pet_proactive_chat(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
-    let url = pet_chat_url(&state)?;
+    let url = gateway_chat_url(&state)?;
     crate::app::pet_gate::shared()
         .proactive(
             || pet_presence(&app_handle, &state.db),
@@ -675,7 +675,7 @@ pub fn get_pet_proactive_status(
     Ok(crate::app::pet_gate::shared().status(presence, std::time::Instant::now()))
 }
 
-fn pet_chat_url(state: &AppState) -> Result<String, AppError> {
+pub(crate) fn gateway_chat_url(state: &AppState) -> Result<String, AppError> {
     let runtime = state
         .gateway_runtime
         .lock()
@@ -747,7 +747,7 @@ fn pet_chat_body(messages: Vec<serde_json::Value>) -> serde_json::Value {
     })
 }
 
-fn local_http_client(timeout: std::time::Duration) -> Result<reqwest::Client, AppError> {
+pub(crate) fn local_http_client(timeout: std::time::Duration) -> Result<reqwest::Client, AppError> {
     // 回环请求绝不走系统/环境代理:本机代理(如 Clash)通常连不回宿主端口,
     // 会返回空 502,表现为宠物聊天"Gateway chat failed with HTTP 502"。
     reqwest::Client::builder()

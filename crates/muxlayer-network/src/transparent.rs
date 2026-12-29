@@ -441,6 +441,15 @@ fn verify_peer_signature(pid: i32, requirement: &str) -> Result<(), String> {
 
     let mut attributes = GuestAttributes::new();
     attributes.set_pid(pid);
+    // The root-owned system extension bundle is unreadable to the host.
+    // Ask Security.framework to validate the running code directly.
+    // kSecGuestAttributeDynamicCode is exposed only as an unsafe extern static.
+    use core_foundation::{base::TCFType, string::CFString};
+    let dynamic_code = CFString::new("dynamicCode");
+    attributes.set_other(
+        dynamic_code.as_concrete_TypeRef(),
+        core_foundation::boolean::CFBoolean::true_value(),
+    );
     let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
         .map_err(|error| format!("peer code lookup failed: {error}"))?;
     let requirement = SecRequirement::from_str(requirement)
@@ -1126,6 +1135,23 @@ pub(crate) fn bridge_snapshot(handle: &TransparentBridgeHandle) -> TransparentBr
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a running root-owned MuxLayer system extension"]
+    fn verifies_running_transparent_extension() {
+        let pid = std::env::var("MUXLAYER_TEST_EXTENSION_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let requirement = r#"identifier "com.mengmian.agentgate.transparent" and anchor apple generic and certificate leaf[subject.OU] = "2X563CM9Y5""#;
+        super::verify_peer_signature(pid, requirement).unwrap();
+        assert!(super::verify_peer_signature(
+            pid,
+            &requirement.replace("2X563CM9Y5", "WRONGTEAM0")
+        )
+        .is_err());
+    }
+
     use super::*;
 
     #[test]

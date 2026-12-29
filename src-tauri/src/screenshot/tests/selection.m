@@ -6,6 +6,7 @@
 - (NSBitmapImageRep *)result;
 - (void)tool:(NSString *)name;
 - (NSRect)bar;
+- (NSPoint)toolCenter:(NSInteger)index;
 - (BOOL)clickBar:(NSPoint)point;
 @property(readonly) NSString *active;
 @property NSRect selection;
@@ -50,8 +51,7 @@ int main(void) {
                     [view cacheDisplayInRect:bar toBitmapImageRep:paint];
                     NSColor *surface=[paint colorAtX:paint.pixelsWide/2 y:paint.pixelsHigh/10];
                     assert(surface.redComponent>.85 && surface.greenComponent>.85);
-                    CGFloat step=(NSWidth(bar)-12)/13;
-                    NSPoint mosaic=NSMakePoint(NSMinX(bar)+6+step*4.5,NSMidY(bar));
+                    NSPoint mosaic=[view toolCenter:4];
                     assert([view clickBar:mosaic] && [view.active isEqual:@"mosaic"]);
                     assert([view clickBar:mosaic] && !view.active);
                 }

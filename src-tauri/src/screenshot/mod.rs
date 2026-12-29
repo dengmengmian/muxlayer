@@ -60,6 +60,7 @@ pub enum ScreenshotAction {
 
 #[cfg(feature = "screenshot")]
 mod runtime;
+pub mod text;
 #[cfg(feature = "screenshot")]
 pub use runtime::{enabled, setup, trigger};
 
