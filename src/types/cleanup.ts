@@ -367,6 +367,11 @@ export interface CleanupSettingsView {
   keepDays: number;
   scanConcurrency: number;
   planTtlMinutes: number;
+  largeFileThresholdMb?: number;
+  duplicateMinSizeMb?: number;
+  quarantineAutoPurgeDays?: number;
+  appExtraDirs?: string[];
+  smartScopeJson?: string;
   lastScanAtMs: number | null;
   lastScanState: string | null;
 }
@@ -375,6 +380,11 @@ export interface CleanupSettingsInput {
   keepDays?: number;
   scanConcurrency?: number;
   planTtlMinutes?: number;
+  largeFileThresholdMb?: number;
+  duplicateMinSizeMb?: number;
+  quarantineAutoPurgeDays?: number;
+  appExtraDirs?: string[];
+  smartScopeJson?: string;
 }
 
 export interface ProtectionRule {
@@ -537,6 +547,7 @@ export interface HistorySummary {
   itemsSkipped: number;
   itemsFailed: number;
   freedBytes: number;
+  quarantinedBytes: number;
   skippedBytes: number;
   failedBytes: number;
   observedVolumeDeltaBytes: number | null;
@@ -552,8 +563,11 @@ export interface HistoryItemView {
   path: string;
   status: string;
   freedBytes: number;
+  quarantinedBytes: number;
   plannedBytes: number;
   filesDeleted: number;
+  action: string | null;
+  source: string | null;
   reasonCode: string | null;
   reason: string | null;
 }

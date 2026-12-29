@@ -77,6 +77,33 @@ const CleanupHistoryPage = lazy(() =>
 const CleanupSettingsPage = lazy(() =>
   import("@/pages/cleanup").then((m) => ({ default: m.SettingsPage }))
 );
+const CleanupOverviewPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.OverviewPage }))
+);
+const CleanupSmartPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.SmartCleanupPage }))
+);
+const CleanupAppsPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.AppsPage }))
+);
+const CleanupLeftoversPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.LeftoversPage }))
+);
+const CleanupStartupPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.StartupPage }))
+);
+const CleanupDiskAnalysisPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.DiskAnalysisPage }))
+);
+const CleanupLargePage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.LargeFilesPage }))
+);
+const CleanupDupesPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.DuplicatesPage }))
+);
+const CleanupQuarantinePage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.QuarantinePage }))
+);
 const SettingsHome = lazy(() =>
   import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
 );
@@ -156,14 +183,22 @@ export const appRoutes: RouteObject[] = [
             path: "/cleanup",
             element: <CleanupLayout />,
             children: [
-              { index: true, element: <Navigate replace to="/cleanup/dev" /> },
+              { index: true, element: <CleanupOverviewPage /> },
+              { path: "smart", element: <CleanupSmartPage /> },
               { path: "dev", element: <CleanupDevPage /> },
               { path: "dev/rust", element: <CleanupRustPage /> },
               { path: "dev/worktrees", element: <CleanupWorktreesPage /> },
+              { path: "apps", element: <CleanupAppsPage /> },
+              { path: "leftovers", element: <CleanupLeftoversPage /> },
+              { path: "startup", element: <CleanupStartupPage /> },
+              { path: "disk", element: <CleanupDiskAnalysisPage /> },
               { path: "disk-basic", element: <CleanupDiskPage /> },
+              { path: "large", element: <CleanupLargePage /> },
+              { path: "duplicates", element: <CleanupDupesPage /> },
               { path: "history", element: <CleanupHistoryPage /> },
+              { path: "quarantine", element: <CleanupQuarantinePage /> },
               { path: "settings", element: <CleanupSettingsPage /> },
-              { path: "*", element: <Navigate replace to="/cleanup/dev" /> },
+              { path: "*", element: <Navigate replace to="/cleanup" /> },
             ],
           },
           { path: "/settings", element: <SettingsIndex /> },

@@ -19,6 +19,7 @@ export function SettingsPage() {
   const addProtection = useCleanup((s) => s.addProtection);
   const removeProtection = useCleanup((s) => s.removeProtection);
   const startScan = useCleanup((s) => s.startScan);
+  const loadSettings = useCleanup((s) => s.loadSettings);
 
   const [keepDays, setKeepDays] = useState("7");
   const [concurrency, setConcurrency] = useState("2");
@@ -27,16 +28,48 @@ export function SettingsPage() {
   const [rootInput, setRootInput] = useState("");
   const [excludeInput, setExcludeInput] = useState("");
   const [protectKind, setProtectKind] = useState("path");
+  const [largeMb, setLargeMb] = useState("500");
+  const [dupMb, setDupMb] = useState("4");
+  const [scope, setScope] = useState<Record<string, boolean>>({
+    temp: true,
+    appCache: true,
+    cacheGeneric: true,
+    logs: true,
+    crashReports: true,
+    browserCache: true,
+    installers: true,
+    leftovers: true,
+  });
+  const [extraDirInput, setExtraDirInput] = useState("");
   const [protectValue, setProtectValue] = useState("");
   const [protectNote, setProtectNote] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    // Refresh settings + custom protection/exclusion rules on mount so rules
+    // created by other modules (e.g. large-file exclude) are visible here.
+    void loadSettings();
+  }, [loadSettings]);
+
+  useEffect(() => {
     if (!settings || dirty) return;
     setKeepDays(String(settings.keepDays));
     setConcurrency(String(settings.scanConcurrency));
     setTtl(String(settings.planTtlMinutes));
+    setLargeMb(String(settings.largeFileThresholdMb ?? 500));
+    setDupMb(String(settings.duplicateMinSizeMb ?? 4));
+    if (settings.smartScopeJson) {
+      try {
+        const parsed = JSON.parse(settings.smartScopeJson) as Record<
+          string,
+          boolean
+        >;
+        setScope((cur) => ({ ...cur, ...parsed }));
+      } catch {
+        // ignore malformed legacy value; defaults remain
+      }
+    }
   }, [settings, dirty]);
 
   const roots = settings?.devRoots ?? [];
@@ -91,12 +124,26 @@ export function SettingsPage() {
       setLocalError(t("cleanup.error.INVALID_INPUT"));
       return;
     }
+    const large = Number(largeMb);
+    const dup = Number(dupMb);
+    if (!Number.isInteger(large) || large < 1 || large > 102400) {
+      setLocalError(t("cleanup.error.INVALID_INPUT"));
+      return;
+    }
+    if (!Number.isInteger(dup) || dup < 0 || dup > 102400) {
+      setLocalError(t("cleanup.error.INVALID_INPUT"));
+      return;
+    }
     setLocalError(null);
     setBusy(true);
     const ok = await saveSettings({
       keepDays: kd,
       scanConcurrency: sc,
       planTtlMinutes: ttlMinutes,
+      largeFileThresholdMb: large,
+      duplicateMinSizeMb: dup,
+      smartScopeJson: JSON.stringify(scope),
+      appExtraDirs: settings?.appExtraDirs ?? [],
     });
     setBusy(false);
     if (ok) {
@@ -283,6 +330,177 @@ export function SettingsPage() {
 
         <section className="mt-3 rounded-lg border border-border bg-card p-4">
           <h3 className="text-sm font-semibold">
+            {t("cleanup.settings.r3_title")}
+          </h3>
+          <p className="text-xs text-text-secondary">
+            {t("cleanup.settings.r3_hint")}
+          </p>
+          <div className="mt-3 flex flex-col gap-3">
+            <SettingInput
+              label={t("cleanup.settings.large_threshold")}
+              hint={t("cleanup.settings.large_threshold_hint")}
+              value={largeMb}
+              min={1}
+              max={102400}
+              onChange={(v) => {
+                setLargeMb(v);
+                setDirty(true);
+              }}
+            />
+            <SettingInput
+              label={t("cleanup.settings.duplicate_min")}
+              hint={t("cleanup.settings.duplicate_min_hint")}
+              value={dupMb}
+              min={0}
+              max={102400}
+              onChange={(v) => {
+                setDupMb(v);
+                setDirty(true);
+              }}
+            />
+            <div className="rounded-md border border-border bg-card-secondary px-2.5 py-2 text-xs">
+              <div className="font-medium">
+                {t("cleanup.quarantine.policy")}:{" "}
+                {t("cleanup.quarantine.policyNever")}
+              </div>
+              <div className="mt-0.5 text-text-muted">
+                {t("cleanup.settings.quarantine_policy_hint")}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs font-medium">
+                {t("cleanup.settings.smart_scope")}
+              </div>
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {(
+                  [
+                    ["temp", "cleanup.smart.cat.temp"],
+                    ["appCache", "cleanup.smart.cat.app_cache"],
+                    ["cacheGeneric", "cleanup.smart.cat.cache_generic"],
+                    ["logs", "cleanup.smart.cat.logs"],
+                    ["crashReports", "cleanup.smart.cat.crash_reports"],
+                    ["browserCache", "cleanup.smart.cat.browser_cache"],
+                    ["installers", "cleanup.smart.cat.installers"],
+                    ["leftovers", "cleanup.smart.cat.leftovers"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label
+                    key={key}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card-secondary px-2 py-1.5 text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-[var(--color-accent)]"
+                      checked={scope[key] !== false}
+                      onChange={(e) => {
+                        setScope((cur) => ({
+                          ...cur,
+                          [key]: e.target.checked,
+                        }));
+                        setDirty(true);
+                      }}
+                    />
+                    {t(label)}
+                  </label>
+                ))}
+              </div>
+              <div className="mt-2">
+                <Button
+                  kind="primary"
+                  busy={busy}
+                  onClick={() => void submitSettings()}
+                >
+                  {t("cleanup.settings.save")}
+                </Button>
+              </div>
+            </div>
+            <div className="border-t border-border pt-3">
+              <div className="text-xs font-medium">
+                {t("cleanup.settings.app_extra_dirs")}
+              </div>
+              <div className="mt-1 text-[11px] text-text-muted">
+                {t("cleanup.settings.app_extra_dirs_hint")}
+              </div>
+              <div className="mt-2 flex flex-col gap-1.5">
+                {(settings?.appExtraDirs ?? []).map((dir) => (
+                  <div
+                    key={dir}
+                    className="flex items-center gap-2 rounded-md border border-border bg-card-secondary px-2.5 py-1.5"
+                  >
+                    <span className="min-w-0 flex-1 break-all font-mono text-xs">
+                      {dir}
+                    </span>
+                    <Button
+                      kind="ghost"
+                      disabled={busy || scanning}
+                      onClick={() =>
+                        void saveSettings({
+                          appExtraDirs: (settings?.appExtraDirs ?? []).filter(
+                            (d) => d !== dir
+                          ),
+                        })
+                      }
+                    >
+                      <X className="size-3.5" />
+                      {t("cleanup.settings.remove")}
+                    </Button>
+                  </div>
+                ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    kind="default"
+                    busy={busy}
+                    disabled={scanning || busy}
+                    onClick={async () => {
+                      try {
+                        const picked = await cleanupApi.pickFolder();
+                        if (picked) {
+                          await saveSettings({
+                            appExtraDirs: [
+                              ...(settings?.appExtraDirs ?? []),
+                              picked,
+                            ],
+                          });
+                        }
+                      } catch {
+                        setLocalError(t("cleanup.settings.picker_failed"));
+                      }
+                    }}
+                  >
+                    <FolderPlus className="size-3.5" />
+                    {t("cleanup.settings.add_folder")}
+                  </Button>
+                  <input
+                    value={extraDirInput}
+                    onChange={(e) => setExtraDirInput(e.target.value)}
+                    placeholder={t("cleanup.dev.path_placeholder")}
+                    aria-label={t("cleanup.settings.app_extra_dirs")}
+                    className="h-8 min-w-[220px] flex-1 rounded-md border border-border-strong bg-card px-2 font-mono text-xs outline-none focus:border-accent"
+                  />
+                  <Button
+                    kind="default"
+                    busy={busy}
+                    disabled={!extraDirInput.trim() || busy}
+                    onClick={async () => {
+                      const v = extraDirInput.trim();
+                      if (!v) return;
+                      const ok = await saveSettings({
+                        appExtraDirs: [...(settings?.appExtraDirs ?? []), v],
+                      });
+                      if (ok) setExtraDirInput("");
+                    }}
+                  >
+                    <Plus className="size-3.5" />
+                    {t("cleanup.dev.path_confirm")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="mt-3 rounded-lg border border-border bg-card p-4">
+          <h3 className="text-sm font-semibold">
             {t("cleanup.settings.exclude_title")}
           </h3>
           <p className="text-xs text-text-secondary">
@@ -353,7 +571,9 @@ export function SettingsPage() {
                   {t(
                     rule.kind === "path"
                       ? "cleanup.settings.kind.path"
-                      : "cleanup.settings.kind.pattern"
+                      : rule.kind === "app"
+                        ? "cleanup.settings.kind.app"
+                        : "cleanup.settings.kind.pattern"
                   )}
                 </Tag>
                 <div className="min-w-0 flex-1">
@@ -385,6 +605,9 @@ export function SettingsPage() {
                 </option>
                 <option value="pattern">
                   {t("cleanup.settings.protect_kind.pattern")}
+                </option>
+                <option value="app">
+                  {t("cleanup.settings.protect_kind.app")}
                 </option>
               </select>
               <input

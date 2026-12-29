@@ -17,6 +17,7 @@ import {
   outcomeLabelKey,
   outcomeTone,
 } from "@/lib/cleanupFormat";
+import { historyKindKey } from "@/lib/cleanupR3Format";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { cn } from "@/lib/utils";
@@ -33,10 +34,16 @@ export function HistoryPage() {
   const loadDetail = useCleanup((s) => s.loadHistoryDetail);
   const reasonText = (code: string | null, raw: string | null | undefined) => {
     if (code) {
+      const r3 = t(`cleanup.r3.code.${code}`, "");
+      if (r3) return r3;
       return t(
         `cleanup.reason.${code}`,
         localizeBackendText(raw ?? code, locale)
       );
+    }
+    if (raw) {
+      const byKey = t(raw, "");
+      if (byKey) return byKey;
     }
     return raw ? localizeBackendText(raw, locale) : "";
   };
@@ -106,6 +113,9 @@ export function HistoryPage() {
                         {t("cleanup.history.col.freed")}
                       </th>
                       <th className="px-2 py-2 text-right font-medium">
+                        {t("cleanup.r3.history.col.quarantined")}
+                      </th>
+                      <th className="px-2 py-2 text-right font-medium">
                         {t("cleanup.history.col.delta")}
                       </th>
                       <th className="px-3 py-2 text-left font-medium">
@@ -129,7 +139,13 @@ export function HistoryPage() {
                             <button
                               type="button"
                               className="text-left hover:underline"
-                              aria-label={t("cleanup.history.view_details")}
+                              aria-label={`${formatIso(row.startedAt, locale)} · ${t(
+                                historyKindKey(row.kind),
+                                t(
+                                  `cleanup.history.detail.kind.${row.kind}`,
+                                  row.kind
+                                )
+                              )} · ${t("cleanup.history.view_details")}`}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 void loadDetail(row.id);
@@ -138,8 +154,11 @@ export function HistoryPage() {
                               {formatIso(row.startedAt, locale)}
                               <div className="text-text-muted">
                                 {t(
-                                  `cleanup.history.detail.kind.${row.kind}`,
-                                  row.kind
+                                  historyKindKey(row.kind),
+                                  t(
+                                    `cleanup.history.detail.kind.${row.kind}`,
+                                    row.kind
+                                  )
                                 )}
                               </div>
                             </button>
@@ -181,6 +200,11 @@ export function HistoryPage() {
                           </td>
                           <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums">
                             {formatBytes(row.freedBytes)}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums">
+                            {row.quarantinedBytes > 0
+                              ? formatBytes(row.quarantinedBytes)
+                              : "—"}
                           </td>
                           <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-text-secondary">
                             {delta === null
@@ -253,8 +277,11 @@ export function HistoryPage() {
                   </span>
                   <span className="text-xs text-text-secondary">
                     {t(
-                      `cleanup.history.detail.kind.${detail.summary.kind}`,
-                      detail.summary.kind
+                      historyKindKey(detail.summary.kind),
+                      t(
+                        `cleanup.history.detail.kind.${detail.summary.kind}`,
+                        detail.summary.kind
+                      )
                     )}
                   </span>
                 </div>
@@ -314,6 +341,12 @@ export function HistoryPage() {
                     {formatBytes(detail.summary.freedBytes)}
                   </dd>
                   <dt className="text-text-secondary">
+                    {t("cleanup.r3.history.col.quarantined")}
+                  </dt>
+                  <dd className="tabular-nums">
+                    {formatBytes(detail.summary.quarantinedBytes)}
+                  </dd>
+                  <dt className="text-text-secondary">
                     {t("cleanup.history.detail.observed")}
                   </dt>
                   <dd className="tabular-nums">
@@ -358,8 +391,21 @@ export function HistoryPage() {
                               {item.profileLabel}
                             </span>
                           </span>
-                          <span className="flex-none tabular-nums">
-                            {formatBytes(item.freedBytes)}
+                          <span className="flex-none text-right tabular-nums">
+                            {item.freedBytes > 0 && (
+                              <div>{formatBytes(item.freedBytes)}</div>
+                            )}
+                            {item.quarantinedBytes > 0 && (
+                              <div className="text-[11px] text-warning">
+                                {t("cleanup.r3.result.qShort", {
+                                  size: formatBytes(item.quarantinedBytes),
+                                })}
+                              </div>
+                            )}
+                            {item.freedBytes === 0 &&
+                              item.quarantinedBytes === 0 && (
+                                <div>{formatBytes(0)}</div>
+                              )}
                           </span>
                         </div>
                         <div className="mt-1 break-all font-mono text-[11px] text-text-muted">

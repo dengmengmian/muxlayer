@@ -336,6 +336,74 @@ export function localizeBackendText(text: string, locale: string): string {
   if (locale === "zh" || !text) return text;
   let s = text;
   const exact: Record<string, string> = {
+    智能清理: "Smart cleanup",
+    清理已卸载应用残留: "Clean up uninstalled app leftovers",
+    大文件移入隔离区: "Move large files to quarantine",
+    重复文件副本移入隔离区: "Move duplicate copies to quarantine",
+    "所选内容将移入 MuxLayer 隔离区（同卷移动，不会立即释放空间），未清空前可恢复":
+      "Selected items will be moved into the MuxLayer quarantine (same-volume move, no space freed until permanently deleted); recoverable until emptied",
+    "未选中的个人数据、偏好与共享容器将保留；系统级路径与钥匙串永不处理":
+      "Unselected personal data, preferences and shared containers are kept; system paths and keychains are never touched",
+    "该应用包含特殊后台组件；即使清理相关文件，仍需使用官方卸载流程移除应用本体":
+      "This app includes special background components; even after cleaning related files, remove the app bundle with its official uninstaller",
+    "残留项未找到对应已安装应用，但可能来自未挂载卷或被移动的应用；全部默认不选中，需逐项确认":
+      "No installed app matches these leftovers; they may belong to an unmounted or moved app. All are unselected by default and require per-item confirmation",
+    "所选内容将移入隔离区（可恢复，不立即释放空间）；共享容器与系统级配置永不处理":
+      "Selected items will be moved to quarantine (recoverable, no immediate space gain); shared containers and system-level configuration are never touched",
+    "智能清理项将移入 MuxLayer 隔离区（不会立即释放空间），可在隔离区恢复":
+      "Smart cleanup items will be moved into MuxLayer quarantine (no immediate space gain) and can be restored from there",
+    "默认仅勾选低风险且归属明确的可重建缓存；日志、临时文件、安装包、残留需逐项确认":
+      "Only low-risk, clearly owned, rebuildable caches are preselected; logs, temp files, installers and leftovers require per-item confirmation",
+    "大文件不等于垃圾文件：仅处理你明确选择的文件，均移入隔离区（可恢复，不立即释放空间）":
+      "Large files are not automatically junk: only explicitly selected files are moved to quarantine (recoverable, no immediate space gain)",
+    "移入前会重新校验文件身份；扫描后已变化的文件会被跳过":
+      "File identity is re-verified before moving; files changed since the scan are skipped",
+    "每个重复组都会保留一份经重新校验的副本；若保留副本在执行前被修改、移动或删除，整组会停止处理":
+      "Every duplicate group keeps one re-verified copy; if the kept copy changes, moves or disappears before execution, the whole group is stopped",
+    "副本将移入隔离区（可恢复，不立即释放空间）；APFS 克隆/快照可能使实际释放空间小于估算":
+      "Copies are moved to quarantine (recoverable, no immediate space gain); APFS clones/snapshots may make real freed space smaller than estimated",
+    "硬链接不是重复副本，不会进入清理计划":
+      "Hard links are not duplicate copies and never enter a cleanup plan",
+    清空后将彻底删除所选隔离条目且不可恢复:
+      "Emptying permanently deletes the selected quarantine entries; this cannot be undone",
+    "已移入隔离区（尚未释放空间，可在隔离区恢复）":
+      "Moved to quarantine (no space freed yet; recoverable from Quarantine)",
+    "已彻底删除，不可恢复": "Permanently deleted; cannot be recovered",
+    已恢复到原路径: "Restored to the original path",
+    "保留副本已变化或不可用，整组停止清理":
+      "Kept copy changed or became unavailable; group cleanup stopped",
+    "待清理副本内容与扫描时不一致，已跳过":
+      "Copy contents no longer match the scan; skipped",
+    "待清理副本已变化，已跳过": "Copy changed since the scan; skipped",
+    "清空中途取消，已删除部分内容，需人工检查":
+      "Purge cancelled midway; some content was deleted and needs manual review",
+    "已取消，已删除部分不恢复":
+      "Cancelled; already deleted parts cannot be restored",
+    "清空过程中部分完成，请检查隔离区":
+      "Purge partially completed; check Quarantine",
+    "原位置已存在同名文件或目录，未覆盖任何内容；隔离副本已保留":
+      "A file or folder already exists at the original path; nothing was overwritten and the quarantined copy is kept",
+    "原位置所在卷与隔离区不同，无法安全恢复":
+      "The original location is on a different volume from quarantine; safe restore is not possible",
+    "隔离文件身份与记录不一致，请人工检查":
+      "Quarantined file identity does not match the record; manual review required",
+    隔离文件身份与记录不一致:
+      "Quarantined file identity does not match the record",
+    "原路径与隔离区同时存在，需人工检查":
+      "Both the original path and the quarantined copy exist; manual review required",
+    原路径与隔离文件均不存在:
+      "Neither the original path nor the quarantined file exists",
+    隔离文件缺失: "Quarantined file is missing",
+    隔离条目不存在: "Quarantine entry does not exist",
+    隔离条目当前状态不可清空:
+      "Quarantine entry cannot be emptied in its current state",
+    "隔离条目状态已变化，未清空": "Quarantine entry state changed; not emptied",
+    "上次移动未完成，原文件保持原样":
+      "Previous move did not finish; original file is unchanged",
+    计划已取消: "Plan cancelled",
+    "清理计划已过期，请重新生成计划":
+      "Cleanup plan expired; regenerate the plan",
+    "已取消，未执行": "Cancelled; nothing executed",
     "MuxLayer 自身或内置保护路径":
       "MuxLayer itself or a built-in protected path",
     用户保护目录: "user-protected directory",
@@ -916,12 +984,125 @@ export function localizeBackendText(text: string, locale: string): string {
       "Worktree is no longer registered in Git; rescan",
     ],
   ];
+  const extraRules: [RegExp, string][] = [
+    [/^卸载 (.+)$/, "Uninstall $1"],
+    [/^清理 (.+) 的相关文件$/, "Clean related files of $1"],
+    [
+      /^所选项不可清理（(.+)）：(.+)$/,
+      "Selected item cannot be cleaned ($1): $2",
+    ],
+    [
+      /^所选文件受保护，不可移入隔离区：(.+)$/,
+      "Selected file is protected and cannot be quarantined: $1",
+    ],
+    [/^受保护：(.+)$/, "Protected: $1"],
+    [/^恢复失败：(.+)（(.+)）$/, "Restore failed: $1 ($2)"],
+    [/^恢复失败：(.+)$/, "Restore failed: $1"],
+    [/^包含已排除路径：(.+)$/, "Contains excluded path: $1"],
+    [/^包含受保护路径（(.+)）：(.+)$/, "Contains protected path ($1): $2"],
+    [/^隔离文件已变化：(.+)$/, "Quarantined file changed: $1"],
+    [/^隔离记录写入失败：(.+)$/, "Failed to record quarantine entry: $1"],
+    [/^隔离记录状态写入失败：(.+)$/, "Failed to update quarantine status: $1"],
+    [/^清理历史写入失败：(.+)$/, "Failed to write cleanup history: $1"],
+    [/^清理计划已过期，(.+)$/, "Cleanup plan expired; $1"],
+    [/^请先刷新应用列表$/, "Refresh the app list first"],
+    [/^请先扫描该应用的关联文件$/, "Scan this app's associated files first"],
+    [/^请先选择要卸载或清理的内容$/, "Select what to uninstall or clean"],
+    [/^请先选择要清理的项目$/, "Select items to clean first"],
+    [/^请先选择要清理的残留项$/, "Select leftover items to clean first"],
+    [
+      /^请先选择要移入隔离区的大文件$/,
+      "Select large files to quarantine first",
+    ],
+    [/^请先选择要清理的重复副本$/, "Select duplicate copies to clean first"],
+    [/^请先选择要清空的隔离条目$/, "Select quarantine entries to empty first"],
+    [/^请先选择要扫描的目录$/, "Select directories to scan first"],
+    [/^单次最多选择 20 个目录$/, "Select at most 20 directories at once"],
+    [
+      /^大文件阈值必须在 1–102400 MB 之间$/,
+      "Large-file threshold must be between 1 and 102400 MB",
+    ],
+    [
+      /^重复文件最小大小必须在 0–102400 MB 之间$/,
+      "Duplicate minimum size must be between 0 and 102400 MB",
+    ],
+    [
+      /^应用 Bundle 不完整，无法安全卸载$/,
+      "App bundle is incomplete; safe uninstall is not possible",
+    ],
+    [
+      /^应用正在运行，请先完全退出应用后再卸载$/,
+      "App is running; quit it completely before uninstalling",
+    ],
+    [
+      /^无法确认应用是否正在运行，已保守阻止卸载$/,
+      "Cannot confirm whether the app is running; uninstall blocked conservatively",
+    ],
+    [
+      /^应用正在运行，请先完全退出应用后再清理相关文件$/,
+      "App is running; quit it completely before cleaning related files",
+    ],
+    [
+      /^无法确认应用是否正在运行，已保守阻止$/,
+      "Cannot confirm whether the app is running; blocked conservatively",
+    ],
+    [
+      /^隔离条目当前状态不可恢复$/,
+      "Quarantine entry cannot be restored in its current state",
+    ],
+    [/^该条目已恢复$/, "Entry was already restored"],
+    [
+      /^该条目已彻底删除，无法恢复$/,
+      "Entry was permanently deleted and cannot be restored",
+    ],
+    [
+      /^该条目需要人工检查，禁止自动恢复$/,
+      "Entry needs manual review; automatic restore is disabled",
+    ],
+    [
+      /^该条目当前状态不可恢复$/,
+      "Entry cannot be restored in its current state",
+    ],
+    [
+      /^已有清理任务正在执行，请等待完成$/,
+      "Another cleanup task is running; wait for it to finish",
+    ],
+    [/^清理计划不存在或已过期$/, "Cleanup plan does not exist or expired"],
+    [/^没有可取消的清理计划$/, "No cleanup plan to cancel"],
+    [/^应用受保护：(.+)$/, "App is protected: $1"],
+    [
+      /^所选项受保护或不可访问：(.+)$/,
+      "Selected item is protected or inaccessible: $1",
+    ],
+    [
+      /^所选项不可清理（受保护、共享或不可访问）$/,
+      "Selected item cannot be cleaned (protected, shared or inaccessible)",
+    ],
+    [
+      /^系统级路径需要管理员权限，本产品不会提权处理$/,
+      "System-level paths need administrator rights; this app never elevates privileges",
+    ],
+    [
+      /^系统级残留需要管理员权限，本产品不会提权处理$/,
+      "System-level leftovers need administrator rights; this app never elevates privileges",
+    ],
+    [
+      /^系统应用仅只读展示，不提供卸载或关联清理$/,
+      "System apps are read-only; uninstall and related cleanup are not offered",
+    ],
+    [
+      /^系统应用受保护，不可卸载$/,
+      "System apps are protected and cannot be uninstalled",
+    ],
+  ];
+
   if (s.startsWith("无法整体清理：")) {
     return (
       "Whole-profile cleanup blocked: " +
       localizeBackendText(s.slice("无法整体清理：".length), locale)
     );
   }
+  rules.push(...extraRules);
   for (const [re, rep] of rules) {
     if (re.test(s)) {
       s = s.replace(re, rep);

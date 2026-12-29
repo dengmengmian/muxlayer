@@ -3,7 +3,6 @@ import type { MessageTable } from "../define";
 export const cleanup: MessageTable = {
   "cleanup.title": ["清理中心", "Cleanup Center"],
   "cleanup.tab.dev": ["开发清理", "Developer Cleanup"],
-  "cleanup.tab.disk": ["磁盘占用", "Disk Usage"],
   "cleanup.tab.history": ["历史", "History"],
   "cleanup.tab.settings": ["设置", "Settings"],
   "cleanup.sub.projects": ["项目", "Projects"],
@@ -528,6 +527,11 @@ export const cleanup: MessageTable = {
     "每次清理的计划范围、实际结果与错误都会记录；只保存必要元数据，不保存文件内容或凭据。",
     "Each cleanup records its plan scope, actual outcomes and errors. Only metadata is stored — never file contents or credentials.",
   ],
+  "cleanup.history.kind.dev": ["开发清理", "Developer cleanup"],
+  "cleanup.history.kind.ecosystem": ["生态清理", "Ecosystem cleanup"],
+  "cleanup.history.kind.worktreeRemove": ["Worktree 移除", "Worktree removal"],
+  "cleanup.history.kind.worktreePrune": ["Worktree 修剪", "Worktree prune"],
+  "cleanup.history.kind.other": ["其他清理", "Other cleanup"],
   "cleanup.history.empty": ["暂无清理记录", "No cleanup history yet"],
   "cleanup.history.empty_desc": [
     "完成一次清理后，结果会显示在这里。",
@@ -1679,4 +1683,2030 @@ export const cleanup: MessageTable = {
     "ignored 中仅含已验证可再生的构建产物：建议先在“清理缓存”模式清理构建产物，复核后再移除；移除会删除剩余可再生构建输出并保留分支。",
     "Ignored content is only verified regenerable build output: clean build artifacts in Clean mode first, recheck, then remove. Removal deletes remaining regenerable outputs and keeps the branch.",
   ],
+
+  "cleanup.r3.tier.A": ["A 类 · 可再生缓存", "Tier A · regenerable cache"],
+  "cleanup.r3.tier.C": ["C 类 · 可重新获取", "Tier C · re-downloadable"],
+  "cleanup.r3.tier.D": [
+    "D 类 · 配置/运行数据",
+    "Tier D · settings/runtime data",
+  ],
+  "cleanup.r3.tier.E": ["E 类 · 用户数据/文件", "Tier E · user data/file"],
+  "cleanup.r3.risk.low": ["低风险", "Low risk"],
+  "cleanup.r3.risk.medium": ["中风险", "Medium risk"],
+  "cleanup.r3.risk.high": ["高风险", "High risk"],
+  "cleanup.r3.outcome.completed": ["已完成", "Completed"],
+  "cleanup.r3.outcome.partially_completed": ["部分完成", "Partially completed"],
+  "cleanup.r3.outcome.skipped": ["已跳过", "Skipped"],
+  "cleanup.r3.outcome.blocked": ["已阻止", "Blocked"],
+  "cleanup.r3.outcome.failed": ["失败", "Failed"],
+  "cleanup.r3.outcome.cancelled": ["已取消", "Cancelled"],
+  "cleanup.r3.planStatus.completed": ["全部完成", "Completed"],
+  "cleanup.r3.planStatus.partially_completed": [
+    "部分完成",
+    "Partially completed",
+  ],
+  "cleanup.r3.planStatus.cancelled": ["已取消", "Cancelled"],
+  "cleanup.r3.planStatus.failed": ["未完成", "Failed"],
+  "cleanup.r3.code.INTERRUPTED": ["上次运行被中断", "Interrupted"],
+  "cleanup.r3.code.QUARANTINED": [
+    "已移入隔离区（未释放空间，可恢复）",
+    "Moved to quarantine (space not freed, recoverable)",
+  ],
+  "cleanup.r3.code.PURGED": [
+    "已彻底删除（不可恢复）",
+    "Permanently deleted (not recoverable)",
+  ],
+  "cleanup.r3.code.PARTIAL": [
+    "部分完成，剩余内容已保留",
+    "Partially completed; remaining content kept",
+  ],
+  "cleanup.r3.code.DIR_CHANGED": [
+    "目标在计划后发生变化，已跳过",
+    "Target changed after planning; skipped",
+  ],
+  "cleanup.r3.code.CROSS_VOLUME_UNSUPPORTED": [
+    "目标与隔离区不在同一卷，拒绝跨卷操作",
+    "Target and quarantine are on different volumes; cross-volume operation refused",
+  ],
+  "cleanup.r3.code.PERMISSION_DENIED": [
+    "没有权限操作目标",
+    "Permission denied",
+  ],
+  "cleanup.r3.code.QUARANTINE_EXISTS": [
+    "隔离区目标已存在，未覆盖",
+    "Quarantine destination already exists; not overwritten",
+  ],
+  "cleanup.r3.code.QUARANTINE_FAILED": [
+    "移入隔离区失败，原文件保持原样",
+    "Failed to move to quarantine; original left untouched",
+  ],
+  "cleanup.r3.code.GROUP_KEEP_INVALID": [
+    "保留副本已变化或不可用，整组停止清理",
+    "Keep copy changed or unavailable; whole group stopped",
+  ],
+  "cleanup.r3.code.GROUP_KEEP_HASH_MISMATCH": [
+    "保留副本内容已变化，整组停止清理",
+    "Keep copy content changed; whole group stopped",
+  ],
+  "cleanup.r3.code.COPY_CHANGED": [
+    "待清理副本已变化，已跳过",
+    "Copy changed; skipped",
+  ],
+  "cleanup.r3.code.COPY_HASH_MISMATCH": [
+    "待清理副本内容与扫描时不一致，已跳过",
+    "Copy content no longer matches scan; skipped",
+  ],
+  "cleanup.r3.code.APP_RUNNING": [
+    "应用正在运行，请先退出后重试",
+    "Application is running; quit it and retry",
+  ],
+  "cleanup.r3.code.APP_STATUS_UNKNOWN": [
+    "无法确认应用是否在运行，保守跳过",
+    "Cannot confirm whether the app is running; skipped conservatively",
+  ],
+  "cleanup.r3.code.EXCLUDED": [
+    "路径已被排除，跳过",
+    "Path is excluded; skipped",
+  ],
+  "cleanup.r3.code.PROTECTED": [
+    "目标受保护，跳过",
+    "Target is protected; skipped",
+  ],
+  "cleanup.r3.code.CANCELLED": [
+    "已取消，未完成内容保持原样",
+    "Cancelled; unfinished items left untouched",
+  ],
+  "cleanup.r3.code.PURGE_FAILED": [
+    "清空隔离条目失败",
+    "Failed to purge quarantine entry",
+  ],
+  "cleanup.r3.code.ENTRY_CHANGED": [
+    "隔离文件身份与记录不一致，已停止并标记人工检查",
+    "Quarantine file identity mismatch; marked for manual inspection",
+  ],
+  "cleanup.r3.code.ENTRY_GONE": [
+    "隔离条目不存在",
+    "Quarantine entry not found",
+  ],
+  "cleanup.r3.code.ENTRY_STATE_CHANGED": [
+    "隔离条目状态已变化，未清空",
+    "Quarantine entry state changed; not purged",
+  ],
+  "cleanup.r3.code.ENTRY_MISSING": [
+    "缺少隔离条目信息",
+    "Missing quarantine entry information",
+  ],
+  "cleanup.r3.code.HISTORY_DB_FAILED": [
+    "写入清理记录失败",
+    "Failed to write cleanup history",
+  ],
+  "cleanup.r3.code.INVALID_PATH": ["路径不安全，已拒绝", "Unsafe path refused"],
+  "cleanup.r3.code.UNSUPPORTED": ["不支持的操作", "Unsupported operation"],
+  "cleanup.r3.code.RESTORED": ["已恢复到原路径", "Restored to original path"],
+  "cleanup.r3.code.RESTORE_CONFLICT": [
+    "原位置已存在同名文件或目录，未覆盖；隔离副本已保留",
+    "Original location already has an item; nothing overwritten; quarantine copy kept",
+  ],
+  "cleanup.r3.code.RESTORE_PARENT_UNAVAILABLE": [
+    "原位置的父目录不存在或不允许自动创建",
+    "Original parent directory missing or not allowed to create",
+  ],
+  "cleanup.r3.code.RESTORE_UNSAFE_PATH": [
+    "原位置路径不安全（疑似符号链接），已拒绝恢复",
+    "Original path is unsafe (possible symlink); restore refused",
+  ],
+  "cleanup.r3.code.RESTORE_FAILED": ["恢复失败", "Restore failed"],
+  "cleanup.r3.source.smart": ["智能清理", "Smart cleanup"],
+  "cleanup.r3.source.appUninstall": ["应用卸载", "App uninstall"],
+  "cleanup.r3.source.appRelated": ["清理应用相关文件", "App related files"],
+  "cleanup.r3.source.leftovers": ["应用残留", "App leftovers"],
+  "cleanup.r3.source.largeFiles": ["大文件", "Large files"],
+  "cleanup.r3.source.duplicates": ["重复文件", "Duplicate files"],
+  "cleanup.r3.source.quarantinePurge": ["清空隔离区", "Empty quarantine"],
+  "cleanup.r3.source.trashPurge": ["清空废纸篓", "Empty Trash"],
+  "cleanup.r3.source.restore": ["隔离区恢复", "Restore from quarantine"],
+  "cleanup.r3.dialog.items": ["{n} 项", "{n} items"],
+  "cleanup.r3.dialog.done": ["完成", "Done"],
+  "cleanup.r3.dialog.cancelExecution": ["取消执行", "Cancel execution"],
+  "cleanup.r3.dialog.executing": ["正在执行…", "Executing…"],
+  "cleanup.r3.dialog.confirmPurge": ["确认永久删除", "Permanently delete"],
+  "cleanup.r3.dialog.confirmQuarantine": [
+    "确认移入隔离区",
+    "Move to quarantine",
+  ],
+  "cleanup.r3.dialog.selectedItems": ["已选项目", "Selected items"],
+  "cleanup.r3.dialog.toQuarantine": ["将移入隔离区", "To quarantine"],
+  "cleanup.r3.dialog.notFreedYet": ["尚未释放空间", "Not freed yet"],
+  "cleanup.r3.dialog.permanentDelete": ["将永久删除", "Permanent delete"],
+  "cleanup.r3.dialog.freedAfterPurge": [
+    "删除成功后释放",
+    "Freed only if deletion succeeds",
+  ],
+  "cleanup.r3.dialog.quarantineGroup": [
+    "将移入隔离区（{n} 项，可恢复）",
+    "Move to quarantine ({n} items, recoverable)",
+  ],
+  "cleanup.r3.dialog.purgeGroup": [
+    "将永久删除（{n} 项，不可恢复）",
+    "Permanently delete ({n} items, irreversible)",
+  ],
+  "cleanup.r3.dialog.quarantineExplain": [
+    "移入隔离区只是移动到 MuxLayer 隔离目录，磁盘空间尚未释放；可在“隔离区”页面恢复或清空。",
+    "Moving to quarantine does not free disk space yet. Restore or empty it from the Quarantine page.",
+  ],
+  "cleanup.r3.dialog.purgeAcknowledge": [
+    "我确认永久删除所选隔离内容，删除后无法恢复。",
+    "I understand the selected quarantined content will be permanently deleted and cannot be recovered.",
+  ],
+  "cleanup.r3.dialog.executingHint": [
+    "正在逐项复核并执行；执行前已变化的项目会被跳过。",
+    "Revalidating and executing item by item; changed items are skipped.",
+  ],
+  "cleanup.r3.dialog.cancelRequested": [
+    "正在取消：已完成的项目不会回滚，未开始的项目将保持原样。",
+    "Cancelling: finished items are not rolled back; pending items stay untouched.",
+  ],
+  "cleanup.r3.dialog.moreItems": [
+    "另有 {n} 项未展开显示，仍会全部处理",
+    "{n} more items not expanded here; all will still be processed",
+  ],
+  "cleanup.r3.dialog.moreOutcomes": [
+    "另有 {n} 条结果未展开显示",
+    "{n} more results not expanded here",
+  ],
+  "cleanup.r3.dialog.groupHint": [
+    "重复组 · 保留副本受保护",
+    "Duplicate group · keep copy protected",
+  ],
+  "cleanup.r3.result.completedCount": [
+    "完成 {done} / {total}",
+    "{done} / {total} completed",
+  ],
+  "cleanup.r3.result.quarantined": ["已移入隔离区", "Quarantined"],
+  "cleanup.r3.result.freed": ["永久释放", "Permanently freed"],
+  "cleanup.r3.result.freedHint": [
+    "按实际删除文件占用计",
+    "Measured from actually deleted files",
+  ],
+  "cleanup.r3.result.skippedFailed": [
+    "跳过/阻塞 / 失败",
+    "Skipped/blocked / failed",
+  ],
+  "cleanup.r3.result.skippedFailedHint": [
+    "保守跳过或出错的项目",
+    "Conservatively skipped or failed items",
+  ],
+  "cleanup.r3.result.volumeDelta": [
+    "卷可用空间变化",
+    "Volume free-space change",
+  ],
+  "cleanup.r3.result.volumeDeltaHint": [
+    "仅供参考，可能受其他进程影响",
+    "Reference only; other processes may affect it",
+  ],
+  "cleanup.r3.result.qShort": ["隔离 {size}", "Quarantine {size}"],
+  "cleanup.r3.result.fShort": ["释放 {size}", "Freed {size}"],
+  "cleanup.r3.result.quarantineNext": [
+    "隔离内容尚未释放空间：可在“隔离区”恢复，或确认后清空以实际释放。",
+    "Quarantined items have not freed space yet. Restore them, or empty the quarantine to actually free space.",
+  ],
+  "cleanup.r3.history.col.quarantined": ["隔离区", "Quarantine"],
+  "cleanup.r3.tag.user_document": ["用户文档目录", "User documents"],
+  "cleanup.r3.tag.dev_repo": ["开发仓库文件", "Dev repository file"],
+  "cleanup.r3.tag.installer": ["安装包", "Installer"],
+  "cleanup.r3.blocked.app_running": ["应用正在运行", "App is running"],
+  "cleanup.r3.blocked.browser_running": [
+    "浏览器正在运行",
+    "Browser is running",
+  ],
+  "cleanup.r3.blocked.protected": ["受保护", "Protected"],
+  "cleanup.r3.blocked.protected_app": ["受保护应用", "Protected app"],
+  "cleanup.r3.blocked.excluded": ["已排除", "Excluded"],
+  "cleanup.r3.blocked.symlink_or_special": [
+    "符号链接或特殊文件",
+    "Symlink or special file",
+  ],
+  "cleanup.r3.blocked.permission_denied": ["无权限访问", "Permission denied"],
+  "cleanup.r3.blocked.running_unknown": [
+    "运行状态未知",
+    "Running state unknown",
+  ],
+  "cleanup.overview.title": ["清理概览", "Cleanup overview"],
+  "cleanup.overview.subtitle": [
+    "查看磁盘空间、待清理事项与各清理模块状态",
+    "Disk space, pending cleanup and module status at a glance",
+  ],
+  "cleanup.overview.disk": ["磁盘空间", "Disk space"],
+  "cleanup.overview.availableOf": ["可用 · 共 {total}", "free of {total}"],
+  "cleanup.overview.diskUsed": ["磁盘已用比例", "Disk used ratio"],
+  "cleanup.overview.used": ["已用 {size}", "{size} used"],
+  "cleanup.overview.apfsNote": [
+    "APFS 共享容器、克隆文件与本地快照会影响可用空间的精确归属；这里显示卷级统计。",
+    "APFS shared containers, clones and local snapshots affect exact attribution; this is volume-level accounting.",
+  ],
+  "cleanup.overview.diskUnavailable": [
+    "无法读取卷空间信息",
+    "Volume space information unavailable",
+  ],
+  "cleanup.overview.recommended": [
+    "推荐清理（智能清理）",
+    "Recommended (smart cleanup)",
+  ],
+  "cleanup.overview.recommendedHint": [
+    "{n} 项低风险缓存",
+    "{n} low-risk cache items",
+  ],
+  "cleanup.overview.notScannedYet": ["尚未扫描", "Not scanned yet"],
+  "cleanup.overview.quarantine": ["隔离区占用", "Quarantine usage"],
+  "cleanup.overview.quarantineHint": [
+    "{n} 项，尚未释放空间",
+    "{n} items, space not freed yet",
+  ],
+  "cleanup.overview.trash": ["废纸篓", "Trash"],
+  "cleanup.overview.trashHint": ["清空前不释放空间", "Not freed until emptied"],
+  "cleanup.overview.appsStat": ["已安装应用", "Installed apps"],
+  "cleanup.overview.appsHint": [
+    "可查看占用与卸载",
+    "Review size and uninstall",
+  ],
+  "cleanup.overview.shortcuts": ["常用功能", "Shortcuts"],
+  "cleanup.overview.smartHint": [
+    "{n} 项候选 · 可确认项 {selectable}",
+    "{n} candidates · {selectable} confirmable",
+  ],
+  "cleanup.overview.smartNotScanned": [
+    "扫描后显示可清理缓存（不会自动扫描）",
+    "Scan to see reclaimable caches (never scans automatically)",
+  ],
+  "cleanup.overview.devNotScanned": [
+    "尚未扫描开发项目",
+    "Developer projects not scanned yet",
+  ],
+  "cleanup.overview.devHint": [
+    "Rust 构建产物、多生态缓存与 Git Worktree 清理",
+    "Rust artifacts, ecosystem caches and Git worktrees",
+  ],
+  "cleanup.overview.appsCountN": ["已发现 {n} 个应用", "{n} apps discovered"],
+  "cleanup.overview.appsNotScanned": [
+    "尚未刷新应用列表",
+    "App list not refreshed yet",
+  ],
+  "cleanup.overview.appsHint2": [
+    "查看应用占用、关联文件与卸载",
+    "App size, associated files and uninstall",
+  ],
+  "cleanup.overview.diskNotScanned": [
+    "尚未分析目录",
+    "No directory analyzed yet",
+  ],
+  "cleanup.overview.diskScanned": [
+    "已统计 {size} · 不可访问 {n}",
+    "{size} sized · {n} inaccessible",
+  ],
+  "cleanup.overview.diskHint": [
+    "只读分析磁盘目录占用（不自动删除）",
+    "Read-only directory size analysis (never deletes)",
+  ],
+  "cleanup.overview.largeCount": ["发现 {n} 个大文件", "{n} large files found"],
+  "cleanup.overview.largeNotScanned": [
+    "尚未扫描大文件",
+    "Large files not scanned yet",
+  ],
+  "cleanup.overview.largeHint": [
+    "按阈值查找大文件，默认不勾选",
+    "Find large files by threshold; never auto-selected",
+  ],
+  "cleanup.overview.dupesCount": [
+    "{n} 组 · 估算 {size}",
+    "{n} groups · est. {size}",
+  ],
+  "cleanup.overview.dupesNotScanned": [
+    "尚未扫描重复文件",
+    "Duplicates not scanned yet",
+  ],
+  "cleanup.overview.dupesHint": [
+    "按内容哈希确认完全相同的文件",
+    "Content-hash verified identical files",
+  ],
+  "cleanup.overview.startupCount": [
+    "{n} 项 · 需关注 {attention}",
+    "{n} items · {attention} need attention",
+  ],
+  "cleanup.overview.startupNotScanned": [
+    "尚未检查启动项",
+    "Startup items not checked yet",
+  ],
+  "cleanup.overview.startupHint": [
+    "只读查看登录项、LaunchAgents 与后台组件",
+    "Read-only view of login items, agents and background components",
+  ],
+  "cleanup.overview.leftoversHint": [
+    "查找已卸载应用留下的精确残留",
+    "Find exact leftovers from uninstalled apps",
+  ],
+  "cleanup.overview.recentHistory": ["最近清理记录", "Recent cleanup history"],
+  "cleanup.overview.allHistory": ["查看全部", "View all"],
+  "cleanup.overview.noHistory": ["暂无清理记录", "No cleanup history yet"],
+  "cleanup.overview.safetyTitle": ["安全说明", "Safety"],
+  "cleanup.overview.safety1": [
+    "智能清理、应用卸载、大文件与重复文件均先移入隔离区；移入隔离区不会立即释放空间，可在隔离区恢复。",
+    "Smart cleanup, uninstall, large files and duplicates move items to quarantine first; space is not freed until emptied, and items can be restored.",
+  ],
+  "cleanup.overview.safety2": [
+    "运行中的应用、受保护的路径、共享容器、数据库、虚拟机磁盘与云端占位不会默认清理。",
+    "Running apps, protected paths, shared containers, databases, VM disks and cloud placeholders are never cleaned by default.",
+  ],
+  "cleanup.overview.safety3": [
+    "未知归属内容默认不勾选；扫描只读取元数据，不上传任何内容。",
+    "Unknown ownership is never auto-selected; scans read metadata only and upload nothing.",
+  ],
+  "cleanup.overview.protections": [
+    "当前保护规则 {n} 条",
+    "{n} protection rules",
+  ],
+  "cleanup.overview.quarantineManage": ["隔离区", "Quarantine"],
+  "cleanup.overview.quarantineManageHint": [
+    "共 {n} 项占用 · 查看、恢复或清空",
+    "{n} items occupying space · review, restore or empty",
+  ],
+  "cleanup.overview.moduleNotScanned": ["未扫描", "Not scanned"],
+  "cleanup.overview.moduleReady": ["已就绪", "Ready"],
+  "cleanup.overview.open": ["打开", "Open"],
+  "cleanup.overview.moduleRunning": ["扫描中…", "Scanning…"],
+  "cleanup.overview.moduleStale": ["已过期", "Stale"],
+  "cleanup.tab.group.clean": ["清理", "Cleanup"],
+  "cleanup.tab.group.apps": ["应用", "Applications"],
+  "cleanup.tab.group.disk": ["磁盘与文件", "Disk & files"],
+  "cleanup.tab.group.manage": ["管理", "Manage"],
+  "cleanup.tab.overview": ["概览", "Overview"],
+  "cleanup.tab.smart": ["智能清理", "Smart cleanup"],
+  "cleanup.tab.apps": ["软件卸载", "Applications"],
+  "cleanup.tab.leftovers": ["应用残留", "Leftovers"],
+  "cleanup.tab.startup": ["启动项", "Startup items"],
+  "cleanup.tab.diskAnalysis": ["磁盘分析", "Disk analysis"],
+  "cleanup.tab.large": ["大文件", "Large files"],
+  "cleanup.tab.dupes": ["重复文件", "Duplicates"],
+  "cleanup.tab.quarantine": ["隔离区", "Quarantine"],
+  "cleanup.tab.subnav": ["清理子导航", "Cleanup sections"],
+  "cleanup.smart.cat.temp": ["用户临时文件", "User temporary files"],
+  "cleanup.smart.cat.app_cache": ["应用缓存", "App caches"],
+  "cleanup.smart.cat.cache_generic": [
+    "通用缓存（Homebrew）",
+    "Generic caches (Homebrew)",
+  ],
+  "cleanup.smart.cat.logs": ["应用日志", "App logs"],
+  "cleanup.smart.cat.crash_reports": [
+    "崩溃与诊断报告",
+    "Crash & diagnostic reports",
+  ],
+  "cleanup.smart.cat.browser_cache": ["浏览器缓存", "Browser caches"],
+  "cleanup.smart.cat.installers": [
+    "旧安装包（下载目录）",
+    "Installers (Downloads)",
+  ],
+  "cleanup.smart.cat.leftovers": [
+    "已卸载应用残留",
+    "Uninstalled app leftovers",
+  ],
+  "cleanup.smart.ruleName.smart.app_cache.v1": [
+    "应用缓存（未运行应用）",
+    "App cache (app not running)",
+  ],
+  "cleanup.smart.ruleName.smart.cache_generic.v1": [
+    "Homebrew 下载缓存",
+    "Homebrew download cache",
+  ],
+  "cleanup.smart.ruleName.smart.app_logs.v1": [
+    "应用历史日志（早于保留期）",
+    "Old app logs (older than retention)",
+  ],
+  "cleanup.smart.ruleName.smart.crash_reports.v1": [
+    "崩溃与诊断报告（早于保留期）",
+    "Crash reports (older than retention)",
+  ],
+  "cleanup.smart.ruleName.smart.user_temp.files.v1": [
+    "用户临时文件（早于保留期）",
+    "User temp files (older than retention)",
+  ],
+  "cleanup.smart.ruleName.smart.user_temp.dirs.v1": [
+    "过期临时目录",
+    "Expired temp directories",
+  ],
+  "cleanup.smart.ruleName.smart.browser_cache.chrome.v1": [
+    "Chrome 磁盘与代码缓存",
+    "Chrome disk & code cache",
+  ],
+  "cleanup.smart.ruleName.smart.browser_cache.chromium.v1": [
+    "Chromium 磁盘与代码缓存",
+    "Chromium disk & code cache",
+  ],
+  "cleanup.smart.ruleName.smart.browser_cache.edge.v1": [
+    "Edge 磁盘与代码缓存",
+    "Edge disk & code cache",
+  ],
+  "cleanup.smart.ruleName.smart.browser_cache.brave.v1": [
+    "Brave 磁盘与代码缓存",
+    "Brave disk & code cache",
+  ],
+  "cleanup.smart.ruleName.smart.browser_cache.firefox.v1": [
+    "Firefox 磁盘与代码缓存",
+    "Firefox disk & code cache",
+  ],
+  "cleanup.smart.ruleName.smart.installers.v1": [
+    "下载目录中的 DMG/PKG 安装包",
+    "DMG/PKG installers in Downloads",
+  ],
+  "cleanup.smart.ruleName.smart.leftovers.v1": [
+    "已卸载应用精确残留",
+    "Exact leftovers of uninstalled apps",
+  ],
+  "cleanup.smart.why.appCache": [
+    "应用未运行，缓存目录为精确 Bundle ID 路径，可自动重建",
+    "App is not running; cache directory is an exact bundle-id path and regenerates automatically",
+  ],
+  "cleanup.smart.why.genericCache": [
+    "Homebrew 缓存，清理后下次安装会重新下载",
+    "Homebrew cache; re-downloaded on next install",
+  ],
+  "cleanup.smart.why.appLogs": [
+    "应用历史日志，早于保留期且应用未运行；默认不勾选",
+    "Old app logs past retention with app not running; never default-selected",
+  ],
+  "cleanup.smart.why.crashReports": [
+    "崩溃与诊断报告，早于保留期；排查问题期间建议保留",
+    "Crash/diagnostic reports older than retention; keep while debugging",
+  ],
+  "cleanup.smart.why.tempFiles": [
+    "当前用户临时目录中早于保留期的普通文件；归属需确认",
+    "Regular files in the user's temp directory older than retention; ownership requires confirmation",
+  ],
+  "cleanup.smart.why.tempDirs": [
+    "长期未修改的临时目录；默认不选，逐项确认",
+    "Long-untouched temp directories; not selected by default, confirm each",
+  ],
+  "cleanup.smart.why.browserCache": [
+    "浏览器 Profile 中的纯磁盘/代码缓存，不包含 Cookie、登录、历史、书签与站点数据",
+    "Pure disk/code caches inside a browser profile; excludes cookies, logins, history, bookmarks and site data",
+  ],
+  "cleanup.smart.why.installers": [
+    "下载目录中的 DMG/PKG 安装包，属于用户资产，需逐项确认",
+    "DMG/PKG installers in Downloads; user assets, confirm each",
+  ],
+  "cleanup.smart.why.leftovers": [
+    "未找到对应已安装应用的精确 Bundle ID 残留；可能来自未挂载卷",
+    "Exact bundle-id leftovers with no installed app; may belong to an unmounted volume",
+  ],
+  "cleanup.smart.impact.appCache": [
+    "可自动重建；移入隔离区后可恢复",
+    "Regenerates automatically; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.genericCache": [
+    "需要时重新下载；移入隔离区后可恢复",
+    "Re-downloaded when needed; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.appLogs": [
+    "历史日志丢失，不影响应用运行；移入隔离区后可恢复",
+    "Old logs removed; app keeps working; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.crashReports": [
+    "诊断线索丢失；移入隔离区后可恢复",
+    "Diagnostic evidence removed; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.tempFiles": [
+    "若仍被其他进程引用可能影响该进程；移入隔离区后可恢复",
+    "May affect a process still using the file; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.tempDirs": [
+    "可能影响仍在使用该目录的程序；移入隔离区后可恢复",
+    "May affect programs still using the directory; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.browserCache": [
+    "浏览器会重新生成缓存；登录状态与用户资料不受影响",
+    "Browser regenerates caches; logins and profile data are untouched",
+  ],
+  "cleanup.smart.impact.installers": [
+    "需要重新下载安装包；移入隔离区后可恢复",
+    "Re-download needed; recoverable from quarantine",
+  ],
+  "cleanup.smart.impact.leftovers": [
+    "可能包含用户配置；移入隔离区后可恢复",
+    "May contain user configuration; recoverable from quarantine",
+  ],
+  "cleanup.smart.title": ["智能清理", "Smart cleanup"],
+  "cleanup.smart.subtitle": [
+    "扫描常见缓存、日志、临时文件、浏览器缓存与安装包；默认只勾选低风险且归属明确的可重建缓存",
+    "Scan caches, logs, temp files, browser caches and installers; only low-risk, clearly owned regenerable caches are preselected",
+  ],
+  "cleanup.smart.scan": ["开始扫描", "Start scan"],
+  "cleanup.smart.rescan": ["重新扫描", "Rescan"],
+  "cleanup.smart.loading": [
+    "正在加载智能清理结果…",
+    "Loading smart cleanup results…",
+  ],
+  "cleanup.smart.staleBanner": [
+    "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描后再生成计划。",
+    "Results are stale (another module changed files or protections). Rescan before creating a plan.",
+  ],
+  "cleanup.smart.phase.starting": ["正在准备扫描", "Preparing scan"],
+  "cleanup.smart.phase.collecting_apps": [
+    "正在整理已安装应用",
+    "Collecting installed apps",
+  ],
+  "cleanup.smart.phase.scanning": [
+    "正在扫描清理项",
+    "Scanning cleanup candidates",
+  ],
+  "cleanup.smart.phase.done": ["扫描完成", "Done"],
+  "cleanup.smart.totalRecommended": ["推荐清理", "Recommended"],
+  "cleanup.smart.defaultCountHint": ["{n} 项默认勾选", "{n} preselected"],
+  "cleanup.smart.totalSelectable": ["可手动确认", "Confirmable"],
+  "cleanup.smart.selectableHint": [
+    "需逐项确认或暂不可选",
+    "Per-item confirmation or unavailable",
+  ],
+  "cleanup.smart.protectedStat": ["受保护", "Protected"],
+  "cleanup.smart.protectedHint": [
+    "用户保护/系统/敏感应用",
+    "User-protected/system/sensitive",
+  ],
+  "cleanup.smart.inaccessibleStat": ["无法访问", "Inaccessible"],
+  "cleanup.smart.inaccessibleHint": [
+    "权限不足或符号链接",
+    "Permission denied or symlinks",
+  ],
+  "cleanup.smart.filterCategory": ["分类", "Category"],
+  "cleanup.smart.allCategories": ["全部分类", "All categories"],
+  "cleanup.smart.filterRisk": ["风险", "Risk"],
+  "cleanup.smart.allRisks": ["全部风险", "All risks"],
+  "cleanup.smart.selectRecommended": ["全选推荐项", "Select recommended"],
+  "cleanup.smart.clearSelection": ["清空选择", "Clear selection"],
+  "cleanup.smart.emptyTitle": [
+    "未发现可清理的智能清理项",
+    "No smart cleanup candidates",
+  ],
+  "cleanup.smart.emptyDesc": [
+    "当前范围内没有匹配候选；可以重新扫描或调整扫描范围。",
+    "Nothing matched in the current scope. Rescan or adjust the scope.",
+  ],
+  "cleanup.smart.noMatch": [
+    "当前筛选条件下没有项目",
+    "No items match the current filters",
+  ],
+  "cleanup.smart.introDesc": [
+    "扫描常见的缓存、日志、临时文件、浏览器缓存、下载目录安装包与已卸载应用残留。你确认前不会执行任何清理；清理项先移入隔离区，可在隔离区恢复。",
+    "Scan caches, logs, temp files, browser caches, Downloads installers and app leftovers. Nothing is cleaned until you confirm; items go to quarantine first and can be restored.",
+  ],
+  "cleanup.smart.introHonest": [
+    "不会递归清空整个 Library/Logs、$TMPDIR 或浏览器配置目录；活跃日志、Cookie、登录状态与用户资料不在范围内。",
+    "Never empties all of Library/Logs, $TMPDIR or browser profiles; active logs, cookies, logins and user data are out of scope.",
+  ],
+  "cleanup.smart.scopeSettings": [
+    "调整智能清理扫描范围 →",
+    "Adjust smart cleanup scope →",
+  ],
+  "cleanup.smart.catSummary": ["{n} 项 · {size}", "{n} items · {size}"],
+  "cleanup.smart.evidenceExact": ["精确归属", "Exact ownership"],
+  "cleanup.smart.evidenceLikely": ["需确认", "Needs confirmation"],
+  "cleanup.smart.groupRecommended": [
+    "推荐清理（默认勾选）· {n} 项",
+    "Recommended (preselected) · {n} items",
+  ],
+  "cleanup.smart.groupReview": [
+    "需要确认（默认不勾选）· {n} 项",
+    "Needs confirmation (not preselected) · {n} items",
+  ],
+  "cleanup.smart.groupBlocked": [
+    "受保护 / 暂不可选 · {n} 项",
+    "Protected / unavailable · {n} items",
+  ],
+  "cleanup.smart.inaccessible": ["无法访问", "Inaccessible"],
+  "cleanup.smart.details": ["详情", "Details"],
+  "cleanup.smart.hide": ["收起", "Hide"],
+  "cleanup.smart.reveal": ["在访达中显示", "Reveal in Finder"],
+  "cleanup.smart.revealFailed": [
+    "无法在访达中显示该路径",
+    "Could not reveal path in Finder",
+  ],
+  "cleanup.smart.detailRule": ["规则：{rule}", "Rule: {rule}"],
+  "cleanup.smart.detailSizes": [
+    "分配大小 {alloc} · 逻辑大小 {logical} · {files} 个文件",
+    "Allocated {alloc} · logical {logical} · {files} files",
+  ],
+  "cleanup.smart.selectionSummary": [
+    "已选 {n} 项 · 将移入隔离区 {size}（尚未释放）",
+    "{n} selected · {size} to quarantine (not freed)",
+  ],
+  "cleanup.smart.createPlan": [
+    "生成清理计划（{n} 项）",
+    "Create cleanup plan ({n})",
+  ],
+  "cleanup.smart.trashTitle": ["废纸篓", "Trash"],
+  "cleanup.smart.trashSummary": [
+    "占用 {size} · {files} 项",
+    "{size} · {files} items",
+  ],
+  "cleanup.smart.trashEmpty": [
+    "废纸篓为空或不存在",
+    "Trash is empty or missing",
+  ],
+  "cleanup.smart.trashNotFreedHint": [
+    "清空后才会释放空间",
+    "Space freed only after emptying",
+  ],
+  "cleanup.smart.trashEmptyButton": ["清空废纸篓…", "Empty Trash…"],
+  "cleanup.smart.trashConfirmTitle": ["清空废纸篓", "Empty Trash"],
+  "cleanup.smart.trashIrreversible": [
+    "清空废纸篓会永久删除其中的内容，无法通过 MuxLayer 恢复。",
+    "Emptying the Trash permanently deletes its contents; MuxLayer cannot recover them.",
+  ],
+  "cleanup.smart.trashConfirmBody": [
+    "将永久删除废纸篓中的 {n} 项内容，占用约 {size}。",
+    "This permanently deletes {n} items (~{size}) from the Trash.",
+  ],
+  "cleanup.smart.trashAcknowledge": [
+    "我确认永久清空废纸篓，且理解内容无法恢复。",
+    "I confirm permanently emptying the Trash and understand it cannot be recovered.",
+  ],
+  "cleanup.smart.trashNote": [
+    "仅处理当前用户主目录下的废纸篓；符号链接与特殊文件会跳过。真实用户环境验收不会执行此操作。",
+    "Only the current user's home Trash is processed; symlinks and special files are skipped. Real-user acceptance never runs this.",
+  ],
+  "cleanup.smart.trashConfirmButton": [
+    "永久清空废纸篓",
+    "Permanently empty Trash",
+  ],
+  "cleanup.smart.trashPurged": ["废纸篓已清空", "Trash emptied"],
+  "cleanup.smart.trashPartial": [
+    "废纸篓未完全清空：已释放 {freed}，跳过 {skipped}，失败 {failed}",
+    "Trash not fully emptied: {freed} freed, {skipped} skipped, {failed} failed",
+  ],
+  "cleanup.apps.title": ["软件卸载", "Applications"],
+  "cleanup.apps.subtitle": [
+    "管理已安装应用、查看占用与关联文件；卸载与关联清理均先移入隔离区",
+    "Manage installed apps, inspect size and associated files; uninstall and related cleanup move items to quarantine first",
+  ],
+  "cleanup.apps.refresh": ["刷新应用列表", "Refresh apps"],
+  "cleanup.apps.scanning": [
+    "正在发现应用并统计占用…",
+    "Discovering apps and sizing bundles…",
+  ],
+  "cleanup.apps.staleBanner": [
+    "应用列表已过期（其他模块已改动文件或保护规则变化），请刷新后再生成卸载计划。",
+    "App list is stale (files or protections changed). Refresh before creating a plan.",
+  ],
+  "cleanup.apps.runningUnknown": [
+    "无法确认运行中的应用状态：相关清理与卸载将保守阻止，不会默认勾选。",
+    "Running-app state is unknown: cleanup and uninstall are conservatively blocked.",
+  ],
+  "cleanup.apps.scanWarnings": [
+    "发现应用时有 {n} 条提示（例如跳过符号链接应用）。",
+    "{n} notes while discovering apps (e.g. skipped symlinked bundles).",
+  ],
+  "cleanup.apps.searchPlaceholder": [
+    "搜索名称、Bundle ID、路径或开发者",
+    "Search name, bundle ID, path or developer",
+  ],
+  "cleanup.apps.filterLabel": ["筛选应用", "Filter apps"],
+  "cleanup.apps.filter.user": ["用户安装（{n}）", "User apps ({n})"],
+  "cleanup.apps.filter.all": ["全部应用（{n}）", "All apps ({n})"],
+  "cleanup.apps.filter.running": ["运行中（{n}）", "Running ({n})"],
+  "cleanup.apps.filter.special": [
+    "特殊/受保护（{n}）",
+    "Special/protected ({n})",
+  ],
+  "cleanup.apps.filter.system": ["系统应用（{n}）", "System apps ({n})"],
+  "cleanup.apps.sortLabel": ["排序应用", "Sort apps"],
+  "cleanup.apps.sort.name": ["按名称", "By name"],
+  "cleanup.apps.sort.size": ["按大小", "By size"],
+  "cleanup.apps.sort.recent": ["按最近使用", "By last used"],
+  "cleanup.apps.emptyTitle": ["未发现应用", "No applications found"],
+  "cleanup.apps.emptySearch": [
+    "没有匹配当前搜索/筛选的应用",
+    "No apps match the current search/filter",
+  ],
+  "cleanup.apps.emptyDesc": [
+    "未在 /Applications、~/Applications 或额外目录发现 .app 包。",
+    "No .app bundles found in /Applications, ~/Applications or extra folders.",
+  ],
+  "cleanup.apps.running": ["运行中", "Running"],
+  "cleanup.apps.systemTag": ["系统", "System"],
+  "cleanup.apps.selfTag": ["当前应用", "Current app"],
+  "cleanup.apps.officialTag": ["需官方卸载", "Official uninstaller"],
+  "cleanup.apps.sensitiveTag": ["敏感应用", "Sensitive"],
+  "cleanup.apps.protectedTag": ["受保护", "Protected"],
+  "cleanup.apps.multiCopyTag": ["同 Bundle ID ×{n}", "Same bundle ID ×{n}"],
+  "cleanup.apps.footnote": [
+    "图标缺失时显示首字母；“最近使用”来自 Spotlight 元数据，获取失败显示未知，不会伪造。",
+    "Letter placeholder shown when icon is unavailable; last-used comes from Spotlight metadata and stays unknown when unavailable.",
+  ],
+  "cleanup.apps.inspectorTitle": ["应用详情", "App details"],
+  "cleanup.apps.assocScanning": [
+    "正在扫描关联文件…",
+    "Scanning associated files…",
+  ],
+  "cleanup.apps.lastUsed": ["最近使用", "Last used"],
+  "cleanup.apps.appSize": ["应用本体", "Bundle size"],
+  "cleanup.apps.identity": [
+    "来源：{source} · 开发者：{signer}",
+    "Source: {source} · Developer: {signer}",
+  ],
+  "cleanup.apps.signature": [
+    "签名：{state} · Team：{team}",
+    "Signature: {state} · Team: {team}",
+  ],
+  "cleanup.apps.signed": ["已签名", "Signed"],
+  "cleanup.apps.unsigned": ["未签名", "Not signed"],
+  "cleanup.apps.masReceipt": [
+    "包含 App Store 收据（_MASReceipt）",
+    "Contains App Store receipt (_MASReceipt)",
+  ],
+  "cleanup.apps.officialTitle": [
+    "可能需要官方卸载流程",
+    "May require the official uninstaller",
+  ],
+  "cleanup.apps.sensitiveWarn": [
+    "这是密码/凭据类敏感应用：应用数据永不默认勾选，按需逐项确认；钥匙串内容永远不会被触碰。",
+    "Password/credential app: its data is never preselected; confirm each item. Keychain content is never touched.",
+  ],
+  "cleanup.apps.multiCopyWarn": [
+    "存在 {n} 份同 Bundle ID 副本：关联数据可能共享，非缓存类关联项默认不勾选且不会批量勾选。",
+    "{n} other copies share this bundle ID: associated data may be shared; non-cache items are not preselected or batch-selected.",
+  ],
+  "cleanup.apps.runningBlock": [
+    "应用正在运行：请先完全退出应用，再重新检查。MuxLayer 不会自动强制退出应用。",
+    "The app is running: quit it completely, then recheck. MuxLayer never force-quits apps.",
+  ],
+  "cleanup.apps.recheck": ["重新检查", "Recheck"],
+  "cleanup.apps.uninstallMode": ["卸载模式", "Uninstall mode"],
+  "cleanup.apps.mode.normal": ["普通卸载", "Normal"],
+  "cleanup.apps.mode.deep": ["深度卸载", "Deep"],
+  "cleanup.apps.mode.custom": ["自定义", "Custom"],
+  "cleanup.apps.modeDesc.normal": [
+    "只移除应用本体，保留缓存、偏好与个人数据。",
+    "Removes only the app bundle; caches, preferences and personal data are kept.",
+  ],
+  "cleanup.apps.modeDesc.deep": [
+    "默认勾选 应用本体 + 缓存 + 日志 + HTTPStorages（应用未运行时）；偏好、容器、Application Support 与共享容器默认不勾选。",
+    "Preselects bundle + caches + logs + HTTPStorages when the app is not running; preferences, containers, Application Support and shared containers stay unselected.",
+  ],
+  "cleanup.apps.modeDesc.custom": [
+    "完全由你逐项勾选；应用本体可取消，仅清理相关文件时不会显示为卸载。",
+    "You tick every item; the bundle can be unchecked and the action becomes related-file cleanup, not uninstall.",
+  ],
+  "cleanup.apps.bundleTitle": ["应用本体", "Application bundle"],
+  "cleanup.apps.bundleTag": ["精确路径", "Exact bundle path"],
+  "cleanup.apps.bundleBlock.official_uninstaller": [
+    "包含系统扩展/后台服务/特权组件：请使用应用官方卸载流程；可勾选下方缓存与日志单独清理。",
+    "Contains system extensions, background services or privileged helpers: use the official uninstaller; you may still clean caches/logs below.",
+  ],
+  "cleanup.apps.bundleBlock.running": [
+    "应用正在运行：请先退出应用后重新检查。",
+    "App is running: quit it and recheck.",
+  ],
+  "cleanup.apps.bundleBlock.app_running_unknown": [
+    "无法确认应用是否在运行，已保守阻止卸载。",
+    "Cannot confirm running state; uninstall blocked conservatively.",
+  ],
+  "cleanup.apps.bundleBlock.incomplete_bundle": [
+    "应用 Bundle 不完整（缺少有效 Info.plist）：无法安全深度卸载。",
+    "Incomplete app bundle (missing valid Info.plist): deep uninstall is not safe.",
+  ],
+  "cleanup.apps.reveal": ["在访达中显示", "Reveal in Finder"],
+  "cleanup.apps.openApp": ["打开应用", "Open app"],
+  "cleanup.apps.associatedFiles": ["关联文件", "Associated files"],
+  "cleanup.apps.rescanAssoc": ["重新扫描", "Rescan"],
+  "cleanup.apps.claimsIncomplete": [
+    "无法读取全部已安装应用的 App Group 声明：Group Container 将保守标记为共享并禁止删除。",
+    "Could not read App Group claims of every installed app: group containers are conservatively marked shared and locked.",
+  ],
+  "cleanup.apps.noAssociations": [
+    "未发现可确认归属的关联文件。",
+    "No associated files with confirmable ownership found.",
+  ],
+  "cleanup.apps.shared": ["共享", "Shared"],
+  "cleanup.apps.adminOnly": ["需管理员", "Admin only"],
+  "cleanup.apps.userData": ["含用户数据", "User data"],
+  "cleanup.apps.deepDefault": ["深度模式默认勾选", "Preselected in deep mode"],
+  "cleanup.apps.inaccessible": ["无法访问", "Inaccessible"],
+  "cleanup.apps.selectionSummary": [
+    "已选 {n} 项 · {size}",
+    "{n} selected · {size}",
+  ],
+  "cleanup.apps.notFreedYet": [
+    "移入隔离区，尚未释放",
+    "To quarantine, not freed yet",
+  ],
+  "cleanup.apps.uninstallButton": [
+    "卸载所选（{n} 项）…",
+    "Uninstall selected ({n})…",
+  ],
+  "cleanup.apps.cleanRelatedButton": [
+    "清理相关文件（{n} 项）…",
+    "Clean related files ({n})…",
+  ],
+  "cleanup.apps.uninstallHint": [
+    "应用本体与所选项将移入隔离区；清空前不释放空间且可恢复。",
+    "The bundle and selected items move to quarantine; not freed until emptied and recoverable.",
+  ],
+  "cleanup.apps.cleanRelatedHint": [
+    "只清理所选的缓存/相关文件，不移除应用本体。",
+    "Only selected caches/related files are cleaned; the app bundle stays.",
+  ],
+  "cleanup.apps.cat.bundle": ["应用本体", "App bundle"],
+  "cleanup.apps.cat.cache": ["缓存", "Cache"],
+  "cleanup.apps.cat.logs": ["日志", "Logs"],
+  "cleanup.apps.cat.http_storages": ["HTTPStorages", "HTTPStorages"],
+  "cleanup.apps.cat.webkit": ["WebKit 站点数据", "WebKit site data"],
+  "cleanup.apps.cat.preferences": ["偏好设置", "Preferences"],
+  "cleanup.apps.cat.saved_state": ["窗口恢复状态", "Saved window state"],
+  "cleanup.apps.cat.app_support": [
+    "Application Support",
+    "Application Support",
+  ],
+  "cleanup.apps.cat.app_scripts": [
+    "Application Scripts",
+    "Application Scripts",
+  ],
+  "cleanup.apps.cat.container": ["沙盒容器", "Sandbox container"],
+  "cleanup.apps.cat.group_container": ["Group Container", "Group container"],
+  "cleanup.apps.cat.launch_agent": ["用户 LaunchAgent", "User LaunchAgent"],
+  "cleanup.apps.cat.launch_agent_orphan": [
+    "残留启动配置（用户级）",
+    "Orphan user LaunchAgent",
+  ],
+  "cleanup.apps.cat.launch_daemon_orphan": [
+    "残留启动配置（系统级）",
+    "Orphan system LaunchDaemon",
+  ],
+  "cleanup.apps.cat.launch_daemon": [
+    "系统 LaunchDaemon",
+    "System LaunchDaemon",
+  ],
+  "cleanup.apps.cat.heuristic": [
+    "名称相似（启发式）",
+    "Name similarity (heuristic)",
+  ],
+  "cleanup.apps.evidence.exact_bundle_id": [
+    "精确 Bundle ID",
+    "Exact bundle ID",
+  ],
+  "cleanup.apps.evidence.container_metadata": [
+    "容器元数据匹配",
+    "Container metadata",
+  ],
+  "cleanup.apps.evidence.container_name_only": [
+    "仅目录名匹配",
+    "Directory name only",
+  ],
+  "cleanup.apps.evidence.app_group_entitlement": [
+    "App Group 声明（独占）",
+    "App Group entitlement (exclusive)",
+  ],
+  "cleanup.apps.evidence.launch_agent_program": [
+    "启动程序位于应用内",
+    "Launch program inside bundle",
+  ],
+  "cleanup.apps.evidence.strong_label": [
+    "Label 前缀匹配（需确认）",
+    "Label prefix match (confirm)",
+  ],
+  "cleanup.apps.evidence.heuristic": [
+    "名称相似（弱证据）",
+    "Name similarity (weak)",
+  ],
+  "cleanup.apps.evidence.shared": ["共享/受保护", "Shared/protected"],
+  "cleanup.apps.evidence.orphan_launch_agent": [
+    "宿主应用不存在（用户级）",
+    "Host app missing (user)",
+  ],
+  "cleanup.apps.evidence.orphan_launch_daemon": [
+    "宿主应用不存在（系统级）",
+    "Host app missing (system)",
+  ],
+  "cleanup.apps.evidence.system_level": [
+    "系统级（只读）",
+    "System level (read-only)",
+  ],
+  "cleanup.apps.reason.exact_bundle_id": [
+    "目录名与 Bundle ID 精确一致",
+    "Directory name matches bundle ID exactly",
+  ],
+  "cleanup.apps.reason.unsupported_kind": [
+    "暂不支持此关联类型",
+    "Association type not supported",
+  ],
+  "cleanup.apps.reason.container_data": [
+    "沙盒容器（可能包含账户与本地数据）",
+    "Sandbox container (may hold accounts and local data)",
+  ],
+  "cleanup.apps.reason.group_container": [
+    "应用声明的独占 App Group 容器（可能含共享数据）",
+    "App-declared exclusive group container (may hold shared data)",
+  ],
+  "cleanup.apps.reason.shared_container": [
+    "其他已安装应用也声明了该容器：禁止删除",
+    "Other installed apps also claim it: locked",
+  ],
+  "cleanup.apps.reason.shared_uncertain": [
+    "无法确认其他应用是否使用该容器：保守锁定",
+    "Cannot confirm other apps do not use it: locked conservatively",
+  ],
+  "cleanup.apps.reason.launch_agent": [
+    "用户级启动守护 plist（移出不会停止已加载服务）",
+    "User LaunchAgent plist (moving it does not unload a running service)",
+  ],
+  "cleanup.apps.reason.app_not_found": [
+    "未找到对应已安装应用",
+    "No installed app found",
+  ],
+  "cleanup.apps.reason.orphan_launch_agent": [
+    "启动配置指向不存在或未安装的宿主应用",
+    "Launch config points to a missing app",
+  ],
+  "cleanup.apps.reason.orphan_launch_daemon": [
+    "系统级启动配置指向不存在的程序/宿主",
+    "System launch config points to a missing program/app",
+  ],
+  "cleanup.apps.reason.name_similarity_only": [
+    "仅名称相似，未找到归属证据（建议保留）",
+    "Name similarity only, no ownership evidence (keep recommended)",
+  ],
+  "cleanup.apps.reason.permission_denied": [
+    "没有权限读取该位置",
+    "Permission denied reading this location",
+  ],
+  "cleanup.apps.reason.unreadable": ["无法读取该位置", "Unreadable"],
+  "cleanup.apps.reason.symlink_skipped": [
+    "符号链接不跟随",
+    "Symlink not followed",
+  ],
+  "cleanup.apps.reason.excluded": ["路径已被排除", "Path excluded"],
+  "cleanup.apps.reason.app_running": [
+    "应用正在运行，无法安全清理其缓存",
+    "App is running; its cache cannot be cleaned safely",
+  ],
+  "cleanup.apps.blocked.system": [
+    "系统应用受保护，不可卸载",
+    "System apps are protected",
+  ],
+  "cleanup.apps.blocked.self": [
+    "MuxLayer 自身受保护，不可卸载",
+    "MuxLayer itself is protected",
+  ],
+  "cleanup.apps.blocked.protected": [
+    "受用户保护规则保护",
+    "Protected by user rule",
+  ],
+  "cleanup.apps.blocked.running": ["运行中，无法处理", "Running"],
+  "cleanup.apps.blocked.official_uninstaller": [
+    "可能需要官方卸载流程",
+    "May require the official uninstaller",
+  ],
+  "cleanup.apps.blocked.incomplete_bundle": [
+    "Bundle 不完整或缺少 Bundle ID",
+    "Incomplete bundle or missing bundle ID",
+  ],
+  "cleanup.apps.blocked.permission": [
+    "没有权限修改所在目录",
+    "No permission to modify location",
+  ],
+  "cleanup.apps.blocked.app_running_unknown": [
+    "无法确认应用运行状态",
+    "Running state unknown",
+  ],
+  "cleanup.apps.official.system_extension": [
+    "包含系统扩展",
+    "Contains system extensions",
+  ],
+  "cleanup.apps.official.network_extension": [
+    "包含网络扩展",
+    "Contains network extensions",
+  ],
+  "cleanup.apps.official.privileged_helper": [
+    "包含特权 Helper 组件",
+    "Contains privileged helper",
+  ],
+  "cleanup.apps.official.launch_daemon": [
+    "包含后台 LaunchDaemon 服务",
+    "Contains a background LaunchDaemon",
+  ],
+  "cleanup.apps.official.kernel_extension": [
+    "包含内核扩展（kext）",
+    "Contains kernel extensions",
+  ],
+  "cleanup.apps.official.login_items": [
+    "包含登录项辅助组件",
+    "Contains login item helpers",
+  ],
+  "cleanup.apps.source.system": ["系统应用", "System app"],
+  "cleanup.apps.source.app_store": ["App Store", "App Store"],
+  "cleanup.apps.source.homebrew": ["Homebrew Cask", "Homebrew Cask"],
+  "cleanup.apps.source.pkg": ["PKG 安装包", "PKG installer"],
+  "cleanup.apps.source.unknown": ["未知/手动安装", "Unknown/manual"],
+  "cleanup.leftovers.title": ["应用残留", "App leftovers"],
+  "cleanup.leftovers.subtitle": [
+    "查找已卸载应用留下的精确 Bundle ID 目录、容器、偏好与失效启动配置",
+    "Find exact bundle-id folders, containers, preferences and broken launch configs left by uninstalled apps",
+  ],
+  "cleanup.leftovers.rescan": ["重新扫描", "Rescan"],
+  "cleanup.leftovers.caveat": [
+    "当前未发现对应应用不等于可以安全删除：可能来自未挂载外接卷、被移动的应用或刻意保留的配置。全部残留默认不勾选，需逐项确认后移入隔离区。",
+    "No installed app does not prove it is safe to delete: it may belong to an unmounted drive, a moved app or configuration you kept. Nothing is preselected; confirm each item and items move to quarantine.",
+  ],
+  "cleanup.leftovers.scanning": ["正在扫描残留…", "Scanning leftovers…"],
+  "cleanup.leftovers.staleBanner": [
+    "应用列表已过期或残留结果已过期，请重新扫描。",
+    "App list or leftovers are stale; rescan.",
+  ],
+  "cleanup.leftovers.searchPlaceholder": [
+    "搜索残留名称或路径",
+    "Search leftover name or path",
+  ],
+  "cleanup.leftovers.showSystem": [
+    "显示系统级只读项（{n}）",
+    "Show system-level read-only items ({n})",
+  ],
+  "cleanup.leftovers.systemLevel": [
+    "系统级 · 只读",
+    "System-level · read-only",
+  ],
+  "cleanup.leftovers.files": ["{n} 个文件", "{n} files"],
+  "cleanup.leftovers.selectAll": ["全选可清理项", "Select all eligible"],
+  "cleanup.leftovers.clearAll": ["清空选择", "Clear selection"],
+  "cleanup.leftovers.emptyTitle": ["未发现应用残留", "No app leftovers found"],
+  "cleanup.leftovers.emptyDesc": [
+    "~/Library 下未发现 Bundle ID 形态的无主目录或失效启动配置。",
+    "No orphaned bundle-id folders or broken launch configs in ~/Library.",
+  ],
+  "cleanup.leftovers.noMatch": [
+    "当前筛选条件下没有残留项",
+    "No leftovers match the current filters",
+  ],
+  "cleanup.leftovers.truncated": [
+    "残留项数量超过上限，结果已截断。",
+    "Leftover list truncated at the limit.",
+  ],
+  "cleanup.leftovers.selectionSummary": [
+    "已选 {n} 项 · {size}",
+    "{n} selected · {size}",
+  ],
+  "cleanup.leftovers.notFreedHint": [
+    "移入隔离区，不立即释放空间",
+    "Moves to quarantine; space not freed yet",
+  ],
+  "cleanup.leftovers.createPlan": [
+    "清理所选残留（{n} 项）…",
+    "Clean selected leftovers ({n})…",
+  ],
+  "cleanup.disk.loading": ["正在读取磁盘状态…", "Loading disk state…"],
+  "cleanup.disk.scanning": [
+    "正在扫描… 已处理 {n} 项 · {dirs} 个目录",
+    "Scanning… {n} entries · {dirs} directories",
+  ],
+  "cleanup.disk.pickTitle": ["选择分析范围", "Choose analysis scope"],
+  "cleanup.disk.pickDesc": [
+    "可以分析用户目录、整个启动卷或任意目录。扫描只读元数据，不会删除或建议删除任何文件。",
+    "Analyze your home folder, the startup volume or any directory. Scans read metadata only and never delete.",
+  ],
+  "cleanup.disk.pickFailed": [
+    "无法打开目录选择器",
+    "Could not open the folder picker",
+  ],
+  "cleanup.disk.scanHome": ["扫描用户目录", "Scan home folder"],
+  "cleanup.disk.chooseFolder": ["选择目录…", "Choose folder…"],
+  "cleanup.disk.scanVolume": ["扫描整个启动卷", "Scan startup volume"],
+  "cleanup.disk.pathPlaceholder": ["输入绝对路径…", "Enter an absolute path…"],
+  "cleanup.disk.scanPath": ["扫描此路径", "Scan path"],
+  "cleanup.disk.homePath": ["用户目录：{path}", "Home folder: {path}"],
+  "cleanup.disk.volumesTitle": ["卷", "Volumes"],
+  "cleanup.disk.currentVolume": ["用户目录所在卷", "Volume containing home"],
+  "cleanup.disk.scanThisVolume": [
+    "扫描此卷：{path}",
+    "Scan this volume: {path}",
+  ],
+  "cleanup.disk.networkUnsupported": [
+    "网络卷仅列信息，不支持扫描",
+    "Network volumes are listed only; scanning is unsupported",
+  ],
+  "cleanup.disk.readOnly": ["只读", "Read-only"],
+  "cleanup.disk.local": ["本地", "Local"],
+  "cleanup.disk.network": ["网络", "Network"],
+  "cleanup.disk.volumeFootnote": [
+    "外置卷只读分析；网络卷不默认扫描。退出外接盘后其数据不可访问。",
+    "External volumes are read-only analysis; network volumes are not scanned. Unmounted drives are inaccessible.",
+  ],
+  "cleanup.disk.readonlyNotice": [
+    "磁盘分析不会直接清理任何文件；需要清理时请前往对应模块并在确认后移入隔离区。",
+    "Disk analysis never cleans files; use the dedicated modules and confirm before moving items to quarantine.",
+  ],
+  "cleanup.disk.mount": ["挂载点 {path}", "Mount point {path}"],
+  "cleanup.disk.state.completed": ["扫描完成", "Completed"],
+  "cleanup.disk.state.cancelled": ["已取消（部分结果）", "Cancelled (partial)"],
+  "cleanup.disk.state.stale": ["结果可能已过期", "May be stale"],
+  "cleanup.disk.scannedAt": ["扫描于 {time}", "Scanned {time}"],
+  "cleanup.disk.duration": ["耗时 {s}s", "{s}s"],
+  "cleanup.disk.inaccessibleNotice": [
+    "有 {n} 处目录无法访问，未计入大小。",
+    "{n} directories were inaccessible and not counted in sizes.",
+  ],
+  "cleanup.disk.readOnlyVolume": [
+    "当前卷为只读挂载：仅分析，不提供清理入口。",
+    "Volume is mounted read-only: analysis only.",
+  ],
+  "cleanup.disk.cloneUncertain": [
+    "APFS 克隆文件与本地快照共享物理块：目录合计按分配块去重（硬链接），实际可用空间以卷统计为准。",
+    "APFS clones and local snapshots share blocks: folder totals dedupe hardlinks; actual free space is reported at volume level.",
+  ],
+  "cleanup.disk.statAllocated": ["分配大小", "Allocated"],
+  "cleanup.disk.statLogical": ["逻辑大小", "Logical"],
+  "cleanup.disk.statFiles": ["文件数", "Files"],
+  "cleanup.disk.statDirs": ["目录数", "Directories"],
+  "cleanup.disk.statInaccessible": ["不可访问目录", "Inaccessible"],
+  "cleanup.disk.rootCrumb": ["根目录", "Root"],
+  "cleanup.disk.nodeSummary": [
+    "分配 {size} · {files} 个文件 · {dirs} 个子目录",
+    "{size} allocated · {files} files · {dirs} subdirs",
+  ],
+  "cleanup.disk.hardlinkHint": [
+    "其中硬链接 {size}",
+    "{size} in hardlinked files",
+  ],
+  "cleanup.disk.viewMode": ["显示方式", "View"],
+  "cleanup.disk.viewTreemap": ["矩形图", "Treemap"],
+  "cleanup.disk.viewList": ["仅列表", "List only"],
+  "cleanup.disk.sortLabel": ["排序", "Sort"],
+  "cleanup.disk.sortSize": ["按分配大小", "By allocated size"],
+  "cleanup.disk.sortLogical": ["按逻辑大小", "By logical size"],
+  "cleanup.disk.sortName": ["按名称", "By name"],
+  "cleanup.disk.revealCurrent": ["访达中显示当前目录", "Reveal current folder"],
+  "cleanup.disk.goUp": ["返回上级", "Up one level"],
+  "cleanup.disk.selected": ["已选中", "Selected"],
+  "cleanup.disk.enterFolder": ["进入", "Open"],
+  "cleanup.disk.revealSelected": ["访达中显示", "Reveal in Finder"],
+  "cleanup.disk.loadingNode": ["正在加载目录…", "Loading folder…"],
+  "cleanup.disk.emptyDirTitle": ["此目录没有子目录", "No subdirectories"],
+  "cleanup.disk.emptyDirFiles": [
+    "该目录直接包含 {n} 个文件；展开矩形图显示为“其他”。",
+    "This folder directly contains {n} files; shown as “Other” in the treemap.",
+  ],
+  "cleanup.disk.emptyDirDesc": ["该目录为空。", "This folder is empty."],
+  "cleanup.disk.colName": ["名称", "Name"],
+  "cleanup.disk.colAllocated": ["分配大小", "Allocated"],
+  "cleanup.disk.colLogical": ["逻辑大小", "Logical"],
+  "cleanup.disk.colShare": ["占比", "Share"],
+  "cleanup.disk.colFiles": ["文件", "Files"],
+  "cleanup.disk.colActions": ["操作", "Actions"],
+  "cleanup.disk.package": ["应用包", "Package"],
+  "cleanup.disk.packageHint": [
+    "应用包作为整体统计，不展开内部文件",
+    "Packages are sized as a unit and not expanded",
+  ],
+  "cleanup.disk.mountPoint": ["挂载点", "Mount point"],
+  "cleanup.disk.mountHint": [
+    "挂载点不自动进入，请单独扫描该位置",
+    "Mount points are not entered automatically; scan them separately",
+  ],
+  "cleanup.disk.partial": ["{n} 处不可访问", "{n} inaccessible"],
+  "cleanup.disk.enter": ["进入", "Open"],
+  "cleanup.disk.reveal": ["访达", "Reveal"],
+  "cleanup.disk.shownOf": [
+    "已显示 {shown} / 共 {total}",
+    "Showing {shown} of {total}",
+  ],
+  "cleanup.disk.loadMore": ["加载更多", "Load more"],
+  "cleanup.disk.available": ["可用 {size}", "{size} free"],
+  "cleanup.disk.cat.apps": ["应用", "Apps"],
+  "cleanup.disk.cat.dev_projects": ["开发项目", "Dev projects"],
+  "cleanup.disk.cat.documents": ["文档", "Documents"],
+  "cleanup.disk.cat.video": ["视频", "Video"],
+  "cleanup.disk.cat.images": ["图片", "Images"],
+  "cleanup.disk.cat.audio": ["音频", "Audio"],
+  "cleanup.disk.cat.archives": ["压缩文件", "Archives"],
+  "cleanup.disk.cat.installers": ["安装包", "Installers"],
+  "cleanup.disk.cat.caches": ["缓存", "Caches"],
+  "cleanup.disk.cat.logs": ["日志", "Logs"],
+  "cleanup.disk.cat.other": ["其他", "Other"],
+  "cleanup.disk.cat.unknown": ["无法确认", "Unknown"],
+  "cleanup.disk.treemap.empty": [
+    "当前目录没有可显示的矩形（大小为 0 或无子项）",
+    "No rectangles to show (zero size or no children)",
+  ],
+  "cleanup.disk.treemap.other": [
+    "其他（当前目录直接包含的文件）",
+    "Other (files directly in this folder)",
+  ],
+  "cleanup.disk.treemap.otherMore": [
+    "其他（含未加载的子项与直接文件）",
+    "Other (unloaded children and direct files)",
+  ],
+  "cleanup.disk.treemap.hintOpen": [
+    "双击或按 Enter 进入",
+    "Double-click or press Enter to open",
+  ],
+  "cleanup.disk.treemap.keyboardHint": [
+    "方向键选择 · Enter 进入 · Backspace 返回",
+    "Arrows select · Enter opens · Backspace goes up",
+  ],
+  "cleanup.disk.treemap.label": [
+    "目录矩形图：{name}",
+    "Directory treemap: {name}",
+  ],
+  "cleanup.disk.treemap.summary": [
+    "{name} 的矩形图：分配 {size}，共 {n} 个子项",
+    "Treemap for {name}: {size} allocated, {n} children",
+  ],
+  "cleanup.quarantine.title": ["隔离区", "Quarantine"],
+  "cleanup.quarantine.subtitle": [
+    "移入隔离区的文件保持原样保存，可在清空前恢复到原路径；清空后永久删除且不可恢复",
+    "Quarantined items are kept intact and can be restored until emptied; emptying permanently deletes them",
+  ],
+  "cleanup.quarantine.notFreedNotice": [
+    "隔离区中的内容仍占用磁盘空间。只有明确确认清空后才会真正释放空间，且不可恢复。",
+    "Quarantined content still occupies disk space. Space is freed only after you explicitly confirm emptying, which is irreversible.",
+  ],
+  "cleanup.quarantine.occupied": [
+    "占用中（尚未释放）",
+    "Occupying (not freed)",
+  ],
+  "cleanup.quarantine.countHint": ["{n} 项占用", "{n} items"],
+  "cleanup.quarantine.allEntries": ["全部记录", "All records"],
+  "cleanup.quarantine.allEntriesHint": [
+    "包含已恢复、已清空与失败记录",
+    "Includes restored, purged and failed entries",
+  ],
+  "cleanup.quarantine.policy": ["自动清空策略", "Auto-purge policy"],
+  "cleanup.quarantine.policyNever": ["永不自动清空", "Never auto-purge"],
+  "cleanup.quarantine.policyDays": ["{n} 天后提示", "Prompt after {n} days"],
+  "cleanup.quarantine.policyHint": [
+    "MuxLayer 不会静默删除隔离区内容；清空必须由你明确确认。",
+    "MuxLayer never silently deletes quarantined content; emptying requires your explicit confirmation.",
+  ],
+  "cleanup.quarantine.loading": ["正在读取隔离区…", "Loading quarantine…"],
+  "cleanup.quarantine.filterLabel": [
+    "筛选隔离记录",
+    "Filter quarantine entries",
+  ],
+  "cleanup.quarantine.filter.all": ["全部", "All"],
+  "cleanup.quarantine.filter.active": ["占用中", "Occupying"],
+  "cleanup.quarantine.filter.restored": ["已恢复", "Restored"],
+  "cleanup.quarantine.filter.purged": ["已清空", "Purged"],
+  "cleanup.quarantine.filter.attention": ["需人工处理", "Needs attention"],
+  "cleanup.quarantine.selectAll": ["全选可清空项", "Select all purgeable"],
+  "cleanup.quarantine.quarantinePath": [
+    "隔离文件位置：{path}",
+    "Quarantined file location: {path}",
+  ],
+  "cleanup.quarantine.revealQuarantine": [
+    "在访达中显示隔离文件",
+    "Reveal quarantined file in Finder",
+  ],
+  "cleanup.quarantine.loadMore": [
+    "加载更多（剩余 {n} 条）",
+    "Load more ({n} remaining)",
+  ],
+  "cleanup.quarantine.clearSelect": ["清空选择", "Clear selection"],
+  "cleanup.quarantine.recoveryHint": [
+    "恢复要求原路径空闲；冲突或身份变化时不会覆盖任何文件",
+    "Restore requires a free original path; conflicts or identity changes never overwrite anything",
+  ],
+  "cleanup.quarantine.emptyTitle": ["隔离区为空", "Quarantine is empty"],
+  "cleanup.quarantine.emptyDesc": [
+    "通过智能清理、应用卸载、大文件或重复文件移入隔离区的内容会显示在这里。",
+    "Items moved to quarantine by smart cleanup, uninstall, large files or duplicates appear here.",
+  ],
+  "cleanup.quarantine.noMatch": [
+    "没有匹配的隔离记录",
+    "No matching quarantine entries",
+  ],
+  "cleanup.quarantine.noMatchDesc": [
+    "切换筛选条件查看其他状态。",
+    "Switch the filter to see other states.",
+  ],
+  "cleanup.quarantine.dirTag": ["目录", "Directory"],
+  "cleanup.quarantine.missing": ["隔离副本缺失", "Quarantine copy missing"],
+  "cleanup.quarantine.originalPath": ["原路径：{path}", "Original: {path}"],
+  "cleanup.quarantine.files": ["{n} 个文件", "{n} files"],
+  "cleanup.quarantine.restoredAt": ["恢复于 {time}", "Restored {time}"],
+  "cleanup.quarantine.purgedAt": ["清空于 {time}", "Purged {time}"],
+  "cleanup.quarantine.restoreHint": [
+    "原路径空闲且隔离副本一致时可恢复",
+    "Restorable while the original path is free and the copy matches",
+  ],
+  "cleanup.quarantine.recoveryHintRow": [
+    "身份不一致或文件缺失：已标记为需人工检查，不会自动删除或恢复。",
+    "Identity mismatch or missing file: marked for manual inspection; never auto-deleted or auto-restored.",
+  ],
+  "cleanup.quarantine.occupiedShort": ["尚未释放", "Not freed"],
+  "cleanup.quarantine.freedShort": ["已释放", "Freed"],
+  "cleanup.quarantine.restore": ["恢复", "Restore"],
+  "cleanup.quarantine.restoredToast": ["已恢复：{title}", "Restored: {title}"],
+  "cleanup.quarantine.restoreFailed": ["恢复失败", "Restore failed"],
+  "cleanup.quarantine.restoredTag": ["已恢复", "Restored"],
+  "cleanup.quarantine.purgedTag": ["已清空", "Purged"],
+  "cleanup.quarantine.selectionSummary": [
+    "已选 {n} 项 · {size}",
+    "{n} selected · {size}",
+  ],
+  "cleanup.quarantine.purgeButton": [
+    "清空所选（{n} 项，永久删除）…",
+    "Empty selected ({n}, permanent)…",
+  ],
+  "cleanup.quarantine.state.purging": ["清空中", "Purging"],
+  "cleanup.quarantine.state.moving": ["移动中", "Moving"],
+  "cleanup.quarantine.state.quarantined": ["已隔离", "Quarantined"],
+  "cleanup.quarantine.state.restored": ["已恢复", "Restored"],
+  "cleanup.quarantine.state.purged": ["已清空", "Purged"],
+  "cleanup.quarantine.state.failed": [
+    "失败（原文件未动）",
+    "Failed (original untouched)",
+  ],
+  "cleanup.quarantine.state.recovery_required": [
+    "需人工检查",
+    "Needs manual check",
+  ],
+  "cleanup.large.title": ["大文件", "Large files"],
+  "cleanup.large.subtitle": [
+    "按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认",
+    "Find large files by size threshold. Large does not mean junk; nothing is preselected and cleanup needs your confirmation",
+  ],
+  "cleanup.large.notice": [
+    "大文件可能是工作成果、照片、虚拟机磁盘或个人资料。所有项目默认未选中；受保护内容不可勾选；移入隔离区后可恢复，但不立即释放空间。",
+    "Large files may be work results, photos, VM disks or personal data. Nothing is preselected; protected items cannot be selected; quarantine is recoverable but does not free space immediately.",
+  ],
+  "cleanup.large.pageTitle": ["扫描范围与阈值", "Scan scope & threshold"],
+  "cleanup.large.noRoots": [
+    "尚未添加扫描目录（不会默认扫描整个用户目录）",
+    "No scan folders added (never scans the entire home folder by default)",
+  ],
+  "cleanup.large.removeRoot": [
+    "移除扫描目录 {path}",
+    "Remove scan folder {path}",
+  ],
+  "cleanup.large.addFolder": ["添加目录…", "Add folder…"],
+  "cleanup.large.addPath": ["添加路径", "Add path"],
+  "cleanup.large.addPathLabel": [
+    "输入要扫描的目录路径",
+    "Enter a directory path to scan",
+  ],
+  "cleanup.large.absPathRequired": [
+    "请输入以 / 开头的绝对路径",
+    "Enter an absolute path starting with /",
+  ],
+  "cleanup.large.useDiskRoot": ["使用磁盘分析目录", "Use disk analysis root"],
+  "cleanup.large.threshold": ["最小大小", "Minimum size"],
+  "cleanup.large.thresholdSetting": ["跟随设置", "Use setting"],
+  "cleanup.large.thresholdCustom": [
+    "自定义阈值（MB）",
+    "Custom threshold (MB)",
+  ],
+  "cleanup.large.invalidThreshold": [
+    "阈值必须在 1–102400 MB 之间",
+    "Threshold must be between 1 and 102400 MB",
+  ],
+  "cleanup.large.scan": ["开始扫描", "Start scan"],
+  "cleanup.large.rescan": ["重新扫描", "Rescan"],
+  "cleanup.large.scanning": [
+    "正在扫描大文件… 已检查 {scanned} 个文件，匹配 {matched} 个",
+    "Scanning large files… {scanned} files checked, {matched} matched",
+  ],
+  "cleanup.large.loading": ["正在加载结果…", "Loading results…"],
+  "cleanup.large.staleBanner": [
+    "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描。",
+    "Results are stale (files or protections changed). Rescan.",
+  ],
+  "cleanup.large.cancelledBanner": [
+    "扫描已取消，当前为部分结果。",
+    "Scan cancelled; showing partial results.",
+  ],
+  "cleanup.large.statFound": ["发现大文件", "Large files found"],
+  "cleanup.large.statFoundHint": ["已检查 {n} 个文件", "{n} files checked"],
+  "cleanup.large.statFiltered": ["当前筛选", "Current filter"],
+  "cleanup.large.statFilteredHint": ["合计 {size}", "Total {size}"],
+  "cleanup.large.statSelectable": ["可清除空间", "Selectable size"],
+  "cleanup.large.statSelectableHint": [
+    "排除受保护项后的分配大小",
+    "Allocated size excluding protected items",
+  ],
+  "cleanup.large.statThreshold": ["阈值", "Threshold"],
+  "cleanup.large.statDuration": ["耗时 {s}s", "{s}s"],
+  "cleanup.large.searchPlaceholder": [
+    "搜索文件名或路径",
+    "Search name or path",
+  ],
+  "cleanup.large.typeFilter": ["类型筛选", "Type filter"],
+  "cleanup.large.allTypes": ["全部类型", "All types"],
+  "cleanup.large.timeFilter": ["修改时间", "Modified"],
+  "cleanup.large.timeAll": ["不限时间", "Any time"],
+  "cleanup.large.time7d": ["最近 7 天", "Last 7 days"],
+  "cleanup.large.time30d": ["最近 30 天", "Last 30 days"],
+  "cleanup.large.time90d": ["最近 90 天", "Last 90 days"],
+  "cleanup.large.time365d": ["最近一年", "Last year"],
+  "cleanup.large.sortLabel": ["排序", "Sort"],
+  "cleanup.large.sortSizeDesc": ["大小降序", "Largest first"],
+  "cleanup.large.sortSizeAsc": ["大小升序", "Smallest first"],
+  "cleanup.large.sortMtimeDesc": ["最近修改", "Newest modified"],
+  "cleanup.large.sortMtimeAsc": ["最早修改", "Oldest modified"],
+  "cleanup.large.sortName": ["按名称", "By name"],
+  "cleanup.large.selectPage": ["选择本页可选项", "Select selectable on page"],
+  "cleanup.large.clearSelection": ["清空选择", "Clear selection"],
+  "cleanup.large.emptyTitle": [
+    "没有发现符合条件的大文件",
+    "No matching large files",
+  ],
+  "cleanup.large.emptyDesc": [
+    "当前目录与阈值下没有匹配文件。可以降低阈值或添加其他目录。",
+    "No files matched the current folders and threshold. Lower the threshold or add folders.",
+  ],
+  "cleanup.large.introDesc": [
+    "添加一个或多个目录并设置最小大小后开始扫描。扫描只读取元数据，不读取文件内容，也不会触发云端下载。",
+    "Add folders and choose a minimum size. Scans read metadata only, never file contents, and never trigger cloud downloads.",
+  ],
+  "cleanup.large.noMatch": [
+    "没有符合当前筛选的文件",
+    "No files match the current filters",
+  ],
+  "cleanup.large.protectedTag": [
+    "受保护 · 不可选",
+    "Protected · not selectable",
+  ],
+  "cleanup.large.logicalShort": ["逻辑 {size}", "Logical {size}"],
+  "cleanup.large.detailMeta": [
+    "分配 {alloc} · 逻辑 {logical} · 修改 {time} · 硬链接数 {links}",
+    "Allocated {alloc} · logical {logical} · modified {time} · links {links}",
+  ],
+  "cleanup.large.rowSafetyHint": [
+    "大文件不等于垃圾文件：移入隔离区不立即释放空间，可在隔离区恢复。",
+    "Large is not junk: quarantine does not free space immediately and stays recoverable.",
+  ],
+  "cleanup.large.open": ["打开", "Open"],
+  "cleanup.large.openFailed": ["无法打开该文件", "Could not open the file"],
+  "cleanup.large.quicklookFailed": [
+    "无法快速预览该文件",
+    "Could not preview the file",
+  ],
+  "cleanup.large.quicklook": ["快速预览", "Quick Look"],
+  "cleanup.large.copyPath": ["复制路径", "Copy path"],
+  "cleanup.large.exclude": ["添加排除", "Exclude"],
+  "cleanup.large.excluded": [
+    "已添加到保护/排除规则",
+    "Added to protection/exclusion rules",
+  ],
+  "cleanup.large.pageInfo": [
+    "第 {page} / {pages} 页 · 共 {total} 项",
+    "Page {page} of {pages} · {total} items",
+  ],
+  "cleanup.large.prevPage": ["上一页", "Previous"],
+  "cleanup.large.nextPage": ["下一页", "Next"],
+  "cleanup.large.selectionSummary": [
+    "已选 {n} 项 · {size}",
+    "{n} selected · {size}",
+  ],
+  "cleanup.large.notFreedHint": [
+    "移入隔离区，不立即释放",
+    "Moves to quarantine; not freed immediately",
+  ],
+  "cleanup.large.createPlan": [
+    "移入隔离区（{n} 项）…",
+    "Move to quarantine ({n})…",
+  ],
+  "cleanup.large.type.video": ["视频", "Video"],
+  "cleanup.large.type.images": ["图片", "Images"],
+  "cleanup.large.type.audio": ["音频", "Audio"],
+  "cleanup.large.type.archives": ["压缩包", "Archives"],
+  "cleanup.large.type.installers": ["安装包", "Installers"],
+  "cleanup.large.type.documents": ["文档", "Documents"],
+  "cleanup.large.type.disk_images": ["磁盘/虚拟机镜像", "Disk/VM images"],
+  "cleanup.large.type.databases": ["数据库", "Databases"],
+  "cleanup.large.type.dev": ["开发文件", "Dev files"],
+  "cleanup.large.type.other": ["其他", "Other"],
+  "cleanup.large.tag.user_document": ["用户文档目录", "User documents"],
+  "cleanup.large.tag.dev_repo": ["开发仓库内", "Inside dev repo"],
+  "cleanup.large.tag.installer": ["安装包", "Installer"],
+  "cleanup.dupes.title": ["重复文件", "Duplicate files"],
+  "cleanup.dupes.subtitle": [
+    "按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本",
+    "Confirm byte-identical files via size, sampled fingerprint and full SHA-256; every group keeps one re-verified copy",
+  ],
+  "cleanup.dupes.notice": [
+    "重复文件默认不勾选，删除前会再次校验保留副本与待清理副本的内容和身份。副本移入隔离区（可恢复，不立即释放空间）。",
+    "Nothing is preselected; both the keep copy and each candidate are re-verified before removal. Copies move to quarantine (recoverable, space not freed immediately).",
+  ],
+  "cleanup.dupes.pageTitle": [
+    "扫描范围与最小大小",
+    "Scan scope & minimum size",
+  ],
+  "cleanup.dupes.noRoots": [
+    "尚未添加扫描目录（不会扫描 ~/Library、系统目录或包/仓库内部）",
+    "No scan folders added (~/Library, system dirs and package/repo internals are never scanned)",
+  ],
+  "cleanup.dupes.addFolder": ["添加目录…", "Add folder…"],
+  "cleanup.dupes.minSize": ["最小文件大小", "Minimum file size"],
+  "cleanup.dupes.invalidThreshold": [
+    "最小大小必须在 0–102400 MB 之间",
+    "Minimum size must be between 0 and 102400 MB",
+  ],
+  "cleanup.dupes.scopeNote": [
+    "跳过：~/Library 全部、.app/.photoslibrary 包、.git/node_modules/target 等内部、数据库、虚拟机磁盘、受保护文件（.env/密钥等）、符号链接、零字节文件与隐藏目录。硬链接单列，不作为重复副本。",
+    "Skipped: all of ~/Library, .app/.photoslibrary packages, .git/node_modules/target internals, databases, VM disks, protected files (.env/keys), symlinks, zero-byte files and hidden dirs. Hardlinks are listed separately and never treated as copies.",
+  ],
+  "cleanup.dupes.scan": ["开始扫描", "Start scan"],
+  "cleanup.dupes.rescan": ["重新扫描", "Rescan"],
+  "cleanup.dupes.phase.enumerating": [
+    "正在枚举文件并按大小分组",
+    "Enumerating files and grouping by size",
+  ],
+  "cleanup.dupes.phase.fingerprinting": [
+    "正在抽样比对首/中/尾指纹",
+    "Comparing head/mid/tail fingerprints",
+  ],
+  "cleanup.dupes.phase.hashing": [
+    "正在计算完整 SHA-256",
+    "Computing full SHA-256",
+  ],
+  "cleanup.dupes.phase.done": ["校验完成", "Done"],
+  "cleanup.dupes.phaseHint": [
+    "先按大小分组，再抽样指纹筛选，最后对候选计算完整 SHA-256；过程中会复核文件身份，变化的文件不计入分组。",
+    "Size grouping, then sampled fingerprint filtering, then full SHA-256 with identity re-checks; changed files are excluded.",
+  ],
+  "cleanup.dupes.loading": ["正在加载结果…", "Loading results…"],
+  "cleanup.dupes.staleBanner": [
+    "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描。",
+    "Results are stale (files or protections changed). Rescan.",
+  ],
+  "cleanup.dupes.cancelledBanner": [
+    "扫描已取消，仅保留已完整校验的分组。",
+    "Scan cancelled; only fully verified groups are kept.",
+  ],
+  "cleanup.dupes.statGroups": ["重复组", "Duplicate groups"],
+  "cleanup.dupes.statFiles": ["{n} 个文件", "{n} files"],
+  "cleanup.dupes.statReclaimable": [
+    "预计可释放（估算）",
+    "Estimated reclaimable",
+  ],
+  "cleanup.dupes.statEstimateHint": [
+    "APFS 克隆/快照可能使实际更少",
+    "APFS clones/snapshots may reduce actual space",
+  ],
+  "cleanup.dupes.statScanned": ["候选文件", "Candidates"],
+  "cleanup.dupes.statUnconfirmed": [
+    "无法确认/已变化 {n}",
+    "Unconfirmed/changed {n}",
+  ],
+  "cleanup.dupes.statHardlinks": ["硬链接组", "Hardlink groups"],
+  "cleanup.dupes.statHardlinksHint": [
+    "不计为重复副本",
+    "Not counted as duplicate copies",
+  ],
+  "cleanup.dupes.errorsHint": [
+    "读取时遇到权限不足 {denied} 处、其他错误 {other} 处；这些文件未计入分组。",
+    "Encountered {denied} permission errors and {other} other errors; those files are excluded.",
+  ],
+  "cleanup.dupes.searchPlaceholder": [
+    "搜索路径或哈希前缀",
+    "Search path or hash prefix",
+  ],
+  "cleanup.dupes.emptyTitle": [
+    "未发现内容完全相同的重复文件",
+    "No byte-identical duplicates found",
+  ],
+  "cleanup.dupes.emptyDesc": [
+    "当前范围与最小大小下没有完全相同的重复文件；零字节文件与硬链接不会进入重复组。",
+    "No identical files in the current scope and size; zero-byte files and hardlinks never form groups.",
+  ],
+  "cleanup.dupes.introDesc": [
+    "重复检测只读取文件内容进行比对，不会修改文件；只有你明确勾选的副本才会在确认后移入隔离区。\n\n注意：不会扫描 ~/Library、系统目录、应用包、Git/依赖/build 目录与数据库；不会把同名、同大小或相似文件当成重复。",
+    "Detection only reads content for comparison; nothing is modified. Only copies you explicitly select move to quarantine after confirmation.\n\nNote: ~/Library, system dirs, app packages, Git/dependency/build dirs and databases are never scanned; same name, size or similarity alone is not a duplicate.",
+  ],
+  "cleanup.dupes.noMatch": ["没有匹配的重复组", "No matching groups"],
+  "cleanup.dupes.noMatchDesc": [
+    "调整搜索关键词后再试。",
+    "Try a different search term.",
+  ],
+  "cleanup.dupes.groupTitle": [
+    "{n} 份 · 每个 {size}",
+    "{n} copies · {size} each",
+  ],
+  "cleanup.dupes.groupMeta": [
+    "逻辑合计 {total} · 分配合计 {alloc}",
+    "Total logical {total} · allocated {alloc}",
+  ],
+  "cleanup.dupes.estimate": [
+    "预计可释放（估算）{size}",
+    "Est. reclaimable {size}",
+  ],
+  "cleanup.dupes.groupExplain": [
+    "单选“保留”决定每组至少保留的副本（推荐保留最早修改的一份）。勾选其他副本才会进入清理计划；保留副本在执行前还会重新校验内容与身份，若已变化整组停止。APFS 克隆/快照可能使实际释放更少。",
+    "The “Keep” radio decides which copy stays (oldest modified recommended). Only ticked copies enter the plan. The keep copy is re-verified before execution; if it changed, the whole group stops. APFS clones/snapshots may free less.",
+  ],
+  "cleanup.dupes.setKeep": ["设为保留副本：{name}", "Keep this copy: {name}"],
+  "cleanup.dupes.selectRemove": [
+    "选择清理副本：{name}",
+    "Select for cleanup: {name}",
+  ],
+  "cleanup.dupes.keepTag": ["保留", "Keep"],
+  "cleanup.dupes.removeTag": ["将清理", "To clean"],
+  "cleanup.dupes.allocShort": ["占用 {size}", "Allocated {size}"],
+  "cleanup.dupes.showMoreCopies": [
+    "显示更多（已显示 {shown} / {total} 份）",
+    "Show more ({shown} / {total})",
+  ],
+  "cleanup.dupes.groupSelected": [
+    "本组已选 {selected} / 可清 {removable}",
+    "{selected} of {removable} removable selected",
+  ],
+  "cleanup.dupes.selectGroup": [
+    "选择本组可清理副本",
+    "Select removable in group",
+  ],
+  "cleanup.dupes.clearGroup": ["取消本组选择", "Clear group"],
+  "cleanup.dupes.hardlinksTitle": ["硬链接组（{n}）", "Hardlink groups ({n})"],
+  "cleanup.dupes.hardlinkPaths": ["{n} 个硬链接路径", "{n} hardlinked paths"],
+  "cleanup.dupes.selectionSummary": [
+    "{groups} 组 · {copies} 份 · 预计隔离 {size}",
+    "{groups} groups · {copies} copies · {size} to quarantine",
+  ],
+  "cleanup.dupes.keepAutoKept": [
+    "（保留副本不会被清理）",
+    "(keep copies are never removed)",
+  ],
+  "cleanup.dupes.keepProtectionHint": [
+    "每组至少保留一份并执行前复核",
+    "Each group keeps one copy, re-verified before execution",
+  ],
+  "cleanup.dupes.createPlan": [
+    "移入隔离区（{n} 组）…",
+    "Move to quarantine ({n} groups)…",
+  ],
+  "cleanup.startup.title": ["启动项", "Startup items"],
+  "cleanup.startup.subtitle": [
+    "只读查看登录项、用户与系统 LaunchAgents、LaunchDaemons、特权 Helper 与应用辅助组件",
+    "Read-only view of login items, user/system LaunchAgents, LaunchDaemons, privileged helpers and app components",
+  ],
+  "cleanup.startup.readonlyNotice": [
+    "本页只读：MuxLayer 不会修改、禁用或删除任何启动项，也不会读写系统登录项数据库或请求管理员权限（自动检查不触发授权弹窗）。",
+    "Read-only: MuxLayer never modifies, disables or deletes startup items, never reads/writes the system login-item database and never requests administrator rights (background checks trigger no authorization prompts).",
+  ],
+  "cleanup.startup.loginItemsGuidance": [
+    "系统登录项由 macOS 管理：MuxLayer 不调用会请求管理员授权的系统工具，因此不列出登录项明细。请使用“打开登录项与扩展设置”在系统设置中开关。",
+    "Login items are managed by macOS: MuxLayer does not invoke tools that would request administrator authorization, so login items are not listed. Use “Open Login Items Settings” to manage them in System Settings.",
+  ],
+  "cleanup.startup.openSettingsButton": [
+    "打开登录项与扩展设置",
+    "Open Login Items Settings",
+  ],
+  "cleanup.startup.openSettings": ["系统设置", "System Settings"],
+  "cleanup.startup.rescan": ["重新检查", "Recheck"],
+  "cleanup.startup.scanning": [
+    "正在只读检查启动项…",
+    "Inspecting startup items (read-only)…",
+  ],
+  "cleanup.startup.emptyTitle": ["未发现启动项", "No startup items found"],
+  "cleanup.startup.emptyDesc": [
+    "未在 ~/Library/LaunchAgents、/Library 或已安装应用包中发现启动配置。",
+    "No launch configs found in ~/Library/LaunchAgents, /Library or installed app bundles.",
+  ],
+  "cleanup.startup.noMatch": [
+    "当前筛选条件下没有启动项",
+    "No startup items match the filters",
+  ],
+  "cleanup.startup.searchPlaceholder": [
+    "搜索名称、Label、路径或宿主应用",
+    "Search name, label, path or host app",
+  ],
+  "cleanup.startup.filterLabel": ["筛选启动项", "Filter startup items"],
+  "cleanup.startup.filter.all": ["全部（非系统）", "All (non-system)"],
+  "cleanup.startup.filter.attention": ["需关注", "Needs attention"],
+  "cleanup.startup.filter.userAgents": [
+    "用户 LaunchAgents",
+    "User LaunchAgents",
+  ],
+  "cleanup.startup.filter.globalAgents": ["所有用户 Agents", "Global Agents"],
+  "cleanup.startup.filter.daemons": [
+    "LaunchDaemons / Helper",
+    "LaunchDaemons / Helpers",
+  ],
+  "cleanup.startup.filter.appComponents": ["应用辅助组件", "App components"],
+  "cleanup.startup.filter.system": [
+    "Apple 系统组件",
+    "Apple system components",
+  ],
+  "cleanup.startup.showSystem": [
+    "显示 Apple 系统组件（{n}）",
+    "Show Apple system components ({n})",
+  ],
+  "cleanup.startup.statTotal": ["发现项", "Found"],
+  "cleanup.startup.statRunning": ["运行中", "Running"],
+  "cleanup.startup.statLoaded": ["已加载未运行", "Loaded, not running"],
+  "cleanup.startup.statNotLoaded": ["未加载", "Not loaded"],
+  "cleanup.startup.statAttention": ["需关注", "Needs attention"],
+  "cleanup.startup.statSystem": ["系统组件", "System components"],
+  "cleanup.startup.noRunningHint": [
+    "“配置文件存在”不等于正在运行：状态来自 launchctl 只读查询；无法确认时显示未知。",
+    "A plist existing does not mean running: state comes from read-only launchctl queries; unknown when unavailable.",
+  ],
+  "cleanup.startup.appleSystem": ["Apple 系统", "Apple system"],
+  "cleanup.startup.statusUnknown": ["状态未知", "State unknown"],
+  "cleanup.startup.runAtLoad": ["登录时启动", "Run at load"],
+  "cleanup.startup.keepAlive": ["保持运行", "KeepAlive"],
+  "cleanup.startup.program": ["程序：{path}", "Program: {path}"],
+  "cleanup.startup.associatedApp": ["宿主应用：{app}", "Host app: {app}"],
+  "cleanup.startup.signer": ["签名：{signer}", "Signed: {signer}"],
+  "cleanup.startup.btmStatus": [
+    "系统登记：{status}",
+    "System registration: {status}",
+  ],
+  "cleanup.startup.attention": ["需要关注", "Needs attention"],
+  "cleanup.startup.capability": ["可管理性：{value}", "Manageability: {value}"],
+  "cleanup.startup.hostInstalled": ["宿主应用已安装", "Host app installed"],
+  "cleanup.startup.hostMissing": [
+    "宿主应用不存在（疑似残留）",
+    "Host app missing (likely leftover)",
+  ],
+  "cleanup.startup.app": ["定位应用", "Reveal app"],
+  "cleanup.startup.revealApp": [
+    "在访达中显示宿主应用",
+    "Reveal host app in Finder",
+  ],
+  "cleanup.startup.revealConfig": [
+    "在访达中显示配置文件",
+    "Reveal config file in Finder",
+  ],
+  "cleanup.startup.capMatrixTitle": [
+    "管理能力评估",
+    "Management capability matrix",
+  ],
+  "cleanup.startup.capMatrixDesc": [
+    "基于 macOS 官方能力（launchd / SMAppService / BTM / System Settings）的只读评估；不涉及提权或权限绕过。",
+    "Read-only assessment based on official macOS capabilities (launchd / SMAppService / BTM / System Settings); no privilege escalation or bypass.",
+  ],
+  "cleanup.startup.capColCapability": ["能力", "Capability"],
+  "cleanup.startup.capColApplies": ["适用对象", "Applies to"],
+  "cleanup.startup.capColStatus": ["状态", "Status"],
+  "cleanup.startup.footnote": [
+    "扫描时间 {time} · macOS {version}。未运行完整第三方登录项数据库读取；不会在本机启动时自动刷新。",
+    "Scanned {time} · macOS {version}. Login-item database is not read; never refreshes automatically on launch.",
+  ],
+  "cleanup.startup.kind.user_launch_agent": [
+    "用户 LaunchAgent",
+    "User LaunchAgent",
+  ],
+  "cleanup.startup.kind.global_launch_agent": [
+    "所有用户 LaunchAgent",
+    "Global LaunchAgent",
+  ],
+  "cleanup.startup.kind.system_launch_agent": [
+    "系统 LaunchAgent",
+    "System LaunchAgent",
+  ],
+  "cleanup.startup.kind.system_launch_daemon": ["LaunchDaemon", "LaunchDaemon"],
+  "cleanup.startup.kind.app_launch_agent": [
+    "应用内 LaunchAgent",
+    "App LaunchAgent",
+  ],
+  "cleanup.startup.kind.app_launch_daemon": [
+    "应用内 LaunchDaemon",
+    "App LaunchDaemon",
+  ],
+  "cleanup.startup.kind.app_component": ["应用辅助组件", "App component"],
+  "cleanup.startup.kind.login_item": ["登录项", "Login item"],
+  "cleanup.startup.kind.privileged_helper": [
+    "特权 Helper",
+    "Privileged helper",
+  ],
+  "cleanup.startup.state.running": ["运行中", "Running"],
+  "cleanup.startup.state.loaded_not_running": [
+    "已加载未运行",
+    "Loaded, not running",
+  ],
+  "cleanup.startup.state.not_loaded": ["未加载", "Not loaded"],
+  "cleanup.startup.state.orphan": ["残留（宿主缺失）", "Orphan (host missing)"],
+  "cleanup.startup.state.target_missing": ["程序缺失", "Program missing"],
+  "cleanup.startup.state.invalid": ["配置无效", "Invalid config"],
+  "cleanup.startup.state.enabled": ["已启用", "Enabled"],
+  "cleanup.startup.state.disabled": ["已禁用", "Disabled"],
+  "cleanup.startup.state.unknown": ["未知", "Unknown"],
+  "cleanup.startup.attention.host_app_missing": [
+    "宿主应用不存在",
+    "Host app missing",
+  ],
+  "cleanup.startup.attention.program_missing": [
+    "程序路径不存在",
+    "Program path missing",
+  ],
+  "cleanup.startup.attention.plist_invalid": [
+    "plist 无法解析",
+    "Unparseable plist",
+  ],
+  "cleanup.startup.attention.program_not_absolute": [
+    "程序路径不是绝对路径",
+    "Program path not absolute",
+  ],
+  "cleanup.startup.attention.no_program": ["缺少程序路径", "Missing program"],
+  "cleanup.startup.attention.login_item_missing": [
+    "登录项目标缺失",
+    "Login item target missing",
+  ],
+  "cleanup.startup.attention.login_item_unknown": [
+    "登录项信息不完整",
+    "Login item incomplete",
+  ],
+  "cleanup.startup.capStatus.supported": ["支持", "Supported"],
+  "cleanup.startup.capStatus.read_only": ["只读", "Read-only"],
+  "cleanup.startup.capStatus.requires_system_settings": [
+    "需在系统设置中操作",
+    "Requires System Settings",
+  ],
+  "cleanup.startup.capStatus.requires_additional_privilege": [
+    "需要额外管理员权限",
+    "Requires additional privilege",
+  ],
+  "cleanup.startup.capStatus.unsupported": ["不提供", "Unsupported"],
+  "cleanup.startup.capStatus.unknown": ["未知", "Unknown"],
+  "cleanup.startup.capTag.read_only": ["只读", "Read-only"],
+  "cleanup.startup.capTag.requires_additional_privilege": [
+    "需管理员权限",
+    "Requires admin privilege",
+  ],
+  "cleanup.startup.capTag.requires_system_settings": [
+    "需系统设置",
+    "Requires System Settings",
+  ],
+  "cleanup.startup.capTag.supported": ["支持", "Supported"],
+  "cleanup.startup.capTag.unknown": ["未知", "Unknown"],
+  "cleanup.startup.cap.view": [
+    "查看启动项与状态（只读）",
+    "View startup items and state (read-only)",
+  ],
+  "cleanup.startup.cap.reveal": [
+    "在访达中定位配置文件或其宿主应用",
+    "Reveal config file or host app in Finder",
+  ],
+  "cleanup.startup.cap.loginItemSettings": [
+    "打开系统设置的“登录项与扩展”页面",
+    "Open Login Items & Extensions in System Settings",
+  ],
+  "cleanup.startup.cap.toggleLoginItem": [
+    "启用/禁用登录项与后台任务",
+    "Enable/disable login items and background tasks",
+  ],
+  "cleanup.startup.cap.toggleUserAgent": [
+    "启用/禁用用户 LaunchAgent",
+    "Enable/disable user LaunchAgent",
+  ],
+  "cleanup.startup.cap.removeAgentPlist": [
+    "直接删除用户 LaunchAgent plist",
+    "Delete user LaunchAgent plist directly",
+  ],
+  "cleanup.startup.cap.globalDaemon": [
+    "管理所有用户 Agent / 系统 LaunchDaemon",
+    "Manage global agents / system LaunchDaemons",
+  ],
+  "cleanup.startup.cap.privilegedHelper": [
+    "管理特权 Helper 与应用内组件",
+    "Manage privileged helpers and app components",
+  ],
+  "cleanup.startup.cap.systemExtension": [
+    "管理系统/网络扩展",
+    "Manage system/network extensions",
+  ],
+  "cleanup.settings.r3_title": [
+    "智能清理 / 应用 / 磁盘与文件选项",
+    "Smart cleanup / apps / disk options",
+  ],
+  "cleanup.settings.r3_hint": [
+    "这些设置影响智能清理扫描范围、大文件阈值与重复文件最小大小；默认值均为保守选择。",
+    "These affect smart-cleanup scope, large-file threshold and duplicate minimum size; defaults are conservative.",
+  ],
+  "cleanup.settings.large_threshold": [
+    "大文件最小阈值（MB）",
+    "Large-file threshold (MB)",
+  ],
+  "cleanup.settings.large_threshold_hint": [
+    "仅用于大文件扫描默认值；仍可在页面临时调整。",
+    "Default for large-file scans; still adjustable per scan on the page.",
+  ],
+  "cleanup.settings.duplicate_min": [
+    "重复文件最小大小（MB）",
+    "Duplicate minimum size (MB)",
+  ],
+  "cleanup.settings.duplicate_min_hint": [
+    "小于该大小的文件不参与重复检测；0 仍排除零字节文件。",
+    "Files smaller than this are skipped; 0 still excludes zero-byte files.",
+  ],
+  "cleanup.settings.quarantine_policy_hint": [
+    "隔离区内容永不自动删除；清空必须由你在隔离区页面明确确认。",
+    "Quarantined content is never deleted automatically; emptying requires explicit confirmation on the Quarantine page.",
+  ],
+  "cleanup.settings.smart_scope": ["智能清理扫描范围", "Smart cleanup scope"],
+  "cleanup.settings.app_extra_dirs": ["额外应用目录", "Extra app folders"],
+  "cleanup.settings.app_extra_dirs_hint": [
+    "除 /Applications、~/Applications 与系统应用外，额外发现 .app 的目录（最多 50 个）。",
+    "Additional folders to discover .app bundles in, besides /Applications, ~/Applications and system apps (max 50).",
+  ],
+  "cleanup.settings.protect_kind.app": ["应用 Bundle ID", "App bundle ID"],
+  "cleanup.settings.kind.app": ["应用", "App"],
+  "cleanup.error.ADMIN_REQUIRED": [
+    "该项需要管理员权限，MuxLayer 不会提权处理",
+    "This item needs administrator privileges; MuxLayer never elevates",
+  ],
+  "cleanup.error.OFFICIAL_UNINSTALLER_REQUIRED": [
+    "该应用需要使用官方卸载流程",
+    "This app requires its official uninstaller",
+  ],
+  "cleanup.error.APP_RUNNING": [
+    "应用正在运行，请先完全退出",
+    "The app is running; quit it first",
+  ],
+  "cleanup.error.APP_STATUS_UNKNOWN": [
+    "无法确认应用运行状态，已保守阻止",
+    "Running state unknown; blocked conservatively",
+  ],
+  "cleanup.error.INVALID_STATE": [
+    "当前状态不可执行该操作",
+    "Current state does not allow this action",
+  ],
+  "cleanup.error.RESTORE_CONFLICT": [
+    "原位置已存在文件，未覆盖；隔离副本已保留",
+    "Original path occupied; nothing overwritten; quarantine copy kept",
+  ],
+  "cleanup.error.RESTORE_PARENT_UNAVAILABLE": [
+    "原位置的父目录不可用",
+    "Original parent directory unavailable",
+  ],
+  "cleanup.error.RESTORE_UNSAFE_PATH": [
+    "原路径不安全，已拒绝恢复",
+    "Unsafe original path; restore refused",
+  ],
+  "cleanup.error.CROSS_VOLUME_UNSUPPORTED": [
+    "目标与隔离区不在同一卷，拒绝跨卷操作",
+    "Target and quarantine are on different volumes; operation refused",
+  ],
+  "cleanup.error.RESTORE_FAILED": ["恢复失败", "Restore failed"],
+  "cleanup.error.ENTRY_CHANGED": [
+    "隔离文件身份不一致，已标记人工检查",
+    "Quarantine file identity mismatch; marked for manual inspection",
+  ],
+  "cleanup.error.UNSUPPORTED_VOLUME": [
+    "不支持该卷类型",
+    "Unsupported volume type",
+  ],
+  "cleanup.error.REFRESH_FAILED": ["刷新失败", "Refresh failed"],
+  "cleanup.error.INVALID_TOKEN": ["确认令牌无效", "Invalid confirmation token"],
+  "cleanup.error.PLAN_ALREADY_STARTED": [
+    "该计划已开始执行或已失效",
+    "Plan already started or expired",
+  ],
+  "cleanup.error.PLAN_REVALIDATION_FAILED": [
+    "执行前校验失败，请重新扫描",
+    "Revalidation failed; rescan",
+  ],
+  "cleanup.error.QUARANTINE_UNAVAILABLE": [
+    "隔离区不可用",
+    "Quarantine unavailable",
+  ],
+
+  "cleanup.disk.refreshCurrent": ["刷新当前目录", "Refresh current folder"],
+  "cleanup.disk.rescanCurrent": ["重新扫描当前目录", "Rescan current folder"],
+  "cleanup.disk.chooseOther": ["分析其他目录", "Analyze another folder"],
+  "cleanup.disk.backToResult": ["返回分析结果", "Back to results"],
 };
