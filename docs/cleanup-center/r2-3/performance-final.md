@@ -32,4 +32,4 @@
 
 ## 单位口径
 
-`freed_bytes`/allocated 等均按字节存储；UI `formatBytes` 使用 1024 二进制换算但标签为 KB/MB/GB/TB（见 Low L-4）。示例 mega-ws：2,907,963,392 B = 2.708 GiB = 2.908 GB（十进制）；UI 旧文显示 “2.71 GB” 实为二进制口径；正式文档统一写 GiB 或给出原始字节。
+`freed_bytes`/allocated 等均按字节存储；UI `formatBytes` 使用 1024 二进制换算但标签为 KB/MB/GB/TB（见 Low L-4）。上一轮隔离 mega-ws 示例：2,907,963,392 B = 2.708 GiB = 2.908 GB（十进制），UI 显示 “2.71 GB” 实为二进制口径；最终候选 E2E-25 实际 freed 3,373,531,136 B = 3.142 GiB = 3.374 GB。正式文档统一写 GiB 或给出原始字节。

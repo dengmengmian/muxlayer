@@ -53,9 +53,9 @@
 | R2_3_INDEPENDENT_REVIEW | PASS | 独立只读 Subagent：0 Critical/High/Medium；4 Low 记录 |
 | R2_3_REMEDIATION_REGRESSION | PASS | D-1/D-2 修复回归 + Low 不阻塞；Clippy 修复后全量 tests 回归 |
 | R2_3_FINAL_CANDIDATE | PASS | `c3f85d8` 干净候选、36 场景全通过、工程检查全通过 |
-| R2_3_LOCAL_MAIN_INTEGRATION | INTEGRATION_PLACEHOLDER | 见 integration.md |
-| R2_3_POST_INTEGRATION_VALIDATION | POST_INTEGRATION_PLACEHOLDER | 见 integration.md |
-| R2_3_TEMPORARY_CLEANUP | CLEANUP_PLACEHOLDER | 见 final-closure.md |
+| R2_3_LOCAL_MAIN_INTEGRATION | PASS | `git switch main && git merge --ff-only cleanup-center-r2-3`：main `8d41582` → `467d363`（tree `c23c8cc6…`）；已验证候选 `c3f85d8`/tree `c7b557ce…` 为祖先；`git diff c3f85d8..HEAD -- ':!docs'` 为空；期间远端/本地其他提交全部保留；见 integration.md |
+| R2_3_POST_INTEGRATION_VALIDATION | PASS | main `467d363` 上 core 128 tests、Tauri cleanup 7 passed、frontend cleanup 6 files/44 tests 全过；真实 `.app`（SHA `d7578855…`）隔离冒烟：Cleanup Center 只读快照→Rescan→清理 node-web 1 项 4.00 KB Completed→history 19→20→Worktree 页→TERM 退出 alive=no；证据 `evidence/final/integration/` 与 `FINAL-MAIN-SMOKE-*` |
+| R2_3_TEMPORARY_CLEANUP | PASS | 最终隔离 lab 66,892 文件/1,522,073,432 B 已删除，df 可用 +1,499.3 MiB；28 个本轮临时日志/标识文件删除；孤立测试 `agentgate-serve` 已 TERM；`git branch -d cleanup-center-r2-3` 已删；无本轮 Worktree/进程/临时目录残留；见 final-closure.md |
 | R2_3_DAILY_USE_READINESS | PASS | 安全/性能/规模/Desktop/跨模块全通过；长时稳定性用户后续日常验证 |
 | R2_3_OVERALL_CLOSURE | PASS | 全部必要门禁通过 |
 | DEVELOPER_CLEANUP_MODULE_CLOSURE | CLOSED | 集中开发结束，进入日常维护 |

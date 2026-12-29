@@ -12,8 +12,10 @@
 | [space-accounting-and-real-readonly.md](space-accounting-and-real-readonly.md) | 351.05 GiB 对账、空间统计契约、硬链接、大规模真实清理、真实目录只读分析、临时清理 |
 | [desktop-e2e.md](desktop-e2e.md) | 正式 Desktop 构建身份、36 场景、视觉/i18n/键盘、跨模块回归、工程检查 |
 | [engineering-and-audit.md](engineering-and-audit.md) | 工程检查、独立审计发现与修复、依赖/许可证、独立实现边界 |
-| [final-candidate.md](final-candidate.md) | 候选身份、构建命令、二进制 SHA-256、主线集成、复验范围 |
-| [final-gates.md](final-gates.md) | 全部最终门禁状态（含 PARTIAL 及原因） |
+| [final-candidate.md](final-candidate.md) | 候选身份、debug/Release 构建、二进制 SHA-256、主线集成、复验范围 |
+| [integration.md](integration.md) | F5 本地 main fast-forward 集成记录、源码一致性、合入后测试与冒烟 |
+| [final-closure.md](final-closure.md) | F6 主线复验、临时资源/分支/进程清理与最终关闭状态 |
+| [final-gates.md](final-gates.md) | 全部最终门禁状态（PASS / DEFERRED_BY_USER / NOT_READY 及依据） |
 | [known-limitations.md](known-limitations.md) | 遗留限制与发布边界 |
 
 ## 范围

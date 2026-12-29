@@ -12,5 +12,7 @@
 | debug 主二进制 SHA-256 | `d75788551b8da4898111838d0bbbf17acfa83453ce507853deee340ae5a959a8` |
 | 36 场景依据 | 全部在 `c3f85d8` / `d7578855…` 上真实执行 |
 | 隔离数据目录 | `com.mengmian.agentgate.cleanup-r23-final`（HOME 在 `/tmp/muxlayer-cleanup-center-r2-3-final-20261229-a`） |
-| 本地 main 集成 | 文档提交后 `git merge --ff-only cleanup-center-r2-3`，结果见 integration.md 与 final-closure.md |
+| 最终 Release 性能 `.app` | `src-tauri/target/release/bundle/macos/MuxLayer.app`（51.21 MiB）；主二进制 SHA-256 `a8aa90589070e93b44bc12e2e7582a53f64adbe2d3e1de63319a03f0ed2d2409`；同源码 `c3f85d8`，非发布 `--no-sign` |
+| 本地 main 集成 | 已执行 `git merge --ff-only cleanup-center-r2-3`：main `8d41582` → `467d363ecd8a5879f63dbd196919f69e2b00927b` / tree `c23c8cc65aa955b698139ad6292b02f019376c80`；之后仅 main 上 docs-only 收尾提交；详见 integration.md 与 final-closure.md |
+| 合入后复验 | 复用同一 debug `.app`（产品源码零差异），main 上 core/Tauri cleanup/frontend cleanup 测试通过 + 隔离冒烟 1 项 4.00 KB 清理 Completed、history 19→20、正常退出 |
 | 发布限制 | 未签名/未公证；未读取或伪造 Updater 私钥；未替换 `/Applications/MuxLayer.app`；未 push/PR/Tag |
