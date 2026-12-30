@@ -56,6 +56,10 @@ struct State {
     event_count: HashMap<String, u32>,
     /// Tasks whose event stream already received the truncation marker.
     events_truncated: HashSet<String>,
+    /// Live adapter (thread_id, turn_id) for each running task. The durable
+    /// task/session thread_id may advance to the provider-native session id
+    /// while the connected adapter still expects the gateway thread id.
+    adapter_turns: HashMap<String, (String, String)>,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -1272,14 +1276,14 @@ impl AgentService {
                 None
             } else {
                 let task = &state.tasks[task_id];
-                match (
-                    &task.thread_id,
-                    &task.turn_id,
-                    &state.sessions[&task.session_id].adapter,
-                ) {
-                    (Some(thread), Some(turn), Some(adapter)) => {
-                        Some((adapter.clone(), thread.clone(), turn.clone()))
+                let live = state.adapter_turns.get(task_id).cloned().or_else(|| {
+                    match (&task.thread_id, &task.turn_id) {
+                        (Some(thread), Some(turn)) => Some((thread.clone(), turn.clone())),
+                        _ => None,
                     }
+                });
+                match (live, &state.sessions[&task.session_id].adapter) {
+                    (Some((thread, turn)), Some(adapter)) => Some((adapter.clone(), thread, turn)),
                     _ => None,
                 }
             }
@@ -1942,6 +1946,9 @@ async fn execute(
         let cancel_requested = task.cancel_requested;
         inner.store.update_task(&task)?;
         state.tasks.insert(task_id.to_owned(), task.clone());
+        state
+            .adapter_turns
+            .insert(task_id.to_owned(), (thread.clone(), turn.clone()));
         let _ = append_event_locked(
             inner,
             state,
