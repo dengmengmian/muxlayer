@@ -199,6 +199,7 @@ def main():
     summary = json.loads((DOCS / "evidence/final-candidate-summary.json").read_text())
     gates_doc = json.loads((DOCS / "final-gates.json").read_text())
     unified = json.loads((DOCS / "evidence/post-merge-unified-results.json").read_text())
+    postint = json.loads((DOCS / "evidence/post-integration-main-results.json").read_text())
     mapping = json.loads((DOCS / "evidence/historical-454-mapping.json").read_text())
 
     # 1. Manifest / evidence envelope integrity.
@@ -370,6 +371,54 @@ def main():
     if useen != want_useen or len(ures) != 6:
         bad(f"unified results set mismatch: {sorted(useen)}")
 
+
+    # 3b. Post-integration main smoke results (final main clean-source builds).
+    MAIN_VERIFIED = "17edab9bccbd98384b92ec417049951e1d6bf1a6"
+    MAIN_DEBUG_SHA = "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b"
+    MAIN_RELEASE_SHA = "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc"
+    if postint.get("main_commit_verified") != MAIN_VERIFIED:
+        bad("post-integration main_commit_verified mismatch")
+    if postint.get("debug_binary_sha256") != MAIN_DEBUG_SHA or postint.get("release_binary_sha256") != MAIN_RELEASE_SHA:
+        bad("post-integration binary SHA mismatch")
+    try:
+        if git("rev-parse", "17edab9b^{tree}") != postint.get("main_tree_verified"):
+            bad("post-integration main tree mismatch")
+        git("merge-base", "--is-ancestor", MAIN_VERIFIED, "main")
+    except subprocess.CalledProcessError:
+        bad("verified main commit not ancestor of main")
+    pres = postint.get("results", [])
+    pseen = set()
+    for r in pres:
+        key = (r.get("mode"), r.get("scenario"))
+        pseen.add(key)
+        if r.get("dirty") is not False or r.get("pass") is not True:
+            bad(f"postint {key}: dirty/pass invalid")
+        wsha = MAIN_DEBUG_SHA if r.get("mode") == "debug" else MAIN_RELEASE_SHA
+        if r.get("mode") not in ("debug", "release") or r.get("binary_sha256") != wsha or r.get("expected_binary_sha256") not in (None, wsha):
+            bad(f"postint {key}: binary SHA mismatch")
+        if r.get("commit") != MAIN_VERIFIED or r.get("tree") != postint.get("main_tree_verified"):
+            bad(f"postint {key}: commit/tree mismatch")
+        checks = r.get("checks") or []
+        if not checks or any(c.get("pass") is not True for c in checks) or r.get("executed_checks") != len(checks):
+            bad(f"postint {key}: checks incomplete")
+        script = r.get("script")
+        if script not in expected_counts or len(checks) != expected_counts[script]:
+            bad(f"postint {key}: unexpected check count {len(checks)} for {script}")
+        data = git_blob(MAIN_VERIFIED, f"scripts/cleanup-acceptance/{script}")
+        if data is None or sha_bytes(data) != r.get("script_sha256"):
+            bad(f"postint {key}: script hash != verified main commit blob")
+        for hn, hh in (r.get("helper_sha256") or {}).items():
+            if hn in TOOLS:
+                hp = SCRIPTS / hn
+                if not hp.exists() or sha(hp) != hh:
+                    bad(f"postint {key}: tool hash mismatch {hn}")
+            else:
+                hd = git_blob(MAIN_VERIFIED, f"scripts/cleanup-acceptance/{hn}")
+                if hd is None or sha_bytes(hd) != hh:
+                    bad(f"postint {key}: helper hash != verified main commit blob {hn}")
+    if pseen != want_useen or len(pres) != 6:
+        bad(f"postint results set mismatch: {sorted(pseen)}")
+
     # 4. Candidate identity / summary consistency.
     if summary.get("cleanup_acceptance_candidate", {}).get("commit") != CLEANUP_CANDIDATE:
         bad("summary cleanup candidate mismatch")
@@ -457,9 +506,13 @@ def main():
                 bad(f"final machine_conclusions.{k}={mc.get(k)} != {v}")
         if counts.get("PASS") != 137:
             bad(f"final gates not all PASS: {counts}")
-        for k in ("MAIN_AFTER_INTEGRATION", "FINAL_MAIN_COMMIT", "FINAL_MAIN_TREE"):
+        for k in ("main_after_integration_commit", "main_after_integration_tree", "final_main_commit", "final_main_tree", "final_main_debug_binary_sha256", "final_main_release_binary_sha256", "integration_method"):
             if not gates_doc.get(k):
                 bad(f"final gates header missing {k}")
+        if gates_doc.get("final_main_commit") != MAIN_VERIFIED or gates_doc.get("final_main_tree") != postint.get("main_tree_verified"):
+            bad("final gates final_main commit/tree != verified main commit/tree")
+        if gates_doc.get("final_main_debug_binary_sha256") != MAIN_DEBUG_SHA or gates_doc.get("final_main_release_binary_sha256") != MAIN_RELEASE_SHA:
+            bad("final gates final_main binary SHA mismatch")
 
     # 6. Git identity / product tree preservation.
     for commit, tree in ((CLEANUP_CANDIDATE, CLEANUP_TREE), (UNIFIED_CANDIDATE, UNIFIED_TREE)):
@@ -490,8 +543,9 @@ def main():
     if not premerge:
         try:
             git("merge-base", "--is-ancestor", UNIFIED_CANDIDATE, "main")
+            git("merge-base", "--is-ancestor", "b0d07ac823c6787f36d8b0800ff7bdca257c6d16", "main")
         except subprocess.CalledProcessError:
-            bad("unified candidate not contained in main")
+            bad("unified candidate / integration commit not contained in main")
         for path in CLEANUP_PATHS:
             try:
                 if git("rev-parse", f"main:{path}") != git("rev-parse", f"{UNIFIED_CANDIDATE}:{path}"):

@@ -11,14 +11,14 @@
 - 统一候选 6 份复验结果保存在 `evidence/post-merge-unified-results.json`；Cleanup 产品子树与清理候选逐路径一致。
 - 完整验收后仅文档/验收脚本/verify 脚本变更，产品源码子树未变；最终 main 合入后再次从 main 干净源码构建。
 
-## 2. 本地 main 集成状态（预合入）
+## 2. 本地 main 集成状态（已完成）
 
 | 项 | 值 |
 |---|---|
 | 初始 main | `ffe70993f081923cd1ad34f96ee2c57a42a58c75` |
 | 集成前 main | `458e5353a5aa2086336ce61bb8487875dfffdd50`（含 R0.1/R1 Agent Gateway 6 commits，已合并入 feature `c587c9e7`） |
-| 当前 main | 仍为 `458e5353`，工作区 clean；尚未 fast-forward |
-| 合入方式（计划/实际后补） | 待全部预合入门禁+最终复核通过后 `git merge --ff-only feature/cleanup-center-r7`；记录写入最终执行报告与 `final-gates.json` |
+| 集成方式 | `git merge --ff-only feature/cleanup-center-r7`（main `458e5353` → `b0d07ac823c6787f36d8b0800ff7bdca257c6d16`，tree `7aa9d236a6647848dfda020cd9dd1253339827ec`） |
+| 后续脚本提交 | `17edab9bccbd98384b92ec417049951e1d6bf1a6`（仅 `scripts/cleanup-acceptance/r7prod.py` 跳过当前测试 app 以正确归属外部生产进程；产品子树不变）；最终 main 验证 tree `842c7681c05f1aeb1433ce68f8774d72a0e5acbd` |
 | 其他并行任务 | 未触碰 `feature/agent-gateway-r1` / worktree / 全局进程；未 push/tag/release |
-| 合入后复验 | PENDING（Phase 15：主源码身份、工程检查、Debug/Release 重建、R7 scope/refresh/cross-module 与安全核心冒烟、产品 Tree 差异） |
-| 清理 | PENDING（Phase 16，见 `24-cleanup-ledger.md`） |
+| 合入后复验 | PASS：main clean；工程检查 cargo fmt/check/clippy/test（1444 passed/0 failed/37 ignored）、tsc+eslint src+prettier、vitest 1102/UI CSS 62；main 干净源码重建 Debug `6a6cf393…` / Release `f7cf048a…`（隔离 bundle id）；R7-SCOPE 33/33 + R7-REFRESH 16/16 + R7-CROSSMOD 12/12 在两个 main 构建 dirty=false PASS（`evidence/post-integration-main-results.json`）；Cleanup 产品子树与 20e5afb0/bfc417f0 逐路径一致 |
+| 清理 | PASS：合并 worktree/分支删除、10 Lab + 144 临时文件（154 精确路径）清理、test-ID 产物清理、无 R7 测试进程；见 `24-cleanup-ledger.md` |

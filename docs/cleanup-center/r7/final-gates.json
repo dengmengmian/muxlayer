@@ -44,10 +44,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "ORIGINAL_ROADMAP_COVERAGE_PASS",
@@ -1955,10 +1955,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "INDEPENDENT_FILESYSTEM_REVIEW_PASS",
@@ -1976,10 +1976,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "INDEPENDENT_SAFETY_REVIEW_PASS",
@@ -1997,10 +1997,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "INDEPENDENT_UX_REVIEW_PASS",
@@ -2018,10 +2018,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "INDEPENDENT_PERFORMANCE_REVIEW_PASS",
@@ -2039,10 +2039,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "INDEPENDENT_ACCEPTANCE_REVIEW_PASS",
@@ -2060,10 +2060,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final-candidate automated tests or verified real evidence",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
       "Failure History": "",
-      "Limitations": ""
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "FINAL_CANDIDATE_IDENTITY_PASS",
@@ -2090,7 +2090,7 @@
       "ID": "LOCAL_MAIN_INTEGRATION_PASS",
       "Definition": "R7 门禁 LOCAL_MAIN_INTEGRATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
         "product": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
         "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
@@ -2102,16 +2102,16 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Pending Phase 14 fast-forward merge to main"
       },
-      "Verification Method": "final candidate real Debug+Release GUI acceptance + automated tests + static audit",
-      "Evidence": "latest main 458e5353 (R1 Agent Gateway) merged into feature and contained in unified candidate bfc417f0 (c587c9e7); fast-forward into local main tracked by LOCAL_MAIN_INTEGRATION_PASS",
-      "Failure History": "2026-12-30 01:05 macOS lock screen (loginwindow) blocked pre-final GUI runs; resolved and final candidate Debug+Release full acceptance passed",
-      "Limitations": "Pending final post-integration/cleanup/review step (not a product failure)"
+      "Verification Method": "local main fast-forward merge + ancestry/tree verification",
+      "Evidence": "git merge --ff-only feature/cleanup-center-r7: main 458e5353 -> b0d07ac8 (tree 7aa9d236); unified candidate bfc417f0 contained; script-only 17edab9b product tree unchanged; no push/tag/release",
+      "Failure History": "Prior macOS lock-screen blockage resolved; merged to local main 2026-12-31",
+      "Limitations": "Local only; no push/tag/release"
     },
     {
       "ID": "POST_INTEGRATION_VERIFICATION_PASS",
       "Definition": "R7 门禁 POST_INTEGRATION_VERIFICATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
         "product": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
         "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
@@ -2123,16 +2123,16 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Pending Phase 15 post-integration verification on main"
       },
-      "Verification Method": "final candidate real Debug+Release GUI acceptance + automated tests + static audit",
-      "Evidence": "Pending post-integration verification after local main fast-forward (Phase 15)",
-      "Failure History": "2026-12-30 01:05 macOS lock screen (loginwindow) blocked pre-final GUI runs; resolved and final candidate Debug+Release full acceptance passed",
-      "Limitations": "Pending final post-integration/cleanup/review step (not a product failure)"
+      "Verification Method": "post-integration clean-source Debug+Release builds, engineering checks, real Desktop smoke on main",
+      "Evidence": "final main verified commit 17edab9b tree 842c7681; Cleanup product subtree identical to cleanup acceptance 20e5afb0 and unified bfc417f0; cargo fmt/check/clippy/test PASS (1444 passed/0 failed/37 ignored); tsc+eslint src --max-warnings=0+prettier+vitest 1102 tests+UI CSS 62 pairs PASS; Debug 6a6cf393 + Release f7cf048a clean builds (isolated bundle); R7-SCOPE 33/33 + R7-REFRESH 16/16 + R7-CROSSMOD 12/12 PASS on both main builds dirty=false (evidence/post-integration-main-results.json)",
+      "Failure History": "",
+      "Limitations": "Full 84-scenario matrix remains valid on identical Cleanup product subtree 20e5afb0; main smoke re-ran affected R7/cross-module suites on both builds; eslint . hit pre-existing untracked ignored docs/dev/cleanup-center-r0-1/tests/gen-docs.mjs from another task, tracked src clean"
     },
     {
       "ID": "WORKTREE_AND_ARTIFACT_CLEANUP_PASS",
       "Definition": "R7 门禁 WORKTREE_AND_ARTIFACT_CLEANUP_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
         "product": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
         "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
@@ -2144,10 +2144,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Pending final cleanup after main fast-forward"
       },
-      "Verification Method": "final candidate real Debug+Release GUI acceptance + automated tests + static audit",
-      "Evidence": "Functional verification complete on final candidate (see evidence/final-evidence-manifest.json and post-merge-unified-results.json); final artifact/worktree cleanup tracked by WORKTREE_AND_ARTIFACT_CLEANUP_PASS and R7_ARTIFACT_CLEANUP_PASS",
-      "Failure History": "Pre-final evidence was superseded by final candidate Debug+Release rerun (84 scenarios, 1546 checks; evidence/final-evidence-manifest.json)",
-      "Limitations": "Pending final post-integration/cleanup/review step (not a product failure)"
+      "Verification Method": "git worktree/branch removal + post-cleanup git/worktree/process/artifact audit",
+      "Evidence": "Merged worktree MuxLayer-cleanup-r7 removed; branch feature/cleanup-center-r7 deleted with git branch -d; worktree list now only main + other task feature/agent-gateway-r1; test-ID artifacts cleaned; /Applications/MuxLayer.app SHA 6cddc514da769914 unchanged; no push/tag/release",
+      "Failure History": "",
+      "Limitations": "Other task worktree/branch/processes preserved; harness periodic caffeinate -i -t 300 is not an R7 test artifact"
     },
     {
       "ID": "R7_RESUME_AUDIT_PASS",
@@ -2804,7 +2804,7 @@
       "ID": "FINAL_INDEPENDENT_REVIEW_PASS",
       "Definition": "Final closure gate FINAL_INDEPENDENT_REVIEW_PASS",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
         "product": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
         "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
@@ -2816,10 +2816,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Independent audits A-F findings fixed and verified; final read-only audit of unified candidate/evidence pending"
       },
-      "Verification Method": "final candidate real acceptance / automated tests / static audit",
-      "Evidence": "Independent audits A-F findings fixed and verified; final closure read-only audit scheduled/recorded in 20-independent-review.md",
-      "Failure History": "",
-      "Limitations": "Pending final post-integration/cleanup/review step (not a product failure)"
+      "Verification Method": "final read-only independent audits (evidence+product) and remediation re-check",
+      "Evidence": "Final independent read-only audits (evidence + product safety) completed on b0d07ac8 after remediation; re-check clean with no blocking findings; residual non-blocking limitations L7-L13 disclosed (20-independent-review.md, 25-known-limitations.md)",
+      "Failure History": "Initial final audit found premature CLOSED docs, stale gate evidence, missing unified result archive, weak verify; fixed in 914837d4/b0d07ac8, re-audited clean",
+      "Limitations": "Residual non-blocking limitations L7-L13 disclosed; OPEN Critical/High/Required Medium = 0"
     },
     {
       "ID": "FINAL_EVIDENCE_INTEGRITY_PASS",
@@ -2858,8 +2858,8 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Pending Phase 14 fast-forward merge to main"
       },
-      "Verification Method": "final candidate real acceptance / automated tests / static audit",
-      "Evidence": "latest main 458e5353 (R1 Agent Gateway) merged into feature and contained in unified candidate bfc417f0 (c587c9e7); fast-forward into local main tracked by LOCAL_MAIN_INTEGRATION_PASS",
+      "Verification Method": "git ancestry and tree checks",
+      "Evidence": "latest main 458e5353 (R1 Agent Gateway) merged into feature (c587c9e7), contained in unified candidate bfc417f0 (tree 700d1274) and fast-forwarded into local main b0d07ac8",
       "Failure History": "",
       "Limitations": ""
     },
@@ -2867,7 +2867,7 @@
       "ID": "R7_ARTIFACT_CLEANUP_PASS",
       "Definition": "Final closure gate R7_ARTIFACT_CLEANUP_PASS",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
         "product": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
         "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
@@ -2879,10 +2879,10 @@
         "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
         "gui_evidence": "Pending final cleanup after main fast-forward"
       },
-      "Verification Method": "final candidate real acceptance / automated tests / static audit",
-      "Evidence": "Functional verification complete on final candidate (see evidence/final-evidence-manifest.json and post-merge-unified-results.json); final artifact/worktree cleanup tracked by WORKTREE_AND_ARTIFACT_CLEANUP_PASS and R7_ARTIFACT_CLEANUP_PASS",
+      "Verification Method": "exact-path cleanup + post-cleanup filesystem/process audit (24-cleanup-ledger.md)",
+      "Evidence": "10 R7/unified/main-post labs and 144 temp logs/scripts (154 exact paths total) removed by exact verified paths; test-ID WebKit/Caches/Preferences/HTTPStorages/SavedApplicationState/AppSupport (com.mengmian.agentgate.cleanup-r7-acceptance) cleaned; no R7 test app/agentgate-serve processes remain; tracked scripts/docs/evidence and formal app retained; other-session processes/artifacts untouched",
       "Failure History": "",
-      "Limitations": "Pending final post-integration/cleanup/review step (not a product failure)"
+      "Limitations": "Tracked acceptance scripts and generated r3ui/r3win helpers retained; historical other-session/global artifacts untouched"
     }
   ],
   "machine_conclusions": {
@@ -2916,18 +2916,18 @@
     "RELEASE_DESKTOP_ACCEPTANCE": "PASS",
     "FULL_PRODUCT_ACCEPTANCE": "PASS",
     "ENGINEERING_CHECKS": "PASS",
-    "INDEPENDENT_REVIEW": "PASS_AUDITS_AF_FINAL_PENDING",
+    "INDEPENDENT_REVIEW": "PASS",
     "OPEN_CRITICAL": 0,
     "OPEN_HIGH": 0,
     "OPEN_MEDIUM": 0,
     "OPEN_LOW": "6 previous + 7 additional non-blocking limitations disclosed (L7-L13) in 25-known-limitations.md",
     "FINAL_CANDIDATE_IDENTITY": "PASS",
-    "LOCAL_MAIN_INTEGRATION": "NOT_MERGED_PENDING",
-    "POST_INTEGRATION_VERIFICATION": "NOT_RUN_PENDING",
-    "WORKTREE_AND_ARTIFACT_CLEANUP": "PENDING",
-    "CLEANUP_MACOS_DAILY_USE_READINESS": "NOT_READY",
-    "CLEANUP_CENTER_R7_CLOSURE": "NOT_CLOSED",
-    "CLEANUP_CENTER_OVERALL_CLOSURE": "NOT_CLOSED",
+    "LOCAL_MAIN_INTEGRATION": "PASS",
+    "POST_INTEGRATION_VERIFICATION": "PASS",
+    "WORKTREE_AND_ARTIFACT_CLEANUP": "PASS",
+    "CLEANUP_MACOS_DAILY_USE_READINESS": "READY",
+    "CLEANUP_CENTER_R7_CLOSURE": "CLOSED",
+    "CLEANUP_CENTER_OVERALL_CLOSURE": "CLOSED",
     "LONG_RUNNING_STABILITY": "DEFERRED_BY_USER",
     "LONG_RUNNING_STABILITY_BLOCKS_INTEGRATION": "NO",
     "LONG_RUNNING_STABILITY_BLOCKS_MODULE_CLOSURE": "NO",
@@ -2939,7 +2939,7 @@
     "REAL_USER_FILES_DELETED": "NO",
     "REAL_USER_APPLICATIONS_UNINSTALLED": "NO",
     "REAL_SYSTEM_SETTINGS_MODIFIED": "NO",
-    "blocked_reason": "Pre-merge candidate verification complete; pending final independent read-only audit, Phase 14 local main fast-forward, Phase 15 post-integration verification and Phase 16 cleanup.",
+    "blocked_reason": "",
     "allowed_statuses": [
       "PASS",
       "FAIL",
@@ -2974,8 +2974,8 @@
     "PERFORMANCE_ACCEPTANCE": "PASS",
     "VISUAL_ACCEPTANCE": "PASS",
     "INTERNATIONALIZATION": "PASS",
-    "WORKTREE_CLEANUP": "PENDING",
-    "ARTIFACT_CLEANUP": "PENDING",
+    "WORKTREE_CLEANUP": "PASS",
+    "ARTIFACT_CLEANUP": "PASS",
     "SFLTOOL_INVOKED": "NO",
     "DATABASE_CONSISTENCY": "PASS",
     "LOCAL_MAIN_INTEGRATION_READINESS": "PASS",
@@ -3066,5 +3066,15 @@
   "cleanup_acceptance_candidate_tree": "f39cefd47fab5e0f591d4a2f6bfe121be618be21",
   "cleanup_acceptance_debug_sha256": "082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252",
   "cleanup_acceptance_release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
-  "post_merge_unified_scope_refresh_crossmod": "R7-SCOPE 33/33 + R7-REFRESH 16/16 + R7-CROSSMOD 12/12 on both unified Debug 2489a12b and Release 184d7032 (clean tree bfc417f0)"
+  "post_merge_unified_scope_refresh_crossmod": "R7-SCOPE 33/33 + R7-REFRESH 16/16 + R7-CROSSMOD 12/12 on both unified Debug 2489a12b and Release 184d7032 (clean tree bfc417f0)",
+  "main_after_integration_commit": "b0d07ac823c6787f36d8b0800ff7bdca257c6d16",
+  "main_after_integration_tree": "7aa9d236a6647848dfda020cd9dd1253339827ec",
+  "integration_method": "git merge --ff-only feature/cleanup-center-r7 (main 458e5353 -> b0d07ac8); script-only follow-up 17edab9b, product source subtree unchanged",
+  "final_main_commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+  "final_main_tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+  "final_main_debug_binary_sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+  "final_main_release_binary_sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+  "post_integration_results_file": "docs/cleanup-center/r7/evidence/post-integration-main-results.json",
+  "premerge_unified_candidate_commit": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
+  "premerge_unified_candidate_tree": "700d1274537e1c1b87219bcb75b1545499d8a34c"
 }

@@ -1,0 +1,1173 @@
+{
+  "note": "Phase 15 post-integration smoke on final main clean-source builds. main fast-forwarded from 458e5353 to b0d07ac8; product source subtree identical to cleanup acceptance candidate 20e5afb0 and unified candidate bfc417f0. r7prod script-only fix 17edab9b skips current test app binary when attributing external production processes; product source unchanged. Paths sanitized; raw labs removed during cleanup.",
+  "main_commit_verified": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+  "main_after_integration_commit": "b0d07ac823c6787f36d8b0800ff7bdca257c6d16",
+  "main_after_integration_tree": "7aa9d236a6647848dfda020cd9dd1253339827ec",
+  "debug_binary_sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+  "release_binary_sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+  "results": [
+    {
+      "scenario": "R7-CROSSMOD-DEBUG",
+      "title": "Cross-module regression smoke: sidebar modules, network center, settings/theme/locale, Cleanup IPC, DB integrity, process hygiene, window management, clean exit",
+      "started": "2026-12-30T23:15:59Z",
+      "finished": "2026-12-30T23:16:48Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_cross_module_r7.py",
+      "script_sha256": "18e0bfaa6dc51a187b5e40f676f43d5837a8ac0797164d78e96cbc3d720e76f1",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+      "expected_binary_sha256": null,
+      "executed_checks": 12,
+      "pass": true,
+      "checks": [
+        {
+          "name": "M1: app cold start reaches usable window within 15s",
+          "pass": true,
+          "detail": "ready_ms=581",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M2: all non-Cleanup sidebar modules render distinct non-empty page content without error banners",
+          "pass": true,
+          "detail": "visited=[('线路', 135), ('供应商', 374), ('请求', 73), ('会话', 131), ('Agent 互调', 40), ('扩展', 90), ('网络', 240), ('客户端', 268), ('设置', 172)] distinct=9 errors=[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M3: Network center page renders module tabs and settings content after navigation",
+          "pass": true,
+          "detail": "网络 网络 概览 应用 规则 活动 网络设置 仅本地代理已开启 仅手动设置代理的应用会使用它。 当前直连 · 暂无代理节点 本地代理 127.0.0.1:7890 代理流量 最近 60 秒 暂无代理流量 ↓ 下载 0 B/s ↑ 上传 0 B/s 累计 ↓ 0 B · ↑ 0 B 代理方式 分流模式 当前版本不支持按应",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M4: global settings theme/locale switch applies to Cleanup Center (English)",
+          "pass": true,
+          "detail": "Cleanup Center | Cleanup Center | Cleanup | Applications | Disk & files | Manage | Overview | Smart cleanup | Developer Cleanup | Cleanup overview | Cleanup ove",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M5: network center remains usable in English after global locale/theme switch",
+          "pass": true,
+          "detail": "Network Network Overview Apps Rules Activity Network settings Local proxy only Only apps configured to use this proxy will use it. Direct · ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M6: Cleanup Tauri IPC healthy (overview and Disk analysis scope UI load)",
+          "pass": true,
+          "detail": "Cleanup Center Cleanup Center Cleanup Applications Disk & files Manage Disk analysis Large files Duplicates Disk usage Disk usage Basic usage summary from the same scan as projects",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M7: shared SQLite database passes quick_check with expected tables",
+          "pass": true,
+          "detail": "quick_check=[('ok',)] tables=33",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M8: window resize down/up keeps app usable",
+          "pass": true,
+          "detail": "(640, 169, 1049, 712) -> (640, 169, 1264, 796)",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M9: no privileged/stray child processes (sfltool/sudo/osascript) after navigation",
+          "pass": true,
+          "detail": "bad=[] sfl=[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M10: app responsive and locale restore works after cross-module navigation",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 概览 智能清理 开发清理 清理概览 清理概览 查看磁盘空间、待清理事项与各清理模块状态 磁盘空间 磁盘空间 apfs · 本地 236 GB 可用 · 共 926 GB 已用 690 GB 挂载点 /System/Volumes/",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M11: app exits cleanly after cross-module smoke",
+          "pass": true,
+          "detail": "alive=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M12: production app data untouched during cross-module smoke",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "cross_module": {
+          "ready_ms": 581.5,
+          "visited": [
+            [
+              "线路",
+              135
+            ],
+            [
+              "供应商",
+              374
+            ],
+            [
+              "请求",
+              73
+            ],
+            [
+              "会话",
+              131
+            ],
+            [
+              "Agent 互调",
+              40
+            ],
+            [
+              "扩展",
+              90
+            ],
+            [
+              "网络",
+              240
+            ],
+            [
+              "客户端",
+              268
+            ],
+            [
+              "设置",
+              172
+            ]
+          ],
+          "nets": [
+            252,
+            586
+          ]
+        }
+      },
+      "mode": "debug"
+    },
+    {
+      "scenario": "R7-REFRESH-DEBUG",
+      "title": "Incremental scope refresh, cancel/no-partial-commit/retry, disk node refresh cancel, large-directory refresh memory",
+      "started": "2026-12-30T23:13:05Z",
+      "finished": "2026-12-30T23:15:58Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_r7_refresh.py",
+      "script_sha256": "e5a5e6a17796f5a08c4f6091883ad262c35115663d45c86205a96e71d7c38dae",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+      "expected_binary_sha256": null,
+      "executed_checks": 16,
+      "pass": true,
+      "checks": [
+        {
+          "name": "A1: initial disk scan records large files in snapshot",
+          "pass": true,
+          "detail": "recorded=5",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A2: incremental refresh reports exact added/updated/removed counts and version bump",
+          "pass": true,
+          "detail": "快照已增量刷新：新增 4、更新 1、移除 3（版本 2，13 ms）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A3: incremental refresh discloses baseline totals semantics",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A4: recorded-file metric updated from 5 to 6",
+          "pass": true,
+          "detail": "5->6",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A5: coverage card shows baseline-totals notice after incremental refresh",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A6: scan totals remain on baseline basis (file count unchanged in coverage)",
+          "pass": true,
+          "detail": "files_checked=5",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A7: large view reuses refreshed snapshot and reflects added/removed files",
+          "pass": true,
+          "detail": "new_big=True old_big=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B0: big dataset baseline shows 240001 checked and 1 recorded file",
+          "pass": true,
+          "detail": "checked=240001 recorded=1",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B1: large-directory incremental refresh cancel control observed and pressed",
+          "pass": true,
+          "detail": "pressed=True scan=11.0s",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B2: refresh cancellation settles promptly with explicit cancelled notice",
+          "pass": true,
+          "detail": "cancel=533.5ms settled=True",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B3: cancelled refresh keeps previous snapshot readable (baseline counts unchanged, no commit notice)",
+          "pass": true,
+          "detail": "checked=240001/240001 recorded=1/1 notice=['刷新已取消，已保留原有快照']",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B4: large-directory refresh main-process RSS growth bounded (<= 300 MiB)",
+          "pass": true,
+          "detail": "base=187.3 peak=187.4 delta=0.09999999999999432 samples=36",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B5: refresh can be re-initiated after cancel and commits successfully",
+          "pass": true,
+          "detail": "快照已增量刷新：新增 0、更新 0、移除 0（版本 2，413 ms）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "C1: disk node refresh cancellation observed and reported",
+          "pass": true,
+          "detail": "pressed=True settled=True ms=537.7",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "C2: disk node refresh succeeds after cancel and node remains browsable",
+          "pass": true,
+          "detail": "磁盘与文件 | 磁盘分析 | 磁盘占用 | 磁盘占用 | 快照已增量刷新：新增 0、更新 0、移除 0（版本 2，413 ms） | 增量刷新后，总量统计保留基准扫描口径；已记录文件数按增量更新。",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "production app data untouched during refresh acceptance",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "refresh_metrics": {
+          "big_scan_s": 10.98,
+          "base_rss_mb": 187.3,
+          "peak_rss_mb": 187.4,
+          "delta_rss_mb": 0.1,
+          "cancel_ms": 533.5,
+          "node_cancel_ms": 537.7
+        }
+      },
+      "mode": "debug"
+    },
+    {
+      "scenario": "R7-SCOPE-01",
+      "title": "Unified Entire Mac scan scope: fresh defaults, switch/persistence, exclusions, coverage, partial permissions, snapshot reuse, duplicate quarantine+restore",
+      "started": "2026-12-30T23:11:00Z",
+      "finished": "2026-12-30T23:12:59Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_r7_scope.py",
+      "script_sha256": "7b6337edb1beaf4659d0ab987cdba54b037e8faf7867bfe13be45efd878e5101",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+      "expected_binary_sha256": null,
+      "executed_checks": 33,
+      "pass": true,
+      "checks": [
+        {
+          "name": "fresh profile defaults to Entire Mac scope",
+          "pass": true,
+          "detail": "value=整个 Mac",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "default disk page requires no long path input",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "disk empty state shows one start scan action",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 自动发现本机",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "switch scope to Home resolves current user home",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "Selected volumes lists volume name/type/capacity and disables network/unavailable",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 236 GB · 共 926 GB <VOLUME> 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "custom directory added and resolved",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate and parent/child directories deduplicated to one root",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "exclusions added and shared count shown",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "exclusion can be removed and count updates",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same scope and exclusions shared on large files page",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root /private/tm",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same scope and exclusions shared on duplicates page",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "disk scan completes with coverage report",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "partial permission is reported honestly (partial tag + partial reason) with denied group",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root <LAB>/",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "coverage reports excluded items, skipped items and checked counts",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root /privat",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "symlink escape target outside scope is never traversed or listed",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "fixture tree and outside sentinel unchanged by read-only disk scan",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "rescan after permission fix reports complete coverage",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/sca",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large files default threshold follows 100 MB setting and offers presets",
+          "pass": true,
+          "detail": "跟随设置（100 MB）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan reuses disk snapshot (no re-enumeration) and reports reuse",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root 最小大小",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan lists expected fixture files and excludes package/node_modules",
+          "pass": true,
+          "detail": "[app] pid=93899\n[w0] AXWindow sub=AXStandardWindow title=\"MuxLayer\" foc=0 pos=640,169 size=1280x800\n[w0.0] AXGroup en=1 foc=0 pos=640,169 size=1280x800\n[w0.0.0] AXGroup foc=0 pos=640,169 size=1280x800\n[w0.0.0.0] AXScrollArea en=1 foc=0 sel=0 pos=640,201 size=1280x768\n[w0.0.0.0.0] AXWebArea desc=\"Mux",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan marks protected/excluded content and does not pre-select",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root /private/tm",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate scan reuses disk snapshot and completes byte verification",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scop",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate group found with 3 copies and keep tag",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root 最小文件大小 MB 扫描覆盖报告 完整扫描 复用扫描快照 快照记录",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same-size different-content pair is not grouped",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate plan dialog shows quarantine semantics",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "quarantine journal recorded completed move of selected non-keep copy",
+          "pass": true,
+          "detail": "[('<LAB>/lab/scan/scope-root/dup2/renamed.dat', '<LAB>/lab/home/Library/Application Support/com.mengmian.agentgate.cle",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "one duplicate moved to quarantine; the two other copies remain byte-intact",
+          "pass": true,
+          "detail": "orig_exists=False q_exists=True alive=['dup1/original.dat', 'dup3/copy.dat']",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "restore returns quarantined copy to original path and updates journal",
+          "pass": true,
+          "detail": "state=restored orig_exists=True q_exists=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "mutation bumps generation and invalidates loaded scan results",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "valid custom scope persists across app restart",
+          "pass": true,
+          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "production WebKit/Caches/Preferences/HTTPStorages/AppSupport untouched by test app",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "test build wrote only under isolated bundle-id artifacts",
+          "pass": true,
+          "detail": "$HOME/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "fixture tree restored after quarantine+restore (no data loss)",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "fixture_root": "<LAB>/lab/scan/scope-root"
+      },
+      "mode": "debug"
+    },
+    {
+      "scenario": "R7-CROSSMOD-RELEASE",
+      "title": "Cross-module regression smoke: sidebar modules, network center, settings/theme/locale, Cleanup IPC, DB integrity, process hygiene, window management, clean exit",
+      "started": "2026-12-30T23:10:05Z",
+      "finished": "2026-12-30T23:10:55Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_cross_module_r7.py",
+      "script_sha256": "18e0bfaa6dc51a187b5e40f676f43d5837a8ac0797164d78e96cbc3d720e76f1",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+      "expected_binary_sha256": null,
+      "executed_checks": 12,
+      "pass": true,
+      "checks": [
+        {
+          "name": "M1: app cold start reaches usable window within 15s",
+          "pass": true,
+          "detail": "ready_ms=540",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M2: all non-Cleanup sidebar modules render distinct non-empty page content without error banners",
+          "pass": true,
+          "detail": "visited=[('线路', 135), ('供应商', 374), ('请求', 73), ('会话', 131), ('Agent 互调', 40), ('扩展', 90), ('网络', 240), ('客户端', 268), ('设置', 172)] distinct=9 errors=[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M3: Network center page renders module tabs and settings content after navigation",
+          "pass": true,
+          "detail": "网络 网络 概览 应用 规则 活动 网络设置 仅本地代理已开启 仅手动设置代理的应用会使用它。 当前直连 · 暂无代理节点 本地代理 127.0.0.1:7890 代理流量 最近 60 秒 暂无代理流量 ↓ 下载 0 B/s ↑ 上传 0 B/s 累计 ↓ 0 B · ↑ 0 B 代理方式 分流模式 当前版本不支持按应",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M4: global settings theme/locale switch applies to Cleanup Center (English)",
+          "pass": true,
+          "detail": "Cleanup Center | Cleanup Center | Cleanup | Applications | Disk & files | Manage | Overview | Smart cleanup | Developer Cleanup | Cleanup overview | Cleanup ove",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M5: network center remains usable in English after global locale/theme switch",
+          "pass": true,
+          "detail": "Network Network Overview Apps Rules Activity Network settings Local proxy only Only apps configured to use this proxy will use it. Direct · ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M6: Cleanup Tauri IPC healthy (overview and Disk analysis scope UI load)",
+          "pass": true,
+          "detail": "Cleanup Center Cleanup Center Cleanup Applications Disk & files Manage Disk analysis Large files Duplicates Disk usage Disk usage Basic usage summary from the same scan as projects",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M7: shared SQLite database passes quick_check with expected tables",
+          "pass": true,
+          "detail": "quick_check=[('ok',)] tables=33",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M8: window resize down/up keeps app usable",
+          "pass": true,
+          "detail": "(640, 169, 1049, 712) -> (640, 169, 1264, 796)",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M9: no privileged/stray child processes (sfltool/sudo/osascript) after navigation",
+          "pass": true,
+          "detail": "bad=[] sfl=[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M10: app responsive and locale restore works after cross-module navigation",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 概览 智能清理 开发清理 清理概览 清理概览 查看磁盘空间、待清理事项与各清理模块状态 磁盘空间 磁盘空间 apfs · 本地 236 GB 可用 · 共 926 GB 已用 690 GB 挂载点 /System/Volumes/",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M11: app exits cleanly after cross-module smoke",
+          "pass": true,
+          "detail": "alive=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "M12: production app data untouched during cross-module smoke",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "cross_module": {
+          "ready_ms": 540.2,
+          "visited": [
+            [
+              "线路",
+              135
+            ],
+            [
+              "供应商",
+              374
+            ],
+            [
+              "请求",
+              73
+            ],
+            [
+              "会话",
+              131
+            ],
+            [
+              "Agent 互调",
+              40
+            ],
+            [
+              "扩展",
+              90
+            ],
+            [
+              "网络",
+              240
+            ],
+            [
+              "客户端",
+              268
+            ],
+            [
+              "设置",
+              172
+            ]
+          ],
+          "nets": [
+            252,
+            586
+          ]
+        }
+      },
+      "mode": "release"
+    },
+    {
+      "scenario": "R7-REFRESH-RELEASE",
+      "title": "Incremental scope refresh, cancel/no-partial-commit/retry, disk node refresh cancel, large-directory refresh memory",
+      "started": "2026-12-30T23:07:02Z",
+      "finished": "2026-12-30T23:09:56Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_r7_refresh.py",
+      "script_sha256": "e5a5e6a17796f5a08c4f6091883ad262c35115663d45c86205a96e71d7c38dae",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+      "expected_binary_sha256": null,
+      "executed_checks": 16,
+      "pass": true,
+      "checks": [
+        {
+          "name": "A1: initial disk scan records large files in snapshot",
+          "pass": true,
+          "detail": "recorded=5",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A2: incremental refresh reports exact added/updated/removed counts and version bump",
+          "pass": true,
+          "detail": "快照已增量刷新：新增 4、更新 1、移除 3（版本 2，13 ms）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A3: incremental refresh discloses baseline totals semantics",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A4: recorded-file metric updated from 5 to 6",
+          "pass": true,
+          "detail": "5->6",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A5: coverage card shows baseline-totals notice after incremental refresh",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A6: scan totals remain on baseline basis (file count unchanged in coverage)",
+          "pass": true,
+          "detail": "files_checked=5",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "A7: large view reuses refreshed snapshot and reflects added/removed files",
+          "pass": true,
+          "detail": "new_big=True old_big=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B0: big dataset baseline shows 240001 checked and 1 recorded file",
+          "pass": true,
+          "detail": "checked=240001 recorded=1",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B1: large-directory incremental refresh cancel control observed and pressed",
+          "pass": true,
+          "detail": "pressed=True scan=10.6s",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B2: refresh cancellation settles promptly with explicit cancelled notice",
+          "pass": true,
+          "detail": "cancel=531.3ms settled=True",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B3: cancelled refresh keeps previous snapshot readable (baseline counts unchanged, no commit notice)",
+          "pass": true,
+          "detail": "checked=240001/240001 recorded=1/1 notice=['刷新已取消，已保留原有快照']",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B4: large-directory refresh main-process RSS growth bounded (<= 300 MiB)",
+          "pass": true,
+          "detail": "base=155.2 peak=155.5 delta=0.30000000000001137 samples=36",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "B5: refresh can be re-initiated after cancel and commits successfully",
+          "pass": true,
+          "detail": "快照已增量刷新：新增 0、更新 0、移除 0（版本 2，1329 ms）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "C1: disk node refresh cancellation observed and reported",
+          "pass": true,
+          "detail": "pressed=True settled=True ms=529.7",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "C2: disk node refresh succeeds after cancel and node remains browsable",
+          "pass": true,
+          "detail": "磁盘与文件 | 磁盘分析 | 磁盘占用 | 磁盘占用 | 快照已增量刷新：新增 0、更新 0、移除 0（版本 2，1329 ms） | 增量刷新后，总量统计保留基准扫描口径；已记录文件数按增量更新。",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "production app data untouched during refresh acceptance",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "refresh_metrics": {
+          "big_scan_s": 10.62,
+          "base_rss_mb": 155.2,
+          "peak_rss_mb": 155.5,
+          "delta_rss_mb": 0.3,
+          "cancel_ms": 531.3,
+          "node_cancel_ms": 529.7
+        }
+      },
+      "mode": "release"
+    },
+    {
+      "scenario": "R7-SCOPE-01",
+      "title": "Unified Entire Mac scan scope: fresh defaults, switch/persistence, exclusions, coverage, partial permissions, snapshot reuse, duplicate quarantine+restore",
+      "started": "2026-12-30T23:04:48Z",
+      "finished": "2026-12-30T23:06:46Z",
+      "commit": "17edab9bccbd98384b92ec417049951e1d6bf1a6",
+      "tree": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+      "dirty": false,
+      "script": "s_r7_scope.py",
+      "script_sha256": "7b6337edb1beaf4659d0ab987cdba54b037e8faf7867bfe13be45efd878e5101",
+      "helper_sha256": {
+        "r3e2e.py": "a52494c923a14bb3e014952c90a7143fe496c43097e44b2d7221a16e2b11badf",
+        "r3ui_lib.py": "8200bbb116b7fbea8889370c783341daa1133bcf3dac8c861334fd7061d41cbb",
+        "r7lib.py": "648f6f10e7a6382e8915c8d7f0cecb7cd35fa5fd75b72a6bf2391d768e830a72",
+        "r7scope.py": "f4be1b2856afedcf38761a483a69a2a30eac1b273a0c18bad8df131627b45fc0",
+        "r23_lib.py": "946e4532fe9a731c355c65e38d4bf0678e1a8ecfca14e6077f02d5ca7ef8ef1e",
+        "s_ui.py": "28818ad01ddd02099394d19359488b20f4a28e8fdf479dfb9ec61498f4023e3d",
+        "r3ui": "523498fa5f5e2829d6d274677cf7cc965d9f60203ceaf34cd610ec7ad64448f7",
+        "r3win": "65aea49fc8b1eab327f7b1864c9be62886e021bd549e54714f8c39ccad5b1475"
+      },
+      "binary_sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+      "expected_binary_sha256": null,
+      "executed_checks": 33,
+      "pass": true,
+      "checks": [
+        {
+          "name": "fresh profile defaults to Entire Mac scope",
+          "pass": true,
+          "detail": "value=整个 Mac",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "default disk page requires no long path input",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "disk empty state shows one start scan action",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 自动发现本机",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "switch scope to Home resolves current user home",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "Selected volumes lists volume name/type/capacity and disables network/unavailable",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 236 GB · 共 926 GB <VOLUME> 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "custom directory added and resolved",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate and parent/child directories deduplicated to one root",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "exclusions added and shared count shown",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "exclusion can be removed and count updates",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same scope and exclusions shared on large files page",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root /private/tm",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same scope and exclusions shared on duplicates page",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "disk scan completes with coverage report",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "partial permission is reported honestly (partial tag + partial reason) with denied group",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root <LAB>/",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "coverage reports excluded items, skipped items and checked counts",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root /privat",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "symlink escape target outside scope is never traversed or listed",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "fixture tree and outside sentinel unchanged by read-only disk scan",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "rescan after permission fix reports complete coverage",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/sca",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large files default threshold follows 100 MB setting and offers presets",
+          "pass": true,
+          "detail": "跟随设置（100 MB）",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan reuses disk snapshot (no re-enumeration) and reports reuse",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root 最小大小",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan lists expected fixture files and excludes package/node_modules",
+          "pass": true,
+          "detail": "[app] pid=81456\n[w0] AXWindow sub=AXStandardWindow title=\"MuxLayer\" foc=0 pos=640,169 size=1280x800\n[w0.0] AXGroup en=1 foc=0 pos=640,169 size=1280x800\n[w0.0.0] AXGroup foc=0 pos=640,169 size=1280x800\n[w0.0.0.0] AXScrollArea en=1 foc=0 sel=0 pos=640,201 size=1280x768\n[w0.0.0.0.0] AXWebArea desc=\"Mux",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "large scan marks protected/excluded content and does not pre-select",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 大文件 大文件 按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root /private/tm",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate scan reuses disk snapshot and completes byte verification",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scop",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate group found with 3 copies and keep tag",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root 最小文件大小 MB 扫描覆盖报告 完整扫描 复用扫描快照 快照记录",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "same-size different-content pair is not grouped",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "duplicate plan dialog shows quarantine semantics",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "quarantine journal recorded completed move of selected non-keep copy",
+          "pass": true,
+          "detail": "[('<LAB>/lab/scan/scope-root/dup2/renamed.dat', '<LAB>/lab/home/Library/Application Support/com.mengmian.agentgate.cle",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "one duplicate moved to quarantine; the two other copies remain byte-intact",
+          "pass": true,
+          "detail": "orig_exists=False q_exists=True alive=['dup1/original.dat', 'dup3/copy.dat']",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "restore returns quarantined copy to original path and updates journal",
+          "pass": true,
+          "detail": "state=restored orig_exists=True q_exists=False",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "mutation bumps generation and invalidates loaded scan results",
+          "pass": true,
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 重复文件 重复文件 按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root ",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "valid custom scope persists across app restart",
+          "pass": true,
+          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "production WebKit/Caches/Preferences/HTTPStorages/AppSupport untouched by test app",
+          "pass": true,
+          "detail": "[]",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "test build wrote only under isolated bundle-id artifacts",
+          "pass": true,
+          "detail": "$HOME/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
+          "expected": "",
+          "actual": ""
+        },
+        {
+          "name": "fixture tree restored after quarantine+restore (no data loss)",
+          "pass": true,
+          "detail": "",
+          "expected": "",
+          "actual": ""
+        }
+      ],
+      "extra": {
+        "fixture_root": "<LAB>/lab/scan/scope-root"
+      },
+      "mode": "release"
+    }
+  ],
+  "main_tree_verified": "842c7681c05f1aeb1433ce68f8774d72a0e5acbd",
+  "builds": {
+    "debug": {
+      "sha256": "6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b",
+      "bundle_id": "com.mengmian.agentgate.cleanup-r7-acceptance",
+      "bundle_size_mib": 237.92,
+      "cargo_time": "2m 01s",
+      "path": "src-tauri/target/debug/bundle/macos/MuxLayer.app"
+    },
+    "release": {
+      "sha256": "f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc",
+      "bundle_id": "com.mengmian.agentgate.cleanup-r7-acceptance",
+      "bundle_size_mib": 103.64,
+      "cargo_time": "6m 20s",
+      "path": "src-tauri/target/release/bundle/macos/MuxLayer.app"
+    }
+  },
+  "engineering": {
+    "rust": "cargo fmt --all -- --check; cargo check/clippy/test --workspace --locked PASS; 1444 passed, 0 failed, 37 ignored",
+    "frontend": "pnpm exec tsc --noEmit; eslint src --max-warnings=0; prettier --check; vitest 80 files/1102 tests; UI CSS 62 pairs PASS (full-repo eslint . hits pre-existing untracked ignored docs/dev/cleanup-center-r0-1/tests/gen-docs.mjs from another task, not tracked source)"
+  }
+}

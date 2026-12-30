@@ -29,3 +29,13 @@
 - main R1（Agent Gateway）合并入 feature 后重新构建 Debug/Release；Cleanup 源码子树逐路径与清理候选一致（verify 脚本校验）。
 - `R7-SCOPE-01` 33/33、`R7-REFRESH` 16/16、`R7-CROSSMOD` 12/12 在统一候选 Debug 与 Release 上均 PASS，证据 dirty=false、binary SHA 对应 `2489a12b…` / `184d7032…`；6 份结果（checks/details/helper/script SHA）保存在 `evidence/post-merge-unified-results.json`，并由 `verify_final_evidence.py` 校验。
 - 全量 Rust workspace（含 R1 测试）、clippy、fmt、tsc/eslint/prettier/vitest 均通过；见 `final-candidate-summary.json`。
+
+## 4. Phase 15 — 合入 main 后最终构建与复验
+- `git merge --ff-only feature/cleanup-center-r7`：main `458e5353` → `b0d07ac8`（tree `7aa9d236…`）；随后仅验收脚本 `r7prod.py` 一行修复 `17edab9b`（产品子树未变）。验证提交 `17edab9b` tree `842c7681…`。
+- main 干净源码重建（隔离 bundle id `com.mengmian.agentgate.cleanup-r7-acceptance`，`--no-sign`）：
+  - Debug `6a6cf393d7e8663a4e86b8b0c0e12cf3c6267ccc7a8bce7edb7883b6abb7c53b`，bundle 237.92 MiB；
+  - Release `f7cf048a2251c33cc00e7d710f18a8b3d6a94e882a71427f5e018e181ef552bc`，bundle 103.64 MiB。
+- 工程检查：cargo fmt --check / cargo check / clippy / test --workspace --locked PASS（1444 passed, 0 failed, 37 ignored）；tsc、`eslint src --max-warnings=0`、prettier、vitest 80 files/1102 tests、UI CSS 62 pairs PASS。说明：main 工作区存在其它任务未跟踪并 gitignored 的 `docs/dev/cleanup-center-r0-1/tests/gen-docs.mjs`，使 `eslint .` 全库扫描在该非跟踪文件上报解析错误；对 tracked 前端源码 `src` 的等价 ESLint 严格检查通过，且该文件不在任何提交中。
+- main 构建真实 Desktop 冒烟（`evidence/post-integration-main-results.json`，全部 dirty=false、binary 对应上述 main SHA）：
+  - Debug+Release 各 `R7-SCOPE-01` 33/33（默认 Entire Mac、范围切换/持久化、共享快照复用、重复文件隔离+恢复、排除项、sentinel）、`R7-REFRESH` 16/16（增量刷新/取消/240k 目录 RSS delta 0.3 MiB/磁盘节点刷新取消、重试）、`R7-CROSSMOD` 12/12（非 Cleanup 模块/Network/Settings/主题语言/Cleanup IPC/DB quick_check/窗口/无特权子进程/干净退出/sentinel）。
+- 产品 Tree 差异：`git diff 20e5afb0..17edab9b -- <Cleanup 产品子树>` 为空（仅 docs/scripts/verify 与 R1 Agent Gateway 文件变化）；完整 84 场景证据继续有效，main 冒烟覆盖受影响的 R7/跨模块路径。
