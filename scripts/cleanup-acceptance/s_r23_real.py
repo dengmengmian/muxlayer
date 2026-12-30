@@ -9,6 +9,9 @@ import sys
 import time
 from pathlib import Path
 
+R23 = Path(os.environ.get("R23_LAB", "/private/tmp/muxlayer-cleanup-center-r2-3-r7")).resolve()
+os.environ["R7_LAB"] = str(R23)
+os.environ["R3_LAB"] = str(R23)
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402

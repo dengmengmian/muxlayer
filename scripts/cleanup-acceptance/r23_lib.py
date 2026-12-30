@@ -584,12 +584,12 @@ def select_project(name):
 
 def wait_plan_dialog(timeout=15):
     e.wait(
-        lambda: "确认清理计划" in texts() or "清理计划" in texts(),
+        lambda: "确认清理计划" in texts() or "Confirm cleanup plan" in texts(),
         timeout=timeout,
         interval=0.3,
         desc="plan dialog",
     )
-    time.sleep(0.4)
+    time.sleep(0.5)
 
 
 def all_buttons():

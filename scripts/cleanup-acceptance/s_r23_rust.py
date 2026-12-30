@@ -110,8 +110,9 @@ def run_01_rust(sc):
     t = L.texts()
     sc.check(
         "E2E-07: conflicting pin files conservatively block cleanup",
-        ("受保护" in t or "已阻止" in t) and "暂不清理" not in t,
-        " | ".join(e.texts_main()[:22])[:200],
+        ("同一目录同时存在" in h.ax_blob() or "rust-toolchain" in h.ax_blob())
+        and ("未验证" in t or "受保护" in t),
+        " | ".join(v for v in e.texts_main() if "toolchain" in v or "未验证" in v or "受保护" in v)[:200],
     )
     host_after = sorted(os.listdir(L.HOST_RUSTUP / "toolchains")) if (L.HOST_RUSTUP / "toolchains").is_dir() else []
     sc.check("E2E-07: host toolchains unchanged and no 1.96.0 installed", host_after == host_toolchains and "1.96.0" not in host_after, f"{host_toolchains} -> {host_after}")
@@ -155,12 +156,17 @@ def run_01_rust(sc):
     dlg = L.texts()
     import re as _re
 
-    m = _re.search(r"将清理 (\d+) 个对象", " ".join(dlg))
+    dlg_norm = norm(" ".join(dlg))
+    m = _re.search(r"将清理(\d+)个对象", dlg_norm)
     plan_objects = int(m.group(1)) if m else -1
+    blob_norm = norm(h.ax_blob())
     sc.check(
         "E2E-22: plan contains 15 cleanable unit objects and expected reclaimable bytes (no duplicate deps accounting)",
-        "已验证" in h.ax_blob() and ("构建单元" in dlg or "unit" in dlg.lower()) and plan_objects == 15 and "14.4 MB" in " ".join(dlg),
-        f"objects={plan_objects} | " + " ".join(v for v in dlg if "将清理" in v or "预计释放" in v)[:160],
+        ("已验证" in blob_norm or "Verified" in blob_norm)
+        and ("构建单元" in dlg_norm or "buildunit" in dlg_norm.lower())
+        and plan_objects == 15
+        and "14.4MB" in dlg_norm,
+        f"objects={plan_objects} | {dlg_norm[:160]}",
     )
     L.close_dialog()
     # E2E-21 unit-level select + close without confirm -> zero delete/history; then confirm

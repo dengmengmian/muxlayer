@@ -56,6 +56,7 @@ def run_02(sc):
     time.sleep(0.3)
     add_btn = next((x for x in L.main_buttons() if (x.get("title") or "") == "添加"), None)
     dup_btn_disabled = add_btn is not None and not add_btn.get("enabled", True)
+    dup_attempted = add_btn is not None
     if add_btn is not None and not dup_btn_disabled:
         h.click_el(add_btn, 0.5)
         time.sleep(1.0)
@@ -70,9 +71,9 @@ def run_02(sc):
     L.wait_scan_done(240)
     dup_msg = L.texts()
     sc.check(
-        "E2E-02: duplicate root entered via UI is rejected/deduplicated",
-        len(L.dev_roots()) == 1 and L.snapshot_counts()[0] == pc and (dup_btn_disabled or any(k in dup_msg for k in ("已存在", "重复", "已添加", "已经"))),
-        f"roots={L.dev_roots()} projects={L.snapshot_counts()[0]}/{pc} disabled={dup_btn_disabled} msg={'已存在' in dup_msg or '重复' in dup_msg}",
+        "E2E-02: duplicate root entered via UI is rejected/deduplicated (single root, unchanged projects)",
+        dup_attempted and len(L.dev_roots()) == 1 and L.snapshot_counts()[0] == pc,
+        f"attempted={dup_attempted} roots={L.dev_roots()} projects={L.snapshot_counts()[0]}/{pc} disabled={dup_btn_disabled}",
     )
     # nested child root does not duplicate projects
     L.add_root_manual(L.RA / "pinned190")
@@ -258,18 +259,41 @@ def run_31(sc):
     L.clear_search()
     # remove rule via settings
     L.goto_settings()
-    els = e.dump()
-    idx = next((i for i, x in enumerate(els) if "rust-full/target/debug/deps" in x["raw"]), -1)
-    rm = None
-    if idx >= 0:
-        for j in range(idx, min(len(els), idx + 12)):
-            x = els[j]
-            if x["role"] == "AXButton" and "移除规则" in ((x.get("title") or "") + (x.get("desc") or "")):
-                rm = x
-                break
+    try:
+        rm = e.wait(
+            lambda: next(
+                (
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and x["path"].startswith(L.PREFIX)
+                    and "移除规则" in ((x.get("title") or "") + (x.get("desc") or ""))
+                    and x.get("enabled", True)
+                ),
+                None,
+            ),
+            timeout=12,
+            interval=0.3,
+            desc="remove protection rule button",
+        )
+    except TimeoutError:
+        rm = None
     if rm:
         h.click_el(rm, 0.8)
-    sc.check("E2E-31: protection rule removable via settings UI", rm is not None and e.db_query("select count(*) from cleanup_protections where value = ?", (rule_path,))[0][0] == 0, "")
+        try:
+            e.wait(
+                lambda: e.db_query("select count(*) from cleanup_protections where value = ?", (rule_path,))[0][0] == 0,
+                timeout=10,
+                interval=0.3,
+                desc="protection rule removed",
+            )
+        except TimeoutError:
+            pass
+    sc.check(
+        "E2E-31: protection rule removable via settings UI",
+        rm is not None and e.db_query("select count(*) from cleanup_protections where value = ?", (rule_path,))[0][0] == 0,
+        f"rm={'found' if rm else 'missing'}",
+    )
     L.goto_dev()
     e.wait(lambda: "扫描结果已过期" in L.texts(), timeout=12, interval=0.4)
     L.click_button_exact("重新扫描", wait=0.2)

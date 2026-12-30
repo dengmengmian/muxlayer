@@ -168,10 +168,10 @@ def run_02():
     heavy = CANCEL_TREE / "extra-dense"
     shutil.rmtree(heavy, ignore_errors=True)
     heavy.mkdir(parents=True, exist_ok=True)
-    for i in range(90):
+    for i in range(200):
         d = heavy / f"d{i:03d}"
         d.mkdir(exist_ok=True)
-        for j in range(160):
+        for j in range(1250):
             (d / f"f{j}.bin").write_bytes(b"z" * 64)
     try:
         # Existing result from run_01 (or its absence) must keep the shared
@@ -184,6 +184,7 @@ def run_02():
         started = u.wait_until(lambda: u.has_text(pid, "正在扫描"), timeout=8, interval=0.02)
         assert started, "cancel-tree scanning did not start"
         pressed = u.wait_until(lambda: u.press_text(pid, "取消扫描"), timeout=5, interval=0.02)
+        sc.check("disk scan cancel control observed and pressed", bool(pressed), f"pressed={pressed}")
         assert pressed, "cancel scan button not found"
         u.wait_until(lambda: not u.has_text(pid, "正在扫描"), timeout=30, interval=0.05)
         time.sleep(0.8)
