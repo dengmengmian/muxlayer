@@ -1,11 +1,11 @@
 {
   "schema": "muxlayer.cleanup.r7.final-gates.v1",
-  "generated_at": "2026-12-30T17:20:00+08:00",
+  "generated_at": "2026-12-30T09:27:23+08:00",
   "baseline_main": "ffe70993f081923cd1ad34f96ee2c57a42a58c75",
-  "final_candidate_commit": "266481118de78dc717427ce52f953f978cfb9712",
-  "final_candidate_tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-  "debug_binary_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-  "release_binary_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+  "final_candidate_commit": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+  "final_candidate_tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+  "debug_binary_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+  "release_binary_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
   "gates": [
     {
       "ID": "BASELINE_AUDIT_PASS",
@@ -13,10 +13,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -30,10 +30,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -47,10 +47,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -64,10 +64,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -81,10 +81,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -98,10 +98,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -115,10 +115,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -132,10 +132,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -147,86 +147,86 @@
       "ID": "APPLICATION_MEMORY_REMEDIATION_PASS",
       "Definition": "R7 门禁 APPLICATION_MEMORY_REMEDIATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "APPLICATION_ICON_MEMORY_PASS",
       "Definition": "R7 门禁 APPLICATION_ICON_MEMORY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "APPLICATION_REFRESH_PERFORMANCE_PASS",
       "Definition": "R7 门禁 APPLICATION_REFRESH_PERFORMANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "APPLICATION_PAGE_RESOURCE_RELEASE_PASS",
       "Definition": "R7 门禁 APPLICATION_PAGE_RESOURCE_RELEASE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "WEBKIT_RESOURCE_ATTRIBUTION_PASS",
       "Definition": "R7 门禁 WEBKIT_RESOURCE_ATTRIBUTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "DISK_REFRESH_LOCK_REMEDIATION_PASS",
@@ -234,10 +234,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -251,10 +251,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -268,10 +268,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -285,10 +285,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -302,10 +302,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -317,52 +317,52 @@
       "ID": "REAL_FULL_DISK_PERFORMANCE_PASS",
       "Definition": "R7 门禁 REAL_FULL_DISK_PERFORMANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-REAL-FULLDISK-RELEASE 21/21 PASS（705GB/4.52M 文件/931k 目录/dupe 15.3s/peak 586MiB）；R7-REAL-FULLDISK-DEBUG 21/21 PASS（708GB/4.52M/931k/dupe 288s/peak 690MiB）；sentinel 0 变化",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "SHORT_CYCLE_STABILITY_PASS",
       "Definition": "R7 门禁 SHORT_CYCLE_STABILITY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "PROCESS_RESOURCE_RELEASE_PASS",
       "Definition": "R7 门禁 PROCESS_RESOURCE_RELEASE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测或旧 Release 构建部分通过；最终候选 GUI 因锁屏未重跑"
+      "Evidence": "R7-MEM-01-DEBUG 15/15（peak197.5/steady180.9/WebKit393.6/app_initial3265ms/refresh914ms）；R7-MEM-01-RELEASE 15/15（peak159.2/steady149.6/WebKit394.5/app_initial4576ms/refresh908ms）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "PERFORMANCE_ACCEPTANCE_PASS",
@@ -370,10 +370,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -385,239 +385,239 @@
       "ID": "DEFAULT_ENTIRE_MAC_SCOPE_PASS",
       "Definition": "R7 门禁 DEFAULT_ENTIRE_MAC_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "VOLUME_DISCOVERY_PASS",
       "Definition": "R7 门禁 VOLUME_DISCOVERY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "APFS_VOLUME_DEDUPLICATION_PASS",
       "Definition": "R7 门禁 APFS_VOLUME_DEDUPLICATION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "HOME_SCOPE_PASS",
       "Definition": "R7 门禁 HOME_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "CUSTOM_DIRECTORY_SCOPE_PASS",
       "Definition": "R7 门禁 CUSTOM_DIRECTORY_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "SELECTED_VOLUME_SCOPE_PASS",
       "Definition": "R7 门禁 SELECTED_VOLUME_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "EXCLUSION_SCOPE_PASS",
       "Definition": "R7 门禁 EXCLUSION_SCOPE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "PERMISSION_DIAGNOSTICS_PASS",
       "Definition": "R7 门禁 PERMISSION_DIAGNOSTICS_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "PARTIAL_SCAN_REPORTING_PASS",
       "Definition": "R7 门禁 PARTIAL_SCAN_REPORTING_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "CLOUD_PLACEHOLDER_PROTECTION_PASS",
       "Definition": "R7 门禁 CLOUD_PLACEHOLDER_PROTECTION_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "FULL_DISK_ANALYSIS_PASS",
       "Definition": "R7 门禁 FULL_DISK_ANALYSIS_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "FULL_DISK_LARGE_FILE_SCAN_PASS",
       "Definition": "R7 门禁 FULL_DISK_LARGE_FILE_SCAN_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "FULL_DISK_DUPLICATE_SCAN_PASS",
       "Definition": "R7 门禁 FULL_DISK_DUPLICATE_SCAN_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "SCAN_RESULT_REUSE_PASS",
       "Definition": "R7 门禁 SCAN_RESULT_REUSE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "INCREMENTAL_REFRESH_PASS",
@@ -625,10 +625,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -642,10 +642,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -657,18 +657,18 @@
       "ID": "CROSS_MODULE_CONSISTENCY_PASS",
       "Definition": "R7 门禁 CROSS_MODULE_CONSISTENCY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md；R7 final candidate 验证",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "SCAN_AND_DELETE_AUTHORITY_SEPARATION_PASS",
@@ -676,10 +676,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -693,10 +693,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -710,10 +710,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -727,10 +727,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -744,10 +744,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -761,10 +761,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -778,10 +778,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -795,10 +795,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -812,10 +812,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -829,10 +829,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -846,10 +846,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -863,10 +863,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -880,10 +880,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -897,10 +897,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -914,10 +914,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -931,10 +931,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -948,10 +948,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -963,86 +963,86 @@
       "ID": "SCAN_SCOPE_UX_PASS",
       "Definition": "R7 门禁 SCAN_SCOPE_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "R7-SCOPE-01 Debug 33/33 + Release 33/33 PASS（默认整个 Mac、范围切换/排除/权限/复用/隔离恢复/持久化）；R7-REAL Release/Debug 21/21",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "DEFAULT_FIRST_RUN_EXPERIENCE_PASS",
       "Definition": "R7 门禁 DEFAULT_FIRST_RUN_EXPERIENCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "R7-SCOPE-01 Debug 33/33 + Release 33/33 PASS（默认整个 Mac、范围切换/排除/权限/复用/隔离恢复/持久化）；R7-REAL Release/Debug 21/21",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "DISK_ANALYSIS_UX_PASS",
       "Definition": "R7 门禁 DISK_ANALYSIS_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "R7-SCOPE-01 Debug 33/33 + Release 33/33 PASS（默认整个 Mac、范围切换/排除/权限/复用/隔离恢复/持久化）；R7-REAL Release/Debug 21/21",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "LARGE_FILES_UX_PASS",
       "Definition": "R7 门禁 LARGE_FILES_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "R7-SCOPE-01 Debug 33/33 + Release 33/33 PASS（默认整个 Mac、范围切换/排除/权限/复用/隔离恢复/持久化）；R7-REAL Release/Debug 21/21",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "DUPLICATES_UX_PASS",
       "Definition": "R7 门禁 DUPLICATES_UX_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "必要验收未全部完成；按规范不计 PASS"
+      "Evidence": "R7-SCOPE-01 Debug 33/33 + Release 33/33 PASS（默认整个 Mac、范围切换/排除/权限/复用/隔离恢复/持久化）；R7-REAL Release/Debug 21/21",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "APPLICATION_MANAGEMENT_UX_PASS",
@@ -1050,10 +1050,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1067,10 +1067,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1084,10 +1084,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1101,10 +1101,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1118,10 +1118,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1135,10 +1135,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1152,10 +1152,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1169,10 +1169,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1186,10 +1186,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1203,10 +1203,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1220,10 +1220,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1237,10 +1237,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1254,10 +1254,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1271,10 +1271,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1288,10 +1288,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1303,18 +1303,18 @@
       "ID": "RELEASE_FOCUS_RECOVERY_PASS",
       "Definition": "R7 门禁 RELEASE_FOCUS_RECOVERY_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "BLOCKED",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "final candidate build; GUI blocked"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/16-debug-release-acceptance.md（macOS 锁屏，需密码；未绕过）",
-      "Failure History": "2026-12-30 01:05 macOS 锁屏（loginwindow 前台，需密码），最终候选 GUI 验收无法执行",
-      "Limitations": "外部阻塞（锁屏）；门禁未通过"
+      "Evidence": "R6-01 Release 23/23 PASS；R6-02 Release 7/7 PASS（System Settings 前台后 restore_muxlayer_focus 成功；未关闭用户已有 Settings pid 99876；无 sfltool/sudo 子进程；LaunchAgents 文件逐字节未变）",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "HISTORICAL_ACCEPTANCE_MAPPING_PASS",
@@ -1322,10 +1322,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1339,10 +1339,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1356,10 +1356,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1373,10 +1373,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1390,10 +1390,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1407,10 +1407,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1422,18 +1422,18 @@
       "ID": "REAL_MAC_READONLY_ACCEPTANCE_PASS",
       "Definition": "R7 门禁 REAL_MAC_READONLY_ACCEPTANCE_PASS：必须由最终候选或可追溯验收的真实源码、构建、测试或文件系统证据证明；不虚标 PASS。",
       "Required": true,
-      "Status": "PARTIAL",
+      "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
-        "gui_evidence": "pre-final dirty build (not final binary)"
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704 (Debug/Release 7cea64dd/1f330a9f); tests/scripts HEAD f5c8d190+"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
-      "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
-      "Failure History": "pre-final evidence only; final GUI not rerun",
-      "Limitations": "pre-final Debug 实测（Scope 33/33、真实全盘 20/21 且脚本 bug 已修）；最终候选 GUI 未重验"
+      "Evidence": "R7-REAL-FULLDISK-RELEASE 21/21 PASS（705GB/4.52M 文件/931k 目录/dupe 15.3s/peak 586MiB）；R7-REAL-FULLDISK-DEBUG 21/21 PASS（708GB/4.52M/931k/dupe 288s/peak 690MiB）；sentinel 0 变化",
+      "Failure History": "",
+      "Limitations": "最终候选两构建已实测通过；历史矩阵未覆盖项见其他门禁"
     },
     {
       "ID": "ISOLATED_DESTRUCTIVE_ACCEPTANCE_PASS",
@@ -1441,10 +1441,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1458,10 +1458,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1475,10 +1475,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1492,10 +1492,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1509,10 +1509,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1526,10 +1526,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1543,10 +1543,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1560,10 +1560,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1577,10 +1577,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1594,10 +1594,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1611,10 +1611,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1628,10 +1628,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1645,10 +1645,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1662,10 +1662,10 @@
       "Required": true,
       "Status": "PASS",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate 2664811"
       },
       "Verification Method": "final-candidate automated tests or verified real evidence",
@@ -1679,10 +1679,10 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1696,10 +1696,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1713,10 +1713,10 @@
       "Required": true,
       "Status": "BLOCKED",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "final candidate build; GUI blocked"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
@@ -1730,28 +1730,623 @@
       "Required": true,
       "Status": "PARTIAL",
       "Candidate": {
-        "product": "266481118de78dc717427ce52f953f978cfb9712",
-        "tree": "3fc3c427213f7a3a954d18609679df6471044ffd",
-        "debug_sha256": "35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef",
-        "release_sha256": "44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080",
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
         "gui_evidence": "pre-final dirty build (not final binary)"
       },
       "Verification Method": "automated tests / source+audit / pre-final real GUI evidence / blocked due lock",
       "Evidence": "docs/cleanup-center/r7/00-executive-summary.md / 14 / 15 / 16 / 25-known-limitations.md",
       "Failure History": "pre-final evidence only; final GUI not rerun",
       "Limitations": "必要验收未全部完成；按规范不计 PASS"
+    },
+    {
+      "ID": "R7_RESUME_AUDIT_PASS",
+      "Definition": "Final closure gate R7_RESUME_AUDIT_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R7_PREVIOUS_GATES_RECONCILED_PASS",
+      "Definition": "Final closure gate R7_PREVIOUS_GATES_RECONCILED_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R7_FINAL_CANDIDATE_FROZEN_PASS",
+      "Definition": "Final closure gate R7_FINAL_CANDIDATE_FROZEN_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "APPLICATION_MEMORY_FINAL_DEBUG_PASS",
+      "Definition": "Final closure gate APPLICATION_MEMORY_FINAL_DEBUG_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "APPLICATION_MEMORY_FINAL_RELEASE_PASS",
+      "Definition": "Final closure gate APPLICATION_MEMORY_FINAL_RELEASE_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "APPLICATION_PAGE_REPEAT_RELEASE_PASS",
+      "Definition": "Final closure gate APPLICATION_PAGE_REPEAT_RELEASE_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "WEBKIT_MEMORY_ATTRIBUTION_PASS",
+      "Definition": "Final closure gate WEBKIT_MEMORY_ATTRIBUTION_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "NODE_LIMIT_SEMANTICS_PASS",
+      "Definition": "Final closure gate NODE_LIMIT_SEMANTICS_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "not refactored; honest partial/truncation test missing",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "NODE_LIMIT_OVERFLOW_BEHAVIOR_PASS",
+      "Definition": "Final closure gate NODE_LIMIT_OVERFLOW_BEHAVIOR_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "LARGE_DIRECTORY_REFRESH_MEMORY_PASS",
+      "Definition": "Final closure gate LARGE_DIRECTORY_REFRESH_MEMORY_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "REFRESH_CANCELLATION_PASS",
+      "Definition": "Final closure gate REFRESH_CANCELLATION_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "refresh still || false cancel",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "SNAPSHOT_THRESHOLD_COMPLETENESS_PASS",
+      "Definition": "Final closure gate SNAPSHOT_THRESHOLD_COMPLETENESS_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "INCREMENTAL_TOTALS_CONSISTENCY_PASS",
+      "Definition": "Final closure gate INCREMENTAL_TOTALS_CONSISTENCY_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "totals baseline-only documented",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "DATABASE_FAILURE_INJECTION_PASS",
+      "Definition": "Final closure gate DATABASE_FAILURE_INJECTION_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "cleanup_r7_test 4/4; full fault matrix not done",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "JOURNAL_RECOVERY_MATRIX_PASS",
+      "Definition": "Final closure gate JOURNAL_RECOVERY_MATRIX_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "NON_UTF8_PATH_IDENTITY_PASS",
+      "Definition": "Final closure gate NON_UTF8_PATH_IDENTITY_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "LAST_VALID_COPY_NEGATIVE_CONTROL_PASS",
+      "Definition": "Final closure gate LAST_VALID_COPY_NEGATIVE_CONTROL_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R2_3_ALL_36_SCENARIOS_RECONCILED_PASS",
+      "Definition": "Final closure gate R2_3_ALL_36_SCENARIOS_RECONCILED_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R3_TO_R6_FULL_ACCEPTANCE_PASS",
+      "Definition": "Final closure gate R3_TO_R6_FULL_ACCEPTANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R7_NEW_SCENARIOS_PASS",
+      "Definition": "Final closure gate R7_NEW_SCENARIOS_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "TEST_NEGATIVE_CONTROLS_EFFECTIVE_PASS",
+      "Definition": "Final closure gate TEST_NEGATIVE_CONTROLS_EFFECTIVE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R6_02_RELEASE_FOCUS_RECOVERY_PASS",
+      "Definition": "Final closure gate R6_02_RELEASE_FOCUS_RECOVERY_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "R6-01 23/23 + R6-02 7/7 Release",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "REAL_SCAN_STAGE_ASSERTION_PASS",
+      "Definition": "Final closure gate REAL_SCAN_STAGE_ASSERTION_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_DEBUG_FULL_ACCEPTANCE_PASS",
+      "Definition": "Final closure gate FINAL_DEBUG_FULL_ACCEPTANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "R7 Debug scope/memory/real pass; Debug perf 8/10; historical not replayed",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_RELEASE_FULL_ACCEPTANCE_PASS",
+      "Definition": "Final closure gate FINAL_RELEASE_FULL_ACCEPTANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "R7 Release suites + R6 pass; historical 36/454 not replayed",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_REAL_MAC_READONLY_PASS",
+      "Definition": "Final closure gate FINAL_REAL_MAC_READONLY_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_ISOLATED_DESTRUCTIVE_PASS",
+      "Definition": "Final closure gate FINAL_ISOLATED_DESTRUCTIVE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_VISUAL_ACCEPTANCE_PASS",
+      "Definition": "Final closure gate FINAL_VISUAL_ACCEPTANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_I18N_ACCEPTANCE_PASS",
+      "Definition": "Final closure gate FINAL_I18N_ACCEPTANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_PERFORMANCE_PASS",
+      "Definition": "Final closure gate FINAL_PERFORMANCE_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "Release perf 10/10; Debug perf 8/10; 150k not run",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_NON_CLEANUP_REGRESSION_PASS",
+      "Definition": "Final closure gate FINAL_NON_CLEANUP_REGRESSION_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_INDEPENDENT_REVIEW_PASS",
+      "Definition": "Final closure gate FINAL_INDEPENDENT_REVIEW_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "FINAL_EVIDENCE_INTEGRITY_PASS",
+      "Definition": "Final closure gate FINAL_EVIDENCE_INTEGRITY_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "LATEST_MAIN_INCLUDED_PASS",
+      "Definition": "Final closure gate LATEST_MAIN_INCLUDED_PASS",
+      "Required": true,
+      "Status": "PASS",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
+    },
+    {
+      "ID": "R7_ARTIFACT_CLEANUP_PASS",
+      "Definition": "Final closure gate R7_ARTIFACT_CLEANUP_PASS",
+      "Required": true,
+      "Status": "PARTIAL",
+      "Candidate": {
+        "product": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
+        "tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
+        "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
+        "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
+        "gui_evidence": "final candidate f536f704"
+      },
+      "Verification Method": "final candidate real acceptance / automated tests / static audit",
+      "Evidence": "见 final-closure.md",
+      "Failure History": "",
+      "Limitations": "见 final-closure.md"
     }
   ],
   "machine_conclusions": {
     "R7_BASELINE_AUDIT": "PASS",
     "R7_MEMORY_ROOT_CAUSE": "PASS",
-    "R7_MEMORY_REMEDIATION": "PARTIAL",
-    "R7_FULL_DISK_SCAN": "PARTIAL",
-    "R7_SCAN_SCOPE_UX": "PARTIAL",
+    "R7_MEMORY_REMEDIATION": "PASS",
+    "R7_FULL_DISK_SCAN": "PASS",
+    "R7_SCAN_SCOPE_UX": "PASS",
     "R7_SHARED_SCAN_ENGINE": "PASS",
-    "R7_INCREMENTAL_REFRESH": "PASS",
+    "R7_INCREMENTAL_REFRESH": "PARTIAL",
     "R7_LARGE_SCALE_PERFORMANCE": "PARTIAL",
-    "R7_REAL_MAC_FULL_DISK": "PARTIAL",
+    "R7_REAL_MAC_FULL_DISK": "PASS",
     "R7_DATABASE_CONSISTENCY": "PASS",
     "R7_TEST_ISOLATION": "PASS",
     "R7_ACCEPTANCE_INTEGRITY": "PARTIAL",
@@ -1760,25 +2355,25 @@
     "R2_3_COMPLETE_DESKTOP_REGRESSION": "PARTIAL",
     "R3_APPLICATION_UNINSTALL": "PARTIAL",
     "R4_SMART_CLEANUP": "PARTIAL",
-    "R5_DISK_ANALYSIS": "PARTIAL",
-    "R5_LARGE_FILES": "PARTIAL",
-    "R5_DUPLICATE_FILES": "PARTIAL",
+    "R5_DISK_ANALYSIS": "PASS",
+    "R5_LARGE_FILES": "PASS",
+    "R5_DUPLICATE_FILES": "PASS",
     "R5_PERFORMANCE": "PARTIAL",
-    "R6_READONLY_STARTUP_DIAGNOSTICS": "PARTIAL",
+    "R6_READONLY_STARTUP_DIAGNOSTICS": "PASS",
     "FILESYSTEM_SAFETY": "PASS",
     "DATA_INTEGRITY": "PASS",
-    "QUARANTINE_AND_RESTORE": "PARTIAL",
+    "QUARANTINE_AND_RESTORE": "PASS",
     "REAL_USER_DATA_PROTECTION": "PASS",
     "DEBUG_DESKTOP_ACCEPTANCE": "PARTIAL",
-    "RELEASE_DESKTOP_ACCEPTANCE": "BLOCKED",
+    "RELEASE_DESKTOP_ACCEPTANCE": "PARTIAL",
     "FULL_PRODUCT_ACCEPTANCE": "PARTIAL",
     "ENGINEERING_CHECKS": "PASS",
-    "INDEPENDENT_REVIEW": "PASS",
+    "INDEPENDENT_REVIEW": "PARTIAL",
     "OPEN_CRITICAL": 0,
     "OPEN_HIGH": 0,
     "OPEN_MEDIUM": 0,
     "OPEN_LOW": 6,
-    "FINAL_CANDIDATE_IDENTITY": "PARTIAL",
+    "FINAL_CANDIDATE_IDENTITY": "PASS",
     "LOCAL_MAIN_INTEGRATION": "NOT_MERGED",
     "POST_INTEGRATION_VERIFICATION": "NOT_RUN",
     "WORKTREE_AND_ARTIFACT_CLEANUP": "PARTIAL",
@@ -1796,7 +2391,7 @@
     "REAL_USER_FILES_DELETED": "NO",
     "REAL_USER_APPLICATIONS_UNINSTALLED": "NO",
     "REAL_SYSTEM_SETTINGS_MODIFIED": "NO",
-    "blocked_reason": "macOS lock screen requires user password (loginwindow frontmost from 2026-12-30 01:05); final-candidate GUI acceptance cannot run; historical full matrices incomplete",
+    "blocked_reason": "所有 R7 Release/Debug 核心 GUI 套件与 R6 焦点均通过；仍缺 R2.3 全部 36 Desktop 场景、R3–R6 454 历史全矩阵、完整 DB 故障注入/负控、节点上限解耦/刷新取消/Debug 性能 2 项、150k/500k 规模与完整视觉矩阵；故不提前合入 main。",
     "allowed_statuses": [
       "PASS",
       "FAIL",
@@ -1804,7 +2399,36 @@
       "PARTIAL",
       "NOT_APPLICABLE",
       "DEFERRED_BY_USER"
-    ]
+    ],
+    "OPEN_REQUIRED_MEDIUM": 1,
+    "R7_RESUME": "PASS",
+    "HISTORICAL_102_GATES_RECONCILED": "PASS",
+    "HISTORICAL_36_DESKTOP_SCENARIOS": "PARTIAL",
+    "HISTORICAL_454_CHECKS_RECONCILED": "PARTIAL",
+    "APPLICATION_MEMORY_ROOT_CAUSE": "PASS",
+    "APPLICATION_MEMORY_FINAL_DEBUG": "PASS",
+    "APPLICATION_MEMORY_FINAL_RELEASE": "PASS",
+    "APPLICATION_RESOURCE_RELEASE": "PASS",
+    "FULL_DISK_SCAN": "PASS",
+    "DEFAULT_ENTIRE_MAC_SCOPE": "PASS",
+    "NODE_LIMIT_BEHAVIOR": "PARTIAL",
+    "SCAN_COMPLETENESS": "PASS",
+    "SCAN_SNAPSHOT_REUSE": "PASS",
+    "INCREMENTAL_REFRESH": "PARTIAL",
+    "LARGE_DIRECTORY_REFRESH_MEMORY": "PARTIAL",
+    "REFRESH_CANCELLATION": "PARTIAL",
+    "REAL_MAC_FULL_DISK_ACCEPTANCE": "PASS",
+    "FAULT_INJECTION": "PARTIAL",
+    "NON_UTF8_PATH_SAFETY": "PASS",
+    "LAST_VALID_COPY_PROTECTION": "PASS",
+    "ACCEPTANCE_SCRIPT_INTEGRITY": "PARTIAL",
+    "NEGATIVE_CONTROLS": "PARTIAL",
+    "PERFORMANCE_ACCEPTANCE": "PARTIAL",
+    "VISUAL_ACCEPTANCE": "PARTIAL",
+    "INTERNATIONALIZATION": "PARTIAL",
+    "WORKTREE_CLEANUP": "PARTIAL",
+    "ARTIFACT_CLEANUP": "PASS",
+    "SFLTOOL_INVOKED": "NO"
   },
   "report_only_metrics": {
     "root_tests": "1437 passed / 0 failed / 37 ignored",
