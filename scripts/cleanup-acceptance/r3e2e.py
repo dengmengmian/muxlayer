@@ -323,6 +323,12 @@ class Scenario:
         self.checks = []
         self.extra = {}
         self.started = now_iso()
+        expected = os.environ.get("R7_EXPECT_BINARY_SHA256", "").strip().lower()
+        actual = sha256_file(BIN).lower()
+        if expected and expected != actual:
+            raise RuntimeError(
+                f"test binary identity mismatch: expected {expected}, actual {actual} ({BIN})"
+            )
 
     def check(self, name, cond, detail="", expected="", actual=""):
         ok = bool(cond)
@@ -356,6 +362,24 @@ class Scenario:
             ["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True
         ).stdout.strip()
         ok = not failed and count_ok
+        expected_bin = os.environ.get("R7_EXPECT_BINARY_SHA256", "").strip().lower()
+        if expected_bin and expected_bin != sha256_file(BIN).lower():
+            ok = False
+        helper_names = [
+            "r3e2e.py",
+            "r3ui_lib.py",
+            "r7lib.py",
+            "r7scope.py",
+            "r23_lib.py",
+            "s_ui.py",
+            "r3ui",
+            "r3win",
+        ]
+        helpers = {}
+        for name in helper_names:
+            hp = Path(__file__).parent / name
+            if hp.exists():
+                helpers[name] = sha256_file(hp)
         obj = {
             "scenario": self.sid,
             "title": self.title,
@@ -369,6 +393,10 @@ class Scenario:
             "argv": sys.argv,
             "binary_path": str(BIN),
             "binary_sha256": sha256_file(BIN),
+            "expected_binary_sha256": expected_bin or None,
+            "r7_mode": os.environ.get("R7_MODE"),
+            "r7_lab": os.environ.get("R7_LAB") or str(LAB),
+            "helper_sha256": helpers,
             "bundle_id": bundle_identifier(),
             "app_data_dir": str(app_data_dir()),
             "expected_checks": expected_checks,

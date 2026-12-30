@@ -16,7 +16,9 @@ import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
 
-R23LAB = Path(os.environ.get("R23_LAB", "/tmp/muxlayer-cleanup-center-r2-3-final-r3")).resolve()
+R23LAB = Path(os.environ.get("R23_LAB", "/private/tmp/muxlayer-cleanup-center-r2-3-r7")).resolve()
+HOST_HOME = Path(os.environ.get("HOME") or Path.home())
+RUSTUP_HOME = str(HOST_HOME / ".rustup")
 HOME = R23LAB / "lab/home"
 ROOT_A = R23LAB / "lab/roots/root-a"
 ROOT_B = R23LAB / "lab/roots/root-b"
@@ -28,7 +30,7 @@ def launch():
     env.update({
         "HOME": str(HOME),
         "CARGO_HOME": str(R23LAB / "cargo-home"),
-        "RUSTUP_HOME": "/Users/mengmian/.rustup",
+        "RUSTUP_HOME": RUSTUP_HOME,
         "RUSTUP_AUTO_INSTALL": "0",
         "GOTOOLCHAIN": "local",
         "GOCACHE": str(R23LAB / "global-caches/go-build"),
@@ -197,10 +199,10 @@ def run_01():
     done = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "关闭"), None), timeout=10, desc="result close")
     h.click_el(done, 0.6)
     env = dict(os.environ)
-    env.update({"HOME": str(HOME), "CARGO_HOME": str(R23LAB / "cargo-home"), "RUSTUP_HOME": "/Users/mengmian/.rustup", "RUSTUP_AUTO_INSTALL": "0", "TMPDIR": "/tmp"})
+    env.update({"HOME": str(HOME), "CARGO_HOME": str(R23LAB / "cargo-home"), "RUSTUP_HOME": RUSTUP_HOME, "RUSTUP_AUTO_INSTALL": "0", "TMPDIR": "/tmp"})
     run_bin = subprocess.run([str(pin_bin)], capture_output=True, text=True, env=env, timeout=30)
     sc.check("E2E-05: preserved binary still runs (pinned-190-ok)", run_bin.returncode == 0 and "pinned-190-ok" in run_bin.stdout, f"rc={run_bin.returncode} out={run_bin.stdout[:80]} err={run_bin.stderr[:80]}")
-    cargo_bin = "/Users/mengmian/.cargo/bin/cargo"
+    cargo_bin = shutil.which("cargo") or str(HOST_HOME / ".cargo/bin/cargo")
     rebuild = subprocess.run([cargo_bin, "build"], cwd=str(pin_dir), capture_output=True, text=True, env=env, timeout=180)
     sc.check("E2E-05: project rebuilds successfully after lightweight cleanup", rebuild.returncode == 0, f"rc={rebuild.returncode} tail={rebuild.stderr[-160:]}")
     e.nav_cleanup(); time.sleep(0.5); e.press_nav("管理"); e.press_nav("历史"); time.sleep(0.8)
