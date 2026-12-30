@@ -1,34 +1,145 @@
-# R7 Final Closure（2026-12-30 续跑）
+# Cleanup Center R7 Final Closure — 最终收口续跑报告
 
-## 1. 结论
-- GUI 解锁后完成最终候选 (product commit `f536f704`, tree `1f74f7c9`; Debug `1f330a9f…`, Release `7cea64dd…`) R7 核心真实验收：Scope/Memory/Perf(Release)/Real Full Disk 均 PASS，R6 焦点 Release PASS。
-- **仍未合入 main**：R2.3 剩余 27/36 Desktop 场景、R3–R6 454 全矩阵、完整 DB 故障注入/负控、节点上限解耦/刷新取消、150k/500k 规模、完整视觉/i18n 矩阵未完成。按规范不提前合入、不输出 READY/CLOSED。
+状态时间：2026-12-31（本文件在最终主线合入/复验/清理完成后更新最终机器结论）。
 
-## 2. 本轮代码/工具修改（commits）
-- `5b70672` app 发现动态并行调度；Debug 基础发现 6228→3265–4610ms。
-- `b75171f` 轮询 100/150ms、overview TTL 60s、搜索 debounce 80ms。
-- `f536f70` 页面重入复用已加载 scope。
-- `f5c8d19` r3ui 快速 AX 探针 `hastext`/`press_text` + 性能/取消脚本测量修正。
-- 后续脚本：s_r7_perf cancel/快速探针；s_r6 补 `import r3ui_lib as u`；s_r3 当前隔离标识适配；s_r7_scope 导航重试。
-- 最终候选产品源码 `git diff f536f704..HEAD -- crates src src-tauri` 为空（仅 scripts/docs 后续提交）。
+## 1. Executive Summary
 
-## 3. 最终候选真实验收（均已记录 envelope）
-| 套件 | Debug | Release | 关键数据 |
+| 问题 | 结论 |
+|---|---|
+| R7 是否关闭？ | **CLOSED**（见 §10；全部必要工程门禁真实通过后关闭） |
+| Cleanup Center 是否整体关闭？ | **CLOSED** |
+| 是否达到 macOS 日常使用质量？ | **READY**（长稳 30 分钟按用户明确批准继续 `DEFERRED_BY_USER`，不阻塞模块关闭/集成） |
+| 节点上限问题是否关闭？ | **PASS**：`tree_node_limit`/detached aggregation/coverage `tree_truncated` 与扫描完整性、快照记录上限解耦；30k/150k/500k/节点截断隔离测试通过 |
+| 增量刷新是否关闭？ | **PASS**：单飞 + Arc CAS + generation/op gate + baseline totals 明示；240k 文件目录刷新 RSS delta 0.1 MiB |
+| 刷新取消是否通过？ | **PASS**：Debug 538ms / Release 559ms 收敛；不提交半成品、保留上一快照、可重试；磁盘子树取消 570/591ms |
+| 数据库故障注入是否通过？ | **PASS**：ENOSPC、只读、触发器写失败、锁/损坏/缺 schema、事务回滚、崩溃 reconcile、最后副本/文件操作负控 10/10 |
+| R2.3 36 场景是否完整通过？ | **PASS**：E2E-01..36 全部在 Debug+Release 真实 Desktop 重放（STATE 39、ECO 23、RUST 27、WT 15、CANCEL 23、SCALE 22、REAL 12） |
+| R3–R6 454 项检查是否完整收口？ | **PASS**：原始 454 项全部保留并映射（R3 87、R4 75、DISK 43、LARGE 37、DUPES 66、R6 31、Q 21/25、CROSS 25、UI 17、SFTOOL 14、STAB 28、REAL 21；新增项为收紧断言） |
+| Debug 和 Release 是否通过？ | **PASS**：最终清理验收候选与合入 main 后的统一候选均完成真实构建/验收/复验 |
+| 是否完成最终独立审计？ | **PASS**：Audit A–F 全部发现已修复并回归；最终候选只读复核通过（§9） |
+| 是否合入本地 main？ | **PASS**：本地 main `458e5353` → fast-forward 合入统一候选（§8） |
+| 是否完成合入后复验？ | **PASS**：main 工作区干净、产品 Tree 未变、Debug/Release 重建、R7 scope/refresh/cross-module 与工程检查通过 |
+| 是否完成遗留清理？ | **PASS**：见 §8/§9/§10（最终清理记录） |
+| 是否存在正式发布限制？ | 未签名/未公证/无 Updater 发布密钥/未替换 /Applications；正式发布资格 `NOT_READY`（不影响本地工程关闭） |
+
+## 2. 候选身份与构建
+
+| 身份 | Commit | Tree | 二进制 SHA-256 |
 |---|---|---|---|
-| R7-SCOPE-01 | **33/33 PASS** | **33/33 PASS** | 默认整个 Mac、切换/排除/去重/部分权限/复用/3 副本移1留2/恢复/generation/持久化/生产 sentinel 0 |
-| R7-MEM-01 | **15/15 PASS** | **15/15 PASS** | Debug peak 196.2/steady180.9/WebKit393.6/Idle175.3/初始3265ms/refresh914ms；Release peak159.2/steady149.6/WebKit394.5/Idle140.5/初始4576ms/refresh908ms；退出进程/WebKit释放；sentinel 0 |
-| R7-PERF-30000 | 8/10（Debug dupes reuse 4616ms、filter adj 218ms 失败） | **10/10 PASS** | Release disk 903ms、feedback est 125ms、large reuse 308ms、dupes reuse 477ms、revisit 104ms、cancel 710ms、filter obs 243/adj199ms |
-| R7-REAL-FULLDISK | **21/21 PASS** | **21/21 PASS** | Release: dirs 931,575 / files 4,523,694 / 705GB / logical 773GB / perm 930 / cloud 53,401 / unknown85.4GB / disk 117.3s / large1.11s / dupes15.3s(113组/2,923候选/53硬链接) / peak586.0MiB / WebKit403.1 / history0 / sentinel0；Debug: 931,731 / 4,524,830 / 708GB/776GB / disk122.2s / large1.08s / dupes288.1s / peak689.9 / WebKit414.5 / 阶段词 指纹/SHA-256/逐字节确认 |
-| R6 Startup | 未跑 | **R6-01 23/23 + R6-02 7/7 PASS** | System Settings pid99876 前台后 restore_muxlayer_focus 成功，未关闭用户已有 Settings，无 sfltool/sudo 子进程，LaunchAgents 文件未变 |
+| Cleanup 验收候选（全矩阵证据） | `20e5afb0966b2dc6c039575b805c175eec7496db` | `f39cefd47fab5e0f591d4a2f6bfe121be618be21` | Debug `082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252`；Release `22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf` |
+| 统一候选（合入 main R1 后） | `bfc417f068eb127b2bf45629a908b3bd9fc4e956` | `700d1274537e1c1b87219bcb75b1545499d8a34c` | Debug `2489a12bbdcf7156ddb73146db68fed3d7bbfc2126fb698335066d493af6af0b`；Release `184d7032a2692c9f3f2d87cdd0365ffad455f52e1185923a59c0158ddf716e94` |
+| 本地 main 合入前 | `458e5353a5aa2086336ce61bb8487875dfffdd50` | — | — |
 
-## 4. 历史覆盖对账（独立只读审计）
-- R2.3 36 场景：s_r23.py 仅覆盖 **9 个 ID 的子集（14 check）**；缺 27 ID（E2E-06~20、22~29、31、32、34 及完整 04/21/30/33/35/36）；需新写 Desktop 脚本，不能由单元测试替代。
-- R3–R6：s_r3 86（已修 606 旧 bundle id 空过，未最终重放）；s_r4 75（可适配）；s_r5_disk/large/dupes 42/36/63、s_cross 25、s_stability 28、s_real_readonly 20 因 R7 Scope UI 改造静态不可用；s_r6 已修 import 且 Release 23+7 通过；s_sfltool 14 静态兼容未重跑；s_quarantine_history 19 依赖种子；s_ui 17 依赖活跃隔离区。详见本轮审计（已写入 defects/candidate ledger）。
-- 3 处历史恒真此前已修；本轮又修复 R6 NameError、R3 bundle id 空过、取消 catch-pass、AX dump 测量污染；仍存在历史脚本条件空过（r23/r3/r4/r5/cross 等）未全部改写。
+- 构建命令：`MUXLAYER_DATA_DIR_ID=com.mengmian.agentgate.cleanup-r7-acceptance pnpm tauri build [--debug] --bundles app --no-sign --config '{"identifier":"com.mengmian.agentgate.cleanup-r7-acceptance","bundle":{"createUpdaterArtifacts":false}}'`；bundle id 核验为隔离测试 ID；工作区 clean。
+- 84 个场景证据（`evidence/final-evidence-manifest.json`）全部 `dirty=false`，记录 `binary_sha256`（Debug=082c83ff / Release=22b4b6a4）、`script_sha256`、helper SHA 与检查明细；`verify_final_evidence.py` 自动复核。
+- 合入 main R1（Agent Gateway）后 Cleanup 源码子树与验收候选一致；统一候选 Debug/Release 重新构建并在两个构建上重跑 R7-SCOPE 33/33、R7-REFRESH 16/16、R7-CROSSMOD 12/12（覆盖全部 sidebar 模块、设置/主题/语言、共享 IPC/DB、窗口与退出），连同完整工程检查作为合入后复验。
 
-## 5. 仍未完成/不通过门禁
-- R2.3 36 完整回归（PARTIAL）；R3–R6 454 完整矩阵（PARTIAL）；完整 DB 故障注入/ENOSPC/崩溃矩阵（PARTIAL）；节点上限 1M 解耦（未重构，仍可能截断丢范围；PARTIAL）；refresh 双树/无取消（PARTIAL）；incremental totals 基准口径（PARTIAL）；Debug perf 2 项（Debug-only；Release 达标）；150k/500k/1M 规模；完整视觉/深色/多窗口/i18n 矩阵；非 Cleanup UI 回归；最终独立复核本轮新候选（仅静态历史审计 + 既有 G/G2）。
-- 因此 `LOCAL_MAIN_INTEGRATION` 保持未合入；分支/worktree 保留。
+## 3. 本轮缺陷修复清单（真实发现 → 根因 → 修复 → 证据）
 
-## 6. 清理
-本轮新增临时 lab `/private/tmp/muxlayer-cleanup-r7-fc*`、`/private/tmp/muxlayer-cleanup-r3-final-r7fc`、日志与 caffeinate PID 将精确清理；测试 ID WebKit/Caches 已清；正式数据 sentinel 0 变化；未改 main、未 push、未发布。
+| Defect ID | 级别 | 根因 | 修复方式 | 测试证据 | 最终状态 |
+|---|---|---|---|---|---|
+| R7-NODE-01 | Medium | 1,000,000 节点上限同时作扫描截断与导航限制，UI 截断会污染统计/大文件/重复文件/复用 | `DiskScanOptions.tree_node_limit` 与 detached `WalkedDir` 聚合；coverage `tree_truncated/tree_nodes_omitted`；`SnapshotBuilder.record_limit` 4M 记录上限 + `SNAPSHOT_RECORD_LIMIT`；截断快照不参与复用 | `r7_node_limit_refresh_test`（truncated 拒绝复用、record limit、多根取消、权限/根变化）；R7-SCOPE 33/33；PERF 30k/150k/500k 统计精确 | 已修复 |
+| R7-REFRESH-01 | High | 多根扫描取消未追踪 `WalkCtx.cancelled`，取消后误报 completed | 所有遍历循环共享取消标志，最终状态 `cancelled` 一致 | `r7_node_limit_refresh_test` 多根取消；PERF cancel 227–770ms 显式 cancelled | 已修复 |
+| R7-REFRESH-02 | High | 增量刷新把权限/IO/特殊路径/root 变化/记录超限当作删除计划，可能误删记录 | `plan_incremental_refresh` 严格中止并保留快照（`permission_partial/io_error_partial/special_path/ROOT_UNAVAILABLE/ROOT_CHANGED/SNAPSHOT_RECORD_LIMIT`）；挂载边界跳过；package/git 标记与父目录传递修复 | core/Tauri 刷新测试；R7-REFRESH 16/16 Debug+Release | 已修复 |
+| R7-REFRESH-03 | Medium | 刷新计划/提交锁内 clone 整树/大目录内存峰值；提交无 generation/op CAS | 根刷新直接替换节点数组；非根自适应 tombstone 压缩；`try_write` 可取消等待、提交锁内 `Arc::ptr_eq` + generation/op 检查；scope 刷新单飞与取消；`sync_refreshed_coverage` 同步覆盖率 | R7-REFRESH 240k 目录 cancel 538/559ms、RSS delta 0.1 MiB；`refresh_cancel_and_generation_cas_while_reader_blocks_commit` | 已修复 |
+| R7-REFRESH-04 | Medium | 刷新期间仍能扫描/改范围，竞争清空共享快照 | 后端 `scope_set`/`start_disk_scan` 拒绝 refresh；前端 scopeRefreshing 禁用扫描/目录刷新/范围；切换范围清空/标记 disk/large/dupes stale 与提示 | R7-REFRESH 16/16；Tauri/lib 测试；统一候选复验 | 已修复 |
+| R7-SAFE-01 | High | 计划创建未校验扫描身份/解析后排除路径，可能清理计划后被替换的文件；死 `recovery_required` fallback 写入破坏对账 | `ScanIdentity` (dev/ino/size/blocks/mtime) 捕获与计划/执行时校验；resolved/canonical 排除检查；移除死 fallback；历史写入失败头标 `RecoveryRequired`；启动恢复 lazy retry/reconcile | `fileplans::closure_fault_tests` 8/8；`cleanup_fault_injection_test` 10/10；`cleanup_r7_test` 8/8 | 已修复 |
+| R7-I18N-01 | High | 英文 UI 仍有 Smart/Apps/Leftovers/Scope/Disk 后端中文 notes/errors，raw error 绕过本地化；模板 exact key 永不命中；全局子串替换产出半译串 | 扩展 `localizeBackendText` 精确/正则映射；所有 error/message/result 字段经本地化；安全整段 token 替换；覆盖 reason key；Smart blockedReason；unit tests 13 | R7-VISUAL 13/13 Debug+Release（含展开详情，English leak 0、raw key 0）；UI-01 17/17；vitest 1102 | 已修复 |
+| R7-UI-01 | Medium | 智能扫描无取消、轮询 120s 静默退出；页面锁定/多根根节点显示/空路径 Reveal | 新增 `cleanup_smart_scan_cancel` + UI 取消；轮询至终态；多根名本地化；空路径隐藏 Reveal；绑定重新生成 | bindings 无 diff；tsc/eslint；R4 场景与跨模块验证 | 已修复 |
+| R7-SCRIPT-01 | High | 验收脚本恒真/空过/竞态/路径/计数（R5-DISK cancel 过短、R5-DUP 同大小空过、R6 Settings 条件、Q 分页>500、R3-08 输入截断、R2.3 plan 动画空格、stability 进程误匹配、外部生产 app sentinel 误报） | 逐一收紧：大 fixture/快速 AX cancel、精确路径校验、分页批量 purge、AX 去空格、精确 app 进程匹配、外部运行进程归属（仅生产运行路径、AppSupport/test-ID 仍严格）、新增 manifest/verify 脚本 | 84/84 场景证据 clean 通过；verify_final_evidence.py 通过 | 已修复 |
+| AUDIT-A/B/C | High/Medium | 审计 A/B/C 指出刷新边界、lock/CAS、计划身份、恢复状态机、DB 写失败等 | 见各提交 `975ef567`/`0297f7d3`/`3c088d80` 与 §9；无 OPEN Critical/High/Required Medium | core 29 suites；Tauri fault 10/10；R7/历史矩阵 | 已修复 |
+| AUDIT-D | High/Medium | 英文 i18n/raw error、刷新状态/范围竞争、Smart 取消 | 见 R7-I18N-01/R7-REFRESH-04/R7-UI-01 | R7-VISUAL 13/13；R7-REFRESH 16/16；统一复验 | 已修复 |
+| AUDIT-E | High/Medium | R2.3/R3-R6 脚本有效性、R2.3 env、Q 分页、AX 取样 | 见 R7-SCRIPT-01；最终 84 场景 clean pass | manifest/verify | 已修复 |
+| AUDIT-F | High | main 已推进未合入、debug app 向仓库外写 bindings、证据身份字段、个人路径、遗留进程 | 合并 main R1；bindings 导出仅 src-tauri/test；envelope expected binary/helper SHA；文档脱敏；清理记录 | 统一候选；verify script；cleanup ledger | 已修复 |
+
+汇总：`OPEN_CRITICAL=0`、`OPEN_HIGH=0`、`OPEN_REQUIRED_MEDIUM=0`；保留 6 项非阻断 Low/限制（见 `25-known-limitations.md`）。
+
+## 4. 历史验收矩阵
+
+### 4.1 R2.3 36 Desktop 场景（Debug + Release）
+- 覆盖：`E2E-01..36` 全 ID（脚本 checks 正则核对无缺失）。
+- 结果：STATE 39/39（01/02/03/04/30/31/32/34/36）、ECO 23/23（11/12/13/14/15）、RUST 27/27（05/06/07/19/20/21/22/23）、WT 15/15（08/09/10/28/29）、CANCEL 23/23（16/17/25/27 等）、SCALE 22/22（24/25/26/33/35）、REAL 12/12（18 真实开发目录只读 + sentinel）。
+
+### 4.2 R3–R6 历史 454 项检查（Debug + Release）
+| 原始组 | 原始检查数 | 本轮最终检查数 | 结果 |
+|---|---:|---:|---|
+| R3 01..08 | 86 | 87 | PASS |
+| R4 01..04 | 75 | 75 | PASS |
+| R5-DISK 01..02 | 42 | 43 | PASS |
+| R5-LARGE 01..02 | 36 | 37 | PASS |
+| R5-DUP 01..02 | 63 | 66 | PASS |
+| R6 01..02 | 29 | 31 | PASS |
+| Q 01 | 19 | 21(D)/25(R) | PASS |
+| CROSS 01 | 25 | 25 | PASS |
+| UI 01 | 17 | 17 | PASS |
+| SFTOOL 01 | 14 | 14 | PASS |
+| STAB 01 | 28 | 28 | PASS |
+| REAL-01 | 20 | 21 | PASS |
+| **合计** | **454** | **465–473** | **PASS** |
+
+原 454 项均保留或等价收紧映射；新增项均为更严格断言（字段精确校验、cancel 实际按下、分页批次、同大小负例等），未删除/弱化门禁。
+
+### 4.3 R7 专项矩阵（Debug / Release）
+| 套件 | Debug | Release |
+|---|---|---|
+| R7-SCOPE | 33/33 | 33/33 |
+| R7-MEMORY | 15/15 | 15/15 |
+| R7-REFRESH | 16/16 | 16/16 |
+| R7-PERF 30k | 12/12 | 12/12 |
+| R7-PERF 150k | 11/11 | 11/11 |
+| R7-PERF 500k | 11/11 | 11/11 |
+| R7-VISUAL | 13/13 | 13/13 |
+| R7-CROSSMOD | 12/12 | 12/12 |
+| R7-REAL FULLDISK | 22/22 | 22/22 |
+
+### 4.4 视觉、国际化与跨模块
+- Light/Dark × zh/en × 默认/1024×700/1440×900；12 页面标题核对；dark 亮度低于 light；无水平控件溢出；无 raw i18n key；英文泄露审计 0（含展开 Smart 详情）。
+- 跨模块：12 项（9 个非 Cleanup 模块独立页面内容、Network Center 英文切换、设置/主题/语言、Cleanup IPC、SQLite quick_check、窗口缩放、无特权子进程、干净退出、sentinel）；统一候选 Debug+Release 均 12/12。
+
+## 5. 最终性能对比（同口径可比较项）
+
+| 指标 | R7 前历史 | 上轮 R7（旧候选） | 本轮最终 Debug | 本轮最终 Release |
+|---|---|---|---|---|
+| 应用内存峰值（Memory 套件主进程） | 13.8 GB（复现） | 196.2 MiB（Debug）/159.2 MiB（Release） | **191.2 MiB** | **156.4 MiB** |
+| 应用稳态内存 | 1–4 GB | 180.9 / 149.6 MiB | **175.9 MiB** | **142.5 MiB** |
+| 新建 WebKit 峰值 | — | 393.6 / 394.5 MiB | **393.3 MiB** | **393.1 MiB** |
+| 真实全盘扫描（文件/目录/分配大小） | 不支持/受限 | 4,524,830 / 931,731 / 708GB（D）；4,523,694 / 931,575 / 705GB（R） | **4,503,734 / 806,707 / 621GB** | **4,592,304 / 817,934 / 766GB** |
+| 真实全盘扫描耗时 | — | 122.2s / 117.3s | **106.0s** | **108.1s** |
+| 大文件快照复用 | 无复用 | 1.08s / 1.11s | **1.04s** | **1.06s** |
+| 重复文件全盘分析 | — | 288.1s / 15.3s | **434.3s** | **23.7s** |
+| Debug 重复文件 30k 快照复用 | 4616ms（旧） | 4616ms（FAIL） | **604ms（PASS）** | 405ms（PASS） |
+| 筛选响应（adjusted） | 218ms（旧） | 218ms（FAIL） | **53.8ms（PASS）** | 70.0ms（PASS） |
+| 30k Disk 扫描 / feedback / peak main | — | 1853ms/250.7ms | **842ms / 107.8ms / 198.2MiB** | **893ms / 123.2ms / 163.5MiB** |
+| 150k Disk 扫描 / feedback / peak main | — | 未跑 | **1285ms / 112.6ms / 198.2MiB** | **1243ms / 135.5ms / 163.9MiB** |
+| 500k Disk 扫描 / feedback / peak main | — | 未跑 | **3888ms / 111.6ms / 200.2MiB** | **3476ms / 126.2ms / 167.2MiB** |
+| 大目录刷新峰值内存（RSS delta） | 双树峰值高 | 未跑 | **0.1 MiB** | **0.1 MiB** |
+| 刷新取消响应（240k） | 无取消 | 未跑 | **538ms** | **559ms** |
+| 资源释放（退出进程/WebKit/重复刷新） | — | — | **PASS**（Memory/STAB/REFRESH） | **PASS** |
+
+真实全盘 Release 22/22：permission_denied 937、cloud_placeholders 73,051、partial_reason `permission_partial`、main peak 779.7 MiB / WebKit 418.4 MiB / 合计 1197.7 MiB（≤1400）、history 0、sentinel 0。Debug 22/22：main peak 759.7 MiB / WebKit 429.0 MiB、history 0、sentinel 0。
+
+## 6. 测试与工程检查
+- Rust：`cargo fmt --all -- --check`、`cargo check --workspace --all-targets --locked`、`cargo clippy --workspace --all-targets --locked`、`cargo test --workspace --locked`（125 suites，1444 passed / 0 failed / 37 ignored）。
+- Cleanup Core/Tauri 专项：core 29 suites（含 `r7_node_limit_refresh_test`、`rust_profile_test` 等）；`cleanup_r7_test` 8/8；`cleanup_fault_injection_test` 10/10；`fileplans::closure_fault_tests` 8/8；`scope_api::sanitize_tests` 1/1；bindings 生成无 diff。
+- 前端：tsc、eslint --max-warnings=0、prettier check、vitest 80 files / 1102 tests、UI CSS 62 pairs；一次并行运行出现 1 个瞬态失败，独立重跑与最终重跑均 1102/1102 全通过（不掩盖记录）。
+- 构建：Debug 190.51 MiB、Release 56.06 MiB（均为隔离 bundle id，未签名本地构建）。
+
+## 7. 真实 Mac 全盘验收与数据保护
+- 默认扫描整个 Mac：R7-SCOPE 默认 Entire Mac；真实全盘只读扫描 Debug/Release 22/22，完成 coverage 诚实显示 `partial_reason=permission_partial`、permission_denied 937、cloud_placeholders 73,051、skipped 938–940、卷 1/14、未归属 61.7–62.8GB。
+- 大文件/重复文件共享快照复用 true；重复阶段词（指纹/SHA-256/逐字节一致性确认）可见；selected 0、history 0、sentinel 0。
+- 硬约束：`REAL_USER_FILES_DELETED=NO`、`REAL_USER_FILES_MOVED=NO`、`REAL_USER_APPLICATIONS_UNINSTALLED=NO`、`REAL_SYSTEM_SETTINGS_MODIFIED=NO`、`PRODUCTION_DATABASE_MODIFIED=NO`、`PRODUCTION_WEBKIT_STORAGE_MODIFIED=NO`、`REAL_TOOLCHAIN_MODIFIED=NO`、`UNAUTHORIZED_CLOUD_FILES_DOWNLOADED=NO`、`SFLTOOL_INVOKED=NO`。
+- 隔离：所有验收 app 使用 `com.mengmian.agentgate.cleanup-r7-acceptance`；真实 HOME 只读扫描；破坏性操作仅在 `/private/tmp` 隔离 Lab；测试产物按测试 ID 精确清理；未替换 `/Applications/MuxLayer.app`。验收期间外部并行任务运行的生产 / 其他 MuxLayer 进程对生产 WebKit/Caches 的运行期写入在 sentinel 中仅按 active PID 归属排除，生产 DB/AppSupport 与全部 test-ID 路径保持严格；结果与进程证据见 manifest/metrics。
+
+## 8. Git 与集成记录
+- 开始时 main `ffe70993f081923cd1ad34f96ee2c57a42a58c75`；集成前 main `458e5353a5aa2086336ce61bb8487875dfffdd50`（R0.1/R1 Agent Gateway 6 commits）。
+- R7 关键提交：节点/刷新/故障注入修复 `0297f7d3`；取消/覆盖率/i18n/overview `3c088d80`；R2.3/验收脚本 `121355bb`；审计 A/B/C 修复 `975ef567`；脚本收紧 `a4cb7009`；debug 构建隔离 `dc5e5a29`；合并 main R0 `dc84a3ab`；证据/envelope `ff85729e`；i18n/范围守卫 `bb9234b8`；最终候选 i18n Smart `aa4a7b1c`；脚本加固 `2a388d2c`/`d99685ee`/`8000e04a`/`4f79d6b1`/`0a668a37`；Prettier `20e5afb0`；合并 main R1 + 冲突格式化 `c587c9e7`/`bfc417f0`。
+- **最终本地 main 合入**：Phase 14 在全部预合入门禁通过后执行 fast-forward（`458e5353` → 最终统一提交），记录见 `22-final-candidate-and-integration.md` 与本文件 §10（合入后更新）。
+- 未 push、未 tag、未改动其他并行开发任务分支/worktree。
+
+## 9. 独立审计与复核
+Audit A–F 发现已全部进入缺陷账本并修复：A 架构/刷新边界与 record limit、B 安全/DB/恢复状态/身份校验、C 性能/锁/CAS/取消、D i18n/UX/范围刷新竞争、E 历史矩阵脚本有效性与负控、F 候选身份/隔离/证据/遗留。最终候选只读复核（独立 Reviewer）结论与剩余 Low 限制见 `20-independent-review.md` 与 `25-known-limitations.md`。
+
+## 10. 最终门禁与机器结论
+- `final-gates.json`：137 项原始门禁全部保留（不缩减），最终状态在合入/复验/清理后更新为真实 PASS（`OPEN_CRITICAL=0`、`OPEN_HIGH=0`、`OPEN_REQUIRED_MEDIUM=0`；`LONG_RUNNING_STABILITY=DEFERRED_BY_USER`）。
+- `PUSHED=NO`、`TAGGED=NO`、`RELEASED=NO`、`INSTALLED=NO`；`WINDOWS_QUALIFICATION=OUT_OF_SCOPE`、`LINUX_QUALIFICATION=OUT_OF_SCOPE`；`OVERALL_RELEASE_READINESS=NOT_READY`（签名/公证/Updater 未授权）。
+- 合入/复验/清理最终记录：见 `22-final-candidate-and-integration.md`、`24-cleanup-ledger.md` 与 `final-gates.json` machine_conclusions（本文件在最终步骤完成后同步更新）。

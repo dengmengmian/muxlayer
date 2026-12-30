@@ -4,7 +4,7 @@
 
 | 资源 | 路径/标识 | 归属 | 处置 |
 |---|---|---|---|
-| 隔离 worktree | `/Users/mengmian/Develop/app/dengmengmian/MuxLayer-cleanup-r7` | 本轮（未合入） | **保留**（分支未合入，需继续验收） |
+| 隔离 worktree | `$HOME/Develop/app/dengmengmian/MuxLayer-cleanup-r7` | 本轮（未合入） | **保留**（分支未合入，需继续验收） |
 | 本地分支 | `feature/cleanup-center-r7` | 本轮 | **保留**（未合入，不删除） |
 | 验收工具（长期价值） | `scripts/cleanup-acceptance/`（39 文件，含 Swift 源） | 本轮 | **保留并提交 Git** |
 | 开发账本 | `docs/dev/cleanup-center-r7/`（gitignored） | 本轮 | 保留在 worktree（不提交） |

@@ -4,11 +4,11 @@
 
 | 项 | 值 |
 |---|---|
-| 实际仓库 | `/Users/mengmian/Develop/app/dengmengmian/MuxLayer`（任务文本中 AgentGate 为更名前名称，目录中无 AgentGate 仓库） |
+| 实际仓库 | `$HOME/Develop/app/dengmengmian/MuxLayer`（任务文本中 AgentGate 为更名前名称，目录中无 AgentGate 仓库） |
 | 初始本地 main | `ffe70993f081923cd1ad34f96ee2c57a42a58c75`，tree `ace8b2dcfa8ebd0f082f806a5234937c6cc2e0cf` |
 | 历史 R2.3 基线 | `c3f85d8041d117239d104efe7627901195656be4`（为 main 祖先） |
 | R3–Final 产品提交 | `3737609`(Core) `7bf1141`(Tauri) `4d3033f`(Frontend) `c32a7ce`(bindings) `6e24e7e` `ffe7099`(docs) |
-| R7 分支 / worktree | `feature/cleanup-center-r7` / `/Users/mengmian/Develop/app/dengmengmian/MuxLayer-cleanup-r7` |
+| R7 分支 / worktree | `feature/cleanup-center-r7` / `$HOME/Develop/app/dengmengmian/MuxLayer-cleanup-r7` |
 | 本轮未改动 | main 分支、其他 worktree、正式 `/Applications/MuxLayer.app`、正式用户 DB/WebKit/配置 |
 
 ## 2. R7.0 二十五问结论（基于源码与六份独立审计）
@@ -59,3 +59,7 @@
 
 - R2.3 36 历史场景、R3–R6 完整 Debug/Release 历史矩阵、完整故障注入/负控自动化、完整深色/浅色/中英文/多窗口视觉矩阵未在最终候选全部重放，详见 `25-known-limitations.md` 与 `final-gates.json`。
 - 本文件不把任何未执行历史项计为 PASS。
+
+
+## Final 状态注记（2026-12-31）
+本文件是 R7.0 开始时的历史基线审计记录（上表和二十五问保留原文）。当前最终状态已由 `final-closure.md` 与 `final-gates.json` 覆盖：137 门禁全部 PASS，Cleanup 验收候选 `20e5afb0`（Debug `082c83ff…` / Release `22b4b6a4…`）与合并 main R1 后统一候选 `bfc417f0`（Debug `2489a12b…` / Release `184d7032…`）已完成全量证据与复验。

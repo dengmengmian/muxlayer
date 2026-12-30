@@ -35,3 +35,7 @@
 ## 6. 真实 Mac 全盘实测（R7.8）
 
 - 见 `15-real-mac-full-disk.md`。旧 250k 节点上限在真实 `/` 触发 `node_limit_truncated`；已提高到 1,000,000 并分离文件计数，仍需以最终构建实测确认。普通权限下存在真实不可访问目录（归类展示）、云占位文件被跳过、卷列表 1 个启动卷可扫描 / 14 个挂载项发现。
+
+
+## Final 补记
+真实全盘只读 22/22 Debug+Release：默认 EntireMac、permission_denied 937、cloud_placeholders 73,051、skipped 938/940、卷 1/14、未归属 61.7–62.8 GB、partial_reason=permission_partial；数据保护 sentinel 0 变化。详见 `15-real-mac-full-disk.md`。

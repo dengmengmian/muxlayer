@@ -29,3 +29,7 @@
 - `src-tauri/tests/cleanup_r7_test.rs` 4/4：生产测试路径清洗（dev_roots/app_extra_dirs/scan_scope_json/rules）、scope 默认/删除目录清洗/保留有效自定义、特殊路径计划拒绝+保护 schema 缺失中止、reconcile 状态矩阵与只读 DB 错误传播。
 - 隔离真实操作（pre-final Debug R7-SCOPE）：3 副本组仅移 1 份、alive=2、保留副本仍在、DB 状态 quarantined→restored、原文件恢复、fixture 树 hash 不变。
 - **未全量重放**：完整故障注入矩阵（DB 初始/journal/最终写失败、DB 锁、只读、空间不足、原目录/隔离区替换、重复恢复等）与多级负控自动化尚未在最终候选逐项执行，故 `FAULT_INJECTION` 等门禁保持 PARTIAL，不宣称已全量验证。
+
+
+## Final 补记
+SQLite/文件系统故障注入 10/10、`closure_fault_tests` 8/8、`cleanup_r7_test` 8/8；R2.3 RUST/NEG 场景与 R5/R6/Q 回归全部 PASS；非 UTF-8、最后有效副本、恢复冲突/崩溃恢复负控通过。详见 `final-closure.md` §3/§6 与 `final-evidence-manifest.json`。

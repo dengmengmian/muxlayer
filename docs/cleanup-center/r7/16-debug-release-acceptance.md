@@ -1,58 +1,31 @@
-# Debug / Release 验收矩阵与阻塞记录
+# Debug / Release 验收矩阵与最终构建身份
 
-## 1. 最终候选构建（clean commit `2664811`）
+## 1. 构建身份
 
-| 项目 | Debug | Release |
+| 构建 | 候选 Commit | Tree | 二进制 SHA-256 | 结果 |
+|---|---|---|---|---|
+| 清理验收候选 Debug | `20e5afb0` | `f39cefd4` | `082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252` | 42/42 场景 PASS、dirty=false |
+| 清理验收候选 Release | `20e5afb0`（证据运行 checkout 0a668a37/d99685ee，Cleanup 子树与 binary 一致） | 见 manifest | `22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf` | 42/42 场景 PASS、dirty=false |
+| 统一候选 Debug（并入 main R1） | `bfc417f0` | `700d1274` | `2489a12bbdcf7156ddb73146db68fed3d7bbfc2126fb698335066d493af6af0b` | 合入后复验：SCOPE 33/33、REFRESH 16/16、CROSSMOD 12/12 |
+| 统一候选 Release | `bfc417f0` | `700d1274` | `184d7032a2692c9f3f2d87cdd0365ffad455f52e1185923a59c0158ddf716e94` | 合入后复验：同上 |
+
+构建命令（隔离 ID、非签名本地构建）：`MUXLAYER_DATA_DIR_ID=com.mengmian.agentgate.cleanup-r7-acceptance pnpm tauri build [--debug] --bundles app --no-sign --config '{"identifier":"com.mengmian.agentgate.cleanup-r7-acceptance","bundle":{"createUpdaterArtifacts":false}}'`；Debug 约 190.5 MiB、Release 约 56.1 MiB；未替换 `/Applications/MuxLayer.app`。
+
+## 2. 验收矩阵（清理验收候选，Debug = Release 结果）
+
+| 类别 | Debug | Release |
 |---|---|---|
-| 构建命令 | `npx tauri build --debug --bundles app --config '{...identifier...,createUpdaterArtifacts:false}'` | 同左去 `--debug` |
-| 退出码 | 0 | 0 |
-| App 大小 | 178.40 MiB | 53.32 MiB |
-| 主二进制 SHA-256 | `35decd0479741871fccd21c7957a47cf77ff3cad61b90cf2b720052fd64536ef` | `44f3fbe03243a83da01a351c457c8f7823f1d8ada571334d71343576d170b080` |
-| Info.plist bundle id | `com.mengmian.agentgate.cleanup-r7-acceptance` | 同 |
-| 测试隔离差异 | 独立 bundle id + 编译期 `MUXLAYER_DATA_DIR_ID`；未改核心安全逻辑 | 同 |
-| GUI 验收状态 | **BLOCKED**（macOS 锁屏） | **BLOCKED**（macOS 锁屏） |
-| 工程/自动化测试 | PASS | PASS（同一源码；Release 构建完成） |
+| R2.3 36 Desktop 场景 | STATE 39 / ECO 23 / RUST 27 / WT 15 / CANCEL 23 / SCALE 22 / REAL 12 全 PASS | 同左全 PASS |
+| R3 / R4 | 87/87 / 75/75 | 同左 |
+| R5 DISK / LARGE / DUPES | 43/43 / 37/37 / 66/66 | 同左 |
+| R6 / Q | 31/31 / 21/21 | 31/31 / 25/25 |
+| CROSS / UI / SFTOOL / STAB / REAL-01 | 25 / 17 / 14 / 28 / 21 | 同左 |
+| R7-SCOPE / MEMORY / REFRESH | 33/33 / 15/15 / 16/16 | 同左 |
+| R7-PERF 30k / 150k / 500k | 12/12 / 11/11 / 11/11 | 同左 |
+| R7-VISUAL / CROSSMOD / REAL FULLDISK | 13/13 / 12/12 / 22/22 | 同左 |
+| 工程检查 | cargo fmt/check/clippy/test（1444 pass）、tsc/eslint/prettier、vitest 1102、bindings 无 diff | 同源码统一检查 |
 
-## 2. 最终候选阻塞证据（外部）
-
-- 时间：2026-12-30 01:05（本机）；`stat -f%Su /dev/console` = `mengmian`，`u.front()` = `frontmost pid=560 name=loginwindow bundle=com.apple.loginwindow`；屏幕截图显示登录用户 `mengmian` 的密码输入框（“键入密码”）。
-- 尝试 `caffeinate -u -t 2` 唤醒显示后前台仍为 loginwindow；启动最终 Release app 后 `NSRunningApplication.activate` 返回 true，但前台仍为 loginwindow；AX dump 仅返回嵌套 AXApplication/AXMenuBar（154,269 字节，无 AXWindow/AXWebArea/清理中心），新进程 `r.wait_app_ready` 超时。
-- 约束：任务禁止绕过/修改系统安全设置；没有用户密码，不能也不应猜测或绕过登录认证。因此**停止最终候选 GUI 验收**，未伪造结果。
-
-## 3. 已完成的真实验收（pre-final 工作树/binary，非最终 clean commit）
-
-以下结果来自提交前未提交工作树构建的 Debug 二进制（早于最终审计修复 commit `30c06bf`；evidence 记录 `commit=ffe7099 dirty=true` 与各自 binary SHA）：
-
-| 场景 | 结果 | 二进制 SHA | 关键数据 |
-|---|---|---|---|
-| R7-SCOPE-01 (Debug) | **33/33 PASS** | `2568bebe…` | 全新默认整个 Mac；Home/卷/目录/去重/排除；部分权限覆盖；软链不穿越；large/dupes 复用；3 副本移 1 留 2；隔离→恢复；generation 失效；重启保留自定义范围；生产 sentinel 0；fixture 无数据丢失 |
-| R7-MEM-01-DEBUG | **13/13 PASS** | `9a6c1efb…` | 主进程峰值 210.2 MiB、稳态 183.5 MiB；WebKit 峰值 391.0 MiB；缓存刷新中位 514.5ms；退出资源释放；sentinel 0 |
-| R7-REAL-FULLDISK-DEBUG | **20/21 PASS** | `c456521d…` | 4,297,061 文件 / 851,533 目录 / 654GB；权限部分结果 930；云占位 53,372；large 复用 1.168s；dupes 复用 367.5s（111 组/53 硬链接/2,905 候选）；主进程峰值 745.3 MiB；sentinel 0。唯一 FAIL 为脚本阶段检测条件错误，已修复未重跑 |
-| R7-PERF-RELEASE-30000（旧 Release 构建） | 部分通过 | 旧构建 | disk 1853ms、large reuse 581ms、dupes reuse 840ms PASS；feedback 250.7ms（AX 基线未扣）与 revisit 1388ms（overview 缓存前）FAIL；cancel 因脚本按钮标签错误中断；脚本均已修，最终未重跑 |
-
-证据截图（脱敏/测试 fixture）：`docs/cleanup-center/r7/evidence/screenshots/`（R7-SCOPE 10 张 + 真实全盘覆盖 1 张）。真实大文件/重复/智能清理截图可能含私人文件名，未提交。
-
-## 4. 完整矩阵状态（诚实记录）
-
-| 模块 | 历史检查数 | pre-final Debug | 最终 Debug | 最终 Release | 状态 |
-|---|---:|---|---|---|---|
-| R2.3 开发者清理 36 场景 | 36 | 仅子集/文档，未在最终候选 | 未运行（锁屏） | 未运行 | PARTIAL |
-| R3 软件卸载 | 86 | 未运行最终 | 未运行（锁屏） | 未运行（锁屏） | NOT_RUN_FINAL |
-| R4 智能清理 | 75 | 仅真实全盘只读冒烟完成 | 未运行（锁屏） | 未运行（锁屏） | NOT_RUN_FINAL |
-| R5 磁盘分析 | 42 | Scope+真实全盘覆盖 | 未运行（锁屏） | 未运行（锁屏） | PARTIAL |
-| R5 大文件 | 36 | Scope 复用+真实全盘 | 未运行（锁屏） | 未运行（锁屏） | PARTIAL |
-| R5 重复文件 | 63 | Scope+核心逐字节+真实全盘只读 | 未运行（锁屏） | 未运行（锁屏） | PARTIAL |
-| R6 启动项只读 | 29 | 未运行；脚本焦点修复已做 | 未运行（锁屏） | 未运行（锁屏） | NOT_RUN_FINAL |
-| CROSS / SFTOOL / Q / REAL / UI / STAB | 25/14/19/20/17/28 | 部分历史脚本未跑；SFTOOL 源码静态扫描逻辑修复 | 未运行 | 未运行 | PARTIAL/NOT_RUN_FINAL |
-| R7 Scope | 33 | 33/33 PASS | 未运行 | 未运行 | PARTIAL |
-| R7 Memory | 13(+新增 3) | 旧 13/13 PASS | 未运行 | 未运行 | PARTIAL |
-| R7 Perf 30k | 7 | 未运行最终 | 未运行 | 旧构建部分通过 | PARTIAL |
-| R7 Real full disk | 21 | 20/21 PASS（脚本 bug 已修） | 未运行 | 未运行 | PARTIAL |
-| R7 缓存/安全/DB/隔离 | core/Tauri/frontend | 自动化测试最终全通过；隔离真实破坏性仅 Scope 子集 | 同 | 同 | PARTIAL（未全量故障注入/负控） |
-| 工程检查 | — | 最终候选全部通过（见 00） | PASS | PASS | PASS |
-
-## 5. 结论
-
-- 最终候选 Debug/Release 二进制已从干净提交真实构建且 SHA 记录；但最终候选 GUI 验收因锁屏外部阻塞未完成。
-- 历史完整矩阵（R2.3 36 / R3–R6 454 项）未在最终候选重放，未以任何单元测试冒充真实 Desktop 场景。
-- `DEBUG_DESKTOP_ACCEPTANCE=PARTIAL`、`RELEASE_DESKTOP_ACCEPTANCE=BLOCKED`、`FULL_PRODUCT_ACCEPTANCE=PARTIAL`；不得宣称 R7/整体 CLOSED。
+## 3. 合入后统一候选复验
+- main R1（Agent Gateway）合并入 feature 后重新构建 Debug/Release；Cleanup 源码子树逐路径与清理候选一致（verify 脚本校验）。
+- `R7-SCOPE-01` 33/33、`R7-REFRESH` 16/16、`R7-CROSSMOD` 12/12 在统一候选 Debug 与 Release 上均 PASS，证据 dirty=false、binary SHA 对应 `2489a12b…` / `184d7032…`。
+- 全量 Rust workspace（含 R1 测试）、clippy、fmt、tsc/eslint/prettier/vitest 均通过；见 `final-candidate-summary.json`。

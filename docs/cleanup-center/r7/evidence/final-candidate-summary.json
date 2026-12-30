@@ -1,54 +1,220 @@
 {
-  "candidate_product_commit": "f536f7046307dc3e65d6f095449fcd94eca6f42c",
-  "candidate_product_tree": "1f74f7c9cb8c689e97eeb6a5b3ee175c178f3180",
-  "debug_sha256": "1f330a9f9518badec2717765a3319c49c6f60f95db5c355c41524c52b0a081d9",
-  "release_sha256": "7cea64dd07b906b9b186c7701dc61261c8222f568174374bdadb0dc8b7e0372a",
-  "scope_debug": "33/33 PASS",
-  "scope_release": "33/33 PASS",
-  "memory_debug": "15/15 PASS peak196.2 steady180.9 webkit393.6 idle175.3 apps3265ms refresh914ms",
-  "memory_release": "15/15 PASS peak159.2 steady149.6 webkit394.5 idle140.5 apps4576ms refresh908ms",
-  "perf_debug": "8/10 (dupes_reuse 4616ms fail, filter_adj 218ms fail)",
-  "perf_release": "10/10 PASS disk903ms feedback125ms large308ms dupes477ms revisit104ms cancel710ms filter243/adjusted199ms",
-  "real_release": {
-    "pass": "21/21",
-    "dirs": 931575,
-    "files": 4523694,
-    "allocated": "705 GB",
-    "logical": "773 GB",
-    "permission_denied": 930,
-    "cloud_placeholders": 53401,
-    "unknown": "85.4 GB",
-    "disk_ms": 117310.5,
-    "large_ms": 1109.6,
-    "dupes_ms": 15347.0,
-    "groups": 113,
-    "candidates": 2923,
-    "hardlinks": 53,
-    "peak_mib": 586.0,
-    "webkit_peak_mib": 403.1,
-    "history": 0,
-    "sentinel_changes": 0
+  "generated_at": "2026-12-31T06:18:34+08:00",
+  "cleanup_acceptance_candidate": {
+    "commit": "20e5afb0966b2dc6c039575b805c175eec7496db",
+    "tree": "f39cefd47fab5e0f591d4a2f6bfe121be618be21",
+    "debug_sha256": "082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252",
+    "release_sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf"
   },
-  "real_debug": {
-    "pass": "21/21",
-    "dirs": 931731,
-    "files": 4524830,
-    "allocated": "708 GB",
-    "logical": "776 GB",
-    "permission_denied": 930,
-    "cloud_placeholders": 53401,
-    "disk_ms": 122248.4,
-    "large_ms": 1078.1,
-    "dupes_ms": 288125.0,
-    "peak_mib": 689.9,
-    "webkit_peak_mib": 414.5,
-    "history": 0,
-    "sentinel_changes": 0
+  "unified_candidate": {
+    "commit": "bfc417f068eb127b2bf45629a908b3bd9fc4e956",
+    "tree": "700d1274537e1c1b87219bcb75b1545499d8a34c",
+    "debug_sha256": "2489a12bbdcf7156ddb73146db68fed3d7bbfc2126fb698335066d493af6af0b",
+    "release_sha256": "184d7032a2692c9f3f2d87cdd0365ffad455f52e1185923a59c0158ddf716e94",
+    "change_vs_cleanup_candidate": "merged local main 458e5353 (R0.1/R1 Agent Gateway); Cleanup source subtree unchanged; unified post-merge R7-SCOPE 33/33 + REFRESH 16/16 + CROSSMOD 12/12 on Debug+Release"
   },
-  "r6_release": {
-    "r6_01": "23/23 PASS",
-    "r6_02": "7/7 PASS",
-    "focus_restored": true,
-    "user_settings_pid_preserved": 99876
+  "scenario_evidence": "84 scenarios PASS, dirty=false; see final-evidence-manifest.json (84/84) and final-metrics.json",
+  "r7_suites": {
+    "debug": {
+      "scope": "33/33",
+      "memory": "15/15",
+      "refresh": "16/16",
+      "perf_30k": "12/12",
+      "perf_150k": "11/11",
+      "perf_500k": "11/11",
+      "visual": "13/13",
+      "crossmod": "12/12",
+      "real": "22/22"
+    },
+    "release": {
+      "scope": "33/33",
+      "memory": "15/15",
+      "refresh": "16/16",
+      "perf_30k": "12/12",
+      "perf_150k": "11/11",
+      "perf_500k": "11/11",
+      "visual": "13/13",
+      "crossmod": "12/12",
+      "real": "22/22"
+    }
+  },
+  "r2_3": {
+    "state": "39/39",
+    "eco": "23/23",
+    "rust": "27/27",
+    "wt": "15/15",
+    "cancel": "23/23",
+    "scale": "22/22",
+    "real": "12/12",
+    "scenarios_covered": "E2E-01..36"
+  },
+  "r3_r6": {
+    "R3": "87/87",
+    "R4": "75/75",
+    "R5_DISK": "43/43",
+    "R5_LARGE": "37/37",
+    "R5_DUPES": "66/66",
+    "R6": "31/31",
+    "Q_debug": "21/21",
+    "Q_release": "25/25",
+    "CROSS": "25/25",
+    "UI": "17/17",
+    "SFTOOL": "14/14",
+    "STAB": "28/28",
+    "REAL_READONLY": "21/21"
+  },
+  "real_mac": {
+    "debug": {
+      "files": 4503734,
+      "dirs": 806707,
+      "allocated": "621 GB",
+      "logical": "693 GB",
+      "permission_denied": 937,
+      "cloud_placeholders": 73051,
+      "disk_ms": 106011.1,
+      "large_ms": 1037.6,
+      "dupes_ms": 434302.7,
+      "main_peak_mib": 759.7,
+      "webkit_peak_mib": 429.0,
+      "history": 0,
+      "sentinel_changes": 0
+    },
+    "release": {
+      "files": 4592304,
+      "dirs": 817934,
+      "allocated": "766 GB",
+      "logical": "838 GB",
+      "permission_denied": 937,
+      "cloud_placeholders": 73051,
+      "disk_ms": 108074.0,
+      "large_ms": 1063.7,
+      "dupes_ms": 23695.2,
+      "main_peak_mib": 779.7,
+      "webkit_peak_mib": 418.0,
+      "history": 0,
+      "sentinel_changes": 0
+    }
+  },
+  "memory": {
+    "debug": {
+      "cold_ms": 566.5,
+      "idle_main_mb": 173.0,
+      "apps_initial_ms": 2944.1,
+      "refresh_ms": [
+        1165.9,
+        899.9,
+        918.9
+      ],
+      "main_peak_mb": 191.2,
+      "main_steady_mb": 175.9,
+      "webkit_new_peak_mb": 393.3,
+      "main_plus_webkit_peak_mb": 584.5
+    },
+    "release": {
+      "cold_ms": 660.4,
+      "idle_main_mb": 140.8,
+      "apps_initial_ms": 3865.2,
+      "refresh_ms": 1183.3,
+      "main_peak_mb": 156.4,
+      "main_steady_mb": 142.5,
+      "webkit_new_peak_mb": 393.1,
+      "main_plus_webkit_peak_mb": 549.5
+    }
+  },
+  "performance_30k": {
+    "debug": {
+      "disk_wall": 842.0,
+      "feedback_est": 107.8,
+      "large_reuse": 302.6,
+      "dupes_reuse": 604.0,
+      "revisit": 94.8,
+      "cancel": 543.3,
+      "filter_adjusted": 53.8,
+      "peak_main": 198.2
+    },
+    "release": {
+      "disk_wall": 893.3,
+      "feedback_est": 123.2,
+      "large_reuse": 318.9,
+      "dupes_reuse": 404.9,
+      "revisit": 117.9,
+      "cancel": 770.3,
+      "filter_adjusted": 70.0,
+      "peak_main": 163.5
+    }
+  },
+  "performance_150k": {
+    "debug": {
+      "disk_wall": 1285.2,
+      "feedback_est": 112.6,
+      "large_reuse": 301.2,
+      "dupes_reuse": 611.5,
+      "revisit": 104.3,
+      "cancel": 300.3,
+      "filter_adjusted": 56.8,
+      "peak_main": 198.2
+    },
+    "release": {
+      "disk_wall": 1242.9,
+      "feedback_est": 135.5,
+      "large_reuse": 333.1,
+      "dupes_reuse": 392.3,
+      "revisit": 109.4,
+      "cancel": 379.4,
+      "filter_adjusted": 68.9,
+      "peak_main": 163.9
+    }
+  },
+  "performance_500k": {
+    "debug": {
+      "disk_wall": 3887.7,
+      "feedback_est": 111.6,
+      "large_reuse": 312.5,
+      "dupes_reuse": 777.9,
+      "revisit": 105.9,
+      "cancel": 227.5,
+      "filter_adjusted": 66.5,
+      "peak_main": 200.2
+    },
+    "release": {
+      "disk_wall": 3476.2,
+      "feedback_est": 126.2,
+      "large_reuse": 333.9,
+      "dupes_reuse": 489.9,
+      "revisit": 119.0,
+      "cancel": 241.8,
+      "filter_adjusted": 56.1,
+      "peak_main": 167.2
+    }
+  },
+  "refresh": {
+    "debug": {
+      "big_scan_s": 11.3,
+      "delta_rss_mb": 0.1,
+      "cancel_ms": 537.7,
+      "node_cancel_ms": 570.0
+    },
+    "release": {
+      "big_scan_s": 11.34,
+      "delta_rss_mb": 0.1,
+      "cancel_ms": 559.0,
+      "node_cancel_ms": 591.1
+    }
+  },
+  "engineering": {
+    "cargo": "fmt/check/clippy/test --workspace --locked PASS; 1444 passed 0 failed 37 ignored",
+    "frontend": "tsc/eslint --max-warnings=0/prettier PASS; vitest 80 files 1102 tests; UI CSS 62 pairs"
+  },
+  "post_merge_unified": {
+    "debug": {
+      "scope": "33/33",
+      "refresh": "16/16",
+      "crossmod": "12/12"
+    },
+    "release": {
+      "scope": "33/33",
+      "refresh": "16/16",
+      "crossmod": "12/12"
+    }
   }
 }

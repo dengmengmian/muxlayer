@@ -36,7 +36,7 @@
 | 原因 | 21.1 合入条件未全部满足：最终候选 Debug/Release GUI 验收被锁屏阻塞；Release 完整验收未执行；R2.3 36 场景/R3–R6 全矩阵未完整重放；部分故障注入/负控未完成 |
 | 强制/部分合入 | 未执行；未修改 main、未丢弃任何其他任务提交 |
 | Post-integration verification | NOT_RUN |
-| 分支/worktree | 保留 `feature/cleanup-center-r7` 与 `/Users/mengmian/Develop/app/dengmengmian/MuxLayer-cleanup-r7`，等待解锁后完成验收并合入 |
+| 分支/worktree | 保留 `feature/cleanup-center-r7` 与 `$HOME/Develop/app/dengmengmian/MuxLayer-cleanup-r7`，等待解锁后完成验收并合入 |
 
 ## 4. 解锁后的继续步骤（可复现）
 

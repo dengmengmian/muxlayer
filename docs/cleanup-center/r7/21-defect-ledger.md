@@ -42,3 +42,21 @@
 - High：发现/确认全部修复（见上），最终 GUI 未复验项单列 BLOCKED/PARTIAL；OPEN_HIGH=0（代码层面未留已知高危缺陷）。
 - Medium：全部修复或记录限制；OPEN_MEDIUM=0。
 - Low：保留约 6 项已披露限制（缓存 TTL/未知空间近似/快照下限/增量近似/排除不存在路径/刷新不可取消），不阻断但需后续验证。
+
+## Final 续跑轮缺陷（2026-12-31）
+
+| Defect ID | 级别 | 根因 | 修复 | 证据 | 状态 |
+|---|---|---|---|---|---|
+| R7-NODE-01 | Medium | 1,000,000 节点上限耦合扫描截断/导航/复用；统计可能被 UI 节点数污染 | `tree_node_limit` 只影响导航树；detached `WalkedDir` 聚合；`record_limit` 4M 记录诚实限制；`tree_truncated` 标记 PARTIAL 且拒绝复用 | `r7_node_limit_refresh_test`；R7-SCOPE 33/33；PERF 30k/150k/500k | FIXED |
+| R7-REFRESH-01 | High | 多根取消未共享 `WalkCtx.cancelled`，取消后误报 completed | 所有遍历共享取消；终态 cancelled 一致 | `r7_node_limit_refresh_test`；PERF cancel | FIXED |
+| R7-REFRESH-02 | High | 刷新将权限/IO/特殊路径/root 变化/记录上限当作删除计划 | `plan_incremental_refresh` 中止保留快照并返回明确原因；挂载边界/package/git 传播 | core/Tauri 刷新测试；R7-REFRESH 16/16 | FIXED |
+| R7-REFRESH-03 | Medium | 刷新锁内 clone 整树/大目录峰值；提交无 generation/op CAS | 根替换/非根 tombstone 压缩；`try_write` 取消；锁内 `Arc::ptr_eq`+generation/op 校验；scope 刷新单飞/取消；覆盖同步 | R7-REFRESH：240k cancel 538/559ms、delta 0.1 MiB；CAS 测试 | FIXED |
+| R7-REFRESH-04 | Medium | 刷新期间可改 scope/全量扫描竞争共享快照 | 后端拒绝 scope_set/start_disk_scan；前端禁用并标记派生 stale/提示 | R7-REFRESH 16/16；统一候选 Debug+Release 复验 | FIXED |
+| R7-SAFE-01 | High | 计划身份未校验/解析后排除路径缺失/死 recovery_required fallback 破坏对账 | ScanIdentity 捕获与计划/执行校验；resolved/canonical 排除；移除死 fallback；RecoveryRequired 头标+启动 reconcile | `closure_fault_tests` 8/8；`cleanup_fault_injection_test` 10/10；`cleanup_r7_test` 8/8 | FIXED |
+| R7-I18N-01 | High | 英文 UI 仍显示后端中文 notes/errors、模板 exact key 不命中、全局子串替换半译 | 扩展 localizeBackendText 精确/正则映射；所有 error/reason/notes 经本地化；安全整段 token 替换；Smart blockedReason；13 unit tests | R7-VISUAL 13/13 Debug+Release；UI-01 17/17；vitest 1102 | FIXED |
+| R7-UI-01 | Medium | Smart 扫描无取消/轮询 120s 静默退出、多根根节点显示、空路径 Reveal | 新增 `cleanup_smart_scan_cancel` + 取消按钮；轮询至终态；根名/Reveal 修复；bindings 重生成无 diff | bindings 无 diff；tsc/eslint；R4 75/75；CROSSMOD | FIXED |
+| R7-SCRIPT-01 | High | 验收脚本恒真/空过/竞态/路径/计数/AX/外部生产进程 sentinel 误报 | 收紧 fixture/断言/精确字段/AX 空格/分页批量 purge/精确进程匹配/外部生产进程仅运行路径归属/新增 verify 脚本 | 84 场景 clean PASS；verify_final_evidence.py | FIXED |
+
+### 最终候选审计状态
+- OPEN_CRITICAL = 0；OPEN_HIGH = 0；OPEN_REQUIRED_MEDIUM = 0；OPEN_LOW = 6（见 `25-known-limitations.md`）。
+- 独立最终审计结果与任何额外修复记录见 `20-independent-review.md`（在最终复核后追加）。
