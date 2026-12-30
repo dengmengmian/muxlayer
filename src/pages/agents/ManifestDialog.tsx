@@ -27,7 +27,9 @@ export function ManifestDialog({ onClose }: { onClose: () => void }) {
   const [raw, setRaw] = useState(EXAMPLE);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<api.AppError | null>(null);
-  const [imported, setImported] = useState<ManifestImportResult | null>(null);
+  const [imported, setImported] = useState<ManifestImportResult | null>(
+    null
+  );
 
   const validate = async () => {
     setBusy(true);

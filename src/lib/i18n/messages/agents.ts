@@ -356,10 +356,7 @@ export const agents = {
     "只会删除你在 MuxLayer 里导入的清单文件，不会卸载软件，也不会动它自己的配置。",
     "Only the manifest you imported into MuxLayer is deleted. The program and its own configuration are untouched.",
   ],
-  "agents.manifest_removed": [
-    "已删除 {name} 的清单",
-    "Removed {name}'s manifest",
-  ],
+  "agents.manifest_removed": ["已删除 {name} 的清单", "Removed {name}'s manifest"],
   "agents.registry_errors": [
     "Registry 有 {count} 条配置错误（其余 Agent 不受影响）：",
     "{count} registry entries have errors (other agents are unaffected):",
@@ -426,10 +423,7 @@ export const agents = {
   ],
   "agents.manifest.enabled": ["已信任并启用 {id}", "Trusted and enabled {id}"],
 
-  "agents.host.title": [
-    "接入管理（让别的 Agent 调用 MuxLayer）",
-    "Host integrations (let other agents call MuxLayer)",
-  ],
+  "agents.host.title": ["接入管理（让别的 Agent 调用 MuxLayer）", "Host integrations (let other agents call MuxLayer)"],
   "agents.host.subtitle": [
     "为宿主写入 MCP 入口并安装通用 agent-delegate Skill；安装宿主不等于接入",
     "Writes the MCP entry and installs the universal agent-delegate skill; installed ≠ connected",
@@ -466,10 +460,7 @@ export const agents = {
   "agents.host.verify": ["检查", "Check"],
   "agents.host.remove": ["取消接入", "Disconnect"],
   "agents.host.setup_title": ["接入 {name}？", "Connect {name}?"],
-  "agents.host.repair_title": [
-    "修复 {name} 的接入？",
-    "Repair {name}'s integration?",
-  ],
+  "agents.host.repair_title": ["修复 {name} 的接入？", "Repair {name}'s integration?"],
   "agents.host.setup_body": [
     "会在 {name} 的配置里写入 muxlayer MCP 入口并安装 agent-delegate Skill。会先备份原配置，只改 MuxLayer 自己管理的条目，其它 MCP、Skill 与设置保持不变。重新打开 {name} 后生效。",
     "This adds the muxlayer MCP entry and installs the agent-delegate skill for {name}. The original config is backed up first, and only MuxLayer-managed entries change; other MCP servers, skills and settings stay intact. Reopen {name} to load it.",
@@ -479,26 +470,14 @@ export const agents = {
     "只移除 MuxLayer 管理的 muxlayer MCP 条目和未被修改的 agent-delegate Skill，保留其它配置、Skill、模型与登录。",
     "Only the MuxLayer-managed muxlayer MCP entry and the unmodified agent-delegate skill are removed. Other config, skills, models and sign-in stay.",
   ],
-  "agents.host.already": [
-    "{name} 已经接入，无需重复写入",
-    "{name} is already configured; nothing changed",
-  ],
-  "agents.host.already_removed": [
-    "{name} 没有 MuxLayer 管理的接入配置",
-    "{name} has no managed MuxLayer integration",
-  ],
+  "agents.host.already": ["{name} 已经接入，无需重复写入", "{name} is already configured; nothing changed"],
+  "agents.host.already_removed": ["{name} 没有 MuxLayer 管理的接入配置", "{name} has no managed MuxLayer integration"],
   "agents.host.kept_user": [
     "{name} 的配置或 Skill 被用户修改过，已保留；如需强制移除请再次确认。",
     "{name}'s config or skill was modified by the user and was kept; confirm again to force removal.",
   ],
-  "agents.host.verify_ok": [
-    "{name} 配置与当前候选 CLI 一致",
-    "{name}'s config matches the current CLI",
-  ],
-  "agents.host.verify_failed": [
-    "{name} 接入检查未通过：",
-    "{name} integration check failed:",
-  ],
+  "agents.host.verify_ok": ["{name} 配置与当前候选 CLI 一致", "{name}'s config matches the current CLI"],
+  "agents.host.verify_failed": ["{name} 接入检查未通过：", "{name} integration check failed:"],
   "agents.host.outcome.configured": [
     "{name} 接入已完成（MCP：{mcp}，Skill：{skill}）。重新打开 {name} 后生效。",
     "{name} integration saved (MCP: {mcp}; Skill: {skill}). Reopen {name} to load it.",
@@ -523,15 +502,9 @@ export const agents = {
     "muxlayer 入口指向旧路径；下次接入会更新它。",
     "The MuxLayer MCP entry points to an old executable path; setup will update it.",
   ],
-  "agents.host.removed": [
-    "已取消 {name} 的接入。",
-    "{name} integration removed.",
-  ],
+  "agents.host.removed": ["已取消 {name} 的接入。", "{name} integration removed."],
   "agents.host.force_remove": ["强制移除", "Force remove"],
-  "agents.host.force_remove_title": [
-    "强制移除 {name} 的接入？",
-    "Force remove {name}'s integration?",
-  ],
+  "agents.host.force_remove_title": ["强制移除 {name} 的接入？", "Force remove {name}'s integration?"],
   "agents.host.force_remove_body": [
     "你修改过 MuxLayer 管理的配置或 Skill。强制移除只删除 MuxLayer 自己的条目和 agent-delegate Skill，其它配置保持不变。",
     "You modified MuxLayer-managed config or the skill. Force removal only deletes MuxLayer's own entry and the agent-delegate skill; other settings stay.",

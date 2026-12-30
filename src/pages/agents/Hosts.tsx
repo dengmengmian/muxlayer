@@ -6,17 +6,12 @@ import { useI18n } from "@/lib/i18n";
 import type { HostIntegrationStatus } from "@/lib/bindings";
 import { agentErrorText } from "./model";
 
-type NoticeState = {
-  tone: "ok" | "warn" | "bad";
-  text: string;
-  force?: boolean;
-};
+type NoticeState = { tone: "ok" | "warn" | "bad"; text: string; force?: boolean };
 
 function hostStateKey(host: HostIntegrationStatus): string {
   if (host.integration_mode === "unsupported") return "unsupported";
   if (!host.installed) return "not_installed";
-  if (host.mcp_state === "conflict" || host.skill_state === "modified")
-    return "attention";
+  if (host.mcp_state === "conflict" || host.skill_state === "modified") return "attention";
   if (host.integration_mode === "cli_only") return "cli_only";
   if (host.ready) return "ready";
   if (
@@ -29,9 +24,7 @@ function hostStateKey(host: HostIntegrationStatus): string {
   return "not_connected";
 }
 
-function hostTone(
-  host: HostIntegrationStatus
-): "live" | "warn" | "bad" | "neutral" {
+function hostTone(host: HostIntegrationStatus): "live" | "warn" | "bad" | "neutral" {
   switch (hostStateKey(host)) {
     case "ready":
       return "live";
@@ -91,12 +84,9 @@ export function HostIntegrations({
   const setup = (host: HostIntegrationStatus, repair: boolean) => {
     const labelKey = setupLabelKey(host);
     ask({
-      title: t(
-        repair ? "agents.host.repair_title" : "agents.host.setup_title",
-        {
-          name: host.name,
-        }
-      ),
+      title: t(repair ? "agents.host.repair_title" : "agents.host.setup_title", {
+        name: host.name,
+      }),
       body: t("agents.host.setup_body", { name: host.name }),
       confirmLabel: t(labelKey),
       run: () => {
@@ -265,7 +255,7 @@ export function HostIntegrations({
                   </span>
                   <span className="mt-0.5 block font-mono text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
                     {host.installed
-                      ? (host.version ?? host.executable ?? "—")
+                      ? host.version ?? host.executable ?? "—"
                       : t("agents.host.not_installed")}
                     {" · "}
                     {t(`agents.host.mode.${host.integration_mode}`)}
