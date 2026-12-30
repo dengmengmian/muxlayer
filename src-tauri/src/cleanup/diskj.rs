@@ -29,8 +29,8 @@ pub struct DiskCache {
     pub slot: JobSlot<Arc<DiskScanSnapshot>>,
     pub refresh_lock: Mutex<()>,
     pub scope: Mutex<Option<ResolvedScope>>,
-    /// Volume/statvfs overview cache (TTL 8s): polling disk_state must not
-    /// re-probe external volumes on every render/poll.
+    /// Volume/statvfs overview cache (TTL 60s): polling disk_state must not
+    /// re-probe slow external volumes on every render/poll/revisit.
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
     pub refreshing: AtomicBool,
 }
@@ -99,7 +99,7 @@ pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .filter(|(at, _)| at.elapsed().as_secs() < 8);
+            .filter(|(at, _)| at.elapsed().as_secs() < 60);
         match cached {
             Some((_, ov)) => ov,
             None => {

@@ -116,7 +116,7 @@ export function DuplicatesPage() {
   const onSearch = (value: string) => {
     setQText(value);
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => setQuery(value), 120);
+    debounce.current = setTimeout(() => setQuery(value), 80);
   };
 
   const reveal = (path: string) => {

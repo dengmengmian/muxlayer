@@ -218,7 +218,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           const state = await cleanupR3Api.diskState();
           set({ disk: state });
           if (state.job.state === "running") {
-            diskPollTimer = setTimeout(() => void poll(), 300);
+            diskPollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ diskScanning: false });
             if (state.meta) {
@@ -231,7 +231,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ diskScanning: false, diskError: appErrorText(e) });
         }
       };
-      diskPollTimer = setTimeout(() => void poll(), 250);
+      diskPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ diskScanning: false, diskError: appErrorText(e) });
     }
@@ -375,7 +375,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           if (status.state === "running") {
             const cur = get().large;
             if (cur) set({ large: { ...cur, job: status } });
-            largePollTimer = setTimeout(() => void poll(), 300);
+            largePollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ largeScanning: false });
             if (status.state === "failed" && status.message) {
@@ -387,7 +387,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ largeScanning: false, largeError: appErrorText(e) });
         }
       };
-      largePollTimer = setTimeout(() => void poll(), 250);
+      largePollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ largeScanning: false, largeError: appErrorText(e) });
     }
@@ -562,7 +562,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           if (status.state === "running") {
             const cur = get().dupes;
             if (cur) set({ dupes: { ...cur, job: status } });
-            dupesPollTimer = setTimeout(() => void poll(), 300);
+            dupesPollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ dupesScanning: false });
             if (status.state === "failed" && status.message) {
@@ -574,7 +574,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ dupesScanning: false, dupesError: appErrorText(e) });
         }
       };
-      dupesPollTimer = setTimeout(() => void poll(), 250);
+      dupesPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ dupesScanning: false, dupesError: appErrorText(e) });
     }

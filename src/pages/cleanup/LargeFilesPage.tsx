@@ -104,7 +104,7 @@ export function LargeFilesPage() {
     if (debounce.current) clearTimeout(debounce.current);
     debounce.current = setTimeout(
       () => applyQuery({ query: value || undefined }),
-      120
+      80
     );
   };
 
