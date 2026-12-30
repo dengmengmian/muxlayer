@@ -178,6 +178,8 @@ def run_01():
     )
 
     # open app detail and close repeatedly (icon cache reuse)
+    opened = 0
+    closed = 0
     for i in range(5):
         cur = [
             x
@@ -186,12 +188,13 @@ def run_01():
             and x["path"].startswith("w0.0.0.0.0.1.")
             and " · /" in (x.get("title") or "")
         ]
-        if cur:
-            h.click_el(cur[i % len(cur)], 0.4)
-        time.sleep(0.5)
-        # close inspector if close button present
-        try:
-            close = next(
+        if not cur:
+            break
+        h.click_el(cur[i % len(cur)], 0.3)
+        e.wait(lambda: "应用详情" in main_texts() or "App details" in main_texts(), timeout=6, interval=0.2, desc="app detail opened")
+        opened += 1
+        close = e.wait(
+            lambda: next(
                 (
                     x
                     for x in e.dump()
@@ -200,25 +203,37 @@ def run_01():
                     and x["path"].startswith("w0.0.0.0.0.1.")
                 ),
                 None,
-            )
-            if close:
-                h.click_el(close, 0.2)
-        except Exception:  # noqa: BLE001
-            pass
+            ),
+            timeout=5,
+            interval=0.2,
+            desc="app detail close",
+        )
+        h.click_el(close, 0.2)
+        e.wait(lambda: "应用详情" not in main_texts() and "App details" not in main_texts(), timeout=5, interval=0.2, desc="app detail closed")
+        closed += 1
+        time.sleep(0.2)
     phase("detail_repeated")
-    sc.check("repeated app detail open/close stays responsive", "软件卸载" in main_texts() or "Applications" in main_texts(), "")
+    sc.check(
+        "repeated app detail open/close stays responsive",
+        opened == 5 and closed == 5 and ("软件卸载" in main_texts() or "Applications" in main_texts()),
+        f"opened={opened} closed={closed}",
+    )
 
     # refresh apps 3 times (cache hit expected to be much faster than cold)
     refresh_ms = []
+    refresh_rows = []
     for _ in range(3):
         rt = time.time()
         refresh_apps_wait(120)
         refresh_ms.append((time.time() - rt) * 1000.0)
+        refresh_rows.append(len([x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and " · /" in (x.get("title") or "")]))
     phase("refresh_3x")
     sc.check(
-        "manual refresh completes 3 times",
-        len(refresh_ms) == 3 and all(m > 0 for m in refresh_ms),
-        f"median={sorted(refresh_ms)[1]:.0f}ms samples={[round(x) for x in refresh_ms]}",
+        "manual refresh completes 3 times with real app rows each time and bounded latency",
+        len(refresh_ms) == 3
+        and all(0 < m <= 5000 for m in refresh_ms)
+        and all(n >= 10 for n in refresh_rows),
+        f"median={sorted(refresh_ms)[1]:.0f}ms samples={[round(x) for x in refresh_ms]} rows={refresh_rows}",
     )
 
     # 10 page round-trips (apps <-> disk) with loaded state
@@ -264,7 +279,7 @@ def run_01():
     tail = main_peaks[max(0, int(len(main_peaks) * 0.8)) :]
     steady_main = sorted(tail)[len(tail) // 2] if tail else main_end
 
-    sc.check("cold start measured", cold_ms > 0, f"{cold_ms:.0f} ms")
+    sc.check("cold start reaches ready window within 5000ms", 0 < cold_ms <= 5000, f"{cold_ms:.0f} ms")
     sc.check(
         "apps page main-process peak RSS <= 800 MiB (13GB anomaly eliminated)",
         peak_main <= 800,

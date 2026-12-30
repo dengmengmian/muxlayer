@@ -352,7 +352,11 @@ def run_01():
             state_txt[:200],
         )
     else:
-        sc.note("cancel_not_observed_scan_completed_too_fast", round((time.time() - t_c) * 1000.0, 1) if t_c else True)
+        sc.check(
+            "scan cancel control observed before scan completed",
+            False,
+            f"cancel not observed; scan_completed={u.has_text(e.pid(), '扫描覆盖报告')}",
+        )
 
     # ---- search/filter interaction responsiveness on large page ----
     S.goto_large()
