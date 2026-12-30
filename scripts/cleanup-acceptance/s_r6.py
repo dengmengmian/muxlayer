@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import s_r3 as h  # noqa: E402
+import r3ui_lib as u  # noqa: E402
 
 HOME = e.LAB / "lab/home"
 LA = HOME / "Library/LaunchAgents"

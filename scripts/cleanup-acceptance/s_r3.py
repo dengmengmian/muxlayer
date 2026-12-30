@@ -603,7 +603,8 @@ def run_07():
     sc.check("leftovers list uninstalled-app remnants with caveat", "未找到对应已安装应用" in joined and "huge.cache" in joined and "com.gone.oldapp" in joined and "com.ghost.leftover.plist" in joined, "")
     sc.check("own app data dir listed as protected and not selectable", str(e.app_data_dir()) in joined and "受保护" in joined, "")
     sc.check("all leftovers default unselected", summary_text() == "已选 0 项 · 0 B", summary_text())
-    cb_own = find_checkbox("com.mengmian.agentgate.cleanup-r3-final", exact=True)
+    own_data_name = e.app_data_dir().name
+    cb_own = find_checkbox(own_data_name, exact=True)
     if cb_own:
         click_el(cb_own, 0.4)
     sc.check("protected own data dir cannot be selected", summary_text() == "已选 0 项 · 0 B", summary_text())
